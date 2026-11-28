@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.53.0] - 2026-11-28
+### Added
+- feat(work): set an item's priority from the shell and the board (#299)
+
+### Fixed
+- fix(cloud): deploy the control plane in the region the plan names (#302)
+
 ## [1.52.1] - 2026-11-28
 ### Changed
 - build(deps): bump Go modules and pnpm/action-setup
