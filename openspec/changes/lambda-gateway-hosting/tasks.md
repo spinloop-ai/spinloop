@@ -2,7 +2,7 @@
 
 ## 1. Go: Lambda mode for the gateway
 
-- [x] 1.1 Add `github.com/aws/aws-lambda-go` (+ pin for the streaming response type) and a hidden `--lambda` flag on `spinloop gateway`: same fleet resolution, token resolution, startup checks and `gateway.New` as the foreground path, but the serve path registers the handler with the AWS Lambda adapter (event → `http.Request` → handler → `events.LambdaFunctionURLStreamingResponse`) instead of opening a listener. Verify: `go test ./...` passes and a unit test exercises the event/response translation and the streaming response.
+- [x] 1.1 Add `github.com/aws/aws-lambda-go` (+ pin for the streaming response type) and a Lambda mode of `spinloop gateway` (selected by the `SPINLOOP_LAMBDA=1` environment variable the function carries — the runtime invokes the ZIP's binary with no arguments): same fleet resolution, token resolution, startup checks and `gateway.New` as the foreground path, but the serve path registers the handler with the AWS Lambda adapter (event → `http.Request` → handler → `events.LambdaFunctionURLStreamingResponse`) instead of opening a listener. Verify: `go test ./...` passes and a unit test exercises the event/response translation and the streaming response.
 - [x] 1.2 Make the Lambda mode fail the same way the foreground path does — missing fleet file, token variable set nowhere, node whose source cannot resolve — naming the problem, before serving. Verify: a cold-start test asserts the failure text.
 - [x] 1.3 Build the binary for `linux/arm64` and verify it boots in a Lambda-like harness (a local `lambda`-style invocation or a smoke test) serving `/health`. Verify: the smoke test answers `200`.
 
@@ -19,9 +19,9 @@
 
 ## 4. Fleet + docs
 
-- [ ] 4.1 Extend the fleet-gateway documentation to name the Lambda hosting path and the `spinloop cloud gateway` command. Verify: the docs site builds and the gateway docs name the command.
-- [ ] 4.2 Update AGENTS.md's orientation map with the new command and stack. Verify: the map names `cloud_gateway.go` and the gateway stack.
+- [x] 4.1 Extend the fleet-gateway documentation to name the Lambda hosting path and the `spinloop cloud gateway` command. Verify: the docs site builds and the gateway docs name the command.
+- [x] 4.2 Update AGENTS.md's orientation map with the new command and stack. Verify: the map names `cloud_gateway.go` and the gateway stack.
 
 ## 5. Integration check
 
-- [ ] 5.1 Run the full suite and the CDK suite: `go test ./...`, `pnpm test` (remote/), and `gofmt -w ./...`. Verify: both suites pass and coverage stays >= 80%.
+- [x] 5.1 Run the full suite and the CDK suite: `go test ./...`, `pnpm test` (remote/), and `gofmt -w ./...`. Verify: both suites pass and coverage stays >= 80%.

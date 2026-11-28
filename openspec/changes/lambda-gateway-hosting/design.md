@@ -41,12 +41,16 @@ possible.
 The Go gateway binary is built for `linux/arm64` (matching the plane's
 `ARM_64` Lambdas) and deployed as a custom-runtime Lambda. The foreground
 server stays the default hosting; the Lambda entrypoint is a new hidden
-mode of the existing `gateway` command (`spinloop gateway --lambda`) that
-builds the same handler and registers it with the AWS Lambda Go adapter
+mode of the existing `gateway` command (selected by the `SPINLOOP_LAMBDA=1`
+environment variable the function carries — the runtime invokes the ZIP's
+binary with no arguments, so the mode is detected, not flagged) that builds
+the same handler and registers it with the AWS Lambda Go adapter
 (`github.com/aws/aws-lambda-go`) instead of listening. `internal/gateway` is
 unchanged — the adapter translates Lambda Function URL events into
 `http.Request`s and responses back out, so the handler's routing, wake,
-authentication and body limit are literally the same code.
+authentication and body limit are literally the same code. The fleet file
+defaults to the one the ZIP baked in (`/var/task/config/fleet.yaml`, or
+`SPINLOOP_FLEET_PATH`), and the binary is invoked as `bootstrap`.
 
 Alternatives considered:
 - *A separate `spinloop gateway-lambda` command* — rejected: it would fork
