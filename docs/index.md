@@ -12,7 +12,7 @@ launched agent in a couple of minutes.
 Four words carry the whole tool:
 
 - **Harness** — the coding agent being configured. opencode is the default;
-  Pi and lucinate are also supported. Chosen at runtime, so the same selection
+  Pi, lucinate and strands are also supported. Chosen at runtime, so the same selection
   works for any of them. See [`spinloop harness`](commands/harness.md).
 - **Provider** — what `spinloop` can configure, from a built-in
   catalogue: OpenRouter, AWS Bedrock, Ollama, llama.cpp, vLLM, oMLX and MTPLX

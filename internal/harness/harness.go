@@ -1,6 +1,6 @@
 // Package harness abstracts the coding agent that spinloop configures. opencode,
-// Pi and lucinate are the supported harnesses; each knows how to apply, remove
-// and read back a provider selection in its own config format.
+// Pi, lucinate and strands are the supported harnesses; each knows how to apply,
+// remove and read back a provider selection in its own config format.
 //
 // The active harness is chosen at runtime — never from a Spinloop file, so an
 // Spinloop stays portable across harnesses — with this precedence:
@@ -93,6 +93,7 @@ var registry = map[string]Harness{
 	"opencode": opencodeHarness{},
 	"pi":       piHarness{},
 	"lucinate": lucinateHarness{},
+	"strands":  strandsHarness{},
 }
 
 // Names returns the available harness names in stable order.
