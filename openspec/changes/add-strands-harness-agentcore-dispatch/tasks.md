@@ -1,0 +1,29 @@
+# Tasks
+
+## 1. The strands wrapper harness
+
+- [ ] 1.1 Add `internal/strands` — the wrapper generator: builds the TypeScript wrapper file for a provider selection (model, plumbing — the base URL for a custom endpoint), renders it fresh per apply, never carries credentials, and validates the generated file parses; verify with unit tests (`go test ./internal/strands/...`) covering the local (custom endpoint) and deployed (Bedrock) variants.
+- [ ] 1.2 Register the `strands` harness in `internal/harness` (adapter: Name/Command/ConfigPath/Apply/Remove/State + `RenderProviderConfig`), mirroring the opencode/pi pattern; verify with `go test ./internal/harness/...`.
+- [ ] 1.3 Add the one-shot form `strands` → `strands --print --agent <wrapper> <instructions>` to the orchestrator's one-shot table; verify with `go test ./internal/orchestrator/...`.
+- [ ] 1.4 Add the docker backend support: render the wrapper fresh and mount it at `/item/config/agent.ts`, with the launch args built with the container path; add the strands CLI (`ARG STRANDS_VERSION`) to `images/agent/Dockerfile`; verify with `go test ./internal/orchestrator/...` (docker launcher test).
+
+## 2. The agentcore dispatch backend
+
+- [ ] 2.1 Add the `agentcore` backend (`internal/orchestrator/dispatch_agentcore.go`): `agentcore invoke --harness <name> --prompt <instructions>` with `cwd` = the project directory, the project configured by `--dispatch-agentcore` (flag) or harness.yaml's `dispatch-agentcore` field, the harness name by `--dispatch-agentcore-harness` (flag) or harness.yaml's `dispatch-agentcore-harness` field, the CLI's output kept as the item's log; verify with `go test ./internal/orchestrator/...` (backend unit tests with a fake CLI).
+- [ ] 2.2 Wire the backend into `runOrchestratorCommand` (flag > harness.yaml > bare; the project and harness name validated before any item is worked) and into harness.yaml (`dispatch-agentcore` / `dispatch-agentcore-harness` fields) and completions; verify with `go test ./cmd/spinloop/...`.
+
+## 3. The agentcore deploy command
+
+- [ ] 3.1 Add `spinloop agentcore` — a command group (bare invocation shows help, deploys nothing) with a `deploy` subcommand; verify with `go test ./cmd/spinloop/...`.
+- [ ] 3.2 Implement `deploy`: validate `--project` (exists, is an AgentCore project), `--name` and `--model` (required); run `agentcore add harness --name <name> --model '{"provider":"bedrock","modelId":"<model>"}' [--system-prompt <instructions>] [--skills <json>] [--max-iterations N] [--max-tokens N] [--timeout-seconds N]` in the project; run `agentcore deploy`; report the deployed harness's name, how the dispatcher invokes it, and its ARN where available; verify with unit tests (fake CLI).
+- [ ] 3.3 Verify the command never creates a project, never passes credentials to the CLI, and never writes credentials into the project; verify with unit tests.
+
+## 4. Docs and completion
+
+- [ ] 4.1 Document the strands harness and the `agentcore` backend/command in `docs/` (a harness page or section, the dispatch flag, the deploy command); verify the documented commands run as written.
+- [ ] 4.2 Add completions (`--dispatch agentcore`, the agentcore command group, `--dispatch-agentcore`, `--dispatch-agentcore-harness`); verify with `go test ./cmd/spinloop/...`.
+- [ ] 4.3 Update `AGENTS.md` (the harness set, the dispatch backends, the new command) and `openspec/specs/harness-management` + `openspec/specs/agent-dispatch` (the delta sync); verify the specs match the implementation.
+
+## 5. Integration
+
+- [ ] 5.1 Run the full suite (`go test ./... -cover`) and confirm the total stays ≥ 80%; verify the suite passes.
