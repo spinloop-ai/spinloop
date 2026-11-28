@@ -94,7 +94,7 @@ has been.`,
 
 	root.AddCommand(fleetCmd())
 	root.AddCommand(cloudCmd())
-	root.AddCommand(agentcoreCmd())
+	root.AddCommand(runtimeCmd())
 	defaultFlagCompletions(root)
 	return root
 }
