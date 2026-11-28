@@ -918,9 +918,18 @@ export class LlmStack extends cdk.Stack {
     // account access — no local file carries them.
     // Consumed by the gateway stack to grant the gateway function the invoke
     // and describe permissions it needs. Additive to the discovery outputs.
-    new cdk.CfnOutput(this, 'StartFnArn', { value: startFn.functionArn });
-    new cdk.CfnOutput(this, 'StatsFnArn', { value: statsFn.functionArn });
-    new cdk.CfnOutput(this, 'StackArn', { value: cdk.Stack.of(this).stackId });
+    new cdk.CfnOutput(this, 'StartFnArn', {
+      value: startFn.functionArn,
+      exportName: 'cloud-vm-llm:StartFnArn',
+    });
+    new cdk.CfnOutput(this, 'StatsFnArn', {
+      value: statsFn.functionArn,
+      exportName: 'cloud-vm-llm:StatsFnArn',
+    });
+    new cdk.CfnOutput(this, 'StackArn', {
+      value: cdk.Stack.of(this).stackId,
+      exportName: 'cloud-vm-llm:StackArn',
+    });
     new cdk.CfnOutput(this, 'StartUrl', { value: startUrl.url });
     new cdk.CfnOutput(this, 'StopUrl', { value: stopUrl.url });
     new cdk.CfnOutput(this, 'DeployUrl', { value: deployUrl.url });

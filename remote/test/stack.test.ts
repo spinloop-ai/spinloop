@@ -811,6 +811,21 @@ describe('LlmStack (control plane)', () => {
     expect(Object.keys(template.findOutputs('EipAddress'))).toHaveLength(0);
     expect(Object.keys(template.findOutputs('InitialDeployConfig'))).toHaveLength(0);
   });
+
+  it('exports the control-plane functions and stack for the gateway stack to import', () => {
+    // The gateway stack imports these by name: without the export, its
+    // Fn::ImportValue fails at deploy time and the gateway stack rolls back.
+    for (const [name, exportName] of [
+      ['StartFnArn', 'cloud-vm-llm:StartFnArn'],
+      ['StatsFnArn', 'cloud-vm-llm:StatsFnArn'],
+      ['StackArn', 'cloud-vm-llm:StackArn'],
+    ] as const) {
+      const outputs = template.findOutputs(name);
+      expect(Object.keys(outputs)).toHaveLength(1);
+      const output = outputs[Object.keys(outputs)[0]] as { Export?: { Name?: string } };
+      expect(output.Export?.Name).toBe(exportName);
+    }
+  });
 });
 
 describe('ImageStack', () => {
