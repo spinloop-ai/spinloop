@@ -234,7 +234,7 @@ work into a pipe.
 
 | Flag | Meaning |
 | ---- | ------- |
-| `--url <address>` | The work list API's base address — `add`, `list`, `logs`, `abort`, `retry`, `remove`, `board` |
+| `--url <address>` | The work list API's base address — `add`, `list`, `logs`, `abort`, `retry`, `remove`, `priority`, `board` |
 | `--api-token <value>` | The work list API's bearer token — every subcommand |
 | `--api-token-file <path>` | The file the work list API's bearer token stands in — every subcommand |
 | `--id <id>` | The item's id — `add` |
