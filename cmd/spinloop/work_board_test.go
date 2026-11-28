@@ -1400,6 +1400,9 @@ func TestWorkBoardPriority_TheRefusalStaysInTheForm(t *testing.T) {
 	if !strings.Contains(m.priorityErr, `item "solo"`) {
 		t.Errorf("the form carries no refusal: %q", m.priorityErr)
 	}
+	if !strings.Contains(wbPlain(m.View()), "does not carry") {
+		t.Errorf("the refusal is not drawn in the modal:\n%s", wbPlain(m.View()))
+	}
 	// Escape closes it, sending nothing further.
 	calls := len(a.calls)
 	wbKeys(t, m, "esc")
@@ -1440,6 +1443,118 @@ func TestWorkBoardPriority_ASecondSendWhileOneIsOutIsRefused(t *testing.T) {
 	}
 	if !strings.Contains(m.statusLine, `item "solo"'s priority is 3`) {
 		t.Errorf("status = %q", m.statusLine)
+	}
+}
+
+func TestWorkBoardPriority_TheFormDrawsNarrow(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	m.width = 20
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	view := wbPlain(m.View())
+	if !strings.Contains(view, "set priority") || !strings.Contains(view, "enter send") {
+		t.Errorf("the narrow form lost its modal:\n%s", view)
+	}
+	// The field keeps its floor width rather than collapsing.
+	if m.priorityField.Width < 8 {
+		t.Errorf("the field is %d wide, under the floor", m.priorityField.Width)
+	}
+}
+
+func TestWorkBoardPriority_TheFormDrawsAtAnOrdinaryWidth(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	m.width = 32
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	if got := m.priorityFormWidth(); got != 28 {
+		t.Errorf("modal width = %d, want the window less 4 (28)", got)
+	}
+}
+
+func TestWorkBoardPriority_TheFormDrawsVeryNarrow(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	m.width = 8
+	m.height = 8
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	view := wbPlain(m.View())
+	if !strings.Contains(view, "❯") {
+		t.Errorf("the very narrow form did not draw:\n%s", view)
+	}
+	if m.priorityField.Width < 8 {
+		t.Errorf("the field is %d wide, under the floor", m.priorityField.Width)
+	}
+}
+
+func TestWorkBoardPriority_TheFormDrawsWhenItOutgrowsTheView(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	m.width = 8
+	m.height = 4
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	view := wbPlain(m.View()) // must not panic or wedge on a view shorter than the box
+	if view == "" {
+		t.Error("the view is empty")
+	}
+}
+
+func TestWorkBoardPriority_AnEmptyFieldIsRefusedBeforeTheAPI(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	calls := len(a.calls)
+	wbKeys(t, m, "backspace") // the pre-filled 3, out
+	cmd := wbKeys(t, m, "enter")
+	if cmd != nil {
+		t.Error("an empty field sent something")
+	}
+	if !strings.Contains(m.priorityErr, "not a number") {
+		t.Errorf("the refusal = %q", m.priorityErr)
+	}
+	if len(a.calls) != calls {
+		t.Error("an empty field called the API")
+	}
+	if !m.priorityOpen {
+		t.Error("the refusal closed the form")
+	}
+}
+
+func TestWorkBoardPriority_ABareMinusIsRefusedBeforeTheAPI(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	calls := len(a.calls)
+	wbKeys(t, m, "backspace", "-") // the pre-filled 3 out, a leading minus in
+	cmd := wbKeys(t, m, "enter")
+	if cmd != nil {
+		t.Error("a bare minus sent something")
+	}
+	if !strings.Contains(m.priorityErr, `"-"`) {
+		t.Errorf("the refusal = %q", m.priorityErr)
+	}
+	if len(a.calls) != calls {
+		t.Error("a bare minus called the API")
+	}
+	if !m.priorityOpen {
+		t.Error("the refusal closed the form")
 	}
 }
 
