@@ -49,7 +49,31 @@ describe('config', () => {
     expect(config.hfToken).toBe('hf_test');
   });
 
-  it('applies defaults', () => {
+  it('takes the region from CLOUD_VM_LLM_REGION, which bootstrap sets', () => {
+    const prior = process.env.CLOUD_VM_LLM_REGION;
+    process.env.CLOUD_VM_LLM_REGION = 'eu-west-2';
+    try {
+      const zones = { availabilityZones: 'eu-west-2a' };
+      expect(loadConfig(new cdk.App({ context: zones }), NO_DOTENV).region).toBe('eu-west-2');
+      const explicit = new cdk.App({ context: { ...zones, region: 'ap-south-1' } });
+      expect(loadConfig(explicit, NO_DOTENV).region).toBe('ap-south-1');
+    } finally {
+      if (prior === undefined) {
+        delete process.env.CLOUD_VM_LLM_REGION;
+      } else {
+        process.env.CLOUD_VM_LLM_REGION = prior;
+      }
+    }
+  });
+
+    it('requires availability zones outside the default region', () => {
+    const app = new cdk.App({ context: { region: 'eu-west-2' } });
+    expect(() => loadConfig(app, NO_DOTENV)).toThrow(/availabilityZones/);
+    const given = new cdk.App({ context: { region: 'eu-west-2', availabilityZones: 'eu-west-2a,eu-west-2b' } });
+    expect(loadConfig(given, NO_DOTENV).availabilityZones).toEqual(['eu-west-2a', 'eu-west-2b']);
+  });
+
+    it('applies defaults', () => {
     const config = loadConfig(new cdk.App(), NO_DOTENV);
     expect(config.region).toBe('us-east-1');
     expect(config.availabilityZones).toEqual(['us-east-1b', 'us-east-1c', 'us-east-1d', 'us-east-1e']);

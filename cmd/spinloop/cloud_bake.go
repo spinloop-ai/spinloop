@@ -132,7 +132,7 @@ func runCloudBake(args []string, noWait bool, ref, dir, region string, pkgMgr st
 
 	fmt.Fprintf(os.Stderr, "\nUsing %s to run the CDK project.\n", pm.name)
 	run := func(name string, argv ...string) error {
-		return runStep(ctx, name, argv, loc.dir)
+		return runStep(ctx, name, argv, loc.dir, regionEnv(resolvedRegion))
 	}
 	if !dirExists(filepath.Join(loc.dir, "node_modules")) {
 		if err := run("install", pm.install...); err != nil {

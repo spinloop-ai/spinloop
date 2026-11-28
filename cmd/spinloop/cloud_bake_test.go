@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,8 +28,8 @@ func stubBakeSeams(t *testing.T, deployed bool) (*[]recordedStep, *int) {
 		stackDeployedFn, bakedFn, preflightFn = origStack, origBaked, origPre
 	})
 
-	runStep = func(_ context.Context, _ string, argv []string, workDir string) error {
-		steps = append(steps, recordedStep{argv: argv, dir: workDir})
+	runStep = func(_ context.Context, _ string, argv []string, workDir string, env []string) error {
+		steps = append(steps, recordedStep{argv: argv, dir: workDir, env: env})
 		return nil
 	}
 	downloadFn = func(_ context.Context, _, destDir string) error {
@@ -63,6 +64,22 @@ func TestBake_DefaultRunners(t *testing.T) {
 	}
 	if *bakedCalls != 0 {
 		t.Errorf("--no-wait should not poll the bake, polled %d times", *bakedCalls)
+	}
+}
+
+// The bake script reads its region from the environment; it is given the
+// region bake resolved, rather than falling back to its own default.
+func TestBake_StepsRunInTheResolvedRegion(t *testing.T) {
+	isolateConfig(t)
+	stubAWSEnv(t)
+	steps, _ := stubBakeSeams(t, true)
+	if err := cmdCloudBake([]string{"--region", "eu-west-2", "--no-wait", "llamacpp"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range *steps {
+		if !slices.Contains(s.env, cdkRegionEnv+"=eu-west-2") {
+			t.Errorf("step %v ran without %s=eu-west-2 (env %v)", s.argv, cdkRegionEnv, s.env)
+		}
 	}
 }
 

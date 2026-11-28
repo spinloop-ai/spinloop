@@ -148,7 +148,11 @@ func resolveCloudConfig(ctx context.Context, nodeName, spinloopArg string) (clou
 func errNoNode(ctx context.Context) error {
 	var b strings.Builder
 	b.WriteString("no cloud node named: pass --node <name>")
-	inv, err := cloud.ReadInventory(ctx, cloudConfigForPlane(ctx))
+	var inv *cloud.Inventory
+	plane, err := cloudConfigForPlane(ctx)
+	if err == nil {
+		inv, err = cloud.ReadInventory(ctx, plane)
+	}
 	if err != nil {
 		// The flag is still the fix; the plane's problem is worth saying, but it
 		// must not swallow the instruction.
@@ -175,14 +179,14 @@ func errNoNode(ctx context.Context) error {
 
 // cloudConfigForPlane returns the resolved plane's own config, for a call that
 // is about the plane rather than one node — listing it, naming its
-// nodes in a failure. An unresolvable plane yields the empty config, and
-// the call that uses it reports why.
-func cloudConfigForPlane(ctx context.Context) cloud.Config {
+// nodes in a failure. An unresolvable plane returns ResolvePlane's error, which
+// names the account and region searched and how to choose another.
+func cloudConfigForPlane(ctx context.Context) (cloud.Config, error) {
 	plane, err := cloud.ResolvePlane(ctx, cloud.PlaneRequest{GetName: viperGetenv()})
 	if err != nil {
-		return cloud.Config{}
+		return cloud.Config{}, err
 	}
-	return plane.Config
+	return plane.Config, nil
 }
 
 // defaultSpinloopNamed reports whether there is a default Spinloop for readSpinloop
@@ -476,7 +480,10 @@ func cloudListCmd() *cobra.Command {
 
 // runCloudList is the body of `spinloop cloud ls`.
 func runCloudList(ctx context.Context) error {
-	cfg := cloudConfigForPlane(ctx)
+	cfg, err := cloudConfigForPlane(ctx)
+	if err != nil {
+		return err
+	}
 	inv, err := cloud.ReadInventory(ctx, cfg)
 	if err != nil {
 		return err

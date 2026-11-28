@@ -39,9 +39,13 @@ func resetPlane(t *testing.T) {
 }
 
 // stubPlaneChain pins the AWS-chain region so a test does not read a real
-// profile.
+// profile. ResolveRegion reads SPINLOOP_CLOUD_REGION and AWS_REGION before the
+// chain, so both are cleared too: otherwise a region set in the shell running
+// the suite is the one resolved, and the pinned region is never reached.
 func stubPlaneChain(t *testing.T, region string) {
 	t.Helper()
+	t.Setenv("SPINLOOP_CLOUD_REGION", "")
+	t.Setenv("AWS_REGION", "")
 	original := planeChainRegion
 	planeChainRegion = func(context.Context) string { return region }
 	t.Cleanup(func() { planeChainRegion = original })

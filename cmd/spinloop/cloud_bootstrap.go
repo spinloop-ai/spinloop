@@ -26,7 +26,8 @@ const controlPlaneStackName = cloud.ControlPlaneStackName
 
 // Seams: package variables so tests drive the flow without AWS, a network, or
 // spawning a package manager/cdk. Shared by bootstrap and bake.
-type stepRunner func(ctx context.Context, name string, argv []string, workDir string) error
+// env carries the variables a step needs on top of the CLI's own environment.
+type stepRunner func(ctx context.Context, name string, argv []string, workDir string, env []string) error
 
 var (
 	runStep         stepRunner = execStep
@@ -40,6 +41,12 @@ var (
 // controlPlaneVersionEnv is read by the CDK app (remote/lib/config.ts) to stamp
 // the control plane with the version of the CLI that deploys it.
 const controlPlaneVersionEnv = "SPINLOOP_CONTROL_PLANE_VERSION"
+
+// cdkRegionEnv is read by the CDK app (remote/lib/config.ts) and the bake
+// script (remote/scripts/bake) as the region to deploy to and bake in. Every
+// step is run with it set to the region the plan names, so the stacks land in
+// the region bootstrap printed rather than the CDK project's own default.
+const cdkRegionEnv = "CLOUD_VM_LLM_REGION"
 
 // packageManagerEnv pins the Node package manager bootstrap drives the CDK
 // project with, when the --package-manager flag is not given.
@@ -171,7 +178,7 @@ AMIs — spinloop cloud bake is the next step after it.`,
 	fs.StringVar(&hfToken, "hf-token", "", "Hugging Face token for the shared secret (optional)")
 	fs.StringVar(&ref, "ref", "", "git ref of remote/ to download (default: matches this binary)")
 	fs.StringVar(&dir, "dir", "", "where to place the downloaded remote/ sources")
-	fs.StringVar(&region, "region", "", "AWS region (default: AWS_REGION or us-east-1)")
+	fs.StringVar(&region, "region", "", "AWS region (default: SPINLOOP_CLOUD_REGION, then the region your AWS credentials configure, then us-east-1)")
 	fs.BoolVarP(&dryRun, "dry-run", "n", false, "print the plan and exit without doing anything")
 	fs.BoolVarP(&assumeYes, "yes", "y", false, "skip the confirmation prompt")
 	fs.StringVar(&pkgMgr, "package-manager", "", "package manager to use: pnpm or npm (default: auto-detect, preferring pnpm)")
@@ -245,7 +252,7 @@ func runCloudBootstrap(hfToken, ref, dir, region string, dryRun, assumeYes bool,
 	}
 
 	fmt.Fprintf(os.Stderr, "\nUsing %s to run the CDK project.\n", pm.name)
-	if err := runBootstrapSequence(ctx, loc.dir, pm); err != nil {
+	if err := runBootstrapSequence(ctx, loc.dir, resolvedRegion, pm); err != nil {
 		return err
 	}
 
@@ -257,10 +264,10 @@ func runCloudBootstrap(hfToken, ref, dir, region string, dryRun, assumeYes bool,
 }
 
 // runBootstrapSequence runs the package-manager/cdk steps in the sources
-// directory with the resolved manager.
-func runBootstrapSequence(ctx context.Context, cdkDir string, pm packageManager) error {
+// directory with the resolved manager, each against region.
+func runBootstrapSequence(ctx context.Context, cdkDir, region string, pm packageManager) error {
 	run := func(name string, argv ...string) error {
-		return runStep(ctx, name, argv, cdkDir)
+		return runStep(ctx, name, argv, cdkDir, regionEnv(region))
 	}
 	if !dirExists(filepath.Join(cdkDir, "node_modules")) {
 		if err := run("install", pm.install...); err != nil {
@@ -276,15 +283,26 @@ func runBootstrapSequence(ctx context.Context, cdkDir string, pm packageManager)
 	return run("deploy", pm.script("deploy")...)
 }
 
+// regionEnv is the environment that points a CDK or bake step at region: the
+// variable the remote/ project reads, and AWS_REGION/AWS_DEFAULT_REGION for the
+// AWS CLI and SDK calls those steps make.
+func regionEnv(region string) []string {
+	return []string{
+		cdkRegionEnv + "=" + region,
+		"AWS_REGION=" + region,
+		"AWS_DEFAULT_REGION=" + region,
+	}
+}
+
 // execStep runs one external command in workDir, streaming its stdio,
 // mirroring serve.go's exec pattern. Ctrl-C propagates via the context.
-func execStep(ctx context.Context, name string, argv []string, workDir string) error {
+func execStep(ctx context.Context, name string, argv []string, workDir string, env []string) error {
 	fmt.Fprintf(os.Stderr, "\n$ %s\n", strings.Join(argv, " "))
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = workDir
 	// The control plane reports this version in every response, so a CLI at a
 	// different version can warn about the mismatch.
-	cmd.Env = append(os.Environ(), controlPlaneVersionEnv+"="+version)
+	cmd.Env = append(append(os.Environ(), controlPlaneVersionEnv+"="+version), env...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
@@ -299,14 +317,21 @@ func execStep(ctx context.Context, name string, argv []string, workDir string) e
 	return nil
 }
 
+// defaultCloudRegion is the region the provisioning commands fall back to when
+// nothing names one — the CDK project's own default.
+const defaultCloudRegion = "us-east-1"
+
+// resolveRegion picks the region for bootstrap, bake, auth and seed in the same
+// order the node commands search for a plane (the flag, SPINLOOP_CLOUD_REGION,
+// AWS_REGION, then the AWS profile's region), so a plane provisioned with a
+// region resolved here is the one `spinloop cloud ls` finds. Only where none of
+// those names a region does it fall back to defaultCloudRegion.
 func resolveRegion(flagVal string) string {
-	if flagVal != "" {
-		return flagVal
+	region, err := cloud.ResolveRegion(context.Background(), flagVal, viperGetenv())
+	if err != nil {
+		return defaultCloudRegion
 	}
-	if v := os.Getenv("AWS_REGION"); v != "" {
-		return v
-	}
-	return "us-east-1"
+	return region
 }
 
 // loadCreds resolves an AWS config from the ambient credential chain only and

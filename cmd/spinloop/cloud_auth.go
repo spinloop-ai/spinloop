@@ -54,7 +54,7 @@ is already stored; --clear removes it and deletes the access key.`,
 	fs := c.Flags()
 	fs.BoolVar(&store, "store", false, "store the credential for the region, rotating it when one is stored")
 	fs.BoolVar(&clear, "clear", false, "remove the stored credential and delete its access key")
-	fs.StringVar(&region, "region", "", "AWS region (default: AWS_REGION or us-east-1)")
+	fs.StringVar(&region, "region", "", "AWS region (default: SPINLOOP_CLOUD_REGION, then the region your AWS credentials configure, then us-east-1)")
 	c.MarkFlagsMutuallyExclusive("store", "clear")
 	fs.SetInterspersed(false)
 	return c
