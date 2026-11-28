@@ -10,7 +10,7 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/harness"
 )
 
-// agentcoreLauncher is the agentcore Launcher: it invokes a deployed
+// runtimeLauncher is the runtime Launcher: it invokes a deployed
 // Bedrock AgentCore harness — via the AgentCore CLI, with the project
 // directory as the CLI's working directory — and keeps the CLI's output
 // as the item's kept log. The item's own directory holds the kept log and
@@ -18,7 +18,7 @@ import (
 // carries its own model and tools, so the node's model is never applied
 // to it, and the lifecycle wrapper and harness.yaml env never apply —
 // there is no local process to wrap.
-type agentcoreLauncher struct {
+type runtimeLauncher struct {
 	dispatchConfig
 
 	project     string // the AgentCore project directory (cwd for the CLI)
@@ -30,26 +30,26 @@ type agentcoreLauncher struct {
 	invoke func(args []string, cwd, logPath string) (Child, error)
 }
 
-// NewAgentcoreLauncher builds an agentcore launcher for the active harness,
+// NewRuntimeLauncher builds a runtime launcher for the active harness,
 // pointed at the project the deployed harness lives in and holding the name
 // of the harness to invoke. The token is carried for the dispatchConfig
 // contract but never used: the deployed harness carries its own
 // configuration, and the gateway is the run's only view of the fleet for
 // admission, not a model endpoint. Where createItemDirs is set, a missing
 // item directory is created rather than failing the item.
-func NewAgentcoreLauncher(h harness.Harness, gateway, token, project, harnessName string, createItemDirs bool) *agentcoreLauncher {
-	l := &agentcoreLauncher{
+func NewRuntimeLauncher(h harness.Harness, gateway, token, project, harnessName string, createItemDirs bool) *runtimeLauncher {
+	l := &runtimeLauncher{
 		dispatchConfig: dispatchConfig{h: h, gateway: gateway, token: token, createItemDirs: createItemDirs},
 		project:        project,
 		harnessName:    harnessName,
 	}
-	l.invoke = invokeAgentcore
+	l.invoke = invokeRuntime
 	return l
 }
 
 // WithBaseDir sets harness.yaml's own baseDir — see dispatchConfig's
 // baseDir field. Unset (empty) means unchanged behavior.
-func (l *agentcoreLauncher) WithBaseDir(dir string) *agentcoreLauncher {
+func (l *runtimeLauncher) WithBaseDir(dir string) *runtimeLauncher {
 	l.baseDir = dir
 	return l
 }
@@ -57,7 +57,7 @@ func (l *agentcoreLauncher) WithBaseDir(dir string) *agentcoreLauncher {
 // Launch runs the item on the deployed harness. A failure names the item and
 // the cause — a missing directory, a missing CLI — and the caller records
 // it failed rather than retrying it.
-func (l *agentcoreLauncher) Launch(item Item, node Node, logPath string) (Child, error) {
+func (l *runtimeLauncher) Launch(item Item, node Node, logPath string) (Child, error) {
 	dir, err := resolveItemDir(l.dispatchConfig, item)
 	if err != nil {
 		return nil, err
@@ -70,10 +70,10 @@ func (l *agentcoreLauncher) Launch(item Item, node Node, logPath string) (Child,
 	return withItemLogCopy(child, logPath, ItemLogFile(dir)), nil
 }
 
-// invokeAgentcore begins `agentcore invoke` as this process's own child, in
+// invokeRuntime begins `agentcore invoke` as this process's own child, in
 // the foreground, with the project directory as its working directory and
 // its output — whatever the outcome — written to the item's log.
-func invokeAgentcore(args []string, cwd, logPath string) (Child, error) {
+func invokeRuntime(args []string, cwd, logPath string) (Child, error) {
 	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("opening the item's log: %v", err)
@@ -91,11 +91,11 @@ func invokeAgentcore(args []string, cwd, logPath string) (Child, error) {
 	return &procChild{cmd: cmd}, nil
 }
 
-// CheckAgentcoreCLI runs the AgentCore CLI once, the way CheckDockerReachable
+// CheckRuntimeCLI runs the AgentCore CLI once, the way CheckDockerReachable
 // checks the docker daemon once: an unreachable CLI is refused before any
 // item is worked, naming the fix, rather than failing the first item and
 // leaving the rest to fail the same way one at a time.
-func CheckAgentcoreCLI() error {
+func CheckRuntimeCLI() error {
 	cmd := exec.Command("agentcore", "--version")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -104,7 +104,7 @@ func CheckAgentcoreCLI() error {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return fmt.Errorf("the agentcore dispatch backend needs the AgentCore CLI (@aws/agentcore) on PATH: %s", msg)
+		return fmt.Errorf("the runtime dispatch backend needs the AgentCore CLI (@aws/agentcore) on PATH: %s", msg)
 	}
 	return nil
 }

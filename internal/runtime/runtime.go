@@ -1,4 +1,4 @@
-// Package agentcore drives the AgentCore CLI's managed-harness deployment
+// Package runtime drives the AgentCore CLI's managed-harness deployment
 // flow: validating an existing AgentCore project, building the
 // `agentcore add harness` invocation, and reading the ARN the CLI reports.
 //
@@ -6,7 +6,7 @@
 // kind — the operator creates the project with the AgentCore CLI first —
 // and never carries credentials: the managed harness uses the execution
 // role the CLI provisions, and the Bedrock model path needs no key.
-package agentcore
+package runtime
 
 import (
 	"encoding/json"
@@ -26,7 +26,7 @@ var ProjectMarkers = []string{
 
 // ValidateProject checks that dir exists and is an AgentCore project. The
 // caller names the flag that supplies dir — the deploy command's --project,
-// the orchestrator's --dispatch-agentcore — where the directory itself is
+// the orchestrator's --dispatch-runtime — where the directory itself is
 // required.
 func ValidateProject(dir string) error {
 	if dir == "" {
