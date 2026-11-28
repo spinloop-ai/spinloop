@@ -81,6 +81,7 @@ describe('config', () => {
     expect(config.builderInstanceType).toBe('m5.xlarge');
     expect(config.imageVolumeGb).toBe(80);
     expect(config.vllmVersion).toBe('0.26.0');
+    expect(config.llamacppRelease).toBe('v1.1.0');
     expect(config.nvidiaDriverPackage).toContain('nvidia-driver');
     expect(config.maxRuntimeMinutes).toBe(240);
   });
@@ -858,13 +859,27 @@ describe('ImageStack', () => {
     const vllm = params.find((p) => names(p).includes('VllmVersion'));
     const llamacpp = params.find((p) => names(p).includes('LlamacppRelease'));
     expect(vllm!.find((p: { Name: string }) => p.Name === 'VllmVersion').Value).toEqual(['0.26.0']);
-    expect(llamacpp).toBeDefined();
+    expect(llamacpp!.find((p: { Name: string }) => p.Name === 'LlamacppRelease').Value).toEqual(['v1.1.0']);
     // Both need the driver; neither takes an spinloop version — the instance's
     // boot installs spinloop, so the AMI carries no release of it to pin.
     for (const p of params) {
       expect(names(p)).toContain('NvidiaDriverPackage');
       expect(names(p)).not.toContain('SpinloopVersion');
     }
+  });
+
+  it('pins the llamacpp component and recipe versions (a pin change needs a version bump)', () => {
+    // Image Builder treats a component/recipe version as immutable, so a
+    // llamacppRelease bump without a RUNNER_VERSION bump produces no new AMI.
+    const components = Object.values(template.findResources('AWS::ImageBuilder::Component'));
+    const recipes = Object.values(template.findResources('AWS::ImageBuilder::ImageRecipe'));
+    const llamacppComponent = components.find((c) => c.Properties.Name.includes('llamacpp'));
+    const llamacppRecipe = recipes.find((r) => {
+      const [prefix] = r.Properties.Name['Fn::Join'][1];
+      return prefix.includes('llamacpp');
+    });
+    expect(llamacppComponent!.Properties.Version).toBe('3.6.0');
+    expect(llamacppRecipe!.Properties.Version).toBe('3.6.0');
   });
 
   it('tags each AMI with the runtime role and its runner (no model tag)', () => {

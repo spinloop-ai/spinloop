@@ -34,7 +34,10 @@ const AMI_ROOT_DEVICE = '/dev/sda1';
 // /var/lib/spinloop and the crash-nudge unit to spinloop-nudge; the boot script
 // pins both names, so a 3.4.0 AMI logrotates the wrong path and has no timer to
 // enable.
-const RUNNER_VERSION = { vllm: '3.5.0', llamacpp: '3.5.0' } as const;
+// 3.6.0: the llama.cpp pin moved from b10435 to v1.1.0 — the recipe version is
+// the only thing that forces a fresh AMI, so the pin change alone would
+// otherwise produce none.
+const RUNNER_VERSION = { vllm: '3.5.0', llamacpp: '3.6.0' } as const;
 
 /**
  * Bakes a slim, model-agnostic AMI **per runner** — vLLM (a `uv` venv) and

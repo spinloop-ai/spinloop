@@ -33,7 +33,7 @@ export interface LlmConfig {
   /** Pinned vLLM version installed into the AMI's venv (uv pip install vllm==...). */
   vllmVersion: string;
   /**
-   * Pinned ai-dock/llama.cpp-cuda release tag (e.g. "b10435") baked into the
+   * Pinned ai-dock/llama.cpp-cuda release tag (e.g. "v1.1.0") baked into the
    * llamacpp AMI — a prebuilt CUDA `llama-server` (CUDA 12.8, amd64). ai-dock
    * tracks upstream llama.cpp; pick a build new enough for every architecture
    * you deploy — MTP (PR #22673) and Muse Glimmer (PR #26841).
@@ -129,9 +129,10 @@ const DEFAULTS = {
   //   - commit 0b1bad14 (PR #26879), which fixes Muse Glimmer's detection of
   //     tool calls after <|eom|>; without it parallel tool calling collapses,
   //     which matters because these endpoints serve coding agents
-  // b10435 carries all three. It is not the first that does — b10423 was — but
-  // nothing is gained by pinning the older one.
-   llamacppRelease: 'b10435',
+  // v1.1.0 is the latest stable upstream release (2026-11-26) and carries all
+  // three, well past the first b-tag to do so (b10423). b-tags are prerelease
+  // snapshots of the mainline, not stable releases.
+   llamacppRelease: 'v1.1.0',
    nvidiaDriverPackage: 'nvidia-driver-570-server-open',
   idleThresholdMinutes: 15,
   // A stopped instance bills its root volume, so the retention balances the

@@ -351,7 +351,7 @@ re-bake first**: its llama.cpp AMI installs a prebuilt binary from
 [`remote/lib/config.ts`](../../../remote/lib/config.ts) has to be new enough for
 both the Muse Glimmer merge and the EOM tool-call fix above. `b10423`
 (2026-08-14) was ai-dock's first build carrying both; the pin now sits at
-`b10435`. Each of their builds ships a
+`v1.1.0`, the latest stable upstream release. Each of their builds ships a
 `llama.cpp-<tag>-cuda-12.8-amd64.tar.gz` asset, which is what the bake
 downloads.
 

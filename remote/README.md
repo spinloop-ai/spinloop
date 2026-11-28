@@ -205,7 +205,7 @@ layer's own settings all have defaults, overridable in `cdk.json`:
 | `logRetentionDays` | `1` | Per-engine and boot logs — short, since they exist to catch a short-lived instance's crash, not for audit |
 | `lambdaLogRetentionDays` | `3` | The control Lambdas' own execution logs — without this, Lambda auto-creates a log group with no retention and keeps every invocation forever |
 | `imageVolumeGb` | `80` | AMI root — fits the OS + engine + the model synced at boot |
-| `llamacppRelease` | `b10435` | Pinned ai-dock/llama.cpp-cuda build baked into the llama.cpp AMI |
+| `llamacppRelease` | `v1.1.0` | Pinned ai-dock/llama.cpp-cuda build baked into the llama.cpp AMI |
 | `vllmVersion` | `0.26.0` | vLLM version installed into that AMI's venv (`uv pip install`) |
 | `nvidiaDriverPackage` | `nvidia-driver-570-server-open` | Driver installed in both AMIs |
 | `idleThresholdMinutes` | `15` | Stop after this long without requests |
