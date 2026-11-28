@@ -56,6 +56,7 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/opencode"
 	"github.com/spinloop-ai/spinloop/internal/spinloop"
 	"github.com/spinloop-ai/spinloop/internal/spinloopsrc"
+	"github.com/spinloop-ai/spinloop/internal/strands"
 )
 
 // version is the binary's version. It defaults to "dev" and is overridden at
@@ -1936,7 +1937,10 @@ func runList(args []string, providers string, showModels bool) error {
 			}
 			fmt.Fprintf(&b, "    api key: %s%s\n", p.APIKeyEnv, req)
 		}
-		harnesses := []string{"opencode", "strands"}
+		harnesses := []string{"opencode"}
+		if strands.Supports(p) {
+			harnesses = append(harnesses, "strands")
+		}
 		if p.Pi != nil {
 			harnesses = append(harnesses, "pi")
 		}

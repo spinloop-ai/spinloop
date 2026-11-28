@@ -57,6 +57,16 @@ func tsLiteral(s string) string {
 	return string(b)
 }
 
+// Supports reports whether a provider's plumbing is expressible in a wrapper:
+// the wrapper carries a model, a base URL and a key — nothing else — so a
+// provider that requires a caller-supplied option the wrapper cannot carry
+// (a Vertex project, say) is not renderable. Providers that carry a base URL
+// of any kind render through the OpenAIModel path; the rest — the Bedrock
+// provider and its neighbours — render as a bare Bedrock id.
+func Supports(p *catalog.Provider) bool {
+	return len(p.OptionsRequired) == 0
+}
+
 // ResolveBaseURL returns the base URL a selection's wrapper should carry:
 // the selection's own override (--base-url, or a Spinloop file's baseURL),
 // then SPINLOOP_BASE_URL, then the provider's per-provider endpoint variable,
@@ -97,6 +107,9 @@ func ResolveBaseURL(sel spinloop.Selection, p *catalog.Provider, resolve func(st
 func Render(sel spinloop.Selection, p *catalog.Provider, resolve func(string) string) ([]byte, error) {
 	if sel.Model == "" {
 		return nil, fmt.Errorf("provider %q carries no model", sel.Provider)
+	}
+	if !Supports(p) {
+		return nil, fmt.Errorf("provider %q is not supported by the strands harness (it needs %s, which the wrapper cannot carry)", sel.Provider, strings.Join(p.OptionsRequired, ", "))
 	}
 	baseURL := ResolveBaseURL(sel, p, resolve)
 	var source string
