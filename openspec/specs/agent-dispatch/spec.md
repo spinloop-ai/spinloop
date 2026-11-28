@@ -13,7 +13,7 @@ remote host as later additions behind the same choice.
 ### Requirement: Choosing the dispatch backend
 
 `spinloop orchestrator` SHALL take a `--dispatch` flag naming the backend
-every launch the run makes uses, one of `bare`, `docker` or `runtime`. Where the flag
+every launch the run makes uses, one of `bare`, `docker` or `agentcore`. Where the flag
 is not given, harness.yaml's own `dispatch` (see "Configuring the harness
 with harness.yaml") SHALL be the run's choice where it names one; where
 neither says anything, the run SHALL use `bare`. A name neither the flag
@@ -33,10 +33,10 @@ same backend, not a choice per node or per item.
 - **WHEN** the operator runs the command with `--dispatch docker`
 - **THEN** every item it admits runs through the docker backend
 
-#### Scenario: Runtime is named
+#### Scenario: Agentcore is named
 
-- **WHEN** the operator runs the command with `--dispatch runtime`
-- **THEN** every item it admits runs through the runtime backend
+- **WHEN** the operator runs the command with `--dispatch agentcore`
+- **THEN** every item it admits runs through the agentcore backend
 
 #### Scenario: harness.yaml names the backend
 
@@ -55,7 +55,7 @@ same backend, not a choice per node or per item.
 
 - **WHEN** the operator runs the command with `--dispatch`, or harness.yaml
   with no `--dispatch` given, naming anything but `bare`, `docker` or
-  `runtime`
+  `agentcore`
 - **THEN** the command fails before it works an item, naming whichever of
   the two named it, the value, and the accepted set
 
@@ -133,17 +133,17 @@ naming the item and the cause, the rest of the backlog going on.
 - **THEN** the item is failed, naming the item and the cause, and the rest
   of the backlog goes on
 
-### Requirement: The runtime backend
+### Requirement: The agentcore backend
 
-The runtime backend SHALL run an admitted item's harness on a deployed
+The agentcore backend SHALL run an admitted item's harness on a deployed
 Bedrock AgentCore harness, invoked via the AgentCore CLI from the operator's
 project — the same admission and matching as any other backend, the gateway
 the run's only view of the fleet, and the item's own directory holding the
-kept log. The project is configured by `--dispatch-runtime <dir>` (flag)
-or harness.yaml's `dispatch-runtime` field — a flag naming a directory
+kept log. The project is configured by `--dispatch-agentcore <dir>` (flag)
+or harness.yaml's `dispatch-agentcore` field — a flag naming a directory
 wins over the file — and the harness is configured by
-`--dispatch-runtime-harness <name>` (flag) or harness.yaml's
-`dispatch-runtime-harness` field — a flag naming a harness wins over the
+`--dispatch-agentcore-harness <name>` (flag) or harness.yaml's
+`dispatch-agentcore-harness` field — a flag naming a harness wins over the
 file. A missing project, a missing harness name, or a missing AgentCore CLI
 SHALL fail the command before it works an item.
 
@@ -162,14 +162,14 @@ cause, the rest of the backlog going on.
 
 #### Scenario: An item runs on the deployed harness
 
-- **WHEN** the run admits an item under the runtime backend
+- **WHEN** the run admits an item under the agentcore backend
 - **THEN** `agentcore invoke` runs with the item's instructions as the
   prompt, with the project directory as its working directory, and the
   invocation's output is the item's kept log
 
 #### Scenario: A missing project or harness fails the command before an item is worked
 
-- **WHEN** the operator runs the command with `--dispatch runtime` and no
+- **WHEN** the operator runs the command with `--dispatch agentcore` and no
   project configured, or a project directory that does not exist, or no
   harness name configured
 - **THEN** the command fails before it works an item, naming the project
@@ -184,7 +184,7 @@ cause, the rest of the backlog going on.
 
 #### Scenario: Stopping an item stops the CLI, not the harness
 
-- **WHEN** a running item is aborted under the runtime backend
+- **WHEN** a running item is aborted under the agentcore backend
 - **THEN** the local CLI process is stopped the polite way first, then the
   hard end, and the remote invocation is not interrupted by it
 
@@ -282,27 +282,27 @@ startup and shutdown scripts".
 - **THEN** that file is read, whether or not `harness.yaml` exists beside
   the items file
 
-### Requirement: harness.yaml configures the runtime backend
+### Requirement: harness.yaml configures the agentcore backend
 
-harness.yaml MAY carry a `dispatch-runtime` field naming the project
-directory the runtime backend invokes, and a `dispatch-runtime-harness`
+harness.yaml MAY carry a `dispatch-agentcore` field naming the project
+directory the agentcore backend invokes, and a `dispatch-agentcore-harness`
 field naming the harness to invoke — the way `dispatch-image` configures the
-docker backend. An explicit `--dispatch-runtime` flag SHALL win over the
-file, and an explicit `--dispatch-runtime-harness` flag SHALL win over the
+docker backend. An explicit `--dispatch-agentcore` flag SHALL win over the
+file, and an explicit `--dispatch-agentcore-harness` flag SHALL win over the
 file. The file MAY carry `dispatch` naming the backend, exactly the way it
 does for `bare` and `docker`.
 
 #### Scenario: harness.yaml names the project and the harness
 
-- **WHEN** the operator runs the command with no `--dispatch-runtime` flag
-  and no `--dispatch-runtime-harness` flag, and harness.yaml carries both
-- **THEN** every item it admits runs through the runtime backend,
+- **WHEN** the operator runs the command with no `--dispatch-agentcore` flag
+  and no `--dispatch-agentcore-harness` flag, and harness.yaml carries both
+- **THEN** every item it admits runs through the agentcore backend,
   invoking the harness harness.yaml names
 
 #### Scenario: An explicit flag wins over the file
 
-- **WHEN** the operator runs the command with `--dispatch-runtime` or
-  `--dispatch-runtime-harness`, and harness.yaml also carries the same
+- **WHEN** the operator runs the command with `--dispatch-agentcore` or
+  `--dispatch-agentcore-harness`, and harness.yaml also carries the same
   field
 - **THEN** the flag's value is used
 

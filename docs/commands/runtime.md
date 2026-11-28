@@ -2,7 +2,7 @@
 
 Deploy the **strands** harness onto an existing AWS Bedrock AgentCore project,
 so the [orchestrator](orchestrator.md) can run items on the deployed harness
-through the `--dispatch runtime` backend. The AgentCore CLI is the deploy
+through the `--dispatch agentcore` backend. The AgentCore CLI is the deploy
 mechanism; spinloop never creates a project, a harness or a resource of any
 kind.
 
@@ -59,9 +59,9 @@ The command prints the dispatch command that runs items on the deployed
 harness:
 
 ```sh
-spinloop orchestrator --dispatch runtime \
-  --dispatch-runtime ./my-agentcore-project \
-  --dispatch-runtime-harness strands
+spinloop orchestrator --dispatch agentcore \
+  --dispatch-agentcore ./my-agentcore-project \
+  --dispatch-agentcore-harness strands
 ```
 
 The deployed harness carries its own model and tools — the node the fleet

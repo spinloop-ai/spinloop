@@ -20,7 +20,7 @@ help` the usage summary.
 | [`spinloop orchestrator`](orchestrator.md) | Work a backlog of items against the fleet, at the fleet's declared pace |
 | [`spinloop work`](work.md) | Drive the orchestrator's work list from the shell: add, list, logs, abort, retry, remove, priority — or watch it live on `board` |
 | [`spinloop cloud`](cloud.md) | Run the model on a cloud GPU that stops when you do |
-| [`spinloop runtime`](runtime.md) | Deploy the strands harness onto an existing Bedrock AgentCore runtime |
+| [`spinloop runtime`](runtime.md) | Deploy the strands harness onto an existing Bedrock AgentCore project |
 | [`spinloop hf`](hf.md) | Write a `Spinloop` for a Hugging Face model, from its page reference |
 | [`spinloop alias`](alias.md) | Name a `Spinloop` so the name works anywhere a path does |
 | [`spinloop unalias`](unalias.md) | Drop a registered name |

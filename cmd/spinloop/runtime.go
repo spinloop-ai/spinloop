@@ -79,9 +79,9 @@ func runRuntimeInit() error {
        agentcore status --json
 
   5. Run items on the deployed harness:
-       spinloop orchestrator --dispatch runtime \
-         --dispatch-runtime ./my-project \
-         --dispatch-runtime-harness strands
+       spinloop orchestrator --dispatch agentcore \
+         --dispatch-agentcore ./my-project \
+         --dispatch-agentcore-harness strands
 
 see 'spinloop runtime deploy --help' for the full flag set, and the
 AgentCore CLI's own docs for the create flow.
@@ -103,8 +103,7 @@ system-prompt.md, registers the harness in agentcore.json, then
 first, with the AgentCore CLI; spinloop never creates a project.
 
 The deployed harness carries the model, system prompt and skills this
-command passes it — the dispatcher runs items on it with --dispatch
-runtime (see the orchestrator's --help).`,
+command passes it — the dispatcher runs items on it with --dispatch agentcore (see the orchestrator's --help).`,
 		Args:              cobra.NoArgs,
 		SilenceErrors:     true,
 		SilenceUsage:      true,
@@ -192,7 +191,7 @@ func runRuntimeDeploy(project, name, model, instructions, skills string, maxIter
 	}
 
 	fmt.Printf("Deployed harness %q to %s.\n\n", name, project)
-	fmt.Printf("Dispatch items through it:\n  spinloop orchestrator --dispatch runtime --dispatch-runtime %s --dispatch-runtime-harness %s\n", project, name)
+	fmt.Printf("Dispatch items through it:\n  spinloop orchestrator --dispatch agentcore --dispatch-agentcore %s --dispatch-agentcore-harness %s\n", project, name)
 	if arn := runtimeHarnessARN(project, name); arn != "" {
 		fmt.Printf("\nARN: %s\n", arn)
 	}
