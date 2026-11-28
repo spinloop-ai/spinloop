@@ -184,3 +184,29 @@ func TestAgentcoreDeploy_MissingARNIsNotAnError(t *testing.T) {
 		t.Errorf("no ARN should be reported when status is unreadable:\n%s", stdout)
 	}
 }
+
+// A bare `agentcore` shows the group's help and deploys nothing; a first
+// word that is not a subcommand is the unknown-subcommand error.
+func TestAgentcoreGroupDoesNotDeploy(t *testing.T) {
+	isolateConfig(t)
+	calls := stubAgentcoreSeams(t)
+
+	out, err := rootExec(t, "agentcore")
+	if err != nil {
+		t.Fatalf("bare agentcore: %v", err)
+	}
+	if !strings.Contains(out, "Available Commands") {
+		t.Errorf("bare agentcore should list its subcommands:\n%s", out)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("a bare agentcore should not invoke the CLI, got %v", *calls)
+	}
+
+	if _, err := rootExec(t, "agentcore", "nope"); err == nil ||
+		!strings.Contains(err.Error(), `unknown command "nope" for "spinloop agentcore"`) {
+		t.Errorf("agentcore nope: error = %v, want the unknown-subcommand error", err)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("an unknown agentcore subcommand should not invoke the CLI, got %v", *calls)
+	}
+}
