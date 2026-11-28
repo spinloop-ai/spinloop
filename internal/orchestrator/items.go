@@ -130,10 +130,10 @@ func validateItemFields(id, instructions, dir string, tags []string) error {
 }
 
 // fileItemFromItem is the item's file form: the priority rendered where it
-// is above the lowest rank, absent where it is the lowest.
+// is not the default (absent in the file), absent where it is the default.
 func fileItemFromItem(it Item) fileItem {
 	f := fileItem{ID: it.ID, Instructions: it.Instructions, Dir: it.Dir, Tags: it.Tags}
-	if it.Priority > 0 {
+	if it.Priority != 0 {
 		p := it.Priority
 		f.Priority = &p
 	}

@@ -144,6 +144,7 @@ shows in that state, not `backlog`.
 | `DELETE /v1/items/{id}` | Take an item out of the work list: the items file, its record, and its kept output, all of it. |
 | `POST /v1/items/{id}/abort` | Stop a running item's agent the way a clean interrupt stops it — the polite signal, the grace, then the hard end — and put the item back in the backlog, where the run admits it again on a later pass. |
 | `POST /v1/items/{id}/retry` | Put a failed item back in the backlog: its record is removed, so the run admits it again on a later pass. The items file is unchanged and the failed attempt's output stays until the new attempt writes over it. |
+| `POST /v1/items/{id}/priority` | Set the item's priority: the number the request carries, re-written into the items file with the run's view of every other item unchanged, and carried by the view too, so the loop's next admission pass reads the item at the rank the request set. |
 | Any other path or method | A `404` naming the paths the API serves. |
 
 The mutations refuse rather than force:
@@ -160,6 +161,10 @@ The mutations refuse rather than force:
 - A **retry** is refused a `409` where the item is not failed — naming the
   item and its state — and a `404` where the file does not carry the id,
   naming it.
+- A **priority** is refused a `404` where the file does not carry the id,
+  naming it. An item the file carries is answered regardless of its state —
+  the priority is the item's own field, and the admission sort reads it
+  wherever the item is backlog again.
 
 ### The API's token
 

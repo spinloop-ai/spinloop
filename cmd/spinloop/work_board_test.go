@@ -29,13 +29,14 @@ import (
 // orchestrator's real refusals, and a record of every call the board
 // made — which is how the tests prove the negative ones too.
 type wbAPI struct {
-	mu      sync.Mutex
-	items   []orchestrator.ItemView
-	logs    map[string]string
-	calls   []string // "METHOD /path"
-	lastAdd workAddBody
-	failGET bool // answer GET /v1/items with a fault, as a stopped orchestrator would
-	srv     *httptest.Server
+	mu           sync.Mutex
+	items        []orchestrator.ItemView
+	logs         map[string]string
+	calls        []string // "METHOD /path"
+	lastAdd      workAddBody
+	lastPriority *int
+	failGET      bool // answer GET /v1/items with a fault, as a stopped orchestrator would
+	srv          *httptest.Server
 }
 
 func newWBAPI(t *testing.T, items []orchestrator.ItemView, logs map[string]string) *wbAPI {
@@ -64,6 +65,7 @@ func (a *wbAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		tail := strings.TrimPrefix(r.URL.Path, "/v1/items/")
 		tail = strings.TrimSuffix(tail, "/log")
 		tail = strings.TrimSuffix(tail, "/retry")
+		tail = strings.TrimSuffix(tail, "/priority")
 		return strings.TrimSuffix(tail, "/abort")
 	}
 	switch {
@@ -107,6 +109,26 @@ func (a *wbAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				a.items[i].State = orchestrator.StateBacklog
 				a.items[i].Node, a.items[i].EndedAt, a.items[i].Why = "", "", ""
 				out(http.StatusOK, map[string]any{"ok": true})
+				return
+			}
+		}
+		out(http.StatusNotFound, map[string]any{"error": map[string]string{
+			"message": fmt.Sprintf("the work list does not carry item %q", id),
+		}})
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/priority"):
+		id := list(r.URL.Path)
+		var body struct {
+			Priority *int `json:"priority"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Priority == nil {
+			out(http.StatusBadRequest, map[string]any{"error": map[string]string{"message": "the request carries no priority"}})
+			return
+		}
+		for i := range a.items {
+			if a.items[i].ID == id {
+				a.items[i].Priority = *body.Priority
+				a.lastPriority = body.Priority
+				out(http.StatusOK, map[string]any{"ok": true, "id": id, "priority": *body.Priority})
 				return
 			}
 		}
@@ -189,6 +211,16 @@ func (a *wbAPI) lastBody() workAddBody {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.lastAdd
+}
+
+func (a *wbAPI) lastPrioritySet() *int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.lastPriority == nil {
+		return nil
+	}
+	n := *a.lastPriority
+	return &n
 }
 
 // newWBTestModel builds a board over the fake API with the cadences the
@@ -1230,6 +1262,301 @@ func TestWorkBoard_BoardLivesBehindTheForm(t *testing.T) {
 }
 
 // --- completion and the program itself ---
+
+func TestWorkBoardPriority_OpensAPrefilledForm(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	if !m.priorityOpen {
+		t.Fatal("p opened no priority form")
+	}
+	if got := m.priorityField.Value(); got != "3" {
+		t.Errorf("field = %q, want the current priority pre-filled", got)
+	}
+	if m.priorityItem != "solo" {
+		t.Errorf("the form is not bound to its item: %q", m.priorityItem)
+	}
+	view := wbPlain(m.View())
+	for _, want := range []string{"set priority", "enter send", "esc cancel"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("the modal is missing %q:\n%s", want, view)
+		}
+	}
+	if !strings.Contains(view, "p set priority") {
+		t.Errorf("the footer does not name the key:\n%s", view)
+	}
+}
+
+func TestWorkBoardPriority_SendsTheNewPriority(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	wbKeys(t, m, "backspace", "7") // rub the current rank out, type the new one
+	cmd := wbKeys(t, m, "enter")
+	if cmd == nil {
+		t.Fatal("the send went nowhere")
+	}
+	wbLand(t, m, cmd)
+	if a.callCount("POST /v1/items/solo/priority") != 1 {
+		t.Fatal("the send reached no POST")
+	}
+	if got := a.lastPrioritySet(); got == nil || *got != 7 {
+		t.Errorf("the API was sent %v, want 7", got)
+	}
+	if m.priorityOpen {
+		t.Error("the accepted form did not close")
+	}
+	if !strings.Contains(m.statusLine, `item "solo"'s priority is 7`) {
+		t.Errorf("status = %q", m.statusLine)
+	}
+	if !strings.Contains(wbPlain(m.View()), "p7") {
+		t.Error("the card does not carry the new priority after the read")
+	}
+}
+
+func TestWorkBoardPriority_ANegativePriorityIsSent(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	wbKeys(t, m, "backspace", "-", "2")
+	cmd := wbKeys(t, m, "enter")
+	if cmd == nil {
+		t.Fatal("the send went nowhere")
+	}
+	wbLand(t, m, cmd)
+	if got := a.lastPrioritySet(); got == nil || *got != -2 {
+		t.Errorf("the API was sent %v, want -2", got)
+	}
+	if !strings.Contains(m.statusLine, `item "solo"'s priority is -2`) {
+		t.Errorf("status = %q", m.statusLine)
+	}
+}
+
+func TestWorkBoardPriority_ANonNumberDoesNotEnter(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	calls := len(a.calls)
+	wbKeys(t, m, "x", "y")
+	if got := m.priorityField.Value(); got != "3" {
+		t.Errorf("the field = %q, want the pre-filled 3 — the letters must not stand", got)
+	}
+	if len(a.calls) != calls {
+		t.Error("keystrokes called the API")
+	}
+}
+
+func TestWorkBoardPriority_EscapeSendsNothing(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	calls := len(a.calls)
+	wbKeys(t, m, "esc")
+	if m.priorityOpen {
+		t.Error("esc did not close the form")
+	}
+	if !strings.Contains(m.statusLine, "nothing set") {
+		t.Errorf("status = %q", m.statusLine)
+	}
+	if len(a.calls) != calls {
+		t.Error("escape sent something")
+	}
+}
+
+func TestWorkBoardPriority_TheRefusalStaysInTheForm(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	// The item leaves the API between the open and the send.
+	a.mu.Lock()
+	a.items = make([]orchestrator.ItemView, 0)
+	a.mu.Unlock()
+	cmd := wbKeys(t, m, "enter")
+	if cmd == nil {
+		t.Fatal("the send went nowhere")
+	}
+	wbLand(t, m, cmd)
+	if !m.priorityOpen {
+		t.Fatal("a refusal closed the form")
+	}
+	if !strings.Contains(m.priorityErr, `item "solo"`) {
+		t.Errorf("the form carries no refusal: %q", m.priorityErr)
+	}
+	if !strings.Contains(wbPlain(m.View()), "does not carry") {
+		t.Errorf("the refusal is not drawn in the modal:\n%s", wbPlain(m.View()))
+	}
+	// Escape closes it, sending nothing further.
+	calls := len(a.calls)
+	wbKeys(t, m, "esc")
+	if m.priorityOpen {
+		t.Error("esc did not close the refused form")
+	}
+	if len(a.calls) != calls {
+		t.Error("esc sent anything")
+	}
+}
+
+func TestWorkBoardPriority_ASecondSendWhileOneIsOutIsRefused(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	cmd := wbKeys(t, m, "enter")
+	if cmd == nil {
+		t.Fatal("the first send went nowhere")
+	}
+	// A second enter while the call is out: nothing goes out, the status
+	// line says the work is still in flight.
+	cmd2 := wbKeys(t, m, "enter")
+	if cmd2 != nil {
+		t.Error("a second send was set off")
+	}
+	if m.action.verb == "" {
+		t.Error("the action slot is empty while the call is out")
+	}
+	if !strings.Contains(m.statusLine, "still setting priority") {
+		t.Errorf("status = %q", m.statusLine)
+	}
+	wbLand(t, m, cmd)
+	if a.callCount("/priority") != 1 {
+		t.Errorf("priority calls = %d, want 1", a.callCount("/priority"))
+	}
+	if !strings.Contains(m.statusLine, `item "solo"'s priority is 3`) {
+		t.Errorf("status = %q", m.statusLine)
+	}
+}
+
+func TestWorkBoardPriority_TheFormDrawsNarrow(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	m.width = 20
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	view := wbPlain(m.View())
+	if !strings.Contains(view, "set priority") || !strings.Contains(view, "enter send") {
+		t.Errorf("the narrow form lost its modal:\n%s", view)
+	}
+	// The field keeps its floor width rather than collapsing.
+	if m.priorityField.Width < 8 {
+		t.Errorf("the field is %d wide, under the floor", m.priorityField.Width)
+	}
+}
+
+func TestWorkBoardPriority_TheFormDrawsAtAnOrdinaryWidth(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	m.width = 32
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	if got := m.priorityFormWidth(); got != 28 {
+		t.Errorf("modal width = %d, want the window less 4 (28)", got)
+	}
+}
+
+func TestWorkBoardPriority_TheFormDrawsVeryNarrow(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	m.width = 8
+	m.height = 8
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	view := wbPlain(m.View())
+	if !strings.Contains(view, "❯") {
+		t.Errorf("the very narrow form did not draw:\n%s", view)
+	}
+	if m.priorityField.Width < 8 {
+		t.Errorf("the field is %d wide, under the floor", m.priorityField.Width)
+	}
+}
+
+func TestWorkBoardPriority_TheFormDrawsWhenItOutgrowsTheView(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	m.width = 8
+	m.height = 4
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	view := wbPlain(m.View()) // must not panic or wedge on a view shorter than the box
+	if view == "" {
+		t.Error("the view is empty")
+	}
+}
+
+func TestWorkBoardPriority_AnEmptyFieldIsRefusedBeforeTheAPI(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	calls := len(a.calls)
+	wbKeys(t, m, "backspace") // the pre-filled 3, out
+	cmd := wbKeys(t, m, "enter")
+	if cmd != nil {
+		t.Error("an empty field sent something")
+	}
+	if !strings.Contains(m.priorityErr, "not a number") {
+		t.Errorf("the refusal = %q", m.priorityErr)
+	}
+	if len(a.calls) != calls {
+		t.Error("an empty field called the API")
+	}
+	if !m.priorityOpen {
+		t.Error("the refusal closed the form")
+	}
+}
+
+func TestWorkBoardPriority_ABareMinusIsRefusedBeforeTheAPI(t *testing.T) {
+	v := wbItem("solo", orchestrator.StateBacklog)
+	v.Priority = 3
+	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbKeys(t, m, "p")
+	calls := len(a.calls)
+	wbKeys(t, m, "backspace", "-") // the pre-filled 3 out, a leading minus in
+	cmd := wbKeys(t, m, "enter")
+	if cmd != nil {
+		t.Error("a bare minus sent something")
+	}
+	if !strings.Contains(m.priorityErr, `"-"`) {
+		t.Errorf("the refusal = %q", m.priorityErr)
+	}
+	if len(a.calls) != calls {
+		t.Error("a bare minus called the API")
+	}
+	if !m.priorityOpen {
+		t.Error("the refusal closed the form")
+	}
+}
 
 func TestWorkBoard_CompletionIsQuietAndTakeNoPositionals(t *testing.T) {
 	cands, directive := completeQuiet(t, "work", "board", "--")

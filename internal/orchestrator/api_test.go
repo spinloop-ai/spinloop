@@ -684,6 +684,135 @@ func TestAPI_ARetryOfAnItemThatHasNotFailedIsRefused(t *testing.T) {
 	}
 }
 
+func TestAPI_APriorityIsSet(t *testing.T) {
+	wl, _, path := testWorkList(t, itemsFile(
+		itemSpec{id: "a", instr: "do a", dir: "./a", extra: []string{"  priority: 2"}},
+		itemSpec{id: "b", instr: "do b", dir: "./b"}), nil)
+	srv := workListServer(t, wl, "")
+	defer srv.Close()
+
+	code, raw := apiDo(t, srv, "", http.MethodPost, "/v1/items/a/priority", `{"priority":5}`)
+	if code != http.StatusOK {
+		t.Fatalf("a priority the file accepts is answered, got %d: %s", code, raw)
+	}
+	var body struct {
+		ID       string `json:"id"`
+		Priority int    `json:"priority"`
+	}
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		t.Fatalf("the answer is JSON: %v", err)
+	}
+	if body.ID != "a" || body.Priority != 5 {
+		t.Errorf("the API answers with the item's id and the new priority, got %s", raw)
+	}
+	// The file carries the new priority, and the other item is unchanged.
+	items, err := LoadItems(path)
+	if err != nil {
+		t.Fatalf("the file is still a valid items file: %v", err)
+	}
+	if len(items) != 2 || items[0].ID != "a" || items[0].Priority != 5 || items[1].ID != "b" || items[1].Priority != 0 {
+		t.Errorf("the file carries the new priority for the item only, got %+v", items)
+	}
+	// The run's view holds the new priority too.
+	for _, v := range wl.List() {
+		if v.ID == "a" && v.Priority != 5 {
+			t.Errorf("the view holds the new priority, got %+v", v)
+		}
+	}
+}
+
+func TestAPI_ANegativePriorityIsSet(t *testing.T) {
+	wl, _, path := testWorkList(t, itemsFile(itemSpec{id: "a", instr: "do a", dir: "./a", extra: []string{"  priority: 3"}}), nil)
+	srv := workListServer(t, wl, "")
+	defer srv.Close()
+
+	code, raw := apiDo(t, srv, "", http.MethodPost, "/v1/items/a/priority", `{"priority":-2}`)
+	if code != http.StatusOK {
+		t.Fatalf("a negative priority is accepted, got %d: %s", code, raw)
+	}
+	items, err := LoadItems(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items[0].Priority != -2 {
+		t.Errorf("the file carries the negative priority, got %+v", items[0])
+	}
+}
+
+func TestAPI_APriorityOfAnUnknownIDIsRefusedNamingIt(t *testing.T) {
+	wl, _, path := testWorkList(t, itemsFile(itemSpec{id: "a", instr: "do a", dir: "./a"}), nil)
+	srv := workListServer(t, wl, "")
+	defer srv.Close()
+
+	code, raw := apiDo(t, srv, "", http.MethodPost, "/v1/items/ghost/priority", `{"priority":3}`)
+	if code != http.StatusNotFound || !strings.Contains(raw, "ghost") {
+		t.Fatalf("an id the file does not carry is refused, naming it, got %d: %s", code, raw)
+	}
+	// The file is unchanged.
+	items, err := LoadItems(path)
+	if err != nil || len(items) != 1 || items[0].Priority != 0 {
+		t.Errorf("the file is unchanged by a refused priority set, got %+v (%v)", items, err)
+	}
+}
+
+func TestAPI_APrioritySetWithNoPriorityIsRefused(t *testing.T) {
+	wl, _, _ := testWorkList(t, itemsFile(itemSpec{id: "a", instr: "do a", dir: "./a"}), nil)
+	srv := workListServer(t, wl, "")
+	defer srv.Close()
+
+	code, raw := apiDo(t, srv, "", http.MethodPost, "/v1/items/a/priority", `{"id":"a"}`)
+	if code != http.StatusBadRequest || !strings.Contains(raw, "priority") {
+		t.Fatalf("a request carrying no priority is refused, naming it, got %d: %s", code, raw)
+	}
+	code, raw = apiDo(t, srv, "", http.MethodPost, "/v1/items/a/priority", `not: [a json body`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("a body that is not JSON is refused, got %d: %s", code, raw)
+	}
+}
+
+func TestAPI_APriorityPathIsPostOnly(t *testing.T) {
+	wl, _, _ := testWorkList(t, itemsFile(itemSpec{id: "a", instr: "do a", dir: "./a"}), nil)
+	srv := workListServer(t, wl, "")
+	defer srv.Close()
+
+	code, _, _ := apiGet(t, srv, "", "/v1/items/a/priority")
+	if code != http.StatusNotFound {
+		t.Errorf("a priority set is a POST only, got %d for a GET", code)
+	}
+}
+
+// A priority set leaves the other fields, the record and the kept output
+// untouched, and a running item's priority can still be set — the priority
+// is the item's own field.
+func TestWorkList_APrioritySetKeepsTheItemOtherwiseUntouched(t *testing.T) {
+	wl, _, path := testWorkList(t, itemsFile(itemSpec{
+		id:    "a",
+		instr: "do a",
+		dir:   "./a",
+		extra: []string{"  tags: [gpu=a100, org=me]", "  priority: 2"},
+	}), nil)
+	srv := workListServer(t, wl, "")
+	defer srv.Close()
+
+	code, raw := apiDo(t, srv, "", http.MethodPost, "/v1/items/a/priority", `{"priority":7}`)
+	if code != http.StatusOK {
+		t.Fatalf("a priority set is answered, got %d: %s", code, raw)
+	}
+	items, err := LoadItems(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ID != "a" || items[0].Instructions != "do a" || items[0].Dir != "./a" {
+		t.Errorf("the item's other fields stand, got %+v", items[0])
+	}
+	if items[0].Priority != 7 {
+		t.Errorf("the file carries the new priority, got %+v", items[0])
+	}
+	if len(items[0].Tags) != 2 {
+		t.Errorf("the item's tags stand, got %+v", items[0])
+	}
+}
+
 // A retried item is admitted again by the run's loop, like any backlog item.
 func TestWorkList_ARetriedItemIsAdmittedAgain(t *testing.T) {
 	topo := &fakeTopo{}

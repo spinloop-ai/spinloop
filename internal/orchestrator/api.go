@@ -42,7 +42,7 @@ const LoopbackListen = "127.0.0.1:4010"
 // pathsServed is the surface the work list API answers, for the 404 that
 // names it.
 var pathsServed = []string{
-	"/v1/items", "/v1/items/{id}", "/v1/items/{id}/log", "/v1/items/{id}/abort", "/v1/items/{id}/retry", "/health",
+	"/v1/items", "/v1/items/{id}", "/v1/items/{id}/log", "/v1/items/{id}/abort", "/v1/items/{id}/retry", "/v1/items/{id}/priority", "/health",
 }
 
 // Handler is the work list API: the work list it serves, the token its
@@ -118,6 +118,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			handler = h.handleAbort(id)
 		case ok && action == "retry" && r.Method == http.MethodPost:
 			handler = h.handleRetry(id)
+		case ok && action == "priority" && r.Method == http.MethodPost:
+			handler = h.handlePriority(id)
 		default:
 			handler = h.notFound(r)
 		}
@@ -325,6 +327,39 @@ func (h *Handler) handleRetry(id string) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+	}
+}
+
+// priorityItemBody is one item's priority as the caller gives it: the
+// priority, as a pointer so a request that carries none is told apart from
+// one that sets the lowest rank.
+type priorityItemBody struct {
+	Priority *int `json:"priority"`
+}
+
+// handlePriority sets an item's priority: the file re-written with the new
+// priority, and an id the file does not carry refused, naming it.
+func (h *Handler) handlePriority(id string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body priorityItemBody
+		data, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			writeError(w, statusBadRequest, fmt.Errorf("reading the request: %v", err))
+			return
+		}
+		if err := json.Unmarshal(data, &body); err != nil {
+			writeError(w, statusBadRequest, fmt.Errorf("the request is not a JSON item: %v", err))
+			return
+		}
+		if body.Priority == nil {
+			writeError(w, statusBadRequest, fmt.Errorf("the request carries no priority"))
+			return
+		}
+		if err := h.wl.SetPriority(id, *body.Priority); err != nil {
+			writeError(w, apiStatus(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "priority": *body.Priority})
 	}
 }
 

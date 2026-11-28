@@ -3,8 +3,8 @@
 Work the [orchestrator](orchestrator.md)'s work list — the backlog it works —
 from the shell, as a client of the [work list API](orchestrator.md#the-work-list-api)
 the orchestrator serves: add an item, read the work, read an item's kept
-output, stop a running item, re-queue a failed one, remove an item — or watch the whole run on a
-live board.
+output, stop a running item, re-queue a failed one, remove an item, set an
+item's priority — or watch the whole run on a live board.
 
 ```sh
 spinloop work add --url http://127.0.0.1:4010 --id fix-parser --instructions "fix the failing tests" --dir ./parser
@@ -13,6 +13,7 @@ spinloop work logs --url http://127.0.0.1:4010 fix-parser -f
 spinloop work abort --url http://127.0.0.1:4010 fix-parser
 spinloop work retry --url http://127.0.0.1:4010 fix-parser
 spinloop work remove --url http://127.0.0.1:4010 docs-refresh
+spinloop work priority --url http://127.0.0.1:4010 fix-parser 10
 spinloop work board --url http://127.0.0.1:4010
 ```
 
@@ -149,6 +150,21 @@ A running item cannot be removed: the refusal names it and the abort that goes
 first. An id the file does not carry is refused, naming it. The API answers
 once the item is out, and the command reports its answer.
 
+## Setting an item's priority
+
+```sh
+spinloop work priority --url http://127.0.0.1:4010 fix-parser 10
+```
+
+Sets an item's priority through the API's priority path: the item's new rank,
+higher first, re-written into the items file — the run's view of the item
+carries it too, so the loop's next admission pass reads the item at that
+rank. The item's id, instructions, working directory and tags stand unchanged,
+as do its record, its kept output and its position in the file. A negative
+priority is as valid as a positive one, and an id the file does not carry is
+refused, naming it. The API answers once the file carries the new priority,
+and the command reports its answer: a refusal reads the way the API states it.
+
 ## Watching the board
 
 ```sh
@@ -187,6 +203,10 @@ what the cursor stands on:
   keeps the API's refusal visible for a corrected send; `esc` closes
   an empty form and, with anything typed, asks before discarding.
   The board keeps moving behind it.
+- `p` sets a card's priority — a one-field form, pre-filled with the item's
+  current rank, through the API's priority path. It takes digits and a
+  leading minus; a refusal stays in the form for a corrected send, and `esc`
+  closes it sending nothing.
 - `r` reads again at once; `q` or `Ctrl+C` leaves.
 
 When the API goes quiet the board does not go with it: it keeps
@@ -214,7 +234,7 @@ work into a pipe.
 
 | Flag | Meaning |
 | ---- | ------- |
-| `--url <address>` | The work list API's base address — `add`, `list`, `logs`, `abort`, `retry`, `remove`, `board` |
+| `--url <address>` | The work list API's base address — `add`, `list`, `logs`, `abort`, `retry`, `remove`, `priority`, `board` |
 | `--api-token <value>` | The work list API's bearer token — every subcommand |
 | `--api-token-file <path>` | The file the work list API's bearer token stands in — every subcommand |
 | `--id <id>` | The item's id — `add` |

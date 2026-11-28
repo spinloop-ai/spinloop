@@ -10,7 +10,7 @@ token, and the run's view of the items is the source of truth.
 ### Requirement: The work commands as work list clients
 
 `spinloop work` SHALL be a top-level command group with the subcommands
-add, list, abort, retry, remove, logs and board, each a client of the
+add, list, abort, retry, remove, logs, board and priority, each a client of the
 orchestrator's work list API. Every subcommand SHALL take a `--url` flag
 naming the API's base address, and SHALL present the API's token as a
 bearer on every request it makes — resolved from `--api-token`, else
@@ -262,3 +262,42 @@ itself check the item's state: the API is the one that holds it.
 
 - **WHEN** the operator runs `work retry` naming an id the API does not carry
 - **THEN** the command fails, naming the id, the way the API states it
+
+### Requirement: Setting an item's priority through the work list API
+
+`spinloop work priority <id> <n>` SHALL call the API's `POST
+/v1/items/{id}/priority` path, sending the item's new priority — a whole
+number, negative where the operator means a lower rank — as the item's
+priority, and report the API's answer: where the API accepts, the command
+SHALL say the item's priority is the new one; where it refuses — an id
+the run does not carry — the command SHALL fail naming the refusal the
+way the API states it. The command SHALL take exactly two arguments, the
+id and the number, and SHALL NOT itself check the item's state: the API
+is the one that holds it. A number that is not a whole number is refused
+by the command before it calls the API, naming the argument. The command
+SHALL NOT itself check the file or the state: the API is the one that
+holds them.
+
+#### Scenario: An item's priority is set
+
+- **WHEN** the operator runs `work priority` naming an item and a number,
+  and the API accepts
+- **THEN** the command says the item's priority is the new number
+
+#### Scenario: A negative priority is set
+
+- **WHEN** the operator runs `work priority` naming an item and a negative
+  number, and the API accepts
+- **THEN** the command says the item's priority is the new number
+
+#### Scenario: An id the run does not carry is refused
+
+- **WHEN** the operator runs `work priority` naming an id the API does not
+  carry
+- **THEN** the command fails, naming the id, the way the API states it
+
+#### Scenario: A non-number is refused before the API is called
+
+- **WHEN** the operator runs `work priority` naming an id and a value that
+  is not a whole number
+- **THEN** the command fails naming the argument, and calls no API
