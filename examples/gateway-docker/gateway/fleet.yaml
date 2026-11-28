@@ -6,8 +6,8 @@
 # Spinloop source from its own filesystem: the Dockerfile bakes node/Spinloop
 # in beside this file as /opt/gw/Spinloop, which is what `file` names.
 #
-# No engine: blocks, for once: each engine binds 0.0.0.0:8080 — its Spinloop's
-# BASEURL says so, the daemon reports it — and the gateway dials <node>:8080
+# No engine: blocks, for once: each engine binds 0.0.0.0:9931 — its Spinloop's
+# BASEURL says so, the daemon reports it — and the gateway dials <node>:9931
 # over the compose network. The client-side fleet.yaml needs the override,
 # because the engine is published to the host on another port.
 #

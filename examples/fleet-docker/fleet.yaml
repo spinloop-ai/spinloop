@@ -7,7 +7,7 @@
 #
 # Each node also declares where its *engine* answers. `port` above is the
 # daemon's; the engine is a different port, and normally the daemon reports it
-# — but here it binds 8080 inside the container and is published on another
+# — but here it binds 9931 inside the container and is published on another
 # port outside, which the daemon cannot know. That is what `engine:` is for.
 #
 # studio and gpu-box declare a `file`, so `spinloop fleet start` knows what to

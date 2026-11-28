@@ -49,7 +49,7 @@ llama-server \
   --spec-type draft-mtp \
   --spec-draft-n-max 4 \
   --cache-reuse 256 \
-  --host 127.0.0.1 --port 8080
+  --host 127.0.0.1 --port 9931
 ```
 
 Rather than remember those flags, this directory keeps them in a
@@ -73,7 +73,7 @@ What the flags do:
 - `--cache-reuse 256` — KV-cache reuse window for draft verification, reducing
   redundant computation.
 - `--host`/`--port` — the OpenAI-compatible API is served at
-  `http://127.0.0.1:8080/v1`.
+  `http://127.0.0.1:9931/v1`.
 
 ### Optional: long context with quantised KV cache
 
@@ -83,7 +83,7 @@ roughly halves that cost. KV-cache quantisation requires flash attention:
 ```sh
 llama-server \
   -hf Zambizi/slim-rpcache-unsloth-gemma-4-12b-gguf-mtp-mmporj:UD-Q8_K_XL \
-  --jinja -ngl 99 --ctx-size 32768 --host 127.0.0.1 --port 8080 \
+  --jinja -ngl 99 --ctx-size 32768 --host 127.0.0.1 --port 9931 \
   --spec-type draft-mtp --spec-draft-n-max 4 --cache-reuse 256 \
   -fa on \
   --cache-type-k q8_0 \
@@ -97,7 +97,7 @@ Gemma-4 supports structured reasoning with extended chain-of-thought:
 ```sh
 llama-server \
   -hf Zambizi/slim-rpcache-unsloth-gemma-4-12b-gguf-mtp-mmporj:UD-Q8_K_XL \
-  --jinja -ngl 99 --ctx-size 262144 --host 127.0.0.1 --port 8080 \
+  --jinja -ngl 99 --ctx-size 262144 --host 127.0.0.1 --port 9931 \
   --spec-type draft-mtp --spec-draft-n-max 4 --cache-reuse 256 \
   --reasoning on --reasoning-budget 1024
 ```
@@ -109,13 +109,13 @@ llama-server \
 ### Check it's up
 
 ```sh
-curl http://127.0.0.1:8080/v1/models
+curl http://127.0.0.1:9931/v1/models
 ```
 
 ## 3. Point opencode at it
 
 `llama-server` speaks the OpenAI-compatible API, which is exactly what the
-`llamacpp` provider targets (default base URL `http://localhost:8080/v1`). Apply
+`llamacpp` provider targets (default base URL `http://localhost:9931/v1`). Apply
 the [`Spinloop`](Spinloop) in this directory:
 
 ```sh

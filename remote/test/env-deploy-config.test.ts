@@ -5,7 +5,7 @@ import type { LambdaFunctionURLEvent, LambdaFunctionURLResult } from 'aws-lambda
 // best-effort, what is deployed to the environment — the same deploy-config
 // `start` and `stats` already read, via the same shared helper.
 
-const LAMBDA_ENV = { ENGINE_PORT: '8080' };
+const LAMBDA_ENV = { ENGINE_PORT: '8000' };
 
 const findEnvEip = vi.fn();
 const readEnvApiKey = vi.fn();
@@ -52,7 +52,7 @@ describe('env reports what is deployed', () => {
 
     const body = bodyOf(await handler(envEvent));
     expect(body).toMatchObject({
-      base_url: 'http://198.51.100.1:8080/v1',
+      base_url: 'http://198.51.100.1:8000/v1',
       api_key: 'sk-remote',
       deployed: true,
       runner: 'llamacpp',
@@ -66,7 +66,7 @@ describe('env reports what is deployed', () => {
     readDeployConfig.mockRejectedValue(new Error('deploy-config is not set'));
 
     const body = bodyOf(await handler(envEvent));
-    expect(body).toEqual({ base_url: 'http://198.51.100.1:8080/v1', api_key: 'sk-remote' });
+    expect(body).toEqual({ base_url: 'http://198.51.100.1:8000/v1', api_key: 'sk-remote' });
     expect(body).not.toHaveProperty('deployed');
     expect(body).not.toHaveProperty('runner');
   });
@@ -75,6 +75,6 @@ describe('env reports what is deployed', () => {
     readDeployConfig.mockRejectedValue(new Error('deploy-config is not valid JSON'));
 
     const body = bodyOf(await handler(envEvent));
-    expect(body).toEqual({ base_url: 'http://198.51.100.1:8080/v1', api_key: 'sk-remote' });
+    expect(body).toEqual({ base_url: 'http://198.51.100.1:8000/v1', api_key: 'sk-remote' });
   });
 });

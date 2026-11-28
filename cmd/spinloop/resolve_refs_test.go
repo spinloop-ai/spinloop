@@ -20,7 +20,7 @@ func TestResolveSelection_ScalarValues(t *testing.T) {
 	sel := spinloop.Selection{
 		Provider: "llamacpp",
 		Model:    "org/model:$RESOLVE_TEST_TAG",
-		BaseURL:  "http://${RESOLVE_TEST_HOST:-localhost}:8080/v1",
+		BaseURL:  "http://${RESOLVE_TEST_HOST:-localhost}:9931/v1",
 		Context:  "${RESOLVE_TEST_CTX:-32k}",
 		Params:   []spinloop.Param{{Key: "hf", Value: "org/model:$RESOLVE_TEST_TAG"}},
 		Env:      []spinloop.EnvVar{{Key: "SLOT", Value: "${RESOLVE_TEST_TAG}"}},
@@ -32,7 +32,7 @@ func TestResolveSelection_ScalarValues(t *testing.T) {
 	if out.Model != "org/model:Q4_K_M" {
 		t.Errorf("Model = %q, want the resolved org/model:Q4_K_M", out.Model)
 	}
-	if out.BaseURL != "http://localhost:8080/v1" {
+	if out.BaseURL != "http://localhost:9931/v1" {
 		t.Errorf("BaseURL = %q, want the defaulted localhost URL", out.BaseURL)
 	}
 	if out.Context != "32k" {

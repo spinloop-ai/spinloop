@@ -312,7 +312,7 @@ none of these forms stays exactly as written, so values may freely contain
 ```
 PROVIDER llamacpp
 MODEL    org/model:${HF_TAG:-Q4_K_M}     # a quantisation per machine
-BASEURL  http://${HOST:-localhost}:8080/v1
+BASEURL  http://${HOST:-localhost}:9931/v1
 CONTEXT  ${CTX:-32k}
 PRESET   ${PRESETS_DIR}/team.ini
 ```

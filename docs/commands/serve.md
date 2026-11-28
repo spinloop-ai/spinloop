@@ -197,7 +197,7 @@ MODEL    unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_XL   # an HF repo, or a .gguf path
 ALIAS    qwen3.6                                    # llama-server --alias
 CONTEXT  32768                                      # llama-server --ctx-size
 PARALLEL 2                                          # llama-server --parallel (see below)
-BASEURL  http://127.0.0.1:8080/v1                   # llama-server --host/--port
+BASEURL  http://127.0.0.1:9931/v1                   # llama-server --host/--port
 ```
 
 `MODEL` becomes `-hf` (a Hugging Face repo) or `-m` (anything that looks like a

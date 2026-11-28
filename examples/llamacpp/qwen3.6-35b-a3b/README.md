@@ -42,7 +42,7 @@ llama-server \
   --jinja \
   -ngl 99 \
   --ctx-size 32768 \
-  --host 127.0.0.1 --port 8080
+  --host 127.0.0.1 --port 9931
 ```
 
 What the flags do:
@@ -54,7 +54,7 @@ What the flags do:
   or limited VRAM.
 - `--ctx-size 32768` — context window in tokens. Raise or lower to taste.
 - `--host`/`--port` — the OpenAI-compatible API is served at
-  `http://127.0.0.1:8080/v1`.
+  `http://127.0.0.1:9931/v1`.
 
 Rather than remember those flags, this directory keeps them in a
 [`preset.ini`](preset.ini) and lets `spinloop` build and run the command:
@@ -72,7 +72,7 @@ roughly halves that cost. KV-cache quantisation requires flash attention:
 ```sh
 llama-server \
   -hf unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_XL \
-  --jinja -ngl 99 --ctx-size 32768 --host 127.0.0.1 --port 8080 \
+  --jinja -ngl 99 --ctx-size 32768 --host 127.0.0.1 --port 9931 \
   -fa on \
   --cache-type-k q8_0 \
   --cache-type-v q8_0
@@ -84,13 +84,13 @@ llama-server \
 ### Check it's up
 
 ```sh
-curl http://127.0.0.1:8080/v1/models
+curl http://127.0.0.1:9931/v1/models
 ```
 
 ## 3. Point opencode at it
 
 `llama-server` speaks the OpenAI-compatible API, which is exactly what the
-`llamacpp` provider targets (default base URL `http://localhost:8080/v1`). Apply
+`llamacpp` provider targets (default base URL `http://localhost:9931/v1`). Apply
 the [`Spinloop`](Spinloop) in this directory:
 
 ```sh

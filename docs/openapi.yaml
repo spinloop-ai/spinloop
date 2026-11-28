@@ -347,7 +347,7 @@ components:
       type: object
       description: |
         Where the supervised engine serves. Parts rather than a URL on
-        purpose: the daemon knows its engine binds `127.0.0.1:8080`, which is
+        purpose: the daemon knows its engine binds `127.0.0.1:9931`, which is
         useless to anyone else, and it cannot know the name a client reaches
         this host by — a LAN name, a tailscale name, a published container
         port. The caller composes these against the host it already has. A node
@@ -366,7 +366,7 @@ components:
           description: |
             The port the engine listens on — the engine's, never the control
             API's. One is not derivable from the other.
-          examples: [8080, 8000]
+          examples: [9931, 8000]
         path:
           type: string
           description: |

@@ -632,7 +632,7 @@ func TestCmdApply_RemoteProviderLabelledPerCloudNode(t *testing.T) {
 	cloudSpinloop := filepath.Join(spinloopDir, "Spinloop")
 	mustWrite(t, cloudSpinloop, "PROVIDER llamacpp\nALIAS qwen\n")
 	localSpinloop := filepath.Join(spinloopDir, "Local")
-	mustWrite(t, localSpinloop, "PROVIDER llamacpp\nALIAS qwen\nBASEURL http://127.0.0.1:8080/v1\n")
+	mustWrite(t, localSpinloop, "PROVIDER llamacpp\nALIAS qwen\nBASEURL http://127.0.0.1:9931/v1\n")
 
 	captureStdout(t, func() {
 		if err := cmdApply([]string{"--node", "dev-2", cloudSpinloop}); err != nil {

@@ -156,16 +156,19 @@ type serveEngine struct {
 // the engines from here rather than from a list written out by hand.
 var engines = map[string]serveEngine{
 	"llamacpp": {
-		binary:              func() string { return llamaServerBinary },
-		dialect:             preset.LlamaCpp,
-		params:              llamacppServeParams,
-		needsModel:          true,
-		modelFlags:          modelSourceFlags("llamacpp"),
-		installHint:         "install llama.cpp (e.g. brew install llama.cpp) or check the path",
-		metricsArgs:         []string{"--metrics"},
-		metricsEngine:       "llamacpp",
-		apiKeyFileFlag:      "--api-key-file",
-		defaultBaseURL:      "http://127.0.0.1:8080",
+		binary:         func() string { return llamaServerBinary },
+		dialect:        preset.LlamaCpp,
+		params:         llamacppServeParams,
+		needsModel:     true,
+		modelFlags:     modelSourceFlags("llamacpp"),
+		installHint:    "install llama.cpp (e.g. brew install llama.cpp) or check the path",
+		metricsArgs:    []string{"--metrics"},
+		metricsEngine:  "llamacpp",
+		apiKeyFileFlag: "--api-key-file",
+		// llama-server's own default port is 9931 since v0.7.0 (was 8080);
+		// this is only the fallback when neither the command nor the
+		// Spinloop states a port.
+		defaultBaseURL:      "http://127.0.0.1:9931",
 		defaultBindLoopback: true,
 	},
 	"omlx": {

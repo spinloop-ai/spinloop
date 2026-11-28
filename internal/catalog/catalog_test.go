@@ -798,8 +798,8 @@ func TestUnslothProviderKeyHandling(t *testing.T) {
 
 func TestIsLocalEndpoint(t *testing.T) {
 	for _, u := range []string{
-		"", "http://localhost:8080/v1", "http://127.0.0.1:8080/v1",
-		"http://0.0.0.0:8000/v1", "http://[::1]:8080/v1", "::not a url::",
+		"", "http://localhost:9931/v1", "http://127.0.0.1:9931/v1",
+		"http://0.0.0.0:8000/v1", "http://[::1]:9931/v1", "::not a url::",
 	} {
 		if !IsLocalEndpoint(u) {
 			t.Errorf("IsLocalEndpoint(%q) = false, want true", u)
@@ -830,7 +830,7 @@ func TestBuildPiProvider_RemoteOptionalKeyKeepsReference(t *testing.T) {
 
 	// The local server keeps the placeholder: it needs no key, and a reference
 	// to a variable set nowhere would hide its models in /model.
-	prov, _, err = BuildPiProvider("llamacpp", p, "local-model", "http://127.0.0.1:8080/v1", noEnv)
+	prov, _, err = BuildPiProvider("llamacpp", p, "local-model", "http://127.0.0.1:9931/v1", noEnv)
 	if err != nil {
 		t.Fatalf("BuildPiProvider: %v", err)
 	}

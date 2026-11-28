@@ -7,7 +7,7 @@
 # gateway, with the gateway's token, and never at a node. This is also how you
 # watch and drive the fleet itself: status, start, stop, metrics, logs.
 #
-# The engine: blocks here are not optional: each engine binds 8080 inside its
+# The engine: blocks here are not optional: each engine binds 9931 inside its
 # container and is published on 18080/18081 outside, which the daemons cannot
 # know. (The gateways' own fleet files need no override — inside the compose
 # network the engine is where it binds.)

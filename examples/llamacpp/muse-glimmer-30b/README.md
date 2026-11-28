@@ -146,7 +146,7 @@ llama-server \
   --spec-type draft-dflash --spec-draft-ngl 999 --spec-draft-n-max 15 \
   --chat-template-kwargs '{"reasoning_strength":"high"}' \
   --temp 1.0 --top-p 0.95 --top-k 64 \
-  --host 127.0.0.1 --port 8080 --alias muse-glimmer-30b
+  --host 127.0.0.1 --port 9931 --alias muse-glimmer-30b
 ```
 
 (`spinloop serve --dry-run` prints the same command, built from
@@ -205,7 +205,7 @@ Or let `spinloop` build that from [`preset.ini`](preset.ini):
 ```sh
 spinloop serve --dry-run    # print the command
 spinloop serve              # run it
-curl http://127.0.0.1:8080/v1/models
+curl http://127.0.0.1:9931/v1/models
 spinloop harness apply              # point opencode at it
 ```
 
