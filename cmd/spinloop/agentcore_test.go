@@ -23,7 +23,7 @@ func stubAgentcoreSeams(t *testing.T) *[][]string {
 		return nil
 	}
 	runAgentcoreCapture = func(_ string, _ []string) (string, error) {
-		return `{"harnesses":[{"name":"strands","arn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:harness/strands-abc123"}]}`, nil
+		return `{"harnesses":[{"name":"strands","arn":"arn:aws:bedrock-agentcore:us-east-1:1:harness/strands-abc123"}]}`, nil
 	}
 	return &calls
 }
@@ -77,7 +77,7 @@ func TestAgentcoreDeploy_HappyPath(t *testing.T) {
 	if !strings.Contains(stdout, "--dispatch-agentcore-harness strands") {
 		t.Errorf("output missing the dispatch guidance:\n%s", stdout)
 	}
-	if !strings.Contains(stdout, "arn:aws:bedrock-agentcore:us-east-1:123456789012:harness/strands-abc123") {
+	if !strings.Contains(stdout, "arn:aws:bedrock-agentcore:us-east-1:1:harness/strands-abc123") {
 		t.Errorf("output missing the ARN:\n%s", stdout)
 	}
 }

@@ -139,10 +139,10 @@ func TestAddHarnessArgs_NoKeyInModelConfig(t *testing.T) {
 func TestFindHarnessARN_FindsARN(t *testing.T) {
 	doc := map[string]any{
 		"harnesses": []any{
-			map[string]any{"name": "strands", "arn": "arn:aws:bedrock-agentcore:us-east-1:123456789012:harness/strands-abc123"},
+			map[string]any{"name": "strands", "arn": "arn:aws:bedrock-agentcore:us-east-1:1:harness/strands-abc123"},
 		},
 	}
-	if got := FindHarnessARN(doc, "strands"); got != "arn:aws:bedrock-agentcore:us-east-1:123456789012:harness/strands-abc123" {
+	if got := FindHarnessARN(doc, "strands"); got != "arn:aws:bedrock-agentcore:us-east-1:1:harness/strands-abc123" {
 		t.Errorf("ARN = %q", got)
 	}
 }
@@ -150,7 +150,7 @@ func TestFindHarnessARN_FindsARN(t *testing.T) {
 func TestFindHarnessARN_SkipsNonMatchingHarness(t *testing.T) {
 	doc := map[string]any{
 		"harnesses": []any{
-			map[string]any{"name": "other", "arn": "arn:aws:bedrock-agentcore:us-east-1:123456789012:harness/other-abc123"},
+			map[string]any{"name": "other", "arn": "arn:aws:bedrock-agentcore:us-east-1:1:harness/other-abc123"},
 		},
 	}
 	if got := FindHarnessARN(doc, "strands"); got != "" {
