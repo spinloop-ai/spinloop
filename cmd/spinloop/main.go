@@ -1,6 +1,6 @@
 // Command spinloop configures a coding agent ("harness") to use a model provider,
 // by deep-merging provider settings into that harness's config. The supported
-// harnesses are opencode, the Pi coding agent, and lucinate; the harness is
+// harnesses are opencode, the Pi coding agent, lucinate and strands; the harness is
 // chosen at runtime with --harness/-H or SPINLOOP_HARNESS, or a stored default
 // set via `spinloop harness config --set`, and defaults to opencode.
 // `spinloop --help`
@@ -1932,7 +1932,7 @@ func runList(args []string, providers string, showModels bool) error {
 			}
 			fmt.Fprintf(&b, "    api key: %s%s\n", p.APIKeyEnv, req)
 		}
-		harnesses := []string{"opencode"}
+		harnesses := []string{"opencode", "strands"}
 		if p.Pi != nil {
 			harnesses = append(harnesses, "pi")
 		}

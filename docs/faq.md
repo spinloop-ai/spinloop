@@ -6,8 +6,8 @@ config instead of replacing it. It also runs the engines locally, supervises
 them over HTTP, deploys them to a cloud GPU that stops when you do, and
 serves a fleet of them under one endpoint.
 
-**Which coding agents does it support?** opencode (the default), Pi, and
-lucinate. The harness is chosen at runtime — `--harness`, `SPINLOOP_HARNESS`,
+**Which coding agents does it support?** opencode (the default), Pi, lucinate
+and strands. The harness is chosen at runtime — `--harness`, `SPINLOOP_HARNESS`,
 or a stored default — and never appears in a `Spinloop` file, so the same file
 works for any of them.
 
@@ -30,6 +30,8 @@ being applied, then your environment.
 **Where does the agent's config live?** opencode:
 `${XDG_CONFIG_HOME:-~/.config}/opencode/opencode.json`. Pi:
 `~/.pi/agent/models.json`. lucinate: `~/.lucinate/connections.json`.
+strands: `${XDG_CONFIG_HOME:-~/.config}/spinloop/strands/<provider>.agent.ts` —
+one generated wrapper per provider.
 spinloop's own config — the default harness and the alias registry — is at
 `~/.config/spinloop/config.json` (respecting `XDG_CONFIG_HOME` and
 `SPINLOOP_CONFIG_DIR`).

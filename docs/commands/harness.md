@@ -3,8 +3,8 @@
 Manage the **harness** — your coding agent — through its subcommands: six
 configure which providers and models the agent uses, `open` launches it, and
 `config` reports or stores which harness is the default. A bare `spinloop
-harness` shows this list. opencode is the default; Pi and lucinate are also
-supported. The harness is chosen at runtime, never baked into a `Spinloop`
+harness` shows this list. opencode is the default; Pi, lucinate and
+strands are also supported. The harness is chosen at runtime, never baked into a `Spinloop`
 file, so the same selection works for any of them.
 
 ```sh
@@ -264,8 +264,9 @@ Notes:
   to a service-account key file). The Vertex providers need a project — set
   `GOOGLE_VERTEX_PROJECT` (and optionally `GOOGLE_VERTEX_LOCATION`, which
   defaults to `global`). These providers are opencode-only.
-- On opencode, `add` sets the chosen model as the default. Pi has no
-  default-model setting, so `add` tells you which model to pick with `/model`.
+- On opencode, `add` sets the chosen model as the default. Pi and strands
+  have no default-model setting, so `add` tells you which model to pick
+  with `/model`.
 - `--output` needs `--context`, and cannot exceed it.
 
 ## spinloop harness remove

@@ -14,6 +14,7 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/harness"
 	"github.com/spinloop-ai/spinloop/internal/spinloop"
+	"github.com/spinloop-ai/spinloop/internal/strands"
 )
 
 // plumbingProvider is the catalogue provider whose plumbing a dispatch
@@ -34,18 +35,27 @@ func HasOneShotForm(harnessName string) bool {
 // provider key, the model, and the instructions. A harness not in the table
 // has no single-task form the orchestrator knows, and a launch for it fails
 // naming it.
-var oneShot = map[string]func(providerKey, model, instructions string) []string{
-	"opencode": func(key, model, instructions string) []string {
+var oneShot = map[string]func(providerKey, model, instructions string) ([]string, error){
+	"opencode": func(key, model, instructions string) ([]string, error) {
 		// --auto: with no terminal to answer one, a permission prompt
 		// opencode raises otherwise blocks forever, or — off a terminal —
 		// is auto-rejected, which silently stops the agent from doing the
 		// item's own work rather than failing loudly. There is no
 		// dispatch-time way to know which tools an item's instructions
 		// will need, so every one-shot launch trusts them all.
-		return []string{"run", "-m", key + "/" + model, "--auto", instructions}
+		return []string{"run", "-m", key + "/" + model, "--auto", instructions}, nil
 	},
-	"pi": func(key, model, instructions string) []string {
-		return []string{"--print", "--model", key + "/" + model, instructions}
+	"pi": func(key, model, instructions string) ([]string, error) {
+		return []string{"--print", "--model", key + "/" + model, instructions}, nil
+	},
+	// strands launches the generated wrapper in print mode; the wrapper's
+	// path is the provider's own, resolved at launch time.
+	"strands": func(key, model, instructions string) ([]string, error) {
+		path, err := strands.WrapperPath(key)
+		if err != nil {
+			return nil, fmt.Errorf("resolving the strands wrapper path: %v", err)
+		}
+		return strands.AgentArgs(path, instructions), nil
 	},
 	// lucinate's one-shot form (send) takes the agent its saved state names,
 	// which the orchestrator does not hold, so it has no entry here.
@@ -111,27 +121,37 @@ type launchPlan struct {
 	sel      spinloop.Selection
 }
 
-// resolvePlan resolves the item's directory (see ResolveItemDir), checks
-// it (creating it where cfg allows), ensures its workspace subdirectory
-// exists, resolves the harness's one-shot form and the node's model, and
-// builds the catalogue provider and selection a launch's config is
-// written under. A failure names the item and the cause — a missing
-// directory, a harness without a single-task form — and the caller
-// records it failed rather than retrying it.
-func (cfg dispatchConfig) resolvePlan(item Item, node Node) (launchPlan, error) {
+// resolveItemDir resolves the item's directory (see ResolveItemDir), checks
+// it (creating it where cfg allows), and ensures its workspace subdirectory
+// exists. The workspace is created for every backend — even where nothing
+// runs there — so the item's own directory always holds the same shape.
+func resolveItemDir(cfg dispatchConfig, item Item) (string, error) {
 	dir := ResolveItemDir(cfg.baseDir, item.Dir)
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		if !cfg.createItemDirs {
-			return launchPlan{}, fmt.Errorf("item %q's directory %s does not exist", item.ID, dir)
+			return "", fmt.Errorf("item %q's directory %s does not exist", item.ID, dir)
 		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return launchPlan{}, fmt.Errorf("item %q's directory %s: creating it: %v", item.ID, dir, err)
+			return "", fmt.Errorf("item %q's directory %s: creating it: %v", item.ID, dir, err)
 		}
 	}
 	// The workspace subdirectory is the orchestrator's own, unlike dir
 	// itself: always created if missing, regardless of createItemDirs.
 	if err := os.MkdirAll(ItemWorkspaceDir(dir), 0o755); err != nil {
-		return launchPlan{}, fmt.Errorf("item %q's workspace directory: %v", item.ID, err)
+		return "", fmt.Errorf("item %q's workspace directory: %v", item.ID, err)
+	}
+	return dir, nil
+}
+
+// resolvePlan resolves the item's directory (see resolveItemDir), resolves the
+// harness's one-shot form and the node's model, and builds the catalogue
+// provider and selection a launch's config is written under. A failure names
+// the item and the cause — a missing directory, a harness without a
+// single-task form — and the caller records it failed rather than retrying it.
+func (cfg dispatchConfig) resolvePlan(item Item, node Node) (launchPlan, error) {
+	dir, err := resolveItemDir(cfg, item)
+	if err != nil {
+		return launchPlan{}, err
 	}
 	form, ok := oneShot[cfg.h.Name()]
 	if !ok {
@@ -165,7 +185,11 @@ func (cfg dispatchConfig) resolvePlan(item Item, node Node) (launchPlan, error) 
 		BaseURL:     fleet.EndpointBaseURL(cfg.gateway),
 		DisplayName: catalog.CloudProviderLabel("Gateway", cfg.gatewayLabel),
 	}
-	return launchPlan{dir: dir, args: form(key, model, item.Instructions), provider: p, sel: sel}, nil
+	args, err := form(key, model, item.Instructions)
+	if err != nil {
+		return launchPlan{}, err
+	}
+	return launchPlan{dir: dir, args: args, provider: p, sel: sel}, nil
 }
 
 // sortedEnvPairs returns m as NAME=VALUE pairs in a stable, sorted order —
