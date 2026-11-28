@@ -195,3 +195,36 @@ func TestStrandsRenderProviderConfig(t *testing.T) {
 		t.Errorf("rendered = %s, want the same bytes Apply writes:\n%s", rendered, applied)
 	}
 }
+
+func TestStrandsRemoveAbsentProvider(t *testing.T) {
+	testStrandsConfig(t)
+	h, _ := Lookup("strands")
+	// Removing a provider whose wrapper does not exist is not an error —
+	// it reports nothing was removed.
+	n, err := h.Remove("never-applied", nil)
+	if err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("Remove = %d, want 0", n)
+	}
+}
+
+func TestStrandsApplyNamesTheBaseURL(t *testing.T) {
+	testStrandsConfig(t)
+	cat, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := Lookup("strands")
+	// A keyless local provider: the notes name the base URL but never warn.
+	sel := spinloop.Selection{Provider: "llamacpp", Model: "llama3.2"}
+	sum, err := h.Apply(cat.Providers["llamacpp"], sel, 0, 0, true, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	joined := strings.Join(sum.Notes, "\n")
+	if !strings.Contains(joined, "Base URL:") {
+		t.Errorf("notes should name the base URL:\n%s", joined)
+	}
+}

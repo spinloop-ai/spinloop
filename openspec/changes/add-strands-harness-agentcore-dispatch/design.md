@@ -109,6 +109,11 @@ session.
 - **A Bedrock selection carries a bare Bedrock model id** — the same shape
   the Strands docs' samples use — with no custom endpoint; the standard AWS
   credential chain is used.
+- **A provider the wrapper cannot express is rejected** — the wrapper carries
+  a model, a base URL and a key, nothing else, so a provider that requires a
+  caller-supplied option (a Vertex project, say) is not renderable. The
+  rejection names the provider and the missing option rather than writing a
+  wrapper that silently renders the wrong plumbing.
 
 ### D2. The wrapper's config file is per-provider, at a stable host path
 
