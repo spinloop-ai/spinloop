@@ -442,7 +442,7 @@ test_start_all() {
 
 #######################################
 # Assert routing picks a node and wakes one when nothing is serving. This is
-# the published-port case: the engine binds 8080 inside each container and is
+# the published-port case: the engine binds 9931 inside each container and is
 # published on another port outside, so it only works because fleet.yaml
 # declares a per-node `engine:` block.
 # Globals:

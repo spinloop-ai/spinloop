@@ -124,7 +124,7 @@ providers:
     apiKeyEnv: OPENAI_API_KEY
     apiKeyOptional: true
     options:
-      baseURL: http://localhost:8080/v1
+      baseURL: http://localhost:9931/v1
     optionsFromEnv:
       baseURL: LLAMACPP_BASE_URL
     pi:

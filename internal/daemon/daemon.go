@@ -325,7 +325,7 @@ type StatusResponse struct {
 
 // EngineEndpoint is where the supervised engine answers inference requests.
 // It reports parts rather than a URL on purpose: a daemon knows its engine
-// binds 127.0.0.1:8080, which is useless to anyone else, and it cannot know
+// binds 127.0.0.1:9931, which is useless to anyone else, and it cannot know
 // the name a client reaches this host by — a LAN name, a tailscale name, a
 // published container port. The caller composes these against the host it
 // already has. A node that does know that name — a cloud node, whose

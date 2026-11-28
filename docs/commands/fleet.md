@@ -347,7 +347,7 @@ Spinloop: ./my-spinloop/Spinloop
 Fleet:  ./fleet.yaml
 Prefer: idle
 
-Would use gpu-box at http://gpu-box:8080/v1
+Would use gpu-box at http://gpu-box:9931/v1
   serving qwen3-27b, active 312s ago (prefer idle)
 ```
 

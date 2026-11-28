@@ -17,12 +17,12 @@ set -euo pipefail
 # literal argument.
 echo "llama-server shim: argv: $*"
 
-port=8080
+port=9931
 # llama-server takes many flags; only the port matters here. Everything else is
 # ignored on purpose, so new engine flags can never break the shim.
 while [ $# -gt 0 ]; do
   case "$1" in
-    --port) port="${2:-8080}"; shift 2 ;;
+    --port) port="${2:-9931}"; shift 2 ;;
     *) shift ;;
   esac
 done

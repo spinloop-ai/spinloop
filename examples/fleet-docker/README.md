@@ -44,7 +44,7 @@ always the same numbers, and nothing is inferring anything.
 That trade is deliberate: what is being demonstrated (and tested) is the fleet
 control path, not inference.
 
-**Also real**: routing. Each node's engine binds `8080` inside its container and
+**Also real**: routing. Each node's engine binds `9931` inside its container and
 is published on a different port outside (`18080`–`18082`), which its daemon has
 no way to know — so `fleet.yaml` declares a per-node `engine:` block, and that is
 the case those blocks exist for. `spinloop fleet route` resolves the published port

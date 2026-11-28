@@ -24,9 +24,9 @@ services:
     ports:
       - "14242:4242"
       # The engine, published so a routed harness launch can reach it from the
-      # host. Inside the container it is always 8080; outside it is not — which
+      # host. Inside the container it is always 9931; outside it is not — which
       # is exactly the case fleet.yaml's per-node `engine:` block covers.
-      - "18080:8080"
+      - "18080:9931"
 
   gpu-box:
     image: spinloop-fleet-node:example
@@ -36,9 +36,9 @@ services:
     ports:
       - "14243:4242"
       # The engine, published so a routed harness launch can reach it from the
-      # host. Inside the container it is always 8080; outside it is not — which
+      # host. Inside the container it is always 9931; outside it is not — which
       # is exactly the case fleet.yaml's per-node `engine:` block covers.
-      - "18081:8080"
+      - "18081:9931"
 
   laptop:
     image: spinloop-fleet-node:example
@@ -48,6 +48,6 @@ services:
     ports:
       - "14244:4242"
       # The engine, published so a routed harness launch can reach it from the
-      # host. Inside the container it is always 8080; outside it is not — which
+      # host. Inside the container it is always 9931; outside it is not — which
       # is exactly the case fleet.yaml's per-node `engine:` block covers.
-      - "18082:8080"
+      - "18082:9931"

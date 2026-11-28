@@ -19,8 +19,8 @@ services:
       - "14242:4242"
       # The engine, published for direct curls from the host. The gateways
       # need no published port: inside the compose network they reach the
-      # engine where the node's Spinloop binds it, 8080.
-      - "18080:8080"
+      # engine where the node's Spinloop binds it, 9931.
+      - "18080:9931"
 
   node-b:
     image: spinloop-gateway-node:example
@@ -29,7 +29,7 @@ services:
       SPINLOOP_API_TOKEN: ${NODE_B_TOKEN:?set NODE_B_TOKEN (copy .env.example to .env)}
     ports:
       - "14243:4242"
-      - "18081:8080"
+      - "18081:9931"
 
   gateway:
     image: spinloop-gateway-node:example

@@ -1,7 +1,7 @@
 # Gemma-4-12B-IT, served by a daemon on this machine and reached through the
 # fleet. Same model and preset as examples/llamacpp/gemma4 — the difference is
 # that the fleet.yaml beside it turns `spinloop harness` from "assume something
-# is listening on :8080" into "find a node, start one if need be, then launch".
+# is listening on :9931" into "find a node, start one if need be, then launch".
 PROVIDER llamacpp
 ALIAS    gemma-4-12b-it
 CONTEXT  32768            # match the preset's ctx-size

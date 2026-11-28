@@ -466,7 +466,7 @@ func withMetricsArgs(argv []string, engine serveEngine) []string {
 // Spinloop's BASEURL, and only then the engine's compiled-in default. Getting
 // this order wrong is not hypothetical: a cloud llama.cpp instance is driven
 // by a deploy config rather than a Spinloop, so it stated no BASEURL, and the
-// scraper fell back to llama.cpp's default 8080 while the engine sat on the
+// scraper fell back to llama.cpp's default 9931 while the engine sat on the
 // deploy config's --port 8000. Every scrape was refused, silently, and the
 // activity record — derived from those counters — never moved.
 func scrapeTargetFor(engine serveEngine, baseURL string, argv []string) metrics.ScrapeTarget {

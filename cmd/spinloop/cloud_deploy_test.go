@@ -40,7 +40,7 @@ func writeDeploySpinloop(t *testing.T, spinloopBody, presetBody string) string {
 
 const qwenPreset = `[*]
 host  = 127.0.0.1
-port  = 8080
+port  = 9931
 jinja = 1
 ngl   = 99
 
@@ -98,7 +98,7 @@ func TestDeployConfigFor_FromPreset(t *testing.T) {
 		}
 	}
 	// Set by the cloud, so they must not be echoed back.
-	for _, unwanted := range []string{"--host", "--port", "--ctx-size", "--alias", "--hf-repo", "127.0.0.1", "8080"} {
+	for _, unwanted := range []string{"--host", "--port", "--ctx-size", "--alias", "--hf-repo", "127.0.0.1", "9931"} {
 		if strings.Contains(args, unwanted) {
 			t.Errorf("serveArgs %q should not carry the cloud-owned %q", args, unwanted)
 		}
@@ -1424,7 +1424,7 @@ func TestCloudStart_StdoutCarriesOnlyTheResult(t *testing.T) {
 // apart, a drafter at a local path, and --spec-type left to the user.
 const glimmerPreset = `[*]
 host  = 127.0.0.1
-port  = 8080
+port  = 9931
 jinja = 1
 
 [muse-glimmer-30b]

@@ -1183,7 +1183,7 @@ func requireFreePort(t *testing.T, addr string) {
 // TestScrapeTargetForHonoursTheEngineBind pins the regression that left every
 // cloud llama.cpp deployment without token stats: the engine was started with
 // the deploy config's --port 8000 while the scraper used llama.cpp's built-in
-// 8080, so every scrape was refused and the activity record never moved.
+// 9931, so every scrape was refused and the activity record never moved.
 func TestScrapeTargetForHonoursTheEngineBind(t *testing.T) {
 	engine, err := engineFor("llamacpp")
 	if err != nil {
@@ -1305,7 +1305,7 @@ func TestEngineEndpointFor(t *testing.T) {
 			name:   "llama.cpp binds loopback by default",
 			engine: llama,
 			argv:   []string{"llama-server"},
-			want:   &daemon.EngineEndpoint{Port: 8080, LoopbackOnly: true},
+			want:   &daemon.EngineEndpoint{Port: 9931, LoopbackOnly: true},
 		},
 		{
 			name:   "vLLM binds every interface by default",
@@ -1316,8 +1316,8 @@ func TestEngineEndpointFor(t *testing.T) {
 		{
 			name:   "a gated engine says so and nothing more",
 			engine: llama,
-			argv:   []string{"llama-server", "--api-key", "sk-secret", "--port", "8080"},
-			want:   &daemon.EngineEndpoint{Port: 8080, LoopbackOnly: true, RequiresKey: true},
+			argv:   []string{"llama-server", "--api-key", "sk-secret", "--port", "9931"},
+			want:   &daemon.EngineEndpoint{Port: 9931, LoopbackOnly: true, RequiresKey: true},
 		},
 		{
 			name:    "a real path prefix is reported, /v1 is not",
@@ -1359,7 +1359,7 @@ func TestEngineEndpointIsNotTheAPIPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ep := engineEndpointFor(engine, "", []string{"llama-server", "--port", "8080"})
+	ep := engineEndpointFor(engine, "", []string{"llama-server", "--port", "9931"})
 	if ep == nil {
 		t.Fatal("no endpoint derived")
 	}
@@ -1454,7 +1454,7 @@ ctx-size = 4096
 // llama.cpp is loopback — reachable from nobody but the node itself.
 func TestNodeDeployConfigCarriesTheSpinloopBind(t *testing.T) {
 	spinloopPath := writeDeploySpinloop(t,
-		"PROVIDER llamacpp\nMODEL org/model:Q4_K_M\nCONTEXT 4096\nBASEURL http://0.0.0.0:8080/v1\n", "")
+		"PROVIDER llamacpp\nMODEL org/model:Q4_K_M\nCONTEXT 4096\nBASEURL http://0.0.0.0:9931/v1\n", "")
 	sel, _, err := readSpinloop("test", spinloopPath)
 	if err != nil {
 		t.Fatal(err)
@@ -1465,7 +1465,7 @@ func TestNodeDeployConfigCarriesTheSpinloopBind(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := strings.Join(node.ServeArgs, " ")
-	for _, want := range []string{"--host 0.0.0.0", "--port 8080"} {
+	for _, want := range []string{"--host 0.0.0.0", "--port 9931"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("a node's serve args should carry the Spinloop's bind %q, got: %s", want, args)
 		}
@@ -1489,7 +1489,7 @@ func TestNodeDeployConfigCarriesTheSpinloopBind(t *testing.T) {
 // over the preset — and the engine is told once, not twice.
 func TestNodeDeployConfigBindBeatsThePreset(t *testing.T) {
 	spinloopPath := writeDeploySpinloop(t,
-		"PROVIDER llamacpp\nALIAS qwen\nPRESET ./preset.ini\nBASEURL http://0.0.0.0:8080/v1\n",
+		"PROVIDER llamacpp\nALIAS qwen\nPRESET ./preset.ini\nBASEURL http://0.0.0.0:9931/v1\n",
 		`[*]
 host = 127.0.0.1
 port = 9090
@@ -1508,7 +1508,7 @@ ctx-size = 4096
 		t.Fatal(err)
 	}
 	args := strings.Join(node.ServeArgs, " ")
-	for _, want := range []string{"--host 0.0.0.0", "--port 8080"} {
+	for _, want := range []string{"--host 0.0.0.0", "--port 9931"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("the Spinloop's bind should win, got: %s", args)
 		}

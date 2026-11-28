@@ -20,7 +20,7 @@ feature; every command here is a dry run — no server or GPU needed.
 
 It works in every value: a typed instruction's — `CONTEXT ${CTX:-32768}` — a
 `PARAM` value — `PARAM ngl = ${NGL:-99}` — and a preset entry's value —
-`port = ${PORT:-8080}`. What does **not** interpolate: keys (preset entry
+`port = ${PORT:-9931}`. What does **not** interpolate: keys (preset entry
 keys, `PARAM` keys and `ENV` keys are names), and a default's own text, which
 is literal — `${FOO:-$BAR}` yields `$BAR` when `FOO` is unset.
 
@@ -34,7 +34,7 @@ spinloop serve --dry-run
 ```
 Using preset preset.ini (model qwen3.8-27b)
 
-llama-server --host 127.0.0.1 --port 8080 --jinja --hf-repo unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL --ctx-size 32768 --n-gpu-layers 99 --alias qwen3.8-27b
+llama-server --host 127.0.0.1 --port 9931 --jinja --hf-repo unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL --ctx-size 32768 --n-gpu-layers 99 --alias qwen3.8-27b
 ```
 
 Nothing is exported, so every reference falls back to its default. Give the

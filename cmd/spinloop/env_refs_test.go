@@ -272,7 +272,7 @@ func TestCmdApply_Unapply_ResolvesEnvRefs(t *testing.T) {
 
 	spinloopFile := filepath.Join(dir, "Spinloop")
 	mustWrite(t, spinloopFile,
-		"PROVIDER llamacpp\nMODEL org/model:${APPLY_TEST_TAG}\nBASEURL http://${APPLY_TEST_HOST:-localhost}:8080/v1\n")
+		"PROVIDER llamacpp\nMODEL org/model:${APPLY_TEST_TAG}\nBASEURL http://${APPLY_TEST_HOST:-localhost}:9931/v1\n")
 	captureStdout(t, func() {
 		if err := cmdApply([]string{spinloopFile}); err != nil {
 			t.Fatalf("cmdApply: %v", err)
@@ -282,7 +282,7 @@ func TestCmdApply_Unapply_ResolvesEnvRefs(t *testing.T) {
 	cfgPath := filepath.Join(dir, "opencode", "opencode.json")
 	m := readConfigMap(t, cfgPath)
 	llamacpp := m["provider"].(map[string]any)["llamacpp"].(map[string]any)
-	if got := llamacpp["options"].(map[string]any)["baseURL"]; got != "http://gpu.internal:8080/v1" {
+	if got := llamacpp["options"].(map[string]any)["baseURL"]; got != "http://gpu.internal:9931/v1" {
 		t.Errorf("baseURL = %v, want the resolved URL", got)
 	}
 	models := llamacpp["models"].(map[string]any)
@@ -368,7 +368,7 @@ func TestRouteResolvesTheModelItRoutesBy(t *testing.T) {
 func TestNodeDeployConfig_ResolvesEnvRefs(t *testing.T) {
 	dir := t.TempDir()
 	mustWrite(t, filepath.Join(dir, "fleet.yaml"),
-		"nodes:\n  - name: gpu-box\n    host: 127.0.0.1\n    port: 18080\n    file: Spinloop\n")
+		"nodes:\n  - name: gpu-box\n    host: 127.0.0.1\n    port: 19931\n    file: Spinloop\n")
 	mustWrite(t, filepath.Join(dir, "Spinloop"), "PROVIDER llamacpp\nMODEL org/model:$GATEWAY_TEST_TAG\n")
 	t.Setenv("GATEWAY_TEST_TAG", "Q4_K_M")
 

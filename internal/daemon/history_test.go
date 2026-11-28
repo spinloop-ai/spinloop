@@ -452,7 +452,7 @@ while true; do sleep 0.05; done`)
 	if d.awaitingFirstSample() {
 		t.Error("an address with no metrics dialect should not hold the catch-up")
 	}
-	d.SetScrape(metrics.ScrapeTarget{BaseURL: "http://127.0.0.1:8080", Engine: "llamacpp"})
+	d.SetScrape(metrics.ScrapeTarget{BaseURL: "http://127.0.0.1:9931", Engine: "llamacpp"})
 	if !d.awaitingFirstSample() {
 		t.Error("a scrape target with no reading yet should hold the catch-up")
 	}

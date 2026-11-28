@@ -61,7 +61,7 @@ llama-server \
   --jinja -ngl 99 --flash-attn on \
   --ctx-size 131072 \
   --spec-type draft-mtp --spec-draft-n-max 2 \
-  --host 127.0.0.1 --port 8080
+  --host 127.0.0.1 --port 9931
 ```
 
 On first run `llama-server` downloads the `UD-Q5_K_XL` weights into the
@@ -91,13 +91,13 @@ oversight.
 ### Check it's up
 
 ```sh
-curl http://127.0.0.1:8080/v1/models
+curl http://127.0.0.1:9931/v1/models
 ```
 
 ## 2. Point opencode at it
 
 `llama-server` speaks the OpenAI-compatible API, which is exactly what the
-`llamacpp` provider targets (default base URL `http://localhost:8080/v1`).
+`llamacpp` provider targets (default base URL `http://localhost:9931/v1`).
 Apply the [`Spinloop`](Spinloop) in this directory:
 
 ```sh

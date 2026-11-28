@@ -11,4 +11,4 @@ PROVIDER llamacpp
 MODEL    org/fake-model
 ALIAS    fake-model
 CONTEXT  4096
-BASEURL  http://0.0.0.0:8080/v1
+BASEURL  http://0.0.0.0:9931/v1
