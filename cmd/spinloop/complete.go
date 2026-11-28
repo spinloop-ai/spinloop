@@ -183,7 +183,7 @@ func compLogLevel(_ *cobra.Command, _ []string, _ string) ([]string, cobra.Shell
 // compDispatchBackends offers the dispatch backends spinloop orchestrator
 // accepts.
 func compDispatchBackends(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
-	return []string{"bare", "docker", "runtime"}, cobra.ShellCompDirectiveNoFileComp
+	return []string{"bare", "docker", "agentcore"}, cobra.ShellCompDirectiveNoFileComp
 }
 
 // compFiles offers no static candidates and lets the shell fall back to
