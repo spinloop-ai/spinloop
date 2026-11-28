@@ -227,6 +227,23 @@ func runCloudGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun,
 			return fmt.Errorf(
 				"the control plane is not deployed in %s — run `spinloop cloud bootstrap` first", resolvedRegion)
 		}
+		// The gateway stack imports the control plane's ARN outputs; without
+		// them the stack rolls back at creation. Check them up front so the
+		// failure names the fix rather than the console.
+		phaseOutputs, err := outputsFn(ctx, cfgAWS, controlPlaneStackName)
+		if err != nil {
+			return err
+		}
+		var missing []string
+		for _, key := range []string{"StartFnArn", "StatsFnArn", "StackArn"} {
+			if phaseOutputs[key] == "" {
+				missing = append(missing, key)
+			}
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf(
+				"the control plane in %s has no %s output — run `spinloop cloud bootstrap` to update it (the gateway stack imports these to scope its role)", resolvedRegion, strings.Join(missing, ", "))
+		}
 	} else {
 		pm, _ = selectPackageManager(pmName)
 	}

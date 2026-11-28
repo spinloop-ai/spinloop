@@ -44,7 +44,14 @@ func stubGatewaySeams(t *testing.T) *[]recordedStep {
 	buildBinaryFn = func(_ context.Context, _ string, dest string) error {
 		return os.WriteFile(dest, []byte("#!/bin/sh\n"), 0o755)
 	}
-	outputsFn = func(context.Context, aws.Config, string) (map[string]string, error) {
+	outputsFn = func(_ context.Context, _ aws.Config, stack string) (map[string]string, error) {
+		if stack == controlPlaneStackName {
+			return map[string]string{
+				"StartFnArn": "arn:aws:lambda:us-east-1:1:function:start",
+				"StatsFnArn": "arn:aws:lambda:us-east-1:1:function:stats",
+				"StackArn":   "arn:aws:cloudformation:us-east-1:1:stack/cloud-vm-llm/abc",
+			}, nil
+		}
 		return map[string]string{"GatewayUrl": "https://abc123.lambda-url.us-east-1.on.aws/"}, nil
 	}
 	runStep = func(_ context.Context, _ string, argv []string, workDir string, env []string) error {
@@ -672,5 +679,35 @@ func TestGatewayLambdaRejectsABadMaxRequestBytes(t *testing.T) {
 		t.Fatal("a zero --max-request-bytes should fail")
 	} else if !strings.Contains(err.Error(), "--max-request-bytes") {
 		t.Errorf("error should name the flag, got: %v", err)
+	}
+}
+
+// A control plane whose outputs are missing (an older deploy) fails the deploy
+// naming the fix, rather than rolling back the gateway stack at creation.
+func TestGatewayDeploy_MissingControlPlaneOutputs(t *testing.T) {
+	isolateConfig(t)
+	stubAWSEnv(t)
+	stubGatewaySeams(t)
+	// The plane exists but predates the ARN outputs: the deploy must fail here,
+	// naming the fix, before the ZIP is built.
+	outputsFn = func(_ context.Context, _ aws.Config, stack string) (map[string]string, error) {
+		if stack == controlPlaneStackName {
+			return map[string]string{"StartUrl": "https://abc123.lambda-url.us-east-1.on.aws/"}, nil
+		}
+		return map[string]string{"GatewayUrl": "https://abc123.lambda-url.us-east-1.on.aws/"}, nil
+	}
+	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
+	t.Chdir(dir)
+	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
+
+	err := cmdCloudGateway([]string{"deploy", "--fleet", fleetPath, "--yes"})
+	if err == nil {
+		t.Fatal("a control plane without the ARN outputs should fail the deploy")
+	}
+	if !strings.Contains(err.Error(), "bootstrap") {
+		t.Errorf("error should name bootstrap as the fix, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "StartFnArn") {
+		t.Errorf("error should name the missing outputs, got: %v", err)
 	}
 }
