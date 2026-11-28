@@ -192,8 +192,8 @@ layer's own settings all have defaults, overridable in `cdk.json`:
 
 | Context key | Default | Notes |
 |---|---|---|
-| `region` | `us-east-1` | g6e is not offered everywhere (absent from all of eu-west-1/2) |
-| `availabilityZones` | `us-east-1b,c,d,e` | g6e zones the start Lambda tries, in order |
+| `region` | `us-east-1` | `spinloop cloud bootstrap` sets it to the region its plan names (`CLOUD_VM_LLM_REGION`); g6e is not offered everywhere (absent from all of eu-west-1/2) |
+| `availabilityZones` | `us-east-1b,c,d,e` | g6e zones the start Lambda tries, in order; required in any region other than `us-east-1` |
 | `hfToken` | *(empty)* | Only for gated repos; used only when seeding |
 | `instanceType` | `g6e.xlarge` | Runtime GPU type, 1× L40S 48 GB, ~$1.86/hr |
 | `builderInstanceType` | `m5.xlarge` | Cheap non-GPU type used to bake the AMI |

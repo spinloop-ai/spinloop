@@ -239,6 +239,14 @@ func TestCloudList(t *testing.T) {
 		if strings.Contains(err.Error(), "No nodes") {
 			t.Errorf("ls printed an empty list rather than the failure:\n%v", err)
 		}
+		// The failure is the plane's own — where it looked and how to look
+		// elsewhere — not a missing endpoint on a plane that was never found.
+		if strings.Contains(err.Error(), "stats endpoint") {
+			t.Errorf("ls reported a missing endpoint rather than why the plane did not resolve:\n%v", err)
+		}
+		if !strings.Contains(err.Error(), "SPINLOOP_CLOUD_REGION") {
+			t.Errorf("the failure %q should say how to choose the region", err)
+		}
 	})
 
 	t.Run("a plane too old to answer fails naming the fix", func(t *testing.T) {

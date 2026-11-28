@@ -183,6 +183,23 @@ function contextList(app: App, key: string, fallback: readonly string[]): string
   return items;
 }
 
+/**
+ * The AZs for region. The default zones are us-east-1's g6e zones, so they are
+ * only a default there: in any other region the zones must be given, and
+ * synthesis fails naming the key — before `cdk bootstrap` or a deploy creates
+ * anything — rather than deploying a VPC into zones the region does not have.
+ */
+function availabilityZones(app: App, region: string): string[] {
+  if (region === DEFAULTS.region || app.node.tryGetContext('availabilityZones') !== undefined) {
+    return contextList(app, 'availabilityZones', DEFAULTS.availabilityZones);
+  }
+  throw new Error(
+    `Region ${region} has no default availability zones: set the "availabilityZones" context value ` +
+      `(in cdk.json, or -c availabilityZones=...) to the zones in ${region} that offer the GPU instance type. ` +
+      `See "Changing region?" in remote/README.md.`,
+  );
+}
+
 function contextNumber(app: App, key: string, fallback: number): number {
   const value = app.node.tryGetContext(key);
   if (value === undefined) {
@@ -226,8 +243,13 @@ export function loadConfig(
   // always win over it.
   const dotEnv = loadDotEnv(dotEnvPath);
 
+  // `spinloop cloud bootstrap` sets CLOUD_VM_LLM_REGION to the region its plan
+  // names, so the stacks deploy where the CLI said they would; an explicit
+  // -c region still wins over it.
+  const region = contextString(app, 'region', process.env.CLOUD_VM_LLM_REGION || DEFAULTS.region);
+
   return {
-    region: contextString(app, 'region', DEFAULTS.region),
+    region,
     controlPlaneVersion: contextString(
       app,
       'controlPlaneVersion',
@@ -248,7 +270,7 @@ export function loadConfig(
     maxConcurrentSeeds: contextNumber(app, 'maxConcurrentSeeds', DEFAULTS.maxConcurrentSeeds),
     seedLogRetentionDays: contextNumber(app, 'seedLogRetentionDays', DEFAULTS.seedLogRetentionDays),
     enginePort: DEFAULTS.enginePort,
-    availabilityZones: contextList(app, 'availabilityZones', DEFAULTS.availabilityZones),
+    availabilityZones: availabilityZones(app, region),
     builderInstanceType: contextString(app, 'builderInstanceType', DEFAULTS.builderInstanceType),
     imageVolumeGb: contextNumber(app, 'imageVolumeGb', DEFAULTS.imageVolumeGb),
     logRetentionDays: contextNumber(app, 'logRetentionDays', DEFAULTS.logRetentionDays),

@@ -79,6 +79,14 @@ list.
 - **WHEN** `spinloop cloud ls` runs where the plane cannot be reached
 - **THEN** the command fails naming where it looked, and prints no list
 
+#### Scenario: No plane in the region searched
+
+- **WHEN** `spinloop cloud ls` runs with a region where the control-plane
+  stack is not deployed
+- **THEN** the command fails naming the account and region searched and how to
+  choose another region, and does not tell the user to re-bootstrap for a
+  missing stats endpoint
+
 ### Requirement: A node names the harness provider
 
 When a Spinloop is applied with an `--node <name>` flag, the harness provider

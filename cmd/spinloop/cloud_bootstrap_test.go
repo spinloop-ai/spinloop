@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 type recordedStep struct {
 	argv []string
 	dir  string
+	env  []string
 }
 
 // stubBootstrapSeams wires the shared bootstrap/bake seams to hermetic fakes:
@@ -32,8 +34,8 @@ func stubBootstrapSeams(t *testing.T, alreadyDeployed bool) *[]recordedStep {
 		preflightFn = origPre
 	})
 
-	runStep = func(_ context.Context, _ string, argv []string, workDir string) error {
-		steps = append(steps, recordedStep{argv: argv, dir: workDir})
+	runStep = func(_ context.Context, _ string, argv []string, workDir string, env []string) error {
+		steps = append(steps, recordedStep{argv: argv, dir: workDir, env: env})
 		return nil
 	}
 	downloadFn = func(_ context.Context, _, destDir string) error {
@@ -261,7 +263,7 @@ func TestRunBootstrapSequence_SkipsSatisfiedSteps(t *testing.T) {
 	var steps []recordedStep
 	orig := runStep
 	t.Cleanup(func() { runStep = orig })
-	runStep = func(_ context.Context, _ string, argv []string, _ string) error {
+	runStep = func(_ context.Context, _ string, argv []string, _ string, _ []string) error {
 		steps = append(steps, recordedStep{argv: argv})
 		return nil
 	}
@@ -270,7 +272,7 @@ func TestRunBootstrapSequence_SkipsSatisfiedSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 	// node_modules present: install skips, and no bake step exists at all.
-	if err := runBootstrapSequence(context.Background(), dir, npmManager); err != nil {
+	if err := runBootstrapSequence(context.Background(), dir, "us-east-1", npmManager); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"npm run cdk -- bootstrap", "npm run deploy:image", "npm run deploy"}
@@ -390,7 +392,60 @@ func TestExecStep_PassesTheControlPlaneVersion(t *testing.T) {
 	version = "1.30.0"
 
 	check := []string{"sh", "-c", `test "$` + controlPlaneVersionEnv + `" = "1.30.0"`}
-	if err := execStep(context.Background(), "check-env", check, t.TempDir()); err != nil {
+	if err := execStep(context.Background(), "check-env", check, t.TempDir(), nil); err != nil {
 		t.Errorf("the step did not see %s=1.30.0: %v", controlPlaneVersionEnv, err)
+	}
+}
+
+// The extra environment a step is given reaches the command, on top of the
+// CLI's own.
+func TestExecStep_PassesTheStepEnvironment(t *testing.T) {
+	check := []string{"sh", "-c", `test "$` + cdkRegionEnv + `" = "eu-west-2"`}
+	if err := execStep(context.Background(), "check-env", check, t.TempDir(), regionEnv("eu-west-2")); err != nil {
+		t.Errorf("the step did not see %s=eu-west-2: %v", cdkRegionEnv, err)
+	}
+}
+
+// Every bootstrap step runs against the region the plan names. Without it the
+// CDK project falls back to its own default region, and the plane lands
+// somewhere other than the region bootstrap printed and confirmed.
+func TestBootstrap_StepsRunInThePlannedRegion(t *testing.T) {
+	isolateConfig(t)
+	stubAWSEnv(t)
+	steps := stubBootstrapSeams(t, false)
+	if err := cmdCloudBootstrap([]string{"--region", "eu-west-2", "--yes"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*steps) == 0 {
+		t.Fatal("no steps ran")
+	}
+	for _, s := range *steps {
+		for _, want := range []string{cdkRegionEnv + "=eu-west-2", "AWS_REGION=eu-west-2", "AWS_DEFAULT_REGION=eu-west-2"} {
+			if !slices.Contains(s.env, want) {
+				t.Errorf("step %v ran without %s (env %v)", s.argv, want, s.env)
+			}
+		}
+	}
+}
+
+// Bootstrap, bake and the node commands resolve the region in the same order,
+// so the plane bootstrap provisions is the one `spinloop cloud ls` searches.
+func TestResolveRegion_MatchesPlaneSearch(t *testing.T) {
+	stubAWSEnv(t)
+	t.Setenv("SPINLOOP_CLOUD_REGION", "")
+
+	if got := resolveRegion(""); got != defaultCloudRegion {
+		t.Errorf("no region anywhere: got %q, want %q", got, defaultCloudRegion)
+	}
+	t.Setenv("AWS_REGION", "eu-west-2")
+	if got := resolveRegion(""); got != "eu-west-2" {
+		t.Errorf("AWS_REGION: got %q, want eu-west-2", got)
+	}
+	t.Setenv("SPINLOOP_CLOUD_REGION", "ap-south-1")
+	if got := resolveRegion(""); got != "ap-south-1" {
+		t.Errorf("SPINLOOP_CLOUD_REGION should win over AWS_REGION: got %q", got)
+	}
+	if got := resolveRegion("us-west-2"); got != "us-west-2" {
+		t.Errorf("the flag should win: got %q", got)
 	}
 }
