@@ -1,0 +1,249 @@
+# Design
+
+## Context
+
+See proposal.md — the orchestrator can dispatch to opencode and Pi; this adds
+the Strands wrapper harness and its deployment onto AWS Bedrock AgentCore.
+
+Constraints:
+
+- `internal/harness` owns the harness abstraction (`Harness` interface:
+  `Name`/`Command`/`ConfigPath`/`Apply`/`Remove`/`State`, plus
+  `ConfigRenderer` for the docker backend). Adding a harness is one adapter
+  + one registry entry.
+- `internal/orchestrator` dispatches items through a `Launcher` — a bare
+  host process (`Dispatcher`), a docker container (`dockerLauncher`), and now
+  the `agentcore` backend (`agentcoreLauncher`) — each built from a shared
+  `launchPlan`. The one-shot form is a `map[string]func(providerKey, model,
+  instructions string) []string`; a harness absent from the map cannot be
+  dispatched.
+- The Strands CLI (`strands`, from `@strands-agents/cli`) loads an agent file
+  via `--agent <path>` and runs it in print mode (`--print`) with a positional
+  request. A TypeScript agent file is loaded as-is: the CLI reads the
+  top-level `const agent = await createHarness({...})` construction (one
+  call, at most one argument — the CLI exports the agent itself) and resolves
+  `@strands-agents/harness`, `@strands-agents/sdk` and the provider packages
+  from the CLI's own node_modules, so the wrapper needs no project folder,
+  no package.json and no npm install. The Strands harness
+  (`createHarness`) builds an agent from `model` (a `provider/name` string, a
+  bare Bedrock id, or a pre-built `Model` instance), `instructions`,
+  `skills`, and the rest.
+- The AgentCore CLI (`agentcore`, from `@aws/agentcore`) scaffolds and
+  deploys projects. A Harness is a managed agent configured in YAML — model,
+  system prompt, tools, skills — that AgentCore runs for the operator.
+  `agentcore add harness --name <name> --model <json> --system-prompt <text>
+  [--skills <json>] [--max-iterations N] [--max-tokens N] [--timeout-seconds N]`
+  writes `app/<name>/harness.yaml` + `system-prompt.md` and registers the
+  harness in `agentcore/agentcore.json`; `agentcore deploy` builds and
+  provisions it; `agentcore invoke --harness <name> --prompt <text>` invokes
+  it from the project. A harness can also be selected by ID or ARN, but the
+  CLI still looks it up from the project, so the project directory is always
+  needed.
+- A project holds either kind of agent — a Harness (managed, YAML-configured)
+  or a Runtime (code-owned) — or both. `spinloop agentcore deploy` deploys a
+  Harness into an existing project.
+- The agent image (`images/agent/Dockerfile`) bakes in the harnesses the
+  docker backend launches; it currently carries opencode and Pi, so it
+  gains the strands CLI.
+
+## Goals / Non-Goals
+
+Goals:
+
+- `strands` is a registered harness: selectable by `--harness`/`-H`,
+  `SPINLOOP_HARNESS`, the stored preference, and `harness config --set`;
+  launchable with `spinloop harness open`.
+- The orchestrator dispatches items to `strands` under the `bare` and
+  `docker` backends (the standard local options).
+- `spinloop agentcore deploy` deploys the strands harness into an existing
+  AgentCore project as a managed harness.
+- The orchestrator dispatches items to a deployed harness under a new
+  `agentcore` backend — the same admission/matching as any other backend.
+
+Non-goals:
+
+- No code-owned Runtime deployment (the generated-`main.ts` path) — the
+  managed Harness is the deployment mechanism, per the AgentCore CLI's own
+  Harness approach.
+- No managed/created project — spinloop never creates an AgentCore project;
+  the operator creates it with the AgentCore CLI first.
+- No per-item lifecycle wrapper (startup/shutdown) or env injection for the
+  `agentcore` backend — the agent runs remotely; nothing local wraps it.
+- No new GPU cloud-plane machinery; the deploy is a standalone command.
+- No static instructions or skills in the local wrapper — the Spinloop file
+  and the dispatch carry neither, so the per-item prompt is the item's
+  instructions and the wrapper carries only the model and the plumbing.
+  Skills and system prompt live in the deployed managed Harness, which the
+  deploy command configures.
+- No per-item session ids, memory, or interactive mode in the local wrapper —
+  the one-shot form is a single prompt, non-interactive.
+
+## Decisions
+
+### D1. The local wrapper harness is a generated TypeScript agent file
+
+The `strands` harness generates a small TypeScript file — the "wrapper" —
+that builds a Strands harness agent from the selection. The CLI loads it with
+`--agent <path>`; spinloop never shells out to an interactive `strands`
+session.
+
+- **TypeScript, not Python**: the repo's other Node-flavoured surface
+  (`remote/`, the AgentCore CLI it drives) is TypeScript/Node.js, and the
+  Strands CLI loads TypeScript agents natively — no interpreter, no venv,
+  no `npm install` for the wrapper (the CLI resolves the harness and provider
+  packages from its own node_modules).
+- **The file carries the model and the plumbing** — the provider's base URL
+  for a custom endpoint — never credentials: the key reaches the agent
+  through its environment, exactly as the other harnesses' key variable does.
+  A pre-built `Model` instance carries its own key source, and the harness
+  ignores effort for a pre-built instance anyway, so the wrapper sets no
+  effort.
+- **A custom endpoint uses an explicit `Model` instance**, not a
+  `provider/name` string: the gateway is an OpenAI-compatible endpoint that
+  speaks Chat Completions, and the harness's default `openai` provider builds
+  a Responses-API model, which the gateway cannot serve. The wrapper therefore
+  builds `OpenAIModel` (`@strands-agents/sdk/models/openai`) with
+  `clientConfig: { baseURL: "<base-url>" }`, `api: "chat"`, `apiKey:
+  process.env.OPENAI_API_KEY || ""` and a `modelId`, passed verbatim to
+  `createHarness`.
+- **A Bedrock selection carries a bare Bedrock model id** — the same shape
+  the Strands docs' samples use — with no custom endpoint; the standard AWS
+  credential chain is used.
+
+### D2. The wrapper's config file is per-provider, at a stable host path
+
+Like opencode/pi, the harness's "config" is a file spinloop writes. The
+wrapper file is per-provider (`<configDir>/strands/<providerID>.agent.ts`),
+written by `Apply` (and freshly rendered by `RenderProviderConfig` for the
+docker backend), never merged: a provider's wrapper carries only that
+provider's plumbing. `Remove` deletes the file; `State` reports it. The
+wrapper is never committed to the item's working directory or the project.
+
+### D3. One-shot form and the docker backend
+
+The one-shot form is `strands --print --agent <wrapper-path> <instructions>`
+— print mode, the generated agent, the item's instructions as the prompt.
+For the docker backend, the wrapper is rendered fresh and mounted at
+`/item/config/agent.ts` (the same per-launch mount pattern the other
+harnesses use); the launch args reference the container path, built by the
+docker launcher for this harness (the harness has no env-var redirect, so
+the launcher rebuilds the `--agent` arg itself rather than via the redirect
+table). The agent image gains the strands CLI (`ARG STRANDS_VERSION`).
+
+### D4. The agentcore backend invokes the deployed harness
+
+The backend is a `Launcher` in `internal/orchestrator` (a new file), built
+from the shared `launchPlan`, invoked via the AgentCore CLI:
+
+```
+agentcore invoke --harness <name> --prompt <instructions>
+```
+
+with `cwd` = the project directory (the CLI looks the harness up from the
+project). The project is configured by `--dispatch-agentcore <dir>` (flag) or
+harness.yaml's `dispatch-agentcore` field, the way `--dispatch-image`
+configures the docker backend; the harness name is configured by
+`--dispatch-agentcore-harness <name>` (flag) or harness.yaml's
+`dispatch-agentcore-harness` field — the same flag-wins-over-file pattern.
+The CLI's stdout/stderr is the item's kept log.
+
+- **The node is still used for admission accounting** (the gateway topology,
+  tags, and limits are unchanged); the deployed harness carries its own model
+  and tools, so the node's model is not applied to it.
+- **The lifecycle wrapper and harness.yaml env do not apply** — there is no
+  local process to wrap, and the deployed harness carries its own
+  configuration. Startup/shutdown scripts would have nothing meaningful to
+  wrap; env injection would be meaningless against a remote harness.
+- **The Child is the local `agentcore invoke` process** — exactly the bare
+  backend's contract (Stop/Kill signal the process group). Stopping the CLI
+  does not kill the remote invocation; the harness may finish the turn
+  server-side, but the item is recorded as aborted/failed per the loop's own
+  contract.
+
+### D5. `spinloop agentcore deploy` is a standalone command driving the CLI
+
+A new top-level `spinloop agentcore` command group with a single `deploy`
+subcommand (the same shape as `spinloop cloud`), not folded into the GPU
+cloud bootstrap — the bootstrap is scoped to the GPU control plane.
+
+```
+spinloop agentcore deploy --project <dir> --name <harness-name> \
+  --model <bedrock-model-id> [--instructions <text>] [--skills <json>] \
+  [--max-iterations <n>] [--max-tokens <n>] [--timeout-seconds <n>]
+```
+
+- `--project` (required): the existing AgentCore project to deploy into.
+  Validated: the directory exists and is an agentcore project (it carries
+  `agentcore/agentcore.json` or `pyproject.toml`). The project is never
+  created by spinloop.
+- `--name` (required): the harness name to add to the project.
+- `--model` (required): the Bedrock model id the harness carries (e.g.
+  `global.anthropic.claude-opus-5-5`).
+- `--instructions` (optional): the system prompt the harness carries.
+- `--skills` (optional): a JSON string of skill sources (git/s3/awsSkills)
+  passed through to the CLI — the same shape the harness.yaml carries.
+- `--max-iterations` / `--max-tokens` / `--timeout-seconds` (optional): the
+  per-invocation limits the harness carries.
+
+The command:
+
+1. Validates the project and the required flags.
+2. Runs `agentcore add harness --name <name> --model '{"provider":"bedrock",
+   "modelId":"<model>"}' [--system-prompt <instructions>] [--skills <json>]
+   [--max-iterations N] [--max-tokens N] [--timeout-seconds N]` in the
+   project. The CLI writes `app/<name>/harness.yaml` +
+   `system-prompt.md` and registers the harness in `agentcore.json`.
+3. Runs `agentcore deploy` in the project (the CLI packages and provisions
+   the harness).
+4. Reports the deployed harness's name and how the dispatcher invokes it
+   (`spinloop orchestrator --dispatch agentcore --dispatch-agentcore
+   <dir> --dispatch-agentcore-harness <name>`), and the harness's ARN from
+   `agentcore status` where available.
+
+The command never creates a project or resource of any kind — the operator
+creates the project with the AgentCore CLI first — and never writes
+credentials: the managed harness uses the execution role the CLI provisions,
+and the Bedrock model path needs no key.
+
+### D6. The agentcore backend reuses the orchestrator's admission loop
+
+The backend is chosen like the other backends (flag > harness.yaml > `bare`),
+fails the command before any item is worked where the project or harness
+name is missing or the AgentCore CLI is absent, and fails an item alone
+(naming it) where the invocation fails. The items file, the state, the work
+list, and the kept logs are unchanged; the item's directory still holds the
+kept log and `workspace` (created but unused — nothing runs there; the agent
+runs on the deployed harness).
+
+## Risks / Trade-offs
+
+- [Risk] The AgentCore CLI's invocation contract (payload shape, harness
+  resolution) may differ from the docs. → The backend invokes the CLI and
+  treats its output as the log; the spec tests the call contract against a
+  fake CLI, not the real one. A real deploy is verified manually by the
+  operator (the docs say so).
+- [Risk] `agentcore add harness` may fail if the harness already exists in
+  the project. → The command surfaces the CLI's error verbatim; the docs say
+  to remove or edit the harness directly for an update.
+- [Risk] Stopping a remote invocation is not possible — Stop kills the local
+  CLI process, leaving the harness's turn to finish server-side. → Accepted:
+  the item is recorded aborted per the loop's own contract; the harness is
+  the operator's resource and may continue.
+- [Risk] The local wrapper file is generated TypeScript run by the CLI's
+  runtime — a syntax error fails the launch. → `Apply` and the docker backend
+  validate the generated file (parse-check) before the launch; the bare
+  backend surfaces the failure as a failed item.
+- [Risk] The agent image must carry the strands CLI for the docker backend;
+  an image built before this change lacks it. → The image is rebuilt on the
+  next release (`ARG STRANDS_VERSION`); the docs say the docker backend
+  needs the updated image.
+
+## Migration Plan
+
+Additive only — no changes to existing harnesses, backends, or commands.
+Rollback: remove the adapter, the backend, and the command; nothing else
+changes.
+
+## Open Questions
+
+None that change the specs or the task breakdown.
