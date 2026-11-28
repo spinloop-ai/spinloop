@@ -133,7 +133,7 @@ func TestBuildPiProvider_BaseURLFallbackAndOverride(t *testing.T) {
 
 	// SPINLOOP_BASE_URL wins when no flag is given.
 	prov, _, err = BuildPiProvider("ollama", p, "llama3.2", "", envMap(map[string]string{
-		baseURLEnv: "https://from-env.example/v1",
+		BaseURLEnv: "https://from-env.example/v1",
 	}))
 	if err != nil {
 		t.Fatalf("BuildPiProvider: %v", err)
@@ -483,7 +483,7 @@ func TestBuildProviderBlock_BaseURLFromEnv(t *testing.T) {
 	p := cat.Providers["ollama"]
 
 	block, _, err := BuildProviderBlock("ollama", p, "llama3.2", "", envMap(map[string]string{
-		baseURLEnv: "https://from-env.example/v1",
+		BaseURLEnv: "https://from-env.example/v1",
 	}))
 	if err != nil {
 		t.Fatalf("BuildProviderBlock: %v", err)
@@ -501,7 +501,7 @@ func TestBuildProviderBlock_BaseURLFlagBeatsEnv(t *testing.T) {
 	p := cat.Providers["ollama"]
 
 	block, _, err := BuildProviderBlock("ollama", p, "llama3.2", "https://flag.example/v1", envMap(map[string]string{
-		baseURLEnv: "https://from-env.example/v1",
+		BaseURLEnv: "https://from-env.example/v1",
 	}))
 	if err != nil {
 		t.Fatalf("BuildProviderBlock: %v", err)

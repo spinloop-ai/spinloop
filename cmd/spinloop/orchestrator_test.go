@@ -723,3 +723,108 @@ func TestCmdOrchestrator_ExplicitHarnessFlagWinsOverHarnessYaml(t *testing.T) {
 		t.Errorf("an explicit --harness should win over harness.yaml's, got %v", err)
 	}
 }
+
+// --dispatch agentcore refuses to start where the project is missing or is not
+// an AgentCore project: the check runs at startup, before any item is worked.
+func TestCmdOrchestrator_AgentcoreBackendRequiresAProject(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+
+	err := cmdOrchestrator([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore"})
+	if err == nil {
+		t.Fatal("an agentcore backend with no project should fail")
+	}
+	if !strings.Contains(err.Error(), "--dispatch-agentcore") {
+		t.Errorf("the failure should name the project flag, got %v", err)
+	}
+	if _, err := os.Stat("work.yaml.state.json"); !os.IsNotExist(err) {
+		t.Errorf("a run that worked no item records no state, got %v", err)
+	}
+
+	// A project that is not an AgentCore project is refused the same way.
+	mustWrite(t, "not-a-project.txt", "x")
+	err = cmdOrchestrator([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore", "--dispatch-agentcore", "."})
+	if err == nil {
+		t.Fatal("an agentcore backend pointed at a non-project should fail")
+	}
+	if !strings.Contains(err.Error(), "agentcore/agentcore.json") {
+		t.Errorf("the failure should name the markers, got %v", err)
+	}
+}
+
+// --dispatch agentcore refuses to start where the harness to invoke is
+// missing: the check runs at startup, before any item is worked.
+func TestCmdOrchestrator_AgentcoreBackendRequiresAHarnessName(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
+
+	err := cmdOrchestrator([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore", "--dispatch-agentcore", "."})
+	if err == nil {
+		t.Fatal("an agentcore backend with no harness name should fail")
+	}
+	if !strings.Contains(err.Error(), "--dispatch-agentcore-harness") {
+		t.Errorf("the failure should name the harness flag, got %v", err)
+	}
+}
+
+// harness.yaml's dispatch-agentcore and dispatch-agentcore-harness are the
+// run's choice where the flags are not given: a run pointed at a valid project
+// gets past the backend's own checks and stops at the gateway instead.
+func TestCmdOrchestrator_HarnessYamlAgentcoreFieldsAreUsedWhenFlagsNotGiven(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
+	mustWrite(t, "harness.yaml", "dispatch: agentcore\ndispatch-agentcore: .\ndispatch-agentcore-harness: my-harness\n")
+
+	// The backend's own checks pass (project exists and is an AgentCore
+	// project; the harness name is set), so the run stops at the unreachable
+	// gateway — naming it, not the backend.
+	err := cmdOrchestrator([]string{"--gateway", "http://127.0.0.1:1", "-l"})
+	if err == nil {
+		t.Fatal("an unreachable gateway should stop the run")
+	}
+	if strings.Contains(err.Error(), "--dispatch-agentcore") || strings.Contains(err.Error(), "agentcore/agentcore.json") {
+		t.Errorf("the failure should not come from the backend's own checks, got %v", err)
+	}
+}
+
+// An explicit --dispatch-agentcore wins over harness.yaml's, the way an
+// explicit --dispatch wins over harness.yaml's dispatch:.
+func TestCmdOrchestrator_ExplicitAgentcoreFlagWinsOverHarnessYaml(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
+	mustWrite(t, "harness.yaml", "dispatch: agentcore\ndispatch-agentcore: .\ndispatch-agentcore-harness: my-harness\n")
+
+	// An explicit --dispatch-agentcore pointing at a non-project wins over
+	// harness.yaml's — and refuses at the backend's own check.
+	err := cmdOrchestrator([]string{"--gateway", "http://gw:4000", "-l", "--dispatch-agentcore", "not-a-project"})
+	if err == nil {
+		t.Fatal("an explicit --dispatch-agentcore pointing at a non-project should fail")
+	}
+	if !strings.Contains(err.Error(), "not-a-project") && !strings.Contains(err.Error(), "agentcore/agentcore.json") {
+		t.Errorf("the failure should come from the explicit project, got %v", err)
+	}
+}

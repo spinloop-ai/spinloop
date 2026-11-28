@@ -43,7 +43,7 @@ is in [implementation notes](internals.md).
 ## Adding a harness
 
 Start at the `Harness` interface in `internal/harness`, which holds the adapter
-registry for opencode, Pi and lucinate.
+registry for opencode, Pi, lucinate and strands.
 [`AGENTS.md`](https://github.com/spinloop-ai/spinloop/blob/main/AGENTS.md) walks
 through the contract and the invariants every adapter keeps — merges stay
 idempotent, sibling config and comments survive, and no resolved secret is ever
