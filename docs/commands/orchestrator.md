@@ -315,20 +315,25 @@ shutdown: |
   item's `dir` that is already absolute is unaffected. A relative
   `baseDir` resolves against `harness.yaml`'s own directory, so the file
   stays portable together with the items it describes.
-- **`env`** — a map added to every launch's environment, under either
-  backend. An entry naming the same variable the gateway's token is
+- **`env`** — a map added to every launch's environment, under the bare and
+  docker backends. An entry naming the same variable the gateway's token is
   presented under is refused, naming it, before the command works an item.
+  The agentcore backend carries no local launch, so this does not apply
+  there.
 - **`startup`** — a shell script run before the harness, in the item's
-  workspace directory, under the launch's full environment. A startup
-  script that exits non-zero fails the item, naming the script, before the
-  harness ever runs.
+  workspace directory, under the launch's full environment, under the bare
+  and docker backends. A startup script that exits non-zero fails the item,
+  naming the script, before the harness ever runs. Under the agentcore
+  backend this does not apply — there is no local process to wrap.
 - **`shutdown`** — a shell script run once the harness has ended —
   cleanly, failed, or aborted alike — provided a startup script ran at
-  all. An abort's own answer waits for it, bound by the same grace the
-  harness's own stop already has.
+  all, under the bare and docker backends. An abort's own answer waits for
+  it, bound by the same grace the harness's own stop already has. Under the
+  agentcore backend this does not apply.
 
 Both scripts' output joins the harness's own in the item's kept log, in
-the order they ran: startup's, then the harness's, then shutdown's.
+the order they ran: startup's, then the harness's, then shutdown's —
+neither applies under the agentcore backend.
 
 ## What it does not do
 
