@@ -29,7 +29,7 @@ func lambdaRequest(method, path string, headers map[string]string, body string) 
 		RawQueryString: "",
 		Headers:        headers,
 		RequestContext: events.LambdaFunctionURLRequestContext{
-			AccountID:    "123456789012",
+			AccountID:    "1",
 			RequestID:    "test-request",
 			APIID:        "test-ap-id",
 			DomainName:   "abc123.lambda-url.us-east-1.on.aws",
