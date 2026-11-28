@@ -408,3 +408,35 @@ func TestWrapperPath_SanitizesProviderID(t *testing.T) {
 		t.Errorf("path = %q", path)
 	}
 }
+
+func TestSupports_RejectsProvidersWithRequiredOptions(t *testing.T) {
+	// A provider requiring a caller-supplied option the wrapper cannot carry
+	// (a Vertex project, say) is not renderable.
+	p := &catalog.Provider{Name: "google-vertex", OptionsRequired: []string{"project"}}
+	if Supports(p) {
+		t.Error("a provider with required options should not be supported")
+	}
+	// The Bedrock shape (no base URL, no required options) is supported.
+	if !Supports(bedrockProvider()) {
+		t.Error("the Bedrock shape should be supported")
+	}
+	// A provider with a base URL is supported.
+	if !Supports(customEndpointProvider()) {
+		t.Error("a provider with a base URL should be supported")
+	}
+}
+
+func TestRender_RejectsUnsupportedProvider(t *testing.T) {
+	p := &catalog.Provider{Name: "google-vertex", OptionsRequired: []string{"project"}}
+	sel := spinloop.Selection{Provider: "google-vertex", Model: "gemini-2.5-pro"}
+	err := func() error {
+		_, err := Render(sel, p, func(string) string { return "" })
+		return err
+	}()
+	if err == nil {
+		t.Fatal("Render should reject an unsupported provider")
+	}
+	if !strings.Contains(err.Error(), "project") {
+		t.Errorf("error should name the missing option: %v", err)
+	}
+}

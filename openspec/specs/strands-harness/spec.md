@@ -53,6 +53,21 @@ a key SHALL reach the agent through its environment, never the file.
 - **THEN** the wrapper file carries no key; the launched agent receives the
   key through its environment
 
+### Requirement: strands rejects providers the wrapper cannot express
+
+`strands` SHALL reject a provider whose plumbing the wrapper cannot carry —
+a provider that requires a caller-supplied option the wrapper does not
+carry (a Vertex project, say). The rejection SHALL fail loudly, naming the
+provider and the missing option, rather than writing a wrapper that
+silently renders the wrong plumbing.
+
+#### Scenario: A provider with required options is rejected
+
+- **WHEN** the user applies a provider whose options the wrapper cannot
+  carry
+- **THEN** the command fails naming the provider and the missing option,
+  and no wrapper is written
+
 ### Requirement: strands has a one-shot form
 
 The orchestrator SHALL be able to run the strands harness in its
