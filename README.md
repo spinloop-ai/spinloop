@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <em>llama.cpp, vLLM, MTPLX, oMLX or Unsloth &middot; deploy local, LAN or cloud &middot; connect opencode, Pi, Lucinate, OpenClaw, Hermes etc.</em>
+  <em>llama.cpp, vLLM, MTPLX, oMLX or Unsloth &middot; deploy local, LAN or cloud &middot; connect opencode, Pi, lucinate, strands, OpenClaw, Hermes etc.</em>
 </p>
 
 ---
@@ -111,7 +111,7 @@ spinloop harness open    # launch the agent, now running it
 spinloop code            # the same launch, in one word
 ```
 
-opencode, Pi and lucinate are all supported, chosen when you launch rather than
+opencode, Pi, lucinate and strands are all supported, chosen when you launch rather than
 written into the file. A launch routed through a [fleet file](docs/commands/fleet.md)
 goes to a node that already has the model — or can load it — so the machine you
 are sitting at needs no addresses of its own.
@@ -173,8 +173,9 @@ it configures the agent for you:
   can launch the server for it. One source of truth, two jobs.
 
 Works with [opencode](https://opencode.ai),
-[Pi](https://github.com/earendil-works/pi) and
-[lucinate](https://lucinate.ai) today — pick the one you use
+[Pi](https://github.com/earendil-works/pi),
+[lucinate](https://lucinate.ai) and
+[strands](https://strandsagents.com) today — pick the one you use
 per command, or set a default. The same selection works for any of them.
 
 ## Install
@@ -258,8 +259,8 @@ spinloop harness remove -p openrouter -m deepseek/deepseek-v4-flash
 ```
 
 On opencode, `add` sets the chosen model as the default and `remove` clears it
-if it pointed at something you removed. Pi has no default-model setting, so
-`add` just registers the provider and tells you which model to pick with `/model`.
+if it pointed at something you removed. Pi and strands have no default-model
+setting, so `add` just registers the provider.
 On lucinate, `add` writes an OpenAI-compatible connection and points lucinate's
 startup default at it, so it opens straight onto the model you chose.
 
@@ -342,8 +343,8 @@ serves it locally).
 
 ## Harnesses
 
-A **harness** is the coding agent being configured. opencode is the default; Pi
-and lucinate are also supported. The harness is chosen at runtime — never baked
+A **harness** is the coding agent being configured. opencode is the default; Pi,
+lucinate and strands are also supported. The harness is chosen at runtime — never baked
 into a `Spinloop` file — so the same selection works for any of them.
 
 ```sh
@@ -356,8 +357,9 @@ spinloop harness show                # what the active harness has configured
 
 Precedence: `--harness`/`-H` flag, then `SPINLOOP_HARNESS`, then your stored
 default, then opencode. Not every provider maps to every harness — `spinloop provider list`
-shows which harnesses each one supports (AWS Bedrock, for instance, is
-opencode-only; lucinate takes the OpenAI-compatible providers). The full story —
+shows which harnesses each one supports (lucinate takes the OpenAI-compatible
+providers; strands takes anything its wrapper can express — AWS Bedrock, for
+instance, is opencode and strands). The full story —
 launching, configuring on the way in, inspecting
 any harness — is in [`docs/commands/harness.md`](docs/commands/harness.md).
 
