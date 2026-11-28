@@ -10,29 +10,29 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/harness"
 )
 
-// agentcoreRunRecorder is the fake `agentcore invoke` seam: it records the
+// runtimeRunRecorder is the fake `agentcore invoke` seam: it records the
 // argv and cwd each launch built, and answers with a fakeChild (or a launch
 // failure) a test configures.
-type agentcoreRunRecorder struct {
-	calls []agentcoreRunCall
+type runtimeRunRecorder struct {
+	calls []runtimeRunCall
 	err   error
 }
 
-type agentcoreRunCall struct {
+type runtimeRunCall struct {
 	args    []string
 	cwd     string
 	logPath string
 }
 
-func (r *agentcoreRunRecorder) invoke(args []string, cwd, logPath string) (Child, error) {
-	r.calls = append(r.calls, agentcoreRunCall{args: args, cwd: cwd, logPath: logPath})
+func (r *runtimeRunRecorder) invoke(args []string, cwd, logPath string) (Child, error) {
+	r.calls = append(r.calls, runtimeRunCall{args: args, cwd: cwd, logPath: logPath})
 	if r.err != nil {
 		return nil, r.err
 	}
 	return newFakeChild(nil, nil), nil
 }
 
-func testAgentcoreLauncher(t *testing.T) (*agentcoreLauncher, *agentcoreRunRecorder, string) {
+func testRuntimeLauncher(t *testing.T) (*runtimeLauncher, *runtimeRunRecorder, string) {
 	t.Helper()
 	work := t.TempDir()
 	project := filepath.Join(work, "project")
@@ -43,14 +43,14 @@ func testAgentcoreLauncher(t *testing.T) (*agentcoreLauncher, *agentcoreRunRecor
 	if !ok {
 		t.Fatal("strands should be registered")
 	}
-	l := NewAgentcoreLauncher(h, "http://gateway:4000", "the-token", project, "my-harness", false)
-	rec := &agentcoreRunRecorder{}
+	l := NewRuntimeLauncher(h, "http://gateway:4000", "the-token", project, "my-harness", false)
+	rec := &runtimeRunRecorder{}
 	l.invoke = rec.invoke
 	return l, rec, project
 }
 
-func TestAgentcoreLaunch_InvokesTheDeployedHarness(t *testing.T) {
-	l, rec, project := testAgentcoreLauncher(t)
+func TestRuntimeLaunch_InvokesTheDeployedHarness(t *testing.T) {
+	l, rec, project := testRuntimeLauncher(t)
 	work := filepath.Join(project, "..")
 	dir := filepath.Join(work, "item")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -84,8 +84,8 @@ func TestAgentcoreLaunch_InvokesTheDeployedHarness(t *testing.T) {
 	}
 }
 
-func TestAgentcoreLaunch_FailureNamesTheItem(t *testing.T) {
-	l, _, _ := testAgentcoreLauncher(t)
+func TestRuntimeLaunch_FailureNamesTheItem(t *testing.T) {
+	l, _, _ := testRuntimeLauncher(t)
 	item := Item{ID: "missing", Instructions: "x", Dir: filepath.Join(t.TempDir(), "nope")}
 	node := runningNode("n", "org/model", nil)
 
@@ -96,8 +96,8 @@ func TestAgentcoreLaunch_FailureNamesTheItem(t *testing.T) {
 	}
 }
 
-func TestAgentcoreLaunch_InvokeFailureNamesTheItem(t *testing.T) {
-	l, rec, _ := testAgentcoreLauncher(t)
+func TestRuntimeLaunch_InvokeFailureNamesTheItem(t *testing.T) {
+	l, rec, _ := testRuntimeLauncher(t)
 	rec.err = errors.New("boom")
 	dir := t.TempDir()
 	item := Item{ID: "item-1", Instructions: "x", Dir: dir}
@@ -110,11 +110,11 @@ func TestAgentcoreLaunch_InvokeFailureNamesTheItem(t *testing.T) {
 	}
 }
 
-func TestCheckAgentcoreCLI(t *testing.T) {
+func TestCheckRuntimeCLI(t *testing.T) {
 	// A missing CLI fails naming the fix; the harness's own test environment
 	// has no agentcore on PATH, so the failure branch is the honest one here.
 	// (The happy path is exercised by the orchestrator's integration tests.)
-	err := CheckAgentcoreCLI()
+	err := CheckRuntimeCLI()
 	if err != nil && strings.Contains(err.Error(), "@aws/agentcore") {
 		return
 	}
@@ -122,11 +122,11 @@ func TestCheckAgentcoreCLI(t *testing.T) {
 	if err == nil {
 		return
 	}
-	t.Errorf("CheckAgentcoreCLI: %v", err)
+	t.Errorf("CheckRuntimeCLI: %v", err)
 }
 
-func TestAgentcoreLauncher_WithBaseDir(t *testing.T) {
-	l, _, _ := testAgentcoreLauncher(t)
+func TestRuntimeLauncher_WithBaseDir(t *testing.T) {
+	l, _, _ := testRuntimeLauncher(t)
 	base := t.TempDir()
 	l.WithBaseDir(base)
 	// A relative item dir resolves against the base dir.

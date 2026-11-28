@@ -1,4 +1,4 @@
-// spinloop agentcore: deploy the strands harness onto an existing AWS
+// spinloop runtime: deploy the strands harness onto an existing AWS
 // Bedrock AgentCore project, via the AgentCore CLI's managed-harness
 // approach. The group itself does nothing — see groupFallback.
 package main
@@ -13,19 +13,19 @@ import (
 	"regexp"
 
 	"github.com/spf13/cobra"
-	"github.com/spinloop-ai/spinloop/internal/agentcore"
+	"github.com/spinloop-ai/spinloop/internal/runtime"
 )
 
-// agentcoreCmd builds the `agentcore` command group. The parent does
+// runtimeCmd builds the `runtime` command group. The parent does
 // nothing itself — see groupFallback.
-func agentcoreCmd() *cobra.Command {
+func runtimeCmd() *cobra.Command {
 	c := &cobra.Command{
-		Use:   "agentcore",
-		Short: "deploy the strands harness onto a Bedrock AgentCore project",
+		Use:   "runtime",
+		Short: "deploy the strands harness onto a Bedrock AgentCore runtime",
 		Long: `deploys the strands harness onto an existing Bedrock AgentCore
 project in an AWS account, via the AgentCore CLI's managed-harness
 approach, so the orchestrator can run items on the deployed harness. The
-group does nothing on its own — ` + "`deploy`" + ` is its only subcommand.
+group does nothing on its own — ` + "`init` and `deploy`" + ` are its subcommands.
 The operator creates the project with the AgentCore CLI first; spinloop
 never creates a project or a resource of any kind.`,
 		Args:          groupArgs,
@@ -33,12 +33,64 @@ never creates a project or a resource of any kind.`,
 		SilenceUsage:  true,
 		RunE:          groupFallback,
 	}
-	c.AddCommand(agentcoreDeployCmd())
+	c.AddCommand(runtimeInitCmd())
+	c.AddCommand(runtimeDeployCmd())
 	return c
 }
 
-// agentcoreDeployCmd builds the `deploy` subcommand.
-func agentcoreDeployCmd() *cobra.Command {
+// runtimeInitCmd builds the `init` subcommand: the instructions for
+// getting started with the runtime backend. It creates nothing — it
+// prints and exits.
+func runtimeInitCmd() *cobra.Command {
+	c := &cobra.Command{
+		Use:   "init",
+		Short: "print the instructions for getting started",
+		Long: `prints the instructions for getting started with the runtime
+backend — the AgentCore CLI commands to run, then the deploy, then the
+dispatch. Nothing is created and nothing is deployed.`,
+		Args:              cobra.NoArgs,
+		SilenceErrors:     true,
+		SilenceUsage:      true,
+		ValidArgsFunction: noPositionals,
+		RunE: func(c *cobra.Command, _ []string) error {
+			return runRuntimeInit()
+		},
+	}
+	return c
+}
+
+// runRuntimeInit prints the getting-started instructions. The CLI is the
+// deploy mechanism throughout — spinloop never creates a project, a
+// harness or a resource of any kind.
+func runRuntimeInit() error {
+	fmt.Print(`getting started with spinloop runtime:
+
+  1. Install the AgentCore CLI (Node.js 20.12 or newer):
+       npm install -g @aws/agentcore
+
+  2. Create the project — the CLI's own wizard guides you through it:
+       agentcore create --name my-project
+       cd my-project
+
+  3. Deploy the strands harness into the project:
+       spinloop runtime deploy --project ./my-project --name strands --model <bedrock-model-id>
+
+  4. Check the deployment:
+       agentcore status --json
+
+  5. Run items on the deployed harness:
+       spinloop orchestrator --dispatch runtime \
+         --dispatch-runtime ./my-project \
+         --dispatch-runtime-harness strands
+
+see 'spinloop runtime deploy --help' for the full flag set, and the
+AgentCore CLI's own docs for the create flow.
+`)
+	return nil
+}
+
+// runtimeDeployCmd builds the `deploy` subcommand.
+func runtimeDeployCmd() *cobra.Command {
 	var project, name, model, instructions, skills string
 	var maxIterations, maxTokens, timeoutSeconds int
 	c := &cobra.Command{
@@ -52,13 +104,13 @@ first, with the AgentCore CLI; spinloop never creates a project.
 
 The deployed harness carries the model, system prompt and skills this
 command passes it — the dispatcher runs items on it with --dispatch
-agentcore (see the orchestrator's --help).`,
+runtime (see the orchestrator's --help).`,
 		Args:              cobra.NoArgs,
 		SilenceErrors:     true,
 		SilenceUsage:      true,
 		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, _ []string) error {
-			return runAgentcoreDeploy(project, name, model, instructions, skills, maxIterations, maxTokens, timeoutSeconds)
+			return runRuntimeDeploy(project, name, model, instructions, skills, maxIterations, maxTokens, timeoutSeconds)
 		},
 	}
 	fs := c.Flags()
@@ -74,9 +126,9 @@ agentcore (see the orchestrator's --help).`,
 	return c
 }
 
-// runAgentcoreStep runs one `agentcore <args...>` invocation in project,
+// runRuntimeStep runs one `agentcore <args...>` invocation in project,
 // streaming its stdio — the seam tests replace.
-var runAgentcoreStep = func(project string, args []string) error {
+var runRuntimeStep = func(project string, args []string) error {
 	cmd := exec.Command("agentcore", args...)
 	cmd.Dir = project
 	cmd.Stdin = os.Stdin
@@ -91,9 +143,9 @@ var runAgentcoreStep = func(project string, args []string) error {
 	return nil
 }
 
-// runAgentcoreCapture runs one `agentcore <args...>` invocation in project,
+// runRuntimeCapture runs one `agentcore <args...>` invocation in project,
 // capturing its output — the seam tests replace.
-var runAgentcoreCapture = func(project string, args []string) (string, error) {
+var runRuntimeCapture = func(project string, args []string) (string, error) {
 	cmd := exec.Command("agentcore", args...)
 	cmd.Dir = project
 	var out bytes.Buffer
@@ -109,18 +161,18 @@ var runAgentcoreCapture = func(project string, args []string) (string, error) {
 // followed by letters, numbers or underscores.
 var harnessNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 
-// runAgentcoreDeploy is the body of `spinloop agentcore deploy`.
-func runAgentcoreDeploy(project, name, model, instructions, skills string, maxIterations, maxTokens, timeoutSeconds int) error {
+// runRuntimeDeploy is the body of `spinloop runtime deploy`.
+func runRuntimeDeploy(project, name, model, instructions, skills string, maxIterations, maxTokens, timeoutSeconds int) error {
 	if project == "" {
 		return fmt.Errorf("--project is required (the existing AgentCore project to deploy into)")
 	}
-	if err := agentcore.ValidateProject(project); err != nil {
+	if err := runtime.ValidateProject(project); err != nil {
 		return err
 	}
 	if !harnessNamePattern.MatchString(name) {
 		return fmt.Errorf("--name %q is not a valid harness name (it must start with a letter and contain letters, numbers or underscores)", name)
 	}
-	args, err := agentcore.AddHarnessArgs(agentcore.AddHarnessOptions{
+	args, err := runtime.AddHarnessArgs(runtime.AddHarnessOptions{
 		Name:           name,
 		Model:          model,
 		Instructions:   instructions,
@@ -132,26 +184,26 @@ func runAgentcoreDeploy(project, name, model, instructions, skills string, maxIt
 	if err != nil {
 		return err
 	}
-	if err := runAgentcoreStep(project, args); err != nil {
+	if err := runRuntimeStep(project, args); err != nil {
 		return err
 	}
-	if err := runAgentcoreStep(project, []string{"deploy"}); err != nil {
+	if err := runRuntimeStep(project, []string{"deploy"}); err != nil {
 		return err
 	}
 
 	fmt.Printf("Deployed harness %q to %s.\n\n", name, project)
-	fmt.Printf("Dispatch items through it:\n  spinloop orchestrator --dispatch agentcore --dispatch-agentcore %s --dispatch-agentcore-harness %s\n", project, name)
-	if arn := agentcoreHarnessARN(project, name); arn != "" {
+	fmt.Printf("Dispatch items through it:\n  spinloop orchestrator --dispatch runtime --dispatch-runtime %s --dispatch-runtime-harness %s\n", project, name)
+	if arn := runtimeHarnessARN(project, name); arn != "" {
 		fmt.Printf("\nARN: %s\n", arn)
 	}
 	return nil
 }
 
-// agentcoreHarnessARN best-effort reads the deployed harness's ARN from
+// runtimeHarnessARN best-effort reads the deployed harness's ARN from
 // `agentcore status --json`; it returns "" where the call fails or no
 // ARN is found.
-func agentcoreHarnessARN(project, name string) string {
-	out, err := runAgentcoreCapture(project, []string{"status", "--json"})
+func runtimeHarnessARN(project, name string) string {
+	out, err := runRuntimeCapture(project, []string{"status", "--json"})
 	if err != nil {
 		return ""
 	}
@@ -159,5 +211,5 @@ func agentcoreHarnessARN(project, name string) string {
 	if err := json.Unmarshal([]byte(out), &doc); err != nil {
 		return ""
 	}
-	return agentcore.FindHarnessARN(doc, name)
+	return runtime.FindHarnessARN(doc, name)
 }
