@@ -193,6 +193,14 @@ function's environment at invocation time; a node whose source the ZIP cannot
 provide — an alias, which the machine-local registry cannot carry — fails the
 deploy naming the node and the fix.
 
+The deploy sets only `SPINLOOP_API_TOKEN` on the function. If the fleet file
+names node tokens (a node's `tokenEnv`, `engineTokenEnv`, or the file's
+fleet-wide `apiKeyEnv`), those variables must be set on the function itself
+— `aws lambda update-function-configuration --function-name <the gateway
+function> --environment "Variables={VAR=<value>,...}"` — or the gateway fails
+at cold start naming the variable, the same as any hosting. An ungated fleet
+(no token-requiring nodes) needs nothing further.
+
 The stack creates one custom-runtime Lambda (ARM_64, 900 s, bounded-retention
 log group) behind a Lambda Function URL configured for `RESPONSE_STREAM` — the
 same streamed replies as the foreground gateway — with the URL's own auth off:
