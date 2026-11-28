@@ -8,6 +8,7 @@ while you're using it.
 spinloop cloud bootstrap  # once per account: deploy the control plane
 spinloop cloud auth       # store or report the credential this machine signs with
 spinloop cloud bake       # bake the runner AMI(s) a node runs from
+spinloop cloud gateway    # host the fleet gateway on AWS Lambda (deploy/destroy)
 spinloop cloud deploy     # create an endpoint (node) and tell it what to serve
 spinloop cloud start      # boot it; with --print-env, prints the exports your agent needs
 spinloop status --node <name>     # is it up? is it healthy?
@@ -168,6 +169,46 @@ configure the harness from a deployed node with no Spinloop at all. It
 appears once the control plane has been redeployed with `spinloop cloud
 bootstrap`; an older control plane simply omits it, and `spinloop harness open
 --node` with no Spinloop fails naming that as the fix.
+
+## Hosting the gateway on AWS Lambda
+
+The fleet gateway — the one address a fleet is served under — can be hosted on
+AWS Lambda instead of on a machine. `spinloop cloud gateway deploy --fleet
+<path>` stages the function ZIP (the gateway binary, the fleet file and every
+Spinloop source the file names, baked under `/var/task/config/`), deploys the
+gateway stack (`cloud-vm-llm-gateway`) through the same version-matched-sources
+machinery as `bootstrap`, and prints the Function URL to name in the fleet
+file's `gateway` section:
+
+```sh
+spinloop cloud gateway deploy --fleet ./fleet.yaml
+```
+
+The deploy requires a caller token — `--api-token <value>` or `SPINLOOP_API_TOKEN`
+— which becomes the function's `SPINLOOP_API_TOKEN` at deploy time; the token
+never enters the ZIP, the command line, the stack outputs or the plan. No token
+refuses the deploy, before anything is built. The fleet file baked in names
+environment variables, and every node and engine token resolves from the
+function's environment at invocation time; a node whose source the ZIP cannot
+provide — an alias, which the machine-local registry cannot carry — fails the
+deploy naming the node and the fix.
+
+The stack creates one custom-runtime Lambda (ARM_64, 900 s, bounded-retention
+log group) behind a Lambda Function URL configured for `RESPONSE_STREAM` — the
+same streamed replies as the foreground gateway — with the URL's own auth off:
+the gateway's own bearer token is the only caller gate. The function's role is
+scoped to what the gateway needs: invoking the start and stats control-plane
+functions and describing the control-plane stack for discovery. No instance,
+no EIP, no always-on resource.
+
+```sh
+spinloop cloud gateway destroy   # removes the gateway stack and nothing else
+```
+
+Both commands take `--ref`, `--dir`, `--region`, `--package-manager`,
+`--dry-run` and `--yes`. The destroy removes exactly the gateway stack — no
+environment, instance, control-plane function or other stack — and is a no-op
+when the stack is not deployed.
 
 ## Listing nodes
 
@@ -572,6 +613,9 @@ naming who deployed the node first, since it may not be yours.
 
 `bootstrap` and `bake` have their own too (`--ref`, `--dir`, `--region`,
 `--package-manager`, and `--no-wait` on bake) — see their sections above.
+`gateway deploy` and `gateway destroy` have their own too (`--ref`, `--dir`,
+`--region`, `--package-manager`, `--api-token` on the deploy, and
+`--dry-run`/`--yes` on both) — see [hosting the gateway](#hosting-the-gateway-on-aws-lambda).
 `logs` has its own set — see [reading the logs](#reading-the-logs).
 
 ## Notes
@@ -598,3 +642,4 @@ naming who deployed the node first, since it may not be yours.
 - [The `Spinloop` file](../spinloop-file.md) — what the Spinloop serves
 - [`spinloop serve`](serve.md) — the same Spinloop, run on your own machine
 - [`spinloop harness apply`](harness.md#spinloop-harness-apply) — point your agent at the endpoint
+- [`spinloop gateway`](gateway.md) — the foreground hosting of the same gateway

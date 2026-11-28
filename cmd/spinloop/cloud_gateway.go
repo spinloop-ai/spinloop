@@ -1,0 +1,645 @@
+package main
+
+import (
+	"archive/zip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"github.com/spinloop-ai/spinloop/internal/cloud"
+	"github.com/spinloop-ai/spinloop/internal/fleet"
+)
+
+// gatewayStackName is the CloudFormation stack the gateway deploys — the
+// cloud-vm-llm control plane's own sibling, holding the gateway Lambda and
+// its Function URL. Destroy removes exactly this stack and nothing else.
+const gatewayStackName = "cloud-vm-llm-gateway"
+
+// gatewayEnvVar names the environment variable the CDK app reads the caller
+// token from when it synthesizes the function's environment. The deploy sets
+// it on the cdk invocation; the token never appears in the ZIP, the command
+// line, the stack outputs or the plan.
+const gatewayTokenEnvVar = "SPINLOOP_API_TOKEN"
+
+// Gateway-specific seams, shared by deploy and destroy. The binary stage is
+// the one deploy-time build: it downloads the release's linux/arm64 binary
+// for a clean release, or builds it from the source tree for a dev build.
+var (
+	downloadBinaryFn = cloud.DownloadBinary
+	buildBinaryFn    = buildGatewayBinary
+	outputsFn        = cloud.StackOutputs
+)
+
+// cloudGatewayCmd builds the gateway parent and its subcommands: deploy and
+// destroy. The parent does nothing itself — see groupFallback.
+func cloudGatewayCmd() *cobra.Command {
+	c := &cobra.Command{
+		Use:   "gateway",
+		Short: "deploy and remove the fleet gateway on AWS Lambda",
+		Long: `hosts the fleet gateway — the one address a fleet is served under —
+as an AWS Lambda behind a Function URL, via the gateway stack in the
+remote/ CDK project. The deploy stages the function ZIP (the gateway binary
+and the fleet file it serves, with the Spinloop sources the file names),
+deploys the stack, and prints the Function URL to name in the fleet file's
+gateway section. destroy removes the stack and nothing else.`,
+		Args:          groupArgs,
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE:          groupFallback,
+	}
+	c.AddCommand(cloudGatewayDeployCmd(), cloudGatewayDestroyCmd())
+	return c
+}
+
+// cloudGatewayDeployCmd deploys the fleet gateway to AWS Lambda.
+func cloudGatewayDeployCmd() *cobra.Command {
+	var (
+		fleetPath string
+		apiToken  string
+		ref       string
+		dir       string
+		region    string
+		dryRun    bool
+		assumeYes bool
+		pkgMgr    string
+	)
+	c := &cobra.Command{
+		Use:   "deploy",
+		Short: "deploy the fleet gateway to AWS Lambda",
+		Long: `deploys the fleet gateway to AWS Lambda: stages the function ZIP
+(the gateway binary plus the fleet file it serves and the Spinloop sources
+the file names), drives the gateway stack's deploy through the same
+version-matched-sources machinery as bootstrap, and prints the Function URL
+to name in the fleet file's gateway section.`,
+		Args:              cobra.NoArgs,
+		SilenceErrors:     true,
+		SilenceUsage:      true,
+		ValidArgsFunction: noPositionals,
+		RunE: func(c *cobra.Command, _ []string) error {
+			resolve(c)
+			return runCloudGatewayDeploy(fleetPath, apiToken, ref, dir, region, dryRun, assumeYes, pkgMgr)
+		},
+	}
+	fs := c.Flags()
+	fs.StringVarP(&fleetPath, "fleet", "f", "", "path to the fleet file to serve (required)")
+	fs.StringVar(&apiToken, "api-token", "", "the gateway's bearer token (default: SPINLOOP_API_TOKEN)")
+	fs.StringVar(&ref, "ref", "", "git ref of remote/ to download (default: matches this binary)")
+	fs.StringVar(&dir, "dir", "", "where to place the downloaded remote/ sources")
+	fs.StringVar(&region, "region", "", "AWS region (default: AWS_REGION or us-east-1)")
+	fs.BoolVarP(&dryRun, "dry-run", "n", false, "print the plan and exit without doing anything")
+	fs.BoolVarP(&assumeYes, "yes", "y", false, "skip the confirmation prompt")
+	fs.StringVar(&pkgMgr, "package-manager", "", "package manager to use: pnpm or npm (default: auto-detect, preferring pnpm)")
+	fs.SetInterspersed(false)
+	compRegister(c, "fleet", compFiles)
+	return c
+}
+
+// cloudGatewayDestroyCmd removes the gateway stack.
+func cloudGatewayDestroyCmd() *cobra.Command {
+	var (
+		ref       string
+		dir       string
+		region    string
+		dryRun    bool
+		assumeYes bool
+		pkgMgr    string
+	)
+	c := &cobra.Command{
+		Use:   "destroy",
+		Short: "remove the gateway stack",
+		Long: `removes the gateway stack — the Lambda and its Function URL — and
+nothing else: no environment, instance, control-plane function or other
+stack.`,
+		Args:              cobra.NoArgs,
+		SilenceErrors:     true,
+		SilenceUsage:      true,
+		ValidArgsFunction: noPositionals,
+		RunE: func(c *cobra.Command, _ []string) error {
+			resolve(c)
+			return runCloudGatewayDestroy(ref, dir, region, dryRun, assumeYes, pkgMgr)
+		},
+	}
+	fs := c.Flags()
+	fs.StringVar(&ref, "ref", "", "git ref of remote/ to download (default: matches this binary)")
+	fs.StringVar(&dir, "dir", "", "where to find the downloaded remote/ sources")
+	fs.StringVar(&region, "region", "", "AWS region (default: AWS_REGION or us-east-1)")
+	fs.BoolVarP(&dryRun, "dry-run", "n", false, "print the plan and exit without doing anything")
+	fs.BoolVarP(&assumeYes, "yes", "y", false, "skip the confirmation prompt")
+	fs.StringVar(&pkgMgr, "package-manager", "", "package manager to use: pnpm or npm (default: auto-detect, preferring pnpm)")
+	fs.SetInterspersed(false)
+	compRegister(c, "dir", compFiles)
+	return c
+}
+
+// cmdCloudGateway runs the command through the tree — the seam the suite calls.
+func cmdCloudGateway(args []string) error { return execCmd(cloudGatewayCmd(), args) }
+
+// resolveGatewayToken resolves the caller token the deploy sets on the
+// function: --api-token when given, else the SPINLOOP_API_TOKEN environment
+// variable. A missing token is a refusal, not an ungated deploy.
+func resolveGatewayToken(flagValue string) (string, error) {
+	if flagValue != "" {
+		return flagValue, nil
+	}
+	if v := os.Getenv(gatewayTokenEnvVar); v != "" {
+		return v, nil
+	}
+	return "", fmt.Errorf(
+		"the gateway needs a caller token — pass --api-token <value> or set %s in the environment (the token never enters the ZIP)",
+		gatewayTokenEnvVar)
+}
+
+// runCloudGatewayDeploy is the body of `spinloop cloud gateway deploy`.
+func runCloudGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun, assumeYes bool, pkgMgr string) error {
+	if fleetPath == "" {
+		return fmt.Errorf("pass --fleet <path> to name the fleet file to serve")
+	}
+
+	// The fleet file is read and validated up front: the plan names what the
+	// ZIP carries, and a file that cannot be staged must fail here rather
+	// than after a confirmation.
+	cfg, err := fleet.Load(fleetPath)
+	if err != nil {
+		return err
+	}
+	if err := validateFleetSources(cfg); err != nil {
+		return err
+	}
+
+	token, err := resolveGatewayToken(apiToken)
+	if err != nil {
+		return err
+	}
+
+	pmName, pmPinned, err := resolvePackageManagerName(pkgMgr)
+	if err != nil {
+		return err
+	}
+
+	loc, err := resolveSourceLocation(ref, dir)
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	resolvedRegion := resolveRegion(region)
+
+	// AWS is best-effort for the plan; it is hard-required for a real run.
+	account := "unknown"
+	gatewayDeployed := false
+	cfgAWS, credsErr := loadCreds(ctx, resolvedRegion)
+	if credsErr == nil {
+		if acct, err := accountFn(ctx, cfgAWS); err == nil {
+			account = acct
+		}
+		if dep, err := stackDeployedFn(ctx, cfgAWS, gatewayStackName); err == nil {
+			gatewayDeployed = dep
+		}
+	}
+
+	var pm packageManager
+	if !dryRun {
+		selected, err := preflightFn(pmName, pmPinned)
+		if err != nil {
+			return err
+		}
+		pm = selected
+		if credsErr != nil {
+			return fmt.Errorf(
+				"resolving AWS credentials: %w (configure env credentials, a profile or an SSO session)", credsErr)
+		}
+		// The gateway stack imports the control plane's outputs, so the plane
+		// must exist first — the same fail-fast bake makes.
+		deployed, err := stackDeployedFn(ctx, cfgAWS, controlPlaneStackName)
+		if err != nil {
+			return err
+		}
+		if !deployed {
+			return fmt.Errorf(
+				"the control plane is not deployed in %s — run `spinloop cloud bootstrap` first", resolvedRegion)
+		}
+	} else {
+		pm, _ = selectPackageManager(pmName)
+	}
+
+	renderGatewayPlan(account, resolvedRegion, fleetPath, loc.ref, loc.dir, gatewayDeployed, pm)
+
+	if dryRun {
+		return nil
+	}
+	if !assumeYes && !confirmProceed() {
+		fmt.Fprintln(os.Stderr, "Aborted; nothing was created.")
+		return nil
+	}
+
+	// The ZIP is built before anything is deployed: the plan has already been
+	// shown, so the build is the one thing that can fail after the plan.
+	stagingDir, err := stageGatewayAsset(ctx, cfg, fleetPath, version, downloadBinaryFn, buildBinaryFn)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stagingDir)
+
+	if err := downloadFn(ctx, loc.ref, loc.dir); err != nil {
+		return err
+	}
+
+	fmt.Fprintf(os.Stderr, "\nUsing %s to run the CDK project.\n", pm.name)
+	run := func(name string, argv ...string) error {
+		return runStep(ctx, name, argv, loc.dir, append(regionEnv(resolvedRegion), gatewayTokenEnvVar+"="+token))
+	}
+	if !dirExists(filepath.Join(loc.dir, "node_modules")) {
+		if err := run("install", pm.install...); err != nil {
+			return err
+		}
+	}
+	zipPath := filepath.Join(stagingDir, "gateway.zip")
+	if err := run("deploy:gateway", pm.script("cdk", "deploy", gatewayStackName, "-c", "gatewayAsset="+zipPath)...); err != nil {
+		return err
+	}
+
+	outputs, err := outputsFn(ctx, cfgAWS, gatewayStackName)
+	if err != nil {
+		return err
+	}
+	url := outputs["GatewayUrl"]
+	if url == "" {
+		return fmt.Errorf("the gateway stack deployed but reported no Function URL — check the stack's outputs in the AWS console")
+	}
+	fmt.Printf("\nThe gateway is deployed.\nName it in the fleet file's gateway section:\n\n    url: %s\n", url)
+
+	return pruneSourceCaches(loc)
+}
+
+// runCloudGatewayDestroy is the body of `spinloop cloud gateway destroy`.
+func runCloudGatewayDestroy(ref, dir, region string, dryRun, assumeYes bool, pkgMgr string) error {
+	pmName, pmPinned, err := resolvePackageManagerName(pkgMgr)
+	if err != nil {
+		return err
+	}
+
+	loc, err := resolveSourceLocation(ref, dir)
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	resolvedRegion := resolveRegion(region)
+
+	// AWS is best-effort for the plan; it is hard-required for a real run.
+	account := "unknown"
+	gatewayDeployed := false
+	cfgAWS, credsErr := loadCreds(ctx, resolvedRegion)
+	if credsErr == nil {
+		if acct, err := accountFn(ctx, cfgAWS); err == nil {
+			account = acct
+		}
+		if dep, err := stackDeployedFn(ctx, cfgAWS, gatewayStackName); err == nil {
+			gatewayDeployed = dep
+		}
+	}
+
+	var pm packageManager
+	if !dryRun {
+		selected, err := preflightFn(pmName, pmPinned)
+		if err != nil {
+			return err
+		}
+		pm = selected
+		if credsErr != nil {
+			return fmt.Errorf(
+				"resolving AWS credentials: %w (configure env credentials, a profile or an SSO session)", credsErr)
+		}
+	} else {
+		pm, _ = selectPackageManager(pmName)
+	}
+
+	renderGatewayDestroyPlan(account, resolvedRegion, loc.ref, loc.dir, gatewayDeployed, pm)
+
+	if dryRun {
+		return nil
+	}
+	if !gatewayDeployed {
+		fmt.Fprintln(os.Stderr, "The gateway stack is not deployed; nothing to remove.")
+		return nil
+	}
+	if !assumeYes && !confirmProceed() {
+		fmt.Fprintln(os.Stderr, "Aborted; nothing was removed.")
+		return nil
+	}
+
+	if err := downloadFn(ctx, loc.ref, loc.dir); err != nil {
+		return err
+	}
+
+	fmt.Fprintf(os.Stderr, "\nUsing %s to run the CDK project.\n", pm.name)
+	run := func(name string, argv ...string) error {
+		return runStep(ctx, name, argv, loc.dir, regionEnv(resolvedRegion))
+	}
+	if !dirExists(filepath.Join(loc.dir, "node_modules")) {
+		if err := run("install", pm.install...); err != nil {
+			return err
+		}
+	}
+	if err := run("destroy", pm.script("cdk", "destroy", gatewayStackName)...); err != nil {
+		return err
+	}
+
+	fmt.Println("\nThe gateway is removed. No other stack or resource was touched.")
+
+	return pruneSourceCaches(loc)
+}
+
+// validateFleetSources reports the nodes whose Spinloop source the function
+// cannot carry — an alias, which the alias registry (machine-local) resolves —
+// naming the node and the fix. A node with no source at all is already
+// reported by the fleet file's own validation; this checks the sources that
+// exist but cannot ride in the ZIP.
+func validateFleetSources(cfg *fleet.Config) error {
+	for _, node := range cfg.Nodes {
+		_, source, err := resolveNodeSpinloop(node, cfg.Dir)
+		if err != nil {
+			return err
+		}
+		if strings.HasPrefix(source, "alias ") {
+			return fmt.Errorf(
+				"node %q names its Spinloop through an alias, which the function cannot carry (the alias registry is machine-local): give the node a `file:` field or a subdirectory beside the fleet file",
+				node.Name)
+		}
+	}
+	return nil
+}
+
+// stageGatewayAsset builds the function ZIP for the fleet cfg: the gateway
+// binary, the fleet file and every Spinloop source the file names, under
+// /var/task/config/. It returns the staging directory (the ZIP and its
+// inputs); the caller removes it.
+//
+// The binary is the running release's linux/arm64 build for a clean release,
+// or a go build from the current directory for a dev build — the same source
+// tree the CLI was built from. No secret enters the ZIP: the fleet file names
+// environment variables, and the caller token is set on the function at deploy
+// time, never baked in.
+func stageGatewayAsset(ctx context.Context, cfg *fleet.Config, fleetPath, version string, downloadBinaryFn func(context.Context, string, string) error, buildBinaryFn func(context.Context, string, string) error) (string, error) {
+	stagingDir, err := os.MkdirTemp("", "spinloop-gateway-")
+	if err != nil {
+		return "", err
+	}
+	fail := func(err error) (string, error) {
+		os.RemoveAll(stagingDir)
+		return "", err
+	}
+
+	// The binary: the release's own build for a clean version, else a build
+	// from the source tree this binary came from.
+	binaryPath := filepath.Join(stagingDir, "bootstrap")
+	if cloud.IsCleanReleaseVersion(version) {
+		ref := cloud.ResolveRef(version, "")
+		if err := downloadBinaryFn(ctx, ref, binaryPath); err != nil {
+			return fail(err)
+		}
+	} else {
+		repoDir, err := sourceTreeDir(".")
+		if err != nil {
+			return fail(err)
+		}
+		if err := buildBinaryFn(ctx, repoDir, binaryPath); err != nil {
+			return fail(err)
+		}
+	}
+	if err := os.Chmod(binaryPath, 0o755); err != nil {
+		return fail(err)
+	}
+
+	// The fleet file, and every Spinloop source the file names, under config/.
+	configDir := filepath.Join(stagingDir, "config")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		return fail(err)
+	}
+	if err := copyFile(fleetPath, filepath.Join(configDir, "fleet.yaml")); err != nil {
+		return fail(err)
+	}
+	for _, node := range cfg.Nodes {
+		arg, _, err := resolveNodeSpinloop(node, cfg.Dir)
+		if err != nil {
+			return fail(err)
+		}
+		rel, err := filepath.Rel(cfg.Dir, arg)
+		if err != nil {
+			return fail(err)
+		}
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+			return fail(fmt.Errorf("node %q's source %s is outside the fleet file's directory — the ZIP can only carry sources beside the fleet file", node.Name, rel))
+		}
+		if err := copyPath(arg, filepath.Join(configDir, rel)); err != nil {
+			return fail(err)
+		}
+	}
+
+	// The ZIP: bootstrap at the root (the custom runtime's entrypoint), the
+	// fleet file and its sources under config/.
+	zipPath := filepath.Join(stagingDir, "gateway.zip")
+	if err := writeZip(zipPath, stagingDir); err != nil {
+		return fail(err)
+	}
+	return stagingDir, nil
+}
+
+// sourceTreeDir reports the repository root when dir is one — the directory
+// holding both go.mod and cmd/spinloop/main.go. A dev build has no release
+// artifact, so the binary must be built from this tree; the error names the
+// fix.
+func sourceTreeDir(dir string) (string, error) {
+	goMod := filepath.Join(dir, "go.mod")
+	mainGo := filepath.Join(dir, "cmd", "spinloop", "main.go")
+	if info, err := os.Stat(goMod); err != nil || info.IsDir() {
+		return "", fmt.Errorf("a development build has no release artifact — run this from the spinloop source tree, or install a released spinloop")
+	}
+	if _, err := os.Stat(mainGo); err != nil {
+		return "", fmt.Errorf("a development build has no release artifact — run this from the spinloop source tree, or install a released spinloop")
+	}
+	return dir, nil
+}
+
+// buildGatewayBinary compiles the gateway for the Lambda runtime (linux/arm64,
+// CGO off — a custom runtime ships a statically linked binary).
+func buildGatewayBinary(ctx context.Context, repoDir, dest string) error {
+	cmd := exec.CommandContext(ctx, "go", "build", "-o", dest, "./cmd/spinloop")
+	cmd.Dir = repoDir
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=0")
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("go not found on PATH — a development build needs Go to compile the gateway binary")
+		}
+		return fmt.Errorf("building the gateway binary for linux/arm64: %w", err)
+	}
+	return nil
+}
+
+// copyFile copies a single file.
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	if _, err := io.Copy(out, in); err != nil {
+		return err
+	}
+	return out.Close()
+}
+
+// copyPath copies a file or a directory tree (a Spinloop source, possibly a
+// subdirectory beside the fleet file).
+func copyPath(src, dst string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return copyFile(src, dst)
+	}
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := copyPath(filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeZip writes stagingDir as a ZIP: the bootstrap binary at the root and
+// the fleet file and sources under config/. The binary keeps its executable
+// mode; everything else is plain.
+func writeZip(zipPath, stagingDir string) error {
+	f, err := os.OpenFile(zipPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := zip.NewWriter(f)
+	defer w.Close()
+
+	err = filepath.Walk(stagingDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(stagingDir, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		if rel == "gateway.zip" {
+			return nil
+		}
+		if info.IsDir() {
+			return nil
+		}
+		header := &zip.FileHeader{Name: filepath.ToSlash(rel), Method: zip.Deflate}
+		if info.Mode().Perm()&0o111 != 0 {
+			header.SetMode(0o755)
+		} else {
+			header.SetMode(0o644)
+		}
+		header.Modified = info.ModTime()
+		zf, err := w.CreateHeader(header)
+		if err != nil {
+			return err
+		}
+		in, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		if _, err := io.Copy(zf, in); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return w.Close()
+}
+
+// renderGatewayPlan prints the deploy plan — the account, the region, the
+// resources the stack creates, the cost caveat and the commands — before
+// anything is built or deployed.
+func renderGatewayPlan(account, region, fleetPath, ref, cdkDir string, alreadyDeployed bool, pm packageManager) {
+	w := os.Stderr
+	fmt.Fprintln(w, "spinloop cloud gateway deploy — the fleet gateway on AWS Lambda")
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "AWS account:  %s\n", account)
+	fmt.Fprintf(w, "Region:       %s\n", region)
+	fmt.Fprintf(w, "Fleet file:   %s\n", fleetPath)
+	fmt.Fprintf(w, "Sources:      github.com/spinloop-ai/spinloop @ %s  ->  %s\n", ref, cdkDir)
+	if alreadyDeployed {
+		fmt.Fprintln(w, "Note:         the gateway stack is already deployed; this will update it.")
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "The gateway stack creates:")
+	fmt.Fprintln(w, "  • a custom-runtime Lambda (ARM_64, 900 s) — the fleet gateway binary")
+	fmt.Fprintln(w, "  • a Function URL (auth NONE, RESPONSE_STREAM) — the only address the fleet is served under")
+	fmt.Fprintln(w, "  • a log group (bounded retention)")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Cost: a function invocation per request and the log group — no instance, no EIP, no always-on resource.")
+	fmt.Fprintln(w, "The fleet file, its sources and every token resolve in the function at invocation time; no secret enters the ZIP.")
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "Commands (in %s, using %s):\n", cdkDir, pm.name)
+	if !dirExists(filepath.Join(cdkDir, "node_modules")) {
+		fmt.Fprintf(w, "  %s\n", strings.Join(pm.install, " "))
+	}
+	fmt.Fprintf(w, "  %s\n", strings.Join(pm.script("cdk", "deploy", gatewayStackName), " "))
+}
+
+// renderGatewayDestroyPlan prints the destroy plan — the account, the region,
+// the stack being removed, and the commands — before anything is removed.
+func renderGatewayDestroyPlan(account, region, ref, cdkDir string, gatewayDeployed bool, pm packageManager) {
+	w := os.Stderr
+	fmt.Fprintln(w, "spinloop cloud gateway destroy — remove the fleet gateway from AWS Lambda")
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "AWS account:  %s\n", account)
+	fmt.Fprintf(w, "Region:       %s\n", region)
+	fmt.Fprintf(w, "Sources:      github.com/spinloop-ai/spinloop @ %s  ->  %s\n", ref, cdkDir)
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "This removes exactly one stack:")
+	fmt.Fprintln(w, "  • "+gatewayStackName+" (the gateway Lambda and its Function URL)")
+	fmt.Fprintln(w, "and nothing else: no environment, instance, control-plane function or other stack.")
+	if !gatewayDeployed {
+		fmt.Fprintln(w, "Note:         the gateway stack is not deployed in this account and region.")
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "Commands (in %s, using %s):\n", cdkDir, pm.name)
+	if !dirExists(filepath.Join(cdkDir, "node_modules")) {
+		fmt.Fprintf(w, "  %s\n", strings.Join(pm.install, " "))
+	}
+	fmt.Fprintf(w, "  %s\n", strings.Join(pm.script("cdk", "destroy", gatewayStackName), " "))
+}

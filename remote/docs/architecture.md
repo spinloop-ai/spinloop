@@ -42,6 +42,7 @@ flowchart TB
 
   subgraph runtime["Runtime stack (cloud-vm-llm)"]
     start["StartFn"]
+    stats["StatsFn"]
     stop["StopFn"]
     deploy["DeployFn"]
     dcfg[("SSM: deploy-config")]
@@ -52,6 +53,12 @@ flowchart TB
   end
 
   inst["EC2 g6e (L40S)<br/>runner + weights"]
+
+  subgraph gateway["Gateway stack (cloud-vm-llm-gateway)"]
+    gfn["GatewayFn<br/>(the fleet gateway)"]
+    gurl["Function URL<br/>RESPONSE_STREAM"]
+    gfn --> gurl
+  end
 
   spinloop -->|SigV4 start, status| start
   spinloop -->|SigV4 stop / pause| stop
@@ -67,6 +74,9 @@ flowchart TB
    stop -->|SSM status scrape;<br/>stop, then terminate| inst
    start -->|StartInstances (re-wake)| inst
    start -->|SSM health| inst
+  gfn -->|invoke| start
+  gfn -->|invoke| stats
+  gurl -->|serve| agent
 ```
 
 The Lambdas live **outside the VPC** (no NAT cost) and reach the instance over
@@ -277,6 +287,40 @@ timer and the max-runtime cap (and, on a stopped instance, its termination);
 `spinloop cloud pause` stops an instance on purpose, and a manual
 `spinloop cloud stop` still terminates it immediately.
 
+## Gateway stack
+
+`cloud-vm-llm-gateway` hosts the spinloop **fleet gateway** on AWS Lambda: the
+same `internal/gateway` handler the foreground `spinloop gateway` serves,
+compiled into a custom-runtime binary and run as a `provided.al2` Lambda behind
+a Lambda Function URL. It holds one function and nothing else — no instances,
+no environments, no EIP:
+
+- **Function URL, `authType: NONE`, `RESPONSE_STREAM`.** The gateway's own
+  bearer token is the only caller gate; the URL's own auth is off, exactly as
+  the foreground gateway serves on a public address. `RESPONSE_STREAM` is
+  required — a buffered response would break the gateway's streamed-reply
+  contract.
+- **The fleet file is baked into the ZIP**, beside the Spinloop sources it
+  names (`/var/task/config/fleet.yaml`), resolved the way the foreground gateway
+  resolves it — `Dir` is `/var/task/config`, so the adjacent-`.env` lookup and
+  node Spinloop resolution work unchanged. A node whose source is an alias (the
+  alias registry is machine-local) cannot resolve in the function and fails the
+  startup the way the foreground gateway reports it.
+- **The caller token is a function env var** (`SPINLOOP_API_TOKEN`), set at
+  deploy time — never in the ZIP, never in outputs. Node and engine tokens
+  resolve from the function's environment at invocation time, never from the
+  ZIP.
+- **The role is scoped to the two control-plane calls the gateway makes**:
+  `lambda:InvokeFunctionUrl` + `lambda:InvokeFunction` on the start and stats
+  functions (the start function for a wake, the stats function for status and
+  metrics), and `cloudformation:DescribeStacks` on the control-plane stack
+  (discovery, the same way every other fleet client reads the plane).
+
+`spinloop cloud gateway deploy --fleet <path>` stages the ZIP and drives the
+deploy through the same version-matched-sources machinery as bootstrap;
+`spinloop cloud gateway destroy` removes the stack. The Function URL is the
+address the fleet file's gateway section names.
+
 ## Image stack
 
 `cloud-vm-llm-image` defines an **Image Builder pipeline**, not an image — so
@@ -294,6 +338,7 @@ config's pin, or the latest release), so the AMI never carries a release of it.
 |---|---|
 | Config + validation | `lib/config.ts` |
 | Runtime stack (lambdas, EIP, S3, params) | `lib/llm-stack.ts` |
+| Gateway stack (Lambda + Function URL) | `lib/gateway-stack.ts` |
 | Image Builder pipeline | `lib/image-stack.ts` |
 | Deploy-config contract | `lambda/shared/deploy-config.ts` |
 | Runner registry (one spec per runner: boot, file selection) | `lambda/runners/` |

@@ -232,3 +232,64 @@ func TestSkipSource(t *testing.T) {
 		}
 	}
 }
+
+func TestDownloadBinaryExtracts(t *testing.T) {
+	var gotURL string
+	archive := makeTarGz(t, map[string]string{
+		"spinloop_linux_arm64/spinloop":  "#!/bin/sh\necho hi\n",
+		"spinloop_linux_arm64/README.md": "skip",
+	})
+	stubTransport(t, func(r *http.Request) (*http.Response, error) {
+		gotURL = r.URL.String()
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(archive)), Header: make(http.Header)}, nil
+	})
+	dest := filepath.Join(t.TempDir(), "bootstrap")
+	if err := DownloadBinary(context.Background(), "v1.13.0", dest); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "echo hi") {
+		t.Errorf("the binary was not extracted: %s", data)
+	}
+	info, err := os.Stat(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		t.Errorf("the binary should be executable, got mode %v", info.Mode().Perm())
+	}
+	if !strings.HasSuffix(gotURL, "/releases/download/v1.13.0/spinloop_linux_arm64.tar.gz") {
+		t.Errorf("unexpected download URL: %q", gotURL)
+	}
+}
+
+func TestDownloadBinaryHTTPError(t *testing.T) {
+	stubTransport(t, func(_ *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
+	})
+	err := DownloadBinary(context.Background(), "v9.9.9", filepath.Join(t.TempDir(), "bootstrap"))
+	if err == nil {
+		t.Fatal("expected an error for a 404 response")
+	}
+	if !strings.Contains(err.Error(), "HTTP 404") || !strings.Contains(err.Error(), "v9.9.9") {
+		t.Errorf("error should name the status and ref, got: %v", err)
+	}
+}
+
+func TestDownloadBinaryReusesExisting(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "bootstrap")
+	if err := os.WriteFile(dest, []byte("already here"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// No transport stub: a reused binary must not be re-downloaded at all.
+	if err := DownloadBinary(context.Background(), "v1.13.0", dest); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(dest)
+	if string(data) != "already here" {
+		t.Errorf("a reused binary was overwritten: %s", data)
+	}
+}

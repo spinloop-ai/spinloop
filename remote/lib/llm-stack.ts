@@ -916,6 +916,11 @@ export class LlmStack extends cdk.Stack {
     // Discovery: `spinloop cloud deploy` reads these stack outputs (by the
     // well-known stack name) to find the control plane from any machine with
     // account access — no local file carries them.
+    // Consumed by the gateway stack to grant the gateway function the invoke
+    // and describe permissions it needs. Additive to the discovery outputs.
+    new cdk.CfnOutput(this, 'StartFnArn', { value: startFn.functionArn });
+    new cdk.CfnOutput(this, 'StatsFnArn', { value: statsFn.functionArn });
+    new cdk.CfnOutput(this, 'StackArn', { value: cdk.Stack.of(this).stackId });
     new cdk.CfnOutput(this, 'StartUrl', { value: startUrl.url });
     new cdk.CfnOutput(this, 'StopUrl', { value: stopUrl.url });
     new cdk.CfnOutput(this, 'DeployUrl', { value: deployUrl.url });

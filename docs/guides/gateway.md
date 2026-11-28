@@ -18,6 +18,9 @@ serves, and a signal shuts it down cleanly. On startup it resolves the file
 and its own token, and a `tokenEnv` variable set nowhere fails here rather
 than surfacing later as a per-request 401.
 
+The same gateway can be hosted on AWS Lambda instead of on a machine — see
+[Hosted on AWS Lambda](#hosted-on-aws-lambda).
+
 ## What it answers
 
 | Path | Meaning |
@@ -78,8 +81,50 @@ sources as the daemon's token — `--api-token-file`, `SPINLOOP_API_TOKEN`,
 no token refuses to start; the default `:4000` binds every interface, which is
 why the token is not optional there.
 
+## Hosted on AWS Lambda
+
+A fleet with no long-lived host — in particular a fleet of cloud nodes — can
+be served under one address with no machine of its own: the gateway hosted on
+AWS Lambda behind a Lambda Function URL. It is the same handler, the same
+paths, the same bearer-token gate and the same streamed replies as the
+foreground gateway, run as a custom-runtime Lambda rather than in a foreground
+process.
+
+```sh
+spinloop cloud gateway deploy --fleet ./fleet.yaml
+```
+
+The deploy stages the function ZIP — the gateway binary, the fleet file and
+every Spinloop source the file names, baked under `/var/task/config/` —
+deploys the gateway stack (`cloud-vm-llm-gateway`) through the same
+version-matched-sources machinery as `spinloop cloud bootstrap`, and prints
+the Function URL to name in the fleet file's gateway section. The URL is the
+only address the fleet is served under, configured to stream its response
+(`RESPONSE_STREAM`), so a streamed engine reply passes through as it is
+produced.
+
+The ZIP never carries a secret: the fleet file baked in names environment
+variables, the caller token is set on the function at deploy time
+(`--api-token` or `SPINLOOP_API_TOKEN`), and every node and engine token
+resolves from the function's environment at invocation time. The gateway
+refuses to serve without a token — the deploy refuses to deploy one — and the
+same cold-start refusals as the foreground gateway apply: a missing fleet
+file, a token variable set nowhere, or a node whose source the ZIP cannot
+provide (an alias, which the alias registry is machine-local, cannot ride
+in) all fail at cold start, naming the problem.
+
+```sh
+spinloop cloud gateway destroy   # removes the gateway stack and nothing else
+```
+
+The gateway stack creates no instance, no EIP and no always-on resource — a
+function invocation per request and a log group. The fleet file's `gateway`
+section names the Function URL, and the fleet is then served by the cloud,
+not by any machine.
+
 ## Where next
 
 - [`spinloop gateway`](../commands/gateway.md) — the full reference
+- [`spinloop cloud gateway`](../commands/cloud.md#hosting-the-gateway-on-aws-lambda) — the Lambda hosting path
 - [Work a backlog](work-items.md) — one-shot agents against the gateway, at the fleet's declared pace
 - [The `Spinloop` file](../spinloop-file.md#running-the-model-on-another-machine-you-own) — the `fleet` and `gateway` fields

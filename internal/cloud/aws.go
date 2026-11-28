@@ -232,6 +232,28 @@ func controlPlaneFromOutputs(stackName string, outputs map[string]string) (Contr
 	return layer, nil
 }
 
+// StackOutputs reads the CloudFormation outputs of one stack. An absent stack
+// is reported with the stack name, so a caller can say what is missing rather
+// than reporting an empty plane.
+func StackOutputs(ctx context.Context, cfg aws.Config, stackName string) (map[string]string, error) {
+	out, err := cloudformation.NewFromConfig(cfg).DescribeStacks(ctx, &cloudformation.DescribeStacksInput{
+		StackName: aws.String(stackName),
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "does not exist") {
+			return nil, fmt.Errorf("stack %q is not deployed", stackName)
+		}
+		return nil, err
+	}
+	outputs := map[string]string{}
+	if len(out.Stacks) > 0 {
+		for _, o := range out.Stacks[0].Outputs {
+			outputs[aws.ToString(o.OutputKey)] = aws.ToString(o.OutputValue)
+		}
+	}
+	return outputs, nil
+}
+
 // pricingConfig resolves the AWS config for the pricing call. The pricing
 // service is global, so the endpoint stays us-east-1; the credential, though,
 // resolves with the cloud node's region precedence — the stored

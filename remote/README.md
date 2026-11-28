@@ -50,6 +50,14 @@ successful bake **tags** its AMI with its engine, and the start Lambda launches
 the **newest AMI matching the engine it was told to run**. A failed bake
 produces no new AMI and changes nothing.
 
+The **gateway stack** is separate from the control plane: the fleet gateway —
+the one address a fleet is served under — hosted as a custom-runtime Lambda
+(the same Go binary, the same handler) behind a Function URL that streams.
+`spinloop cloud gateway deploy` stages the ZIP (the binary, the fleet file and
+the Spinloop sources it names) and deploys `cloud-vm-llm-gateway`;
+`spinloop cloud gateway destroy` removes it. It is not part of the bootstrap
+deploy — it is deployed and destroyed on its own, once per fleet.
+
 The control plane **renders** the boot script and the daemon's service unit,
 and the boot script **installs** the spinloop binary that runs them — the
 release its deploy config pins, or the latest release. Keep that coupling
@@ -59,6 +67,7 @@ order launches instances whose daemon never starts.
 
 ```
 spinloop cloud bootstrap ─▶ control-plane stack (Lambdas, S3, VPC, roles) + bake pipelines
+spinloop cloud gateway deploy ─▶ gateway stack ─▶ Function URL (the fleet gateway)
 spinloop cloud bake llamacpp ─▶ Image Builder pipeline ─(async)─▶ AMI (driver + engine), tagged
 spinloop cloud deploy ─▶ deploy Lambda ─▶ creates env <name>: EIP, SG (your CIDR),
                                       │  API key, deploy-config (what to serve)

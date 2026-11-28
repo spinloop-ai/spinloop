@@ -1,0 +1,190 @@
+# Spec Delta
+
+## Purpose
+
+Hosts the spinloop fleet gateway on AWS Lambda behind a Lambda Function URL,
+so a fleet — in particular a fleet of cloud nodes — is served under one
+OpenAI-compatible endpoint with no long-lived host: one URL, one token, and
+no extra infrastructure beyond the control plane the fleet already runs on.
+
+## ADDED Requirements
+
+### Requirement: Deploying the gateway to Lambda
+
+The CLI SHALL provide `spinloop cloud gateway deploy --fleet <path>`, which
+SHALL build the gateway for the Lambda runtime, stage the function ZIP with
+the fleet file and every Spinloop source it names baked in, deploy the
+gateway stack through the existing `remote/` CDK project, and print the
+Function URL to name in the fleet file's gateway section. The deploy SHALL
+NOT create any Elastic IP, EC2 instance or environment, and SHALL NOT start
+an AMI bake. Before anything is built or deployed, the deploy SHALL print a
+plan naming the target AWS account and region, the resources the gateway
+stack creates, and a qualitative cost caveat, and SHALL require explicit
+confirmation; `--dry-run` SHALL print the plan and make no changes, and
+`--yes` SHALL satisfy the confirmation non-interactively. Absent `--yes` and
+`--dry-run`, the deploy SHALL prompt and SHALL treat any answer other than an
+explicit yes as a decline that makes no changes. A development build SHALL
+fall back to the same documented default CDK reference as `cloud bootstrap`.
+
+#### Scenario: A successful deploy yields the gateway
+
+- **WHEN** the user runs `spinloop cloud gateway deploy --fleet ./fleet.yaml`
+  and confirms the plan
+- **THEN** the gateway stack is deployed, the function ZIP carries the fleet
+  file and its sources, and the output names the Function URL to name in the
+  fleet file's gateway section
+
+#### Scenario: The plan is shown before anything is built
+
+- **WHEN** the user runs `spinloop cloud gateway deploy`
+- **THEN** the account, region, gateway-stack resources, cost caveat and
+  commands are printed before the build, the CDK deploy or any AWS-mutating
+  command runs
+
+#### Scenario: Dry run changes nothing
+
+- **WHEN** the user runs `spinloop cloud gateway deploy --dry-run`
+- **THEN** the plan is printed and no build, package-manager, `cdk` or
+  AWS-mutating command runs
+
+#### Scenario: Declining stops the deploy
+
+- **WHEN** the plan is shown and the user does not confirm
+- **THEN** the deploy exits without creating any resources
+
+### Requirement: The function ZIP carries the fleet, never secrets
+
+The function ZIP SHALL contain the gateway binary and the fleet file, baked
+under `/var/task/config/`, together with every Spinloop source the fleet
+file names — a node's `file` field, or a same-named subdirectory beside the
+fleet file — so the gateway resolves the fleet exactly the way the
+foreground gateway does, with paths relative to `/var/task/config/`. The
+ZIP SHALL NOT contain any secret: the fleet file baked in names environment
+variables, and the caller token and every node and engine token resolve from
+the function's environment variables at invocation time, never from the
+ZIP. A node whose source the ZIP cannot provide SHALL fail the startup the
+way the foreground gateway reports it, naming the node and the fix.
+
+#### Scenario: The ZIP carries the fleet file and its sources
+
+- **WHEN** the user deploys a fleet file naming a node with `file: Spinloop`
+- **THEN** the ZIP contains `/var/task/config/fleet.yaml` and
+  `/var/task/config/Spinloop`, and the gateway serves the fleet from them
+
+#### Scenario: The ZIP carries no token value
+
+- **WHEN** the fleet file names a token variable and the user passes the
+  caller token to the deploy
+- **THEN** the ZIP contains neither the caller token nor any node or engine
+  token value
+
+### Requirement: The caller token is set from the deploy, not the ZIP
+
+The deploy SHALL set the gateway's bearer token as the function's
+`SPINLOOP_API_TOKEN` environment variable, from `--api-token <value>` or the
+`SPINLOOP_API_TOKEN` environment variable, whichever is given. The deploy
+SHALL NOT read the token from the fleet file, and SHALL NOT accept a token
+from the ZIP. The gateway SHALL refuse to serve without a token — the same
+startup refusal the foreground gateway makes — and SHALL NOT listen on an
+address where a missing token would be unenforced, which for a Function URL
+means the token SHALL be required.
+
+#### Scenario: The token is set at deploy time
+
+- **WHEN** the user runs the deploy with `SPINLOOP_API_TOKEN` set in the
+  environment
+- **THEN** the deployed function carries that value as `SPINLOOP_API_TOKEN`,
+  and requests without it are refused
+
+#### Scenario: No token at deploy time refuses to deploy
+
+- **WHEN** the user runs the deploy with no token given and no
+  `SPINLOOP_API_TOKEN` set
+- **THEN** the deploy fails naming the fix, before anything is built
+
+### Requirement: The gateway stack serves the gateway
+
+The gateway stack SHALL create a custom-runtime Lambda function (the Go
+gateway binary) with a Lambda Function URL, and SHALL grant the function's
+role only what the gateway needs: invoking the control-plane functions it
+calls — start for a wake, stats for status and metrics — and describing the
+control-plane stack for plane discovery. The stack SHALL create a log group
+with a bounded retention. The Function URL SHALL NOT be configured with any
+authorisation of its own beyond `NONE` — the gateway's own bearer token is
+the only caller gate, exactly as in the foreground hosting. The Function URL
+SHALL be configured to stream its response (`RESPONSE_STREAM`), so a streamed
+engine reply passes through to the caller as it is produced, as the gateway's
+contract requires. The function's timeout SHALL be long enough for a cold
+wake — the gateway's wake timeout plus margin — so a request held for a
+wake is not cut off by the function's own limit.
+
+#### Scenario: The stack grants only what the gateway needs
+
+- **WHEN** the gateway stack is deployed
+- **THEN** the function's role can invoke the start and stats control-plane
+  functions and describe the control-plane stack, and nothing else
+
+#### Scenario: The URL serves the gateway with its own token
+
+- **WHEN** a caller requests the Function URL with the gateway's bearer token
+- **THEN** the gateway answers as it does in the foreground hosting —
+  `/health`, `/v1/models`, `/v1/fleet` and `POST /v1/chat/completions` /
+  `/v1/completions` — and a request without the token is refused `401`
+
+#### Scenario: A streamed reply passes through
+
+- **WHEN** a caller requests a streamed completion and the chosen engine
+  streams its reply
+- **THEN** the caller receives the stream as the engine sent it
+
+#### Scenario: The URL streams rather than buffers
+
+- **WHEN** the Function URL is configured
+- **THEN** it is configured for `RESPONSE_STREAM`, not buffered
+
+### Requirement: The gateway behaves as the foreground gateway
+
+The Lambda-hosted gateway SHALL answer the same surface, with the same
+semantics, as the foreground gateway: the same paths, the same caller
+authentication, the same body limit, the same routing and wake, the same
+404 that names the served paths, and the same health path that touches no
+node. A cold start SHALL resolve the fleet file and every token reference the
+way the foreground gateway does, and SHALL fail at cold start naming the
+problem — a missing fleet file, a token variable set nowhere, or a node
+whose source cannot resolve — rather than listening and failing per request.
+The gateway SHALL NOT write the fleet file, its sources, or the tokens it
+resolves to any output or log line.
+
+#### Scenario: A missing token variable fails at cold start
+
+- **WHEN** the fleet file names a token variable that is set nowhere
+- **THEN** the function fails at cold start naming the node and the
+  variable, rather than answering per request
+
+#### Scenario: An unknown path is named as such
+
+- **WHEN** a request is made to a path the gateway does not serve
+- **THEN** the response is `404` naming the paths the gateway serves
+
+#### Scenario: Health touches no node
+
+- **WHEN** the health path is requested and every node is unreachable
+- **THEN** it still answers that the gateway is up
+
+### Requirement: Destroying the gateway
+
+The CLI SHALL provide `spinloop cloud gateway destroy`, which SHALL remove
+the gateway stack, with the same explicit-consent and `--dry-run`/`--yes`
+semantics as the deploy. It SHALL NOT remove any other stack or resource,
+and SHALL NOT touch any environment, instance or control-plane function.
+
+#### Scenario: A successful destroy removes the gateway stack
+
+- **WHEN** the user runs `spinloop cloud gateway destroy` and confirms
+- **THEN** the gateway stack is removed and no other stack or resource is
+  touched
+
+#### Scenario: Dry run changes nothing
+
+- **WHEN** the user runs `spinloop cloud gateway destroy --dry-run`
+- **THEN** the plan is printed and no stack is removed

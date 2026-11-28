@@ -21,9 +21,11 @@ const defaultSourceRef = "main"
 // version that is not exactly on a tag; such a build is treated as dev.
 var gitDescribeSuffix = regexp.MustCompile(`-\d+-g[0-9a-f]+$`)
 
-// isCleanReleaseVersion reports whether version names an exact release tag —
+// IsCleanReleaseVersion reports whether version names an exact release tag —
 // not a dev build, a dirty working tree, or a build off an untagged commit.
-func isCleanReleaseVersion(version string) bool {
+// The gateway deploy uses it to decide between downloading the release's
+// linux/arm64 binary and building from a source tree.
+func IsCleanReleaseVersion(version string) bool {
 	if version == "" || version == "dev" || strings.HasSuffix(version, "-dirty") {
 		return false
 	}
@@ -37,7 +39,7 @@ func ResolveRef(version, override string) string {
 	if override != "" {
 		return override
 	}
-	if !isCleanReleaseVersion(version) {
+	if !IsCleanReleaseVersion(version) {
 		return defaultSourceRef
 	}
 	// Release tags carry a "v" prefix (v1.13.0). The Makefile's git-describe
@@ -178,6 +180,75 @@ func DownloadRemote(ctx context.Context, ref, destDir string) error {
 		return fmt.Errorf("downloading remote/ sources at %s: HTTP %d", ref, resp.StatusCode)
 	}
 	return ExtractRemote(resp.Body, destDir)
+}
+
+// DownloadBinary fetches the linux/arm64 release archive for ref from the
+// project repository's GitHub release and extracts the spinloop binary into
+// dest. The archive is the same one Homebrew and other installs download; the
+// gateway deploy stages it as the function's entrypoint. A checkout that
+// already exists at dest is reused rather than re-downloaded.
+func DownloadBinary(ctx context.Context, ref, dest string) error {
+	if _, err := os.Stat(dest); err == nil {
+		return nil
+	}
+	url := "https://github.com/spinloop-ai/spinloop/releases/download/" + ref + "/spinloop_linux_arm64.tar.gz"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("downloading the spinloop binary at %s: %w", ref, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("downloading the spinloop binary at %s: HTTP %d", ref, resp.StatusCode)
+	}
+	return extractBinary(resp.Body, dest)
+}
+
+// extractBinary reads a gzipped tar of the release archive and writes the
+// spinloop binary into dest, marking it executable. The archive's layout is
+// goreleaser's default (the binary at the archive's root, possibly under a
+// named directory) — the first file named spinloop wins.
+func extractBinary(r io.Reader, dest string) error {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return fmt.Errorf("reading the binary archive: %w", err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return fmt.Errorf("the binary archive carries no spinloop binary")
+		}
+		if err != nil {
+			return fmt.Errorf("reading the binary archive: %w", err)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		base := filepath.Base(hdr.Name)
+		if base != "spinloop" {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return err
+		}
+		f, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(f, tr); err != nil {
+			f.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+		return nil
+	}
 }
 
 // PruneSources removes every ref-keyed source cache under root except keepRef,

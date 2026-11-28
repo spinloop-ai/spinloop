@@ -1,5 +1,6 @@
 import * as cdk from 'aws-cdk-lib';
-import { loadConfig } from '../lib/config';
+import { loadConfig, loadGatewayConfig } from '../lib/config';
+import { GatewayStack } from '../lib/gateway-stack';
 import { ImageStack } from '../lib/image-stack';
 import { LlmStack } from '../lib/llm-stack';
 
@@ -26,3 +27,19 @@ new LlmStack(app, 'cloud-vm-llm', {
   env,
   description: 'Scale-to-zero LLM control plane (lifecycle Lambdas, weights bucket, VPC)',
 });
+
+// The gateway stack — the spinloop fleet gateway hosted on AWS Lambda. Only
+// synthesized when `spinloop cloud gateway deploy` passes the function ZIP
+// (`-c gatewayAsset=<path>`): the gateway is not part of the control-plane
+// deploy, and its asset is a per-deploy build, not a stack default.
+const gatewayAsset = app.node.tryGetContext('gatewayAsset');
+if (gatewayAsset) {
+  const gatewayConfig = loadGatewayConfig(app);
+  new GatewayStack(app, 'cloud-vm-llm-gateway', {
+    config,
+    assetPath: String(gatewayAsset),
+    callerToken: gatewayConfig.callerToken,
+    env,
+    description: 'The spinloop fleet gateway, hosted on AWS Lambda',
+  });
+}

@@ -25,6 +25,16 @@ Gateway for fleet.yaml is listening on [::]:4000
 Name http://<this-machine>:4000 in the fleet file's gateway section
 ```
 
+## Hosting it on AWS Lambda
+
+The same gateway can be hosted on AWS Lambda instead of on a machine:
+[`spinloop cloud gateway deploy`](cloud.md#hosting-the-gateway-on-aws-lambda)
+stages the function ZIP (the binary, the fleet file and the Spinloop sources
+the file names), deploys the gateway stack, and prints the Function URL to
+name in the `gateway` section — the same address, served the same way, with no
+long-lived host. The deploy and the destroy both take `--dry-run` and
+`--yes`, and the destroy removes the gateway stack and nothing else.
+
 The host it can know is the one it was told to bind; for a wildcard bind the
 machine's own name is only the operator's to know, so the printed address says
 `<this-machine>` and you fill in whatever this machine is called from the other

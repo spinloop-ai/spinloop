@@ -282,3 +282,26 @@ export function loadConfig(
     ),
   };
 }
+
+/**
+ * Configuration of the gateway stack only — the caller token the gateway
+ * requires of its callers, set as the function's SPINLOOP_API_TOKEN
+ * environment variable at deploy time. Kept separate from LlmConfig: the
+ * gateway stack is not the control plane, and its config is not one.
+ */
+export interface GatewayConfig {
+  /** The gateway's caller token — never logged, never in outputs. */
+  callerToken: string;
+}
+
+export function loadGatewayConfig(app: App): GatewayConfig {
+  // The deploy passes the token in the environment; an explicit -c value wins.
+  // The token is never written to a file by the CLI.
+  return {
+    callerToken: contextString(
+      app,
+      'gatewayCallerToken',
+      process.env.SPINLOOP_API_TOKEN ?? '',
+    ),
+  };
+}
