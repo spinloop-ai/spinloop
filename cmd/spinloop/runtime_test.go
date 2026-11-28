@@ -74,7 +74,7 @@ func TestRuntimeDeploy_HappyPath(t *testing.T) {
 	if !strings.Contains(stdout, "Deployed harness \"strands\"") {
 		t.Errorf("output missing the deployed-harness line:\n%s", stdout)
 	}
-	if !strings.Contains(stdout, "--dispatch-runtime-harness strands") {
+	if !strings.Contains(stdout, "--dispatch-agentcore-harness strands") {
 		t.Errorf("output missing the dispatch guidance:\n%s", stdout)
 	}
 	if !strings.Contains(stdout, "arn:aws:bedrock-agentcore:us-east-1:1:harness/strands-abc123") {
@@ -225,8 +225,8 @@ func TestRuntimeInit_PrintsInstructions(t *testing.T) {
 		"agentcore create --name my-project",
 		"spinloop runtime deploy --project ./my-project --name strands",
 		"agentcore status --json",
-		"spinloop orchestrator --dispatch runtime",
-		"--dispatch-runtime-harness strands",
+		"spinloop orchestrator --dispatch agentcore",
+		"--dispatch-agentcore-harness strands",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("runtime init missing %q:\n%s", want, out)
