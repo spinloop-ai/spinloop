@@ -55,10 +55,11 @@ var workBoardNow = time.Now
 type workBoardVerb string
 
 const (
-	workAbort  workBoardVerb = "abort"
-	workRetry  workBoardVerb = "retry"
-	workRemove workBoardVerb = "remove"
-	workAdd    workBoardVerb = "add"
+	workAbort       workBoardVerb = "abort"
+	workRetry       workBoardVerb = "retry"
+	workRemove      workBoardVerb = "remove"
+	workAdd         workBoardVerb = "add"
+	workSetPriority workBoardVerb = "priority"
 )
 
 // progress is what the status line shows while the action is in flight:
@@ -66,7 +67,7 @@ const (
 // an abort holds the call for the run's stop grace, so the wait has to
 // show it is moving.
 func (a workBoardAction) progress(now time.Time) string {
-	line := spinnerFrame(now) + " " + string(a.verb) + "ing " + a.id
+	line := spinnerFrame(now) + " " + actionVerbInProgress(a.verb) + " " + a.id
 	if a.since.IsZero() {
 		return line
 	}
@@ -210,6 +211,11 @@ type workBoardModel struct {
 	formAsk  bool // the discard question stands in front of the form
 	form     workBoardForm
 
+	priorityOpen  bool            // the priority form stands over the board
+	priorityItem  string          // the item the form was opened on, kept from the reading
+	priorityField textinput.Model // the one field: the item's new priority
+	priorityErr   string          // the API's refusal of the last send; cleared by the next
+
 	confirm workBoardVerb // the action (remove or retry) standing in front of the board, waiting on its yes; empty when none
 
 	width, height int
@@ -241,11 +247,13 @@ type workBoardReadMsg struct {
 	err   error
 }
 
-// workBoardActionMsg is one completed action.
+// workBoardActionMsg is one completed action. detail carries the action's
+// own payload where it has one — the new priority for a priority set.
 type workBoardActionMsg struct {
-	verb workBoardVerb
-	id   string
-	err  error
+	verb   workBoardVerb
+	id     string
+	err    error
+	detail string
 }
 
 // workBoardTailMsg is one completed poll of the item in view's log. gen
@@ -339,16 +347,25 @@ func (m *workBoardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, workBoardSpinCmd()
 	case workBoardActionMsg:
 		m.action = workBoardAction{}
-		if msg.verb == workAdd {
+		if msg.verb == workAdd || msg.verb == workSetPriority {
 			// The form carries its own answer: closed on acceptance, still
-			// open under the API's refusal so a field can be corrected.
+			// open under the API's refusal so the field can be corrected.
 			if msg.err == nil {
-				m.formOpen = false
-				m.formAsk = false
-				m.form.clear()
-				m.statusLine = fmt.Sprintf("item %q added", msg.id)
+				if msg.verb == workAdd {
+					m.formOpen = false
+					m.formAsk = false
+					m.form.clear()
+					m.statusLine = fmt.Sprintf("item %q added", msg.id)
+				} else {
+					m.closePriorityForm("")
+					m.statusLine = workBoardActionLine(msg)
+				}
 			} else {
-				m.form.err = msg.err.Error()
+				if msg.verb == workAdd {
+					m.form.err = msg.err.Error()
+				} else {
+					m.priorityErr = msg.err.Error()
+				}
 			}
 		} else {
 			m.statusLine = workBoardActionLine(msg)
@@ -373,9 +390,12 @@ func (m *workBoardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// updateKey routes a key by mode: the form, then the removal question,
-// then the detail, then the board.
+// updateKey routes a key by mode: the priority form, then the add form,
+// then the removal question, then the detail, then the board.
 func (m *workBoardModel) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.priorityOpen {
+		return m, m.updatePriorityFormKey(msg)
+	}
 	if m.formOpen {
 		if m.formAsk {
 			return m, m.updateFormAsk(msg)
@@ -446,6 +466,12 @@ func (m *workBoardModel) updateBoardKey(msg tea.KeyMsg) tea.Cmd {
 		if m.selectedItem() != nil {
 			m.confirm = workRemove
 		}
+	case "p":
+		// No client-side guard on state: any card can carry a priority,
+		// and the API is the only judge of the ask.
+		if v := m.selectedItem(); v != nil {
+			m.openPriorityForm(*v)
+		}
 	case "n":
 		m.formOpen = true
 		m.formAsk = false
@@ -514,6 +540,116 @@ func (m *workBoardModel) sendForm() tea.Cmd {
 	return m.beginAdd(body)
 }
 
+// openPriorityForm opens the one-field priority form over the board: the
+// item's current priority in the field, ready to be edited. The board
+// behind keeps its cadence — reads go on, the selection keeps its place.
+func (m *workBoardModel) openPriorityForm(v orchestrator.ItemView) {
+	m.priorityOpen = true
+	m.priorityItem = v.ID
+	m.priorityErr = ""
+	ti := textinput.New()
+	ti.Cursor.Blink = false
+	ti.Width = m.priorityFormFieldWidth()
+	ti.Prompt = ""
+	ti.SetValue(strconv.Itoa(v.Priority))
+	ti.Focus()
+	m.priorityField = ti
+}
+
+// updatePriorityFormKey answers the keys the priority form reads. Typing
+// and the caret keys belong to the field; enter sends, escape closes with
+// nothing sent. The field takes digits and a leading minus only — a minus
+// after a digit or anything else never enters the field, the way the add
+// form's priority field behaves.
+func (m *workBoardModel) updatePriorityFormKey(msg tea.KeyMsg) tea.Cmd {
+	switch msg.String() {
+	case "esc":
+		m.closePriorityForm("nothing set")
+		return nil
+	case "enter":
+		return m.sendPriority()
+	}
+	if msg.Type == tea.KeyRunes {
+		value := m.priorityField.Value()
+		pos := m.priorityField.Position()
+		prefix := value[:pos]
+		allowed := make([]rune, 0, len(msg.Runes))
+		for _, r := range msg.Runes {
+			if r >= '0' && r <= '9' {
+				allowed = append(allowed, r)
+				continue
+			}
+			if r == '-' && prefix == "" {
+				allowed = append(allowed, r)
+			}
+		}
+		if len(allowed) == 0 {
+			return nil
+		}
+		msg.Runes = allowed
+		msg.Type = tea.KeyRunes
+	}
+	ti, cmd := m.priorityField.Update(msg)
+	m.priorityField = ti
+	return cmd
+}
+
+// sendPriority is the form's enter: the number goes to the API's priority
+// path, and the form stays open under the refusal, its field intact, if the
+// API says no. The API is the only judge of the ask — a not-carried id is
+// its refusal to make, in its own words.
+func (m *workBoardModel) sendPriority() tea.Cmd {
+	raw := strings.TrimSpace(m.priorityField.Value())
+	if raw == "" {
+		m.priorityErr = "priority is not a number"
+		return nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		m.priorityErr = fmt.Sprintf("priority %q is not a number", raw)
+		return nil
+	}
+	m.priorityErr = ""
+	return m.beginPriority(m.priorityItem, n)
+}
+
+func (m *workBoardModel) closePriorityForm(status string) {
+	m.priorityOpen = false
+	m.priorityItem = ""
+	m.priorityField.Blur()
+	m.priorityErr = ""
+	if status != "" {
+		m.statusLine = status
+	}
+}
+
+// beginPriority sets off the priority call through the one action slot,
+// the same way the add form's send does.
+func (m *workBoardModel) beginPriority(id string, priority int) tea.Cmd {
+	if m.action.verb != "" {
+		m.statusLine = "still " + actionVerbInProgress(m.action.verb) + " " + m.action.id
+		return nil
+	}
+	base, token := m.base, m.token
+	m.action = workBoardAction{verb: workSetPriority, id: id, since: workBoardNow()}
+	run := func() tea.Msg {
+		_, err := workRequest(base, token, "POST", "/v1/items/"+url.PathEscape(id)+"/priority",
+			map[string]any{"priority": priority})
+		return workBoardActionMsg{verb: workSetPriority, id: id, err: err, detail: strconv.Itoa(priority)}
+	}
+	return tea.Batch(run, workBoardSpinCmd())
+}
+
+// priorityFormFieldWidth is the width the one field is given inside the
+// priority modal: the modal less its frame and its marker.
+func (m workBoardModel) priorityFormFieldWidth() int {
+	w := m.priorityFormWidth() - 2 - 2
+	if w < 8 {
+		return 8
+	}
+	return w
+}
+
 func (m *workBoardModel) closeForm(status string) {
 	m.formOpen = false
 	m.formAsk = false
@@ -561,13 +697,22 @@ func (m *workBoardModel) startRound() tea.Cmd {
 	}
 }
 
+// actionVerbInProgress names an action the way its status lines do: the
+// "ing" form of the verb, with the priority set spelled out.
+func actionVerbInProgress(v workBoardVerb) string {
+	if v == workSetPriority {
+		return "setting priority"
+	}
+	return string(v) + "ing"
+}
+
 // beginAction sets off one call against an item. One action at a time:
 // a second key while a call is out is answered by the status line, not a
 // second call. The call rides the same bound the one-shot commands put on
 // every call.
 func (m *workBoardModel) beginAction(verb workBoardVerb, id string) tea.Cmd {
 	if m.action.verb != "" {
-		m.statusLine = "still " + string(m.action.verb) + "ing " + m.action.id
+		m.statusLine = "still " + actionVerbInProgress(m.action.verb) + " " + m.action.id
 		return nil
 	}
 	base, token := m.base, m.token
@@ -604,7 +749,7 @@ func (m *workBoardModel) beginAction(verb workBoardVerb, id string) tea.Cmd {
 // form assembled must still parse, since the form guards that field.
 func (m *workBoardModel) beginAdd(body workAddBody) tea.Cmd {
 	if m.action.verb != "" {
-		m.statusLine = "still " + string(m.action.verb) + "ing " + m.action.id
+		m.statusLine = "still " + actionVerbInProgress(m.action.verb) + " " + m.action.id
 		return nil
 	}
 	base, token := m.base, m.token
@@ -630,6 +775,8 @@ func workBoardActionLine(msg workBoardActionMsg) string {
 		return fmt.Sprintf("item %q is back in the backlog", msg.id)
 	case workRemove:
 		return fmt.Sprintf("item %q removed", msg.id)
+	case workSetPriority:
+		return fmt.Sprintf("item %q's priority is %s", msg.id, msg.detail)
 	}
 	return fmt.Sprintf("item %q added", msg.id)
 }

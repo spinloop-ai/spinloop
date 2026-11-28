@@ -471,6 +471,38 @@ func (w *WorkList) Add(item Item) error {
 	return nil
 }
 
+// SetPriority sets an item's priority: the items file re-written with the
+// new priority, carrying the run's view of every other item unchanged, the
+// view itself updated, and a not-carried id refused, naming it. Only the
+// priority changes — the id, instructions, directory, tags and the item's
+// record, kept output and position in the file all stand.
+func (w *WorkList) SetPriority(id string, priority int) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	found := false
+	kept := make([]Item, 0, len(w.items))
+	for _, it := range w.items {
+		if it.ID == id {
+			found = true
+			it.Priority = priority
+		}
+		kept = append(kept, it)
+	}
+	if !found {
+		return &errMissing{msg: fmt.Sprintf("the items file carries no item with id %q", id)}
+	}
+	files := make([]fileItem, 0, len(kept))
+	for _, it := range kept {
+		files = append(files, fileItemFromItem(it))
+	}
+	if err := writeItemsFile(w.itemsPath, files); err != nil {
+		return err
+	}
+	w.items = kept
+	w.log.Info("item's priority set", slog.String("item", id), slog.Int("priority", priority))
+	return nil
+}
+
 // Remove takes an item out of the work list: the items file, its record, and
 // its kept output — a running item is refused, naming it and the abort that
 // goes first, and an id the file does not carry is refused, naming it.

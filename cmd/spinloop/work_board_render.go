@@ -60,7 +60,9 @@ func (m workBoardModel) View() string {
 	parts = append(parts, m.footerLine(w, m.boardKeys()))
 	view := strings.Join(parts, "\n")
 	if m.formOpen {
-		view = m.formOverlay(view)
+		view = m.overlayModal(view, m.formBox())
+	} else if m.priorityOpen {
+		view = m.overlayModal(view, m.priorityFormBox())
 	}
 	return view
 }
@@ -425,6 +427,7 @@ func (m workBoardModel) boardKeys() string {
 			}
 			parts = append(parts, "x remove")
 		}
+		parts = append(parts, "p set priority")
 	}
 	parts = append(parts, "n add", "r refresh", "q quit")
 	return strings.Join(parts, dashHintGap)
@@ -568,10 +571,10 @@ func (m workBoardModel) formWidth() int {
 	return w
 }
 
-// formOverlay draws the add form over the board: the board's lines stand
-// behind faint — still drawn, still live, stepped back — and the modal
-// box sits centred over them.
-func (m workBoardModel) formOverlay(view string) string {
+// overlayModal draws a modal box over the board: the board's lines stand
+// behind faint — still drawn, still live, stepped back — and the box sits
+// centred over them.
+func (m workBoardModel) overlayModal(view, box string) string {
 	w := m.effWidth()
 	lines := strings.Split(view, "\n")
 	for i, line := range lines {
@@ -579,7 +582,6 @@ func (m workBoardModel) formOverlay(view string) string {
 			lines[i] = ansiFaint + line + ansiReset
 		}
 	}
-	box := m.formBox()
 	boxLines := strings.Split(box, "\n")
 	pad := (m.effHeight() - len(boxLines)) / 2
 	if pad < 0 {
@@ -597,6 +599,45 @@ func (m workBoardModel) formOverlay(view string) string {
 		lines[row] = strings.Repeat(" ", left) + bline
 	}
 	return strings.Join(lines, "\n")
+}
+
+// priorityFormWidth is the width the priority modal is given: the same
+// bounds as the add form, with a narrower cap — one field does not want a
+// full form's room.
+func (m workBoardModel) priorityFormWidth() int {
+	w := m.effWidth() - 4
+	if w > 40 {
+		return 40
+	}
+	if w < 24 {
+		return m.effWidth()
+	}
+	return w
+}
+
+// priorityFormBox is the modal: the one field — the item's new priority —
+// pre-filled with its current one, the API's refusal of the last send
+// where there is one, and the keys the form answers to.
+func (m workBoardModel) priorityFormBox() string {
+	w := m.priorityFormWidth()
+	inner := w - 2
+	marker := lipgloss.NewStyle().Foreground(lipgloss.Color(brandAccent)).Render("❯ ")
+
+	var b strings.Builder
+	b.WriteString(dashClip(" set priority"+strings.Repeat(" ", max(0, inner-15)), inner))
+	b.WriteByte('\n')
+	b.WriteString(dashClip(marker+m.priorityField.View(), inner))
+	b.WriteByte('\n')
+	if m.priorityErr != "" {
+		b.WriteString(dashClip(ansiRed+m.priorityErr+ansiReset, inner))
+		b.WriteByte('\n')
+	}
+	b.WriteString(dashClip(dashKeyHints("enter send"+dashHintGap+"esc cancel"), inner))
+	style := lipgloss.NewStyle().
+		Width(inner).
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color(brandAccent))
+	return style.Render(b.String())
 }
 
 // formBox is the modal: the five fields with their labels, the active one

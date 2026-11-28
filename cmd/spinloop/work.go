@@ -1,9 +1,10 @@
 // The `work` command family: the orchestrator's work list — the backlog the
-// orchestrator works — worked from the shell as a client of the work list API
-// the orchestrator serves: add an item, read the work, read an item's kept
-// output, stop a running item, remove an item. The commands name the API's
-// address and present its token; the run's view of the items is the source
-// of truth, and a refusal reads the way the API states it.
+// orchestrator works — worked from the shell as a client of the work list
+// API the orchestrator serves: add an item, read the work, read an item's
+// kept output, stop a running item, remove an item, set an item's priority.
+// The commands name the API's address and present its token; the run's view
+// of the items is the source of truth, and a refusal reads the way the API
+// states it.
 package main
 
 import (
@@ -15,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,7 +42,7 @@ func workCmd() *cobra.Command {
 		Long: `works the orchestrator's work list — the backlog it works — from
 the shell, as a client of the work list API the orchestrator serves: add an
 item, read the work, read an item's kept output, stop a running item,
-re-queue a failed item, remove an item.
+re-queue a failed item, remove an item, set an item's priority.
 
 Each subcommand takes --url, the API's base address, and presents the API's
 token — from --api-token, else --api-token-file, else the SPINLOOP_API_TOKEN
@@ -57,6 +59,7 @@ fails before it calls the API, naming the flag.`,
 		workRemoveCmd(),
 		workLogsCmd(),
 		workBoardCmd(),
+		workPriorityCmd(),
 	)
 	return c
 }
@@ -455,6 +458,52 @@ reads the way the API states it.`,
 	}
 	fs := c.Flags()
 	workAPIFlags(fs, &base, &apiToken, &apiTokenFile)
+	c.ValidArgsFunction = itemIDSlot
+	return c
+}
+
+// workPriorityCmd builds `work priority`.
+func workPriorityCmd() *cobra.Command {
+	var base, apiToken, apiTokenFile string
+	c := &cobra.Command{
+		Use:   "priority <id> <n>",
+		Short: "set an item's priority",
+		Long: `sets an item's priority, through the work list API the orchestrator
+serves: the item's new rank, higher first, sent to the API's priority
+path, and the API re-writes the items file with it, carrying the run's view
+of every other item unchanged.
+
+Only the priority changes: the item's id, instructions, directory and tags
+stand, as does its record and its kept output. An id the file does not
+carry is refused, naming it. The API answers once the file carries the new
+priority, and the command reports its answer: a refusal reads the way the
+API states it.`,
+		Args:          cobra.ExactArgs(2),
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(_ *cobra.Command, args []string) error {
+			id := args[0]
+			n, err := strconv.Atoi(args[1])
+			if err != nil {
+				return fmt.Errorf("the priority %q is not a whole number", args[1])
+			}
+			b, token, err := workTarget("work priority", base, apiToken, apiTokenFile)
+			if err != nil {
+				return err
+			}
+			if _, err := workRequest(b, token, http.MethodPost, "/v1/items/"+url.PathEscape(id)+"/priority",
+				map[string]any{"priority": n}); err != nil {
+				return err
+			}
+			fmt.Printf("item %q's priority is %d\n", id, n)
+			return nil
+		},
+	}
+	fs := c.Flags()
+	workAPIFlags(fs, &base, &apiToken, &apiTokenFile)
+	// A leading-dash number — a negative priority — must stand as the
+	// second positional, not parse as an unknown shorthand flag.
+	c.FParseErrWhitelist = cobra.FParseErrWhitelist{UnknownFlagsHandling: pflag.PassUnknownFlagToArgs}
 	c.ValidArgsFunction = itemIDSlot
 	return c
 }

@@ -32,7 +32,8 @@ The arrow keys move the selection, enter opens the item's detail (its full
 instructions, its tags and record, and its kept output tailed live), esc
 closes it. n opens a form that adds an item through the API — the same add
 ` + "`work add`" + ` sends — a stops a running item, x removes one that is not,
-after asking. r reads again at once; q or Ctrl+C leaves. Keys are offered
+after asking, p sets a card's priority through the same path
+` + "`work priority`" + ` sends. r reads again at once; q or Ctrl+C leaves. Keys are offered
 only where they would do something.
 
 Like every work command the board names the API with --url and presents

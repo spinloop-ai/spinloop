@@ -355,6 +355,87 @@ func TestWorkListTable_LongIDsStayAligned(t *testing.T) {
 	}
 }
 
+func TestWorkPriority_SendsThePriorityAndReports(t *testing.T) {
+	base, got := workAPIStub(t, http.StatusOK, map[string]any{"ok": true, "id": "a", "priority": 5})
+	out, err := runWork(t, "priority", "--url", base, "a", "5")
+	if err != nil {
+		t.Fatalf("the priority set: %v (out %s)", err, out)
+	}
+	if !strings.Contains(out, `item "a"'s priority is 5`) {
+		t.Errorf("the command reports the item and the new priority: %s", out)
+	}
+	if got.method != "POST" || got.path != "/v1/items/a/priority" {
+		t.Errorf("the request goes to the API's priority path: %s %s", got.method, got.path)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(got.body, &body); err != nil {
+		t.Fatalf("the request sends a JSON body: %v\n%s", err, got.body)
+	}
+	if body["priority"].(float64) != 5 {
+		t.Errorf("the priority goes as the API takes it: %s", got.body)
+	}
+}
+
+func TestWorkPriority_ANegativePriorityIsSent(t *testing.T) {
+	base, got := workAPIStub(t, http.StatusOK, map[string]any{"ok": true, "id": "a", "priority": -2})
+	out, err := runWork(t, "priority", "--url", base, "a", "-2")
+	if err != nil {
+		t.Fatalf("a negative priority is sent: %v (out %s)", err, out)
+	}
+	if !strings.Contains(out, `item "a"'s priority is -2`) {
+		t.Errorf("the command reports the negative priority: %s", out)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(got.body, &body); err != nil {
+		t.Fatalf("the request sends a JSON body: %v", err)
+	}
+	if body["priority"].(float64) != -2 {
+		t.Errorf("the negative priority goes to the API: %s", got.body)
+	}
+}
+
+func TestWorkPriority_TheRefusalsReadTheWayTheAPIStatesThem(t *testing.T) {
+	base, _ := workAPIStub(t, http.StatusNotFound,
+		workAPIErrorReply(`the items file carries no item with id "a"`))
+	_, err := runWork(t, "priority", "--url", base, "a", "5")
+	if err == nil || !strings.Contains(err.Error(), `carries no item with id "a"`) {
+		t.Errorf("an id the file does not carry is refused, the way the API states it: %v", err)
+	}
+}
+
+func TestWorkPriority_ANonNumberIsRefusedBeforeTheCall(t *testing.T) {
+	base, got := workAPIStub(t, http.StatusOK, map[string]any{"ok": true})
+	_, err := runWork(t, "priority", "--url", base, "a", "high")
+	if err == nil || !strings.Contains(err.Error(), `"high"`) || !strings.Contains(err.Error(), "whole number") {
+		t.Errorf("a non-number is refused, naming the argument: %v", err)
+	}
+	if got.method != "" {
+		t.Errorf("a non-number is refused before the API is called: the stub saw %s %s", got.method, got.path)
+	}
+}
+
+func TestWorkPriority_NeedsAnIDAndANumber(t *testing.T) {
+	_, err := runWork(t, "priority", "--url", "http://127.0.0.1:1", "a")
+	if err == nil || !strings.Contains(err.Error(), "arg") {
+		t.Errorf("a missing number is refused, naming the arguments: %v", err)
+	}
+	_, err = runWork(t, "priority", "--url", "http://127.0.0.1:1", "a", "b", "c")
+	if err == nil || !strings.Contains(err.Error(), "arg") {
+		t.Errorf("an extra argument is refused: %v", err)
+	}
+}
+
+func TestWorkPriority_NoURLFailsBeforeTheCall(t *testing.T) {
+	_, got := workAPIStub(t, http.StatusOK, map[string]any{"ok": true})
+	_, err := runWork(t, "priority", "a", "5")
+	if err == nil || !strings.Contains(err.Error(), "--url") {
+		t.Errorf("no --url, the command fails naming the flag: %v", err)
+	}
+	if got.method != "" {
+		t.Errorf("no address, no call: the stub saw %s %s", got.method, got.path)
+	}
+}
+
 func TestWork_NoURLFailsBeforeTheCall(t *testing.T) {
 	_, got := workAPIStub(t, http.StatusOK, map[string]any{"ok": true})
 	_, err := runWork(t, "add", "--id", "a", "--instructions", "do", "--dir", ".")
