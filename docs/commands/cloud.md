@@ -224,6 +224,29 @@ scoped to what the gateway needs: invoking the start and stats control-plane
 functions and describing the control-plane stack for discovery. No instance,
 no EIP, no always-on resource.
 
+### Reaching cloud nodes
+
+The gateway's function runs **VPC-attached to the control plane's own VPC**,
+in the same public subnets the engines launch into, with its own security
+group (outbound only, no ingress). A Lambda has no address of its own, so the
+engines' per-environment ingress cannot admit it by IP — instead the
+environment's security group admits the gateway's security group, alongside
+the deploying machine's CIDR: an SG-to-SG rule. The stack records the
+gateway's security group id in the well-known SSM parameter
+`/cloud-vm-llm/gateway/security-group-id` (destroyed with the stack), and the
+environment deploy — the durable owner of the ingress reconciliation — reads
+that parameter and admits the gateway alongside the deploying machine's CIDR.
+That is how the gateway reaches every deployed cloud node **regardless of
+whether the node has an SG entry for the deploying machine**: the rule is the
+gateway's security group, not an address.
+
+The environment deploy reconciles the ingress on every deploy — so after a
+gateway deploy, re-run the environment deploy (`spinloop cloud deploy
+--node <env> --overwrite --allowed-cidr <your address>`) to admit the
+gateway, and a destroyed gateway stops being admitted on the next deploy. The
+engines' ingress is never widened to `0.0.0.0/0`; the per-environment scoped
+ingress is preserved.
+
 ```sh
 spinloop cloud gateway destroy   # removes the gateway stack and nothing else
 ```

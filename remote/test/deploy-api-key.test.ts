@@ -6,6 +6,7 @@ import type { LambdaFunctionURLEvent } from 'aws-lambda';
 const keyCalls: (string | undefined)[] = [];
 let keyAction = 'rotated';
 const persisted: unknown[] = [];
+const gatewaySgCalls: (string | null | undefined)[] = [];
 
 vi.mock('../lambda/shared/aws', () => ({
   requireEnv: (name: string) => (name === 'ENGINE_PORT' ? '8000' : `stub-${name}`),
@@ -21,8 +22,11 @@ vi.mock('../lambda/shared/environments', () => ({
   deployConfigParam: (env: string) => `/cloud-vm-llm/${env}/deploy-config`,
   baseUrlFor: (ip: string, port: number) => `http://${ip}:${port}/v1`,
   ensureEnvEip: async () => ({ publicIp: '198.51.100.7' }),
-  ensureEnvSecurityGroup: async () => undefined,
+  ensureEnvSecurityGroup: async (_env: string, _vpc: string, _port: number, _cidr: string, gatewaySgId?: string | null) => {
+    gatewaySgCalls.push(gatewaySgId);
+  },
   findEnvSecurityGroup: async () => 'sg-1',
+  findGatewaySecurityGroupId: async () => 'sg-gateway',
   ensureEnvApiKey: async (_env: string, key?: string) => {
     keyCalls.push(key);
     return keyAction;
@@ -70,6 +74,18 @@ beforeEach(() => {
   keyCalls.length = 0;
   persisted.length = 0;
   keyAction = 'rotated';
+});
+
+describe('deploy', () => {
+  beforeEach(() => {
+    gatewaySgCalls.length = 0;
+  });
+
+  it('admits the gateway security group alongside the deploying machine', async () => {
+    const res = await handler(post(CONFIG));
+    expect(res.statusCode).toBe(200);
+    expect(gatewaySgCalls).toEqual(['sg-gateway']);
+  });
 });
 
 describe('deploy with a supplied key', () => {

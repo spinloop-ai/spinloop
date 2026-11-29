@@ -122,6 +122,20 @@ function invocation per request and a log group. The fleet file's `gateway`
 section names the Function URL, and the fleet is then served by the cloud,
 not by any machine.
 
+The gateway's function runs **VPC-attached to the control plane's own VPC** —
+the same public subnets the engines launch into — with its own security
+group (outbound only). The engines' per-environment ingress cannot admit a
+Lambda by IP (a Lambda has no address of its own), so the environment's
+security group admits the gateway's security group instead — an SG-to-SG
+rule, alongside the deploying machine's CIDR. The gateway stack records the
+gateway's security group id in the SSM parameter
+`/cloud-vm-llm/gateway/security-group-id`, and the environment deploy
+reconciles the ingress to admit both, so the gateway reaches every deployed
+cloud node regardless of the deploying machine's address. After a gateway
+deploy, re-run the environment deploy to admit the gateway; a destroyed
+gateway stops being admitted. The engines' ingress is never widened to
+`0.0.0.0/0`.
+
 ## Where next
 
 - [`spinloop gateway`](../commands/gateway.md) — the full reference

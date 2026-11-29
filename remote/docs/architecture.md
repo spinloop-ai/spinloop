@@ -315,6 +315,17 @@ no environments, no EIP:
   functions (the start function for a wake, the stats function for status and
   metrics), and `cloudformation:DescribeStacks` on the control-plane stack
   (discovery, the same way every other fleet client reads the plane).
+- **The function is VPC-attached to the control plane's own VPC** — the same
+  public subnets the engines launch into — with the gateway's own security
+  group (outbound only, no ingress). The engines' per-environment ingress
+  cannot admit a Lambda by IP, so the environment's security group admits
+  the gateway's security group instead — an SG-to-SG rule, alongside the
+  deploying machine's CIDR. The gateway stack records the security group id
+  in the SSM parameter `/cloud-vm-llm/gateway/security-group-id` (destroyed
+  with the stack); the deploy Lambda reconciles every environment's ingress
+  to admit both, so the gateway reaches every deployed cloud node regardless
+  of the deploying machine's address. The engines' ingress is never widened
+  to `0.0.0.0/0`.
 
 `spinloop cloud gateway deploy --fleet <path>` stages the ZIP and drives the
 deploy through the same version-matched-sources machinery as bootstrap;

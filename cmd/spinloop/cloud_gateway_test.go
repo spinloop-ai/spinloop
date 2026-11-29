@@ -47,9 +47,12 @@ func stubGatewaySeams(t *testing.T) *[]recordedStep {
 	outputsFn = func(_ context.Context, _ aws.Config, stack string) (map[string]string, error) {
 		if stack == controlPlaneStackName {
 			return map[string]string{
-				"StartFnArn": "arn:aws:lambda:us-east-1:1:function:start",
-				"StatsFnArn": "arn:aws:lambda:us-east-1:1:function:stats",
-				"StackArn":   "arn:aws:cloudformation:us-east-1:1:stack/cloud-vm-llm/abc",
+				"StartFnArn":      "arn:aws:lambda:us-east-1:1:function:start",
+				"StatsFnArn":      "arn:aws:lambda:us-east-1:1:function:stats",
+				"StackArn":        "arn:aws:cloudformation:us-east-1:1:stack/cloud-vm-llm/abc",
+				"VpcId":           "vpc-abc123",
+				"PublicSubnetIds": "subnet-a,subnet-b",
+				"PublicSubnetAZs": "us-east-1b,us-east-1c",
 			}, nil
 		}
 		return map[string]string{"GatewayUrl": "https://abc123.lambda-url.us-east-1.on.aws/"}, nil

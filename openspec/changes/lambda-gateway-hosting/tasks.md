@@ -22,6 +22,12 @@
 - [x] 4.1 Extend the fleet-gateway documentation to name the Lambda hosting path and the `spinloop cloud gateway` command. Verify: the docs site builds and the gateway docs name the command.
 - [x] 4.2 Update AGENTS.md's orientation map with the new command and stack. Verify: the map names `cloud_gateway.go` and the gateway stack.
 
-## 5. Integration check
+## 5. Network: the gateway reaches cloud nodes
 
-- [x] 5.1 Run the full suite and the CDK suite: `go test ./...`, `pnpm test` (remote/), and `gofmt -w ./...`. Verify: both suites pass and coverage stays >= 80%.
+- [x] 5.1 Run the gateway's function VPC-attached to the control plane's VPC (public subnets, the same shape the engines launch into) with the gateway's own security group (outbound only), and record the gateway's security group id in the well-known SSM parameter `/cloud-vm-llm/gateway/security-group-id`. Verify: `pnpm test` passes with gateway-stack tests asserting the VPC attach, the gateway security group, the SSM parameter and the outputs, and the stack refuses to synthesize without the VPC/subnets.
+- [x] 5.2 Reconcile the environment deploy's ingress to admit the deploying machine's CIDR **and** the gateway's security group (read from the SSM parameter, best-effort), so the gateway reaches every deployed cloud node regardless of the deploying machine's address. Verify: `pnpm test` passes with tests asserting the reconciliation admits both sources and that a torn-down gateway is not admitted.
+- [x] 5.3 Update the openspec change (design.md, spec.md, tasks.md) and the docs (cloud.md, gateway.md) to name the SG-to-SG network route. Verify: the spec and the docs name the route and the reconciliation.
+
+## 6. Integration check
+
+- [x] 6.1 Run the full suite and the CDK suite: `go test ./...`, `pnpm test` (remote/), and `gofmt -w ./...`. Verify: both suites pass and coverage stays >= 80%.

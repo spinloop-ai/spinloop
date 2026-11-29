@@ -9,6 +9,7 @@ import {
   ensureEnvSecurityGroup,
   environmentFrom,
   findEnvSecurityGroup,
+  findGatewaySecurityGroupId,
 } from '../shared/environments';
 import { callerPrincipal, jsonResponse } from '../shared/http';
 import { weightsPresent } from '../shared/seed';
@@ -139,7 +140,11 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
     const eip = await ensureEnvEip(env);
     baseUrl = baseUrlFor(eip.publicIp, PORT);
     if (allowedCidr) {
-      await ensureEnvSecurityGroup(env, VPC_ID, PORT, allowedCidr);
+      // The gateway, when one is deployed, is admitted alongside the
+      // deploying machine — the gateway reaches this instance regardless of
+      // the deploying machine's address.
+      const gatewaySgId = await findGatewaySecurityGroupId();
+      await ensureEnvSecurityGroup(env, VPC_ID, PORT, allowedCidr, gatewaySgId);
     } else if (!(await findEnvSecurityGroup(env))) {
       return jsonResponse(400, {
         error: `node ${JSON.stringify(env)} has no security group yet — provide allowedCidr`,

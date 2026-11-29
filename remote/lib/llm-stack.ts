@@ -941,6 +941,11 @@ export class LlmStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'Region', { value: this.region });
     new cdk.CfnOutput(this, 'WeightsBucket', { value: weightsBucket.bucketName });
     new cdk.CfnOutput(this, 'VpcId', { value: vpc.vpcId });
+    // The public subnet ids and their availability zones, comma-separated and
+    // in the same order — consumed by the gateway stack, which runs the
+    // gateway Lambda in the same VPC.
+    new cdk.CfnOutput(this, 'PublicSubnetIds', { value: vpc.publicSubnets.map((s) => s.subnetId).join(',') });
+    new cdk.CfnOutput(this, 'PublicSubnetAZs', { value: vpc.publicSubnets.map((s) => s.availabilityZone).join(',') });
     // Consumed by the deploy Lambda (via SEED_* env vars) to launch the
     // disposable seed instance.
     new cdk.CfnOutput(this, 'SeedInstanceProfileArn', { value: seedProfile.instanceProfileArn });

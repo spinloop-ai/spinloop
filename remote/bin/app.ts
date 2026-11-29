@@ -39,6 +39,9 @@ if (gatewayAsset) {
     config,
     assetPath: String(gatewayAsset),
     callerToken: gatewayConfig.callerToken,
+    vpcId: gatewayConfig.vpcId,
+    vpcSubnetIds: gatewayConfig.vpcSubnetIds,
+    vpcSubnetAZs: gatewayConfig.vpcSubnetAZs,
     env,
     description: 'The spinloop fleet gateway, hosted on AWS Lambda',
   });

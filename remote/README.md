@@ -58,6 +58,16 @@ the Spinloop sources it names) and deploys `cloud-vm-llm-gateway`;
 `spinloop cloud gateway destroy` removes it. It is not part of the bootstrap
 deploy — it is deployed and destroyed on its own, once per fleet.
 
+The gateway's function runs **VPC-attached to the control plane's own VPC**
+(the same public subnets the engines launch into), with its own security
+group — outbound only, no ingress. The engines' per-environment ingress
+cannot admit a Lambda by IP, so the environment's security group admits the
+gateway's security group instead — an SG-to-SG rule, alongside the deploying
+machine's CIDR. The gateway stack records its security group id in the SSM
+parameter `/cloud-vm-llm/gateway/security-group-id`, and the deploy Lambda
+reconciles every environment's ingress to admit both, so the gateway reaches
+every deployed cloud node regardless of the deploying machine's address.
+
 The control plane **renders** the boot script and the daemon's service unit,
 and the boot script **installs** the spinloop binary that runs them — the
 release its deploy config pins, or the latest release. Keep that coupling

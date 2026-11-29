@@ -77,7 +77,7 @@ The binary lives under `cmd/`; domain logic is split into `internal/` packages s
 - `internal/preset` — parses llama.cpp-style preset `.ini` files, dialect-aware (LlamaCpp vs. OMLX). (`inference-runners`)
 - `internal/catalog/providers.yaml` — externalised provider plumbing (URLs, key env vars, npm packages) — no model ids. Add providers here, not in Go. (`provider-catalog`)
 - `examples/` — runnable guides, each a directory with a README and a `Spinloop`.
-- `remote/` — the TypeScript CDK project `spinloop cloud` drives (Lambdas, EC2 Image Builder, S3 weights), built and tested by pnpm with its own CI job. The gateway stack (`cloud-vm-llm-gateway`, `remote/lib/gateway-stack.ts`) hosts the fleet gateway as a custom-runtime Lambda behind a Function URL. **Public repo:** nothing identifying a deployment (account ids, ARNs, hosts, bucket names) may be committed — enforced by `scripts/check-no-cloud-identifiers.sh`.
+- `remote/` — the TypeScript CDK project `spinloop cloud` drives (Lambdas, EC2 Image Builder, S3 weights), built and tested by pnpm with its own CI job. The gateway stack (`cloud-vm-llm-gateway`, `remote/lib/gateway-stack.ts`) hosts the fleet gateway as a custom-runtime Lambda behind a Function URL — VPC-attached to the control plane's VPC so it reaches deployed cloud nodes over an SG-to-SG rule with the engines' per-environment ingress (`remote/lambda/shared/environments.ts` admits the gateway's security group on every environment's ingress). **Public repo:** nothing identifying a deployment (account ids, ARNs, hosts, bucket names) may be committed — enforced by `scripts/check-no-cloud-identifiers.sh`.
 
 ## Invariants to keep
 

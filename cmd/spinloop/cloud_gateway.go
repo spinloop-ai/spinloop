@@ -207,6 +207,7 @@ func runCloudGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun,
 	}
 
 	var pm packageManager
+	var vpcId, vpcSubnetIds, vpcSubnetAZs string
 	if !dryRun {
 		selected, err := preflightFn(pmName, pmPinned)
 		if err != nil {
@@ -227,23 +228,27 @@ func runCloudGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun,
 			return fmt.Errorf(
 				"the control plane is not deployed in %s — run `spinloop cloud bootstrap` first", resolvedRegion)
 		}
-		// The gateway stack imports the control plane's ARN outputs; without
-		// them the stack rolls back at creation. Check them up front so the
-		// failure names the fix rather than the console.
+		// The gateway stack imports the control plane's ARN outputs and runs in
+		// the control plane's VPC; without them the stack rolls back at
+		// creation. Check them up front so the failure names the fix rather
+		// than the console.
 		phaseOutputs, err := outputsFn(ctx, cfgAWS, controlPlaneStackName)
 		if err != nil {
 			return err
 		}
 		var missing []string
-		for _, key := range []string{"StartFnArn", "StatsFnArn", "StackArn"} {
+		for _, key := range []string{"StartFnArn", "StatsFnArn", "StackArn", "VpcId", "PublicSubnetIds", "PublicSubnetAZs"} {
 			if phaseOutputs[key] == "" {
 				missing = append(missing, key)
 			}
 		}
 		if len(missing) > 0 {
 			return fmt.Errorf(
-				"the control plane in %s has no %s output — run `spinloop cloud bootstrap` to update it (the gateway stack imports these to scope its role)", resolvedRegion, strings.Join(missing, ", "))
+				"the control plane in %s has no %s output — run `spinloop cloud bootstrap` to update it (the gateway stack imports these to scope its role and to run in the control plane's VPC)", resolvedRegion, strings.Join(missing, ", "))
 		}
+		vpcId = phaseOutputs["VpcId"]
+		vpcSubnetIds = phaseOutputs["PublicSubnetIds"]
+		vpcSubnetAZs = phaseOutputs["PublicSubnetAZs"]
 	} else {
 		pm, _ = selectPackageManager(pmName)
 	}
@@ -280,7 +285,7 @@ func runCloudGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun,
 		}
 	}
 	zipPath := filepath.Join(stagingDir, "gateway.zip")
-	if err := run("deploy:gateway", pm.script("cdk", "deploy", gatewayStackName, "-c", "gatewayAsset="+zipPath)...); err != nil {
+	if err := run("deploy:gateway", pm.script("cdk", "deploy", gatewayStackName, "-c", "gatewayAsset="+zipPath, "-c", "gatewayVpcId="+vpcId, "-c", "gatewaySubnetIds="+vpcSubnetIds, "-c", "gatewaySubnetAZs="+vpcSubnetAZs)...); err != nil {
 		return err
 	}
 
@@ -293,6 +298,9 @@ func runCloudGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun,
 		return fmt.Errorf("the gateway stack deployed but reported no Function URL — check the stack's outputs in the AWS console")
 	}
 	fmt.Printf("\nThe gateway is deployed.\nName it in the fleet file's gateway section:\n\n    url: %s\n", url)
+	if sg := outputs["GatewaySecurityGroupId"]; sg != "" {
+		fmt.Printf("\nThe gateway runs in the control plane's VPC as %s — its security group admits the gateway on every environment's ingress; a redeploy of the environment reconciles the ingress to admit it.\n", sg)
+	}
 
 	return pruneSourceCaches(loc)
 }
@@ -623,8 +631,11 @@ func renderGatewayPlan(account, region, fleetPath, ref, cdkDir string, alreadyDe
 	}
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "The gateway stack creates:")
-	fmt.Fprintln(w, "  • a custom-runtime Lambda (ARM_64, 900 s) — the fleet gateway binary")
+	fmt.Fprintln(w, "  • a custom-runtime Lambda (ARM_64, 900 s, in the control plane's VPC) — the fleet gateway binary")
+	fmt.Fprintln(w, "    (public subnets, same shape the engines launch into)")
 	fmt.Fprintln(w, "  • a Function URL (auth NONE, RESPONSE_STREAM) — the only address the fleet is served under")
+	fmt.Fprintln(w, "  • a security group for the gateway (outbound to the engines and the control plane)")
+	fmt.Fprintln(w, "  • an SSM parameter recording the gateway's security group id, so the control plane admits the gateway on every environment's ingress")
 	fmt.Fprintln(w, "  • a log group (bounded retention)")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Cost: a function invocation per request and the log group — no instance, no EIP, no always-on resource.")

@@ -1,0 +1,181 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  AuthorizeSecurityGroupIngressCommand,
+  CreateSecurityGroupCommand,
+  DescribeSecurityGroupsCommand,
+  RevokeSecurityGroupIngressCommand,
+} from '@aws-sdk/client-ec2';
+
+// The EC2 client is a fake: current ingress rules per test, everything the
+// Lambda sends is recorded.
+let currentRules: unknown[] = [];
+let existingSg: string | null = 'sg-1';
+let gatewaySgParam: string | null = 'sg-gateway';
+const sent: unknown[] = [];
+
+vi.mock('@aws-sdk/client-ec2', () => {
+  class DescribeSecurityGroupsCommand {
+    constructor(public input: unknown) {}
+  }
+  class RevokeSecurityGroupIngressCommand {
+    constructor(public input: unknown) {}
+  }
+  class AuthorizeSecurityGroupIngressCommand {
+    constructor(public input: unknown) {}
+  }
+  class CreateSecurityGroupCommand {
+    constructor(public input: unknown) {}
+  }
+  class AllocateAddressCommand {
+    constructor(public input: unknown) {}
+  }
+  class DescribeAddressesCommand {
+    constructor(public input: unknown) {}
+  }
+  class ReleaseAddressCommand {
+    constructor(public input: unknown) {}
+  }
+  const send = async (cmd: unknown) => {
+    sent.push(cmd);
+    if (cmd instanceof DescribeSecurityGroupsCommand) {
+      const input = (cmd as { input: { Filters?: unknown[]; GroupIds?: string[] } }).input;
+      if (input?.Filters) {
+        // The tag-filtered lookup: the environment's own SG, when it exists.
+        return { SecurityGroups: existingSg ? [{ GroupId: existingSg }] : [] };
+      }
+      // The reconciliation read: the rules currently on the group.
+      return { SecurityGroups: [{ GroupId: existingSg, IpPermissions: currentRules }] };
+    }
+    if (cmd instanceof CreateSecurityGroupCommand) {
+      return { GroupId: 'sg-new' };
+    }
+    return {};
+  };
+  return {
+    EC2Client: vi.fn().mockImplementation(() => ({ send })),
+    DescribeSecurityGroupsCommand,
+    RevokeSecurityGroupIngressCommand,
+    AuthorizeSecurityGroupIngressCommand,
+    CreateSecurityGroupCommand,
+    AllocateAddressCommand,
+    DescribeAddressesCommand,
+    ReleaseAddressCommand,
+  };
+});
+
+vi.mock('../lambda/shared/aws', () => ({
+  errorName: (err: unknown) => (err instanceof Error ? err.name : String(err)),
+  findParameter: async () => gatewaySgParam,
+  listParametersUnder: async () => [],
+  sleep: async () => undefined,
+}));
+
+import {
+  ensureEnvSecurityGroup,
+  findGatewaySecurityGroupId,
+  GATEWAY_SG_PARAM,
+} from '../lambda/shared/environments';
+
+const CIDR_RULE = {
+  IpProtocol: 'tcp',
+  FromPort: 8000,
+  ToPort: 8000,
+  IpRanges: [{ CidrIp: '203.0.113.7/32', Description: 'OpenAI-compatible API' }],
+};
+const GATEWAY_RULE = {
+  IpProtocol: 'tcp',
+  FromPort: 8000,
+  ToPort: 8000,
+  SourceSecurityGroupId: 'sg-gateway',
+};
+
+describe('ensureEnvSecurityGroup', () => {
+  beforeEach(() => {
+    sent.length = 0;
+    currentRules = [];
+    existingSg = 'sg-1';
+    gatewaySgParam = 'sg-gateway';
+  });
+
+  it('creates the environment security group when absent', async () => {
+    existingSg = null;
+    const groupId = await ensureEnvSecurityGroup('glimmer', 'vpc-1', 8000, '203.0.113.7/32', 'sg-gateway');
+    expect(groupId).toBe('sg-new');
+    const create = sent.find((c) => c instanceof CreateSecurityGroupCommand) as CreateSecurityGroupCommand;
+    expect(create.input).toMatchObject({ GroupName: 'cloud-vm-llm-glimmer', VpcId: 'vpc-1' });
+    // The group is created empty, then reconciled to both rules.
+    const authorize = sent.filter((c) => c instanceof AuthorizeSecurityGroupIngressCommand) as AuthorizeSecurityGroupIngressCommand[];
+    expect(authorize).toHaveLength(2);
+  });
+
+  it('reconciles a CIDR-only ingress to add the gateway security group', async () => {
+    currentRules = [{ ...CIDR_RULE }];
+    const groupId = await ensureEnvSecurityGroup('glimmer', 'vpc-1', 8000, '203.0.113.7/32', 'sg-gateway');
+    expect(groupId).toBe('sg-1');
+
+    const revoke = sent.find((c) => c instanceof RevokeSecurityGroupIngressCommand) as RevokeSecurityGroupIngressCommand;
+    expect(revoke).toBeDefined();
+    const authorize = sent.filter((c) => c instanceof AuthorizeSecurityGroupIngressCommand) as AuthorizeSecurityGroupIngressCommand[];
+    expect(authorize).toHaveLength(2);
+    const sources = authorize.map((c) => (c.input as { IpPermissions: Array<Record<string, unknown>> }).IpPermissions[0]);
+    expect(sources).toContainEqual(CIDR_RULE);
+    expect(sources).toContainEqual(GATEWAY_RULE);
+  });
+
+  it('is a no-op when the ingress already admits both the CIDR and the gateway', async () => {
+    currentRules = [{ ...CIDR_RULE }, { ...GATEWAY_RULE }];
+    const groupId = await ensureEnvSecurityGroup('glimmer', 'vpc-1', 8000, '203.0.113.7/32', 'sg-gateway');
+    expect(groupId).toBe('sg-1');
+    expect(sent.some((c) => c instanceof RevokeSecurityGroupIngressCommand)).toBe(false);
+    expect(sent.some((c) => c instanceof AuthorizeSecurityGroupIngressCommand)).toBe(false);
+  });
+
+  it('admits only the CIDR when no gateway is deployed', async () => {
+    currentRules = [{ ...CIDR_RULE }];
+    const groupId = await ensureEnvSecurityGroup('glimmer', 'vpc-1', 8000, '203.0.113.7/32', null);
+    expect(groupId).toBe('sg-1');
+    expect(sent.some((c) => c instanceof RevokeSecurityGroupIngressCommand)).toBe(false);
+    expect(sent.some((c) => c instanceof AuthorizeSecurityGroupIngressCommand)).toBe(false);
+  });
+
+  it('replaces a stale CIDR with the stated one, keeping the gateway rule', async () => {
+    currentRules = [
+      { ...CIDR_RULE, IpRanges: [{ CidrIp: '198.51.100.9/32' }] },
+      { ...GATEWAY_RULE },
+    ];
+    await ensureEnvSecurityGroup('glimmer', 'vpc-1', 8000, '203.0.113.7/32', 'sg-gateway');
+    const revoke = sent.find((c) => c instanceof RevokeSecurityGroupIngressCommand) as RevokeSecurityGroupIngressCommand;
+    expect(revoke).toBeDefined();
+    const authorize = sent.filter((c) => c instanceof AuthorizeSecurityGroupIngressCommand) as AuthorizeSecurityGroupIngressCommand[];
+    expect(authorize).toHaveLength(2);
+    const sources = authorize.map((c) => (c.input as { IpPermissions: Array<Record<string, unknown>> }).IpPermissions[0]);
+    expect(sources).toContainEqual(CIDR_RULE);
+    expect(sources).toContainEqual(GATEWAY_RULE);
+  });
+});
+
+describe('findGatewaySecurityGroupId', () => {
+  beforeEach(() => {
+    sent.length = 0;
+    gatewaySgParam = 'sg-gateway';
+  });
+
+  it('reads the gateway security group id from the well-known parameter', async () => {
+    const id = await findGatewaySecurityGroupId();
+    expect(id).toBe('sg-gateway');
+  });
+
+  it('reports null when the gateway is not deployed', async () => {
+    gatewaySgParam = null;
+    expect(await findGatewaySecurityGroupId()).toBeNull();
+  });
+
+  it('reports null when the parameter is empty', async () => {
+    gatewaySgParam = '   ';
+    expect(await findGatewaySecurityGroupId()).toBeNull();
+  });
+
+  it('reads the parameter the gateway stack writes', () => {
+    expect(GATEWAY_SG_PARAM).toBe('/cloud-vm-llm/gateway/security-group-id');
+  });
+});

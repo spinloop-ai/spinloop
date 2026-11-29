@@ -292,6 +292,25 @@ export function loadConfig(
 export interface GatewayConfig {
   /** The gateway's caller token — never logged, never in outputs. */
   callerToken: string;
+  /**
+   * The control plane's VPC — the gateway's function runs in it, in the
+   * control plane's public subnets, so the gateway and every engine it serves
+   * share one network. The deploy reads it from the control-plane stack's
+   * outputs and passes it as a literal context value; the stack refuses to
+   * synthesize without it.
+   */
+  vpcId: string;
+  /**
+   * The control plane's public subnet ids, comma-separated — the gateway's
+   * function runs in them. The deploy reads them from the control-plane stack
+   * outputs and passes them as a literal context value.
+   */
+  vpcSubnetIds: string;
+  /**
+   * The availability zones of those subnets, comma-separated and in the same
+   * order — the gateway stack's attribute import needs them to match the ids.
+   */
+  vpcSubnetAZs: string;
 }
 
 export function loadGatewayConfig(app: App): GatewayConfig {
@@ -303,5 +322,8 @@ export function loadGatewayConfig(app: App): GatewayConfig {
       'gatewayCallerToken',
       process.env.SPINLOOP_API_TOKEN ?? '',
     ),
+    vpcId: contextString(app, 'gatewayVpcId', ''),
+    vpcSubnetIds: contextString(app, 'gatewaySubnetIds', ''),
+    vpcSubnetAZs: contextString(app, 'gatewaySubnetAZs', ''),
   };
 }
