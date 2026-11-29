@@ -196,10 +196,25 @@ deploy naming the node and the fix.
 The deploy sets only `SPINLOOP_API_TOKEN` on the function. If the fleet file
 names node tokens (a node's `tokenEnv`, `engineTokenEnv`, or the file's
 fleet-wide `apiKeyEnv`), those variables must be set on the function itself
-— `aws lambda update-function-configuration --function-name <the gateway
-function> --environment "Variables={VAR=<value>,...}"` — or the gateway fails
-at cold start naming the variable, the same as any hosting. An ungated fleet
-(no token-requiring nodes) needs nothing further.
+— or the gateway fails at cold start naming the variable, the same as any
+hosting. An ungated fleet (no token-requiring nodes) needs nothing further.
+
+The function's name is the stack's `GatewayFn` (find it with
+`aws lambda list-functions --query "Functions[?starts_with(FunctionName,
+'cloud-vm-llm-gateway')].FunctionName" --output text`). Setting an
+environment variable with `aws lambda update-function-configuration`
+**replaces the whole `Variables` map** — including the two the deploy set,
+`SPINLOOP_LAMBDA` and `SPINLOOP_API_TOKEN` — so the new variables are added
+to, never instead of, them:
+
+```sh
+aws lambda update-function-configuration --function-name <the gateway function> \
+  --environment "Variables={SPINLOOP_LAMBDA=1,SPINLOOP_API_TOKEN=<the caller token>,OPENAI_API_KEY=<the engine key>}"
+```
+
+The caller token in that command is the one the deploy set; it is visible in
+your shell history and in the function's configuration, the same exposure
+as any function env var.
 
 The stack creates one custom-runtime Lambda (ARM_64, 900 s, bounded-retention
 log group) behind a Lambda Function URL configured for `RESPONSE_STREAM` — the
