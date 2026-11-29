@@ -287,8 +287,8 @@ func TestCmdFleetDeployResolvedButUndeployableSpinloopFailsOnlyThatNode(t *testi
 			t.Errorf("error should name gpu-a, got %v", err)
 		}
 	})
-	if !strings.Contains(out, "REMOTE") {
-		t.Errorf("output should explain the removed REMOTE instruction: %s", out)
+	if !strings.Contains(out, "unknown keyword") {
+		t.Errorf("output should report the generic unknown-keyword rejection: %s", out)
 	}
 	if !deployed.has("gpu-b") {
 		t.Errorf("gpu-b should still have deployed despite gpu-a's Spinloop being undeployable (deployed: %v)", deployed.all())

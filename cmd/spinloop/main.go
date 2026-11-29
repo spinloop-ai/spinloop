@@ -1718,7 +1718,7 @@ func localKeyUnder(sel spinloop.Selection, resolve func(string) string, name str
 	return resolve(name)
 }
 
-// localKey resolves under the cloud API key's variable — the one a REMOTE
+// localKey resolves under the cloud API key's variable — the one a cloud
 // endpoint authenticates under.
 func localKey(sel spinloop.Selection, resolve func(string) string) string {
 	return localKeyUnder(sel, resolve, cloudAPIKeyEnv)

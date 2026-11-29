@@ -57,7 +57,7 @@ The binary lives under `cmd/`; domain logic is split into `internal/` packages s
 - `cmd/spinloop/complete.go` — tab completion, built on Cobra's `__complete` engine. (`shell-completion`)
 - `internal/config` — spinloop's own config file (`${XDG_CONFIG_HOME:-~/.config}/spinloop/config.json`): default-harness preference and the alias registry. A leaf package — stdlib only, never imports `internal/spinloop`. (`config-location`, `alias-registry`)
 - `internal/spinloop` — the Spinloop file format and the shared `Selection` type. A pure grammar leaf: no I/O. (`spinloop-files`)
-- `internal/spinloopsrc` — resolves and fetches a Spinloop-family reference (path, `PRESET`, path-form `REMOTE`) that may be local or an `http(s)` URL. (`remote-spinloop-sources`)
+- `internal/spinloopsrc` — resolves and fetches a Spinloop-family reference (the Spinloop path, `PRESET`) that may be local or an `http(s)` URL. (`remote-spinloop-sources`)
 - `internal/hf` — a Hugging Face reference (forms in `ParseRef`), the hub's repo metadata behind a bounded-timeout client, the two local caches a model may already sit in, and the provider/quant/context/alias inference a repo becomes a `Selection` through. A leaf package: stdlib plus `internal/contextsize` only, and it never downloads weights. (`huggingface-hub`, `huggingface-spinloops`)
 - `internal/harness` — the harness abstraction: the `Harness` interface, the opencode/Pi/lucinate adapter registry, and runtime resolution via `harness.Resolve`. Start here when adding another harness. (`harness-management`)
 - `internal/catalog` — the embedded provider catalogue (`//go:embed providers.yaml`) and the block builders that turn a selection into an opencode or Pi provider entry. (`provider-catalog`, `provider-selection`)

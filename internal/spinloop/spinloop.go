@@ -161,11 +161,6 @@ func Parse(data []byte) (Selection, error) {
 		kw := strings.ToLower(fields[0])
 		canon := canonicalKeyword(kw)
 		if canon == "" {
-			if kw == "remote" {
-				return Selection{}, fmt.Errorf(
-					"line %d: the REMOTE instruction was removed: name the cloud node with `spinloop cloud deploy --node <name>` at deploy time, and pass --node <name> to the commands that act on it (cloud subcommands, apply, unapply, harness)",
-					line)
-			}
 			return Selection{}, fmt.Errorf("line %d: unknown keyword %q (expected PROVIDER, MODEL, ALIAS, CONTEXT, OUTPUT, PARALLEL, BASEURL, PRESET, PARAM, or ENV)", line, fields[0])
 		}
 		// PARAM, like ENV, may repeat, and its value — `key = value` — may

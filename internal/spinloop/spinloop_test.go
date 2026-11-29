@@ -229,35 +229,6 @@ func TestFormat_NoParallelOmitsLine(t *testing.T) {
 	}
 }
 
-// REMOTE was removed from the grammar: the cloud node is named with
-// `remote deploy --node <name>` at deploy time and `--node <name>` at the
-// commands that act on it, so a REMOTE line is rejected with a message that
-// names the replacement.
-func TestParse_RemoteRejected(t *testing.T) {
-	_, err := Parse([]byte("PROVIDER openai-compatible\nREMOTE ./remote.json\n"))
-	if err == nil {
-		t.Fatal("a REMOTE line should be rejected")
-	}
-	for _, want := range []string{"line 2", "REMOTE", "removed", "--node"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error should contain %q, got %q", want, err)
-		}
-	}
-	if _, err := Parse([]byte("PROVIDER x\nremote a\n")); err == nil {
-		t.Error("a lower-case remote line should be rejected too")
-	}
-}
-
-func TestParse_RemoteRejectionIsNotTheGenericError(t *testing.T) {
-	_, err := Parse([]byte("PROVIDER x\nREMOTE a\n"))
-	if err == nil {
-		t.Fatal("a REMOTE line should be rejected")
-	}
-	if strings.Contains(err.Error(), "unknown keyword") {
-		t.Errorf("the REMOTE rejection should name the removal, not be the generic unknown-keyword error, got %q", err)
-	}
-}
-
 // FLEET is no longer a keyword: a Spinloop still carrying one fails with the
 // standard unknown-keyword error, which names the offending line and lists the
 // accepted keywords. There is no migration message of its own.

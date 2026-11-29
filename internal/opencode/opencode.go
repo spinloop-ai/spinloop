@@ -25,7 +25,7 @@ import (
 // the whole tool resolves local variables the same way.
 //
 // The file sits beside the Spinloop rather than beside the binary because that is
-// where it belongs to a project — the same rule PRESET and REMOTE follow — so an
+// where it belongs to a project — the same rule PRESET follows — so an
 // Spinloop and the key it needs travel together, and an installed binary can find
 // one at all.
 func EnvResolver(dir string) func(string) string {
