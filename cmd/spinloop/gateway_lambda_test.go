@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -214,5 +215,29 @@ func TestLambdaFailsOnAnUnsetTokenVariable(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the failure should name %q, got: %v", want, err)
 		}
+	}
+}
+
+// The Lambda runtime invokes the binary with no arguments and no command
+// name: run() must dispatch to the Lambda gateway before the command tree is
+// built — otherwise the binary prints the help text and exits non-zero. A
+// startup failure therefore surfaces as the handler's error, never the help.
+func TestRunDispatchesToTheLambdaGatewayBeforeTheTree(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("SPINLOOP_LAMBDA", "1")
+	t.Setenv("SPINLOOP_API_TOKEN", "")
+	// The runtime passes no fleet path: point it at a missing one so the
+	// handler fails fast, naming the expected path.
+	t.Setenv("SPINLOOP_FLEET_PATH", filepath.Join(t.TempDir(), "fleet.yaml"))
+
+	err := run([]string{})
+	if err == nil {
+		t.Fatal("the Lambda entrypoint should fail the same way the foreground gateway does")
+	}
+	if strings.Contains(err.Error(), "Usage:") {
+		t.Errorf("the Lambda entrypoint should not print the command tree's help, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "fleet.yaml") {
+		t.Errorf("the failure should name the fleet file it expected, got: %v", err)
 	}
 }
