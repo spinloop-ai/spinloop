@@ -140,7 +140,7 @@ export class GatewayStack extends cdk.Stack {
     // control-plane functions over the internet.
     const gatewaySg = new ec2.SecurityGroup(this, 'GatewaySg', {
       vpc,
-      description: 'The spinloop gateway — outbound to the engines and the control plane',
+      description: 'The spinloop gateway - outbound to the engines and the control plane',
       allowAllOutbound: true,
     });
 
