@@ -140,6 +140,7 @@ describe('gateway stack', () => {
           callerToken: 'test-caller-token',
           vpcId: 'vpc-test',
           vpcSubnetIds: 'subnet-a',
+          vpcSubnetAZs: 'us-east-1b',
         }),
     ).toThrow(/gatewayAsset/);
   });
@@ -156,6 +157,7 @@ describe('gateway stack', () => {
           callerToken: '',
           vpcId: 'vpc-test',
           vpcSubnetIds: 'subnet-a',
+          vpcSubnetAZs: 'us-east-1b',
         }),
     ).toThrow(/SPINLOOP_API_TOKEN/);
   });
@@ -172,6 +174,7 @@ describe('gateway stack', () => {
           callerToken: 'test-caller-token',
           vpcId: '',
           vpcSubnetIds: 'subnet-a',
+          vpcSubnetAZs: 'us-east-1b',
         }),
     ).toThrow(/gatewayVpcId/);
   });
@@ -188,6 +191,7 @@ describe('gateway stack', () => {
           callerToken: 'test-caller-token',
           vpcId: 'vpc-test',
           vpcSubnetIds: '',
+          vpcSubnetAZs: 'us-east-1b',
         }),
     ).toThrow(/gatewaySubnetIds/);
   });
