@@ -648,7 +648,7 @@ func TestFailedRouteLeavesTheConfigUntouched(t *testing.T) {
 	}
 }
 
-// The chosen node's address is what the apply writes, in the slot a REMOTE
+// The chosen node's address is what the apply writes, in the slot a cloud
 // endpoint's address goes to.
 func TestRoutedApplyWritesTheChosenBaseURL(t *testing.T) {
 	isolateConfig(t)

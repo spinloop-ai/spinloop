@@ -289,12 +289,6 @@ Rules:
   agent, never spinloop's own environment. The value half of `KEY=VALUE` may
   carry environment references, resolved at the moment the variable is set;
   the key is a name and stays literal.
-- The `REMOTE` keyword was removed: a `REMOTE` line fails, naming the line and
-  the replacement — `spinloop cloud deploy --node <name>` at deploy time and
-  `--node <name>` on `apply`, `unapply`, `harness`, and the `cloud`
-  subcommands. Where a `REMOTE` line pointed at a path or a URL, deploy the
-  node with `spinloop cloud deploy --node <name>` instead, and name it
-  from the flags.
 - Keywords are **case-insensitive** — `provider`, `Provider`, and `PROVIDER` are
   all accepted — but **UPPERCASE is canonical** and is what `spinloop harness export`
   writes.

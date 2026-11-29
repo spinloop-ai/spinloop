@@ -317,7 +317,7 @@ func TestResolveConfigFile(t *testing.T) {
 	}
 }
 
-// The .env belongs beside the Spinloop, the same rule PRESET and REMOTE follow —
+// The .env belongs beside the Spinloop, the same rule PRESET follows —
 // not beside the binary, and emphatically not beside the source file, which is
 // a path from the build machine that an installed binary can never find.
 func TestEnvResolver_ReadsDotEnvBesideTheSpinloop(t *testing.T) {

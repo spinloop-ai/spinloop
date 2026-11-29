@@ -1,11 +1,11 @@
 // Package spinloopsrc resolves and fetches a Spinloop-family reference — the
-// Spinloop file itself, a PRESET, or a path-form REMOTE — that may name either a
-// local filesystem path or an http(s) URL.
+// Spinloop file itself or a PRESET — that may name either a local filesystem
+// path or an http(s) URL.
 //
 // It is the one place these references dispatch between local disk and the
-// network, so every call site (the Spinloop path itself in readSpinloop, PRESET in
-// serve.go, REMOTE in remote.go) resolves and fetches a relative reference the
-// same way regardless of which kind of source named it.
+// network, so every call site (the Spinloop path itself in readSpinloop, the
+// PRESET in serve.go and cloud.go) resolves and fetches a relative reference
+// the same way regardless of which kind of source named it.
 package spinloopsrc
 
 import (
@@ -22,8 +22,8 @@ import (
 
 // ErrNotFound wraps a 404 response from a remote fetch, the URL analogue of
 // os.IsNotExist for a local path — callers that already tolerate a missing
-// local file (a REMOTE config that may not exist yet, say) can tolerate its
-// URL-sourced equivalent the same way, with errors.Is.
+// local file (a Spinloop or PRESET that may not exist yet, say) can tolerate
+// its URL-sourced equivalent the same way, with errors.Is.
 var ErrNotFound = errors.New("not found")
 
 // IsURL reports whether ref names a remote resource fetched over HTTP, rather
@@ -36,12 +36,12 @@ func IsURL(ref string) bool {
 //
 //   - ref is already absolute (a URL, or an absolute local path) — returned
 //     unchanged, regardless of what base is. This lets a local Spinloop name a
-//     PRESET or REMOTE that is itself a URL, and a URL-sourced Spinloop name one
-//     that is an absolute local path.
+//     PRESET that is itself a URL, and a URL-sourced Spinloop name one that is
+//     an absolute local path.
 //   - base is a URL — ref resolves against it the way a relative link resolves
 //     against a base document: base's own last path segment is dropped.
 //   - otherwise — ref resolves as a filesystem path joined against base's own
-//     directory, the rule PRESET and REMOTE have always used.
+//     directory, the rule PRESET has always used.
 func Resolve(base, ref string) (string, error) {
 	if IsURL(ref) || filepath.IsAbs(ref) {
 		return ref, nil

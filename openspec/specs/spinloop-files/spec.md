@@ -62,9 +62,8 @@ the offending line.
 #### Scenario: Naming a cloud endpoint
 
 - **WHEN** a Spinloop contains `REMOTE ./remote.json` on any line
-- **THEN** parsing fails on that line, since the `REMOTE` instruction was
-  removed: the environment is now named with `cloud deploy --node <name>` at
-  deploy time and `--node <name>` at the commands that act on it
+- **THEN** parsing fails as an unknown keyword, listing the accepted keywords,
+  and no special migration message is printed
 
 #### Scenario: Declaring local environment variables
 
@@ -286,27 +285,6 @@ exactly as before this requirement existed.
 - **THEN** the preset entry key is the literal text `${FOO}`, rendered as a
   flag spelled from it, and the `ENV` variable's name is the literal
   `${FOO}` — neither takes the variable's value
-
-### Requirement: REMOTE is a removed keyword
-
-A `REMOTE` instruction SHALL be rejected at parse time with an error that names
-the offending line, says the `REMOTE` instruction was removed, and states the
-replacement: name the environment with `cloud deploy --node <name>` at deploy
-time, and pass `--node <name>` to the commands that act on the environment
-(`cloud` subcommands, `apply`, `unapply`, `harness`). The error SHALL NOT be
-the generic unknown-keyword message.
-
-#### Scenario: A REMOTE line is rejected with the migration message
-
-- **WHEN** a Spinloop contains `REMOTE ./remote.json` on line 3
-- **THEN** parsing fails citing line 3, saying `REMOTE` was removed, and naming
-  `--node` as the way to name the environment
-
-#### Scenario: The generic error is not used for REMOTE
-
-- **WHEN** a Spinloop contains a `REMOTE` line
-- **THEN** the error names the removal and its replacement rather than merely
-  listing the accepted keywords
 
 ### Requirement: Harness neutrality
 

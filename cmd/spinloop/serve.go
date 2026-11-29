@@ -522,7 +522,7 @@ func assembleEngineArgv(engine serveEngine, subcommand []string, params []preset
 // resolvePresetPath resolves a Spinloop's PRESET value against the Spinloop's
 // own source: a relative one resolves against the Spinloop's local directory,
 // or against its URL when the Spinloop was fetched from one, so a Spinloop and
-// its preset travel together either way (the same rule REMOTE uses).
+// its preset travel together either way.
 func resolvePresetPath(presetValue, spinloopPath string) (string, error) {
 	return spinloopsrc.Resolve(spinloopPath, presetValue)
 }
