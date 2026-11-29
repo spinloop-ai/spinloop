@@ -65,22 +65,24 @@ dispatch. Nothing is created and nothing is deployed.`,
 func runRuntimeInit() error {
 	fmt.Print(`getting started with spinloop runtime:
 
-  1. Install the AgentCore CLI (Node.js 20.12 or newer):
+  1. Install the AgentCore CLI (Node.js 20.x or newer):
        npm install -g @aws/agentcore
 
-  2. Create the project — the CLI's own wizard guides you through it:
-       agentcore create --name my-project
-       cd my-project
+  2. Create the project — an empty scaffold, so spinloop can add the harness
+     (the name must start with a letter and contain only alphanumeric
+     characters, up to 23):
+       agentcore create --name myproject --no-agent
+       cd myproject
 
   3. Deploy the strands harness into the project:
-       spinloop runtime deploy --project ./my-project --name strands --model <bedrock-model-id>
+       spinloop runtime deploy --project . --name strands --model <bedrock-model-id>
 
   4. Check the deployment:
        agentcore status --json
 
   5. Run items on the deployed harness:
        spinloop orchestrator --dispatch agentcore \
-         --dispatch-agentcore ./my-project \
+         --dispatch-agentcore . \
          --dispatch-agentcore-harness strands
 
 see 'spinloop runtime deploy --help' for the full flag set, and the

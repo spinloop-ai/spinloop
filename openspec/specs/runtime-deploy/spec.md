@@ -28,7 +28,7 @@ Its subcommands SHALL be:
 
 `spinloop runtime init` SHALL print the instructions for getting started
 with the runtime backend — the AgentCore CLI commands to run (install the
-CLI, create the project, check the deployment), the deploy that puts the
+CLI, create an empty project scaffold, check the deployment), the deploy that puts the
 harness in it, and the orchestrator command that runs items on the deployed
 harness. The command SHALL NOT create anything, deploy anything, or invoke
 the CLI: it SHALL print and exit.
