@@ -164,7 +164,7 @@ interface IngressRule {
   FromPort: number;
   ToPort: number;
   IpRanges?: Array<{ CidrIp: string; Description?: string }>;
-  SourceSecurityGroupId?: string;
+  UserIdGroupPairs?: Array<{ GroupId: string }>;
 }
 
 /**
@@ -174,41 +174,41 @@ interface IngressRule {
  * any rule depending on the deploying machine's address. The gateway is a
  * fixed account-level source, not a per-environment one, so it is added to
  * every environment's ingress the same way.
+ *
+ * Both sources ride in one rule: AWS merges same-port rules into a single
+ * entry anyway, and one rule keeps the reconcile's identity comparison exact.
  */
 function desiredIngress(port: number, allowedCidr: string, gatewaySgId: string | null): IngressRule[] {
-  const rules: IngressRule[] = [
-    {
-      IpProtocol: 'tcp',
-      FromPort: port,
-      ToPort: port,
-      IpRanges: [{ CidrIp: allowedCidr, Description: 'OpenAI-compatible API' }],
-    },
-  ];
+  const rule: IngressRule = {
+    IpProtocol: 'tcp',
+    FromPort: port,
+    ToPort: port,
+    IpRanges: [{ CidrIp: allowedCidr, Description: 'OpenAI-compatible API' }],
+  };
   if (gatewaySgId) {
-    rules.push({
-      IpProtocol: 'tcp',
-      FromPort: port,
-      ToPort: port,
-      SourceSecurityGroupId: gatewaySgId,
-    });
+    rule.UserIdGroupPairs = [{ GroupId: gatewaySgId }];
   }
-  return rules;
+  return [rule];
 }
 
 /** A rule's identity, so two lists of rules compare without port-ordering. */
-function ingressIdentity(rule: { FromPort?: number; IpRanges?: Array<{ CidrIp?: string }>; SourceSecurityGroupId?: string }): string {
+function ingressIdentity(rule: { FromPort?: number; IpRanges?: Array<{ CidrIp?: string }>; UserIdGroupPairs?: Array<{ GroupId?: string }> }): string {
   const cidr = rule.IpRanges?.[0]?.CidrIp;
+  const sg = rule.UserIdGroupPairs?.[0]?.GroupId;
+  if (cidr && sg) {
+    return `cidr+sg:${rule.FromPort}:${cidr}:${sg}`;
+  }
   if (cidr) {
     return `cidr:${rule.FromPort}:${cidr}`;
   }
-  if (rule.SourceSecurityGroupId) {
-    return `sg:${rule.FromPort}:${rule.SourceSecurityGroupId}`;
+  if (sg) {
+    return `sg:${rule.FromPort}:${sg}`;
   }
   return `other:${rule.FromPort}:${JSON.stringify(rule)}`;
 }
 
 /** Whether the current ingress is exactly the wanted one. */
-function ingressMatches(current: Array<{ FromPort?: number; IpRanges?: Array<{ CidrIp?: string }>; SourceSecurityGroupId?: string }>, wanted: IngressRule[]): boolean {
+function ingressMatches(current: Array<{ FromPort?: number; IpRanges?: Array<{ CidrIp?: string }>; UserIdGroupPairs?: Array<{ GroupId?: string }> }>, wanted: IngressRule[]): boolean {
   const currentIds = current.map(ingressIdentity).sort();
   const wantedIds = wanted.map(ingressIdentity).sort();
   return currentIds.length === wantedIds.length && currentIds.every((id, i) => id === wantedIds[i]);

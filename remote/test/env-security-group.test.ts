@@ -81,11 +81,11 @@ const CIDR_RULE = {
   ToPort: 8000,
   IpRanges: [{ CidrIp: '203.0.113.7/32', Description: 'OpenAI-compatible API' }],
 };
-const GATEWAY_RULE = {
-  IpProtocol: 'tcp',
-  FromPort: 8000,
-  ToPort: 8000,
-  SourceSecurityGroupId: 'sg-gateway',
+// Both sources ride in one rule: AWS merges same-port rules into a single
+// entry anyway, and one rule keeps the identity comparison exact.
+const COMBINED_RULE = {
+  ...CIDR_RULE,
+  UserIdGroupPairs: [{ GroupId: 'sg-gateway' }],
 };
 
 describe('ensureEnvSecurityGroup', () => {
@@ -102,9 +102,9 @@ describe('ensureEnvSecurityGroup', () => {
     expect(groupId).toBe('sg-new');
     const create = sent.find((c) => c instanceof CreateSecurityGroupCommand) as CreateSecurityGroupCommand;
     expect(create.input).toMatchObject({ GroupName: 'cloud-vm-llm-glimmer', VpcId: 'vpc-1' });
-    // The group is created empty, then reconciled to both rules.
+    // The group is created empty, then reconciled to the one rule carrying both sources.
     const authorize = sent.filter((c) => c instanceof AuthorizeSecurityGroupIngressCommand) as AuthorizeSecurityGroupIngressCommand[];
-    expect(authorize).toHaveLength(2);
+    expect(authorize).toHaveLength(1);
   });
 
   it('reconciles a CIDR-only ingress to add the gateway security group', async () => {
@@ -115,14 +115,13 @@ describe('ensureEnvSecurityGroup', () => {
     const revoke = sent.find((c) => c instanceof RevokeSecurityGroupIngressCommand) as RevokeSecurityGroupIngressCommand;
     expect(revoke).toBeDefined();
     const authorize = sent.filter((c) => c instanceof AuthorizeSecurityGroupIngressCommand) as AuthorizeSecurityGroupIngressCommand[];
-    expect(authorize).toHaveLength(2);
-    const sources = authorize.map((c) => (c.input as { IpPermissions: Array<Record<string, unknown>> }).IpPermissions[0]);
-    expect(sources).toContainEqual(CIDR_RULE);
-    expect(sources).toContainEqual(GATEWAY_RULE);
+    expect(authorize).toHaveLength(1);
+    const source = (authorize[0].input as { IpPermissions: Array<Record<string, unknown>> }).IpPermissions[0];
+    expect(source).toEqual(COMBINED_RULE);
   });
 
   it('is a no-op when the ingress already admits both the CIDR and the gateway', async () => {
-    currentRules = [{ ...CIDR_RULE }, { ...GATEWAY_RULE }];
+    currentRules = [{ ...COMBINED_RULE }];
     const groupId = await ensureEnvSecurityGroup('glimmer', 'vpc-1', 8000, '203.0.113.7/32', 'sg-gateway');
     expect(groupId).toBe('sg-1');
     expect(sent.some((c) => c instanceof RevokeSecurityGroupIngressCommand)).toBe(false);
@@ -138,18 +137,23 @@ describe('ensureEnvSecurityGroup', () => {
   });
 
   it('replaces a stale CIDR with the stated one, keeping the gateway rule', async () => {
-    currentRules = [
-      { ...CIDR_RULE, IpRanges: [{ CidrIp: '198.51.100.9/32' }] },
-      { ...GATEWAY_RULE },
-    ];
+    currentRules = [{ ...COMBINED_RULE, IpRanges: [{ CidrIp: '198.51.100.9/32' }] }];
     await ensureEnvSecurityGroup('glimmer', 'vpc-1', 8000, '203.0.113.7/32', 'sg-gateway');
     const revoke = sent.find((c) => c instanceof RevokeSecurityGroupIngressCommand) as RevokeSecurityGroupIngressCommand;
     expect(revoke).toBeDefined();
     const authorize = sent.filter((c) => c instanceof AuthorizeSecurityGroupIngressCommand) as AuthorizeSecurityGroupIngressCommand[];
-    expect(authorize).toHaveLength(2);
-    const sources = authorize.map((c) => (c.input as { IpPermissions: Array<Record<string, unknown>> }).IpPermissions[0]);
-    expect(sources).toContainEqual(CIDR_RULE);
-    expect(sources).toContainEqual(GATEWAY_RULE);
+    expect(authorize).toHaveLength(1);
+    const source = (authorize[0].input as { IpPermissions: Array<Record<string, unknown>> }).IpPermissions[0];
+    expect(source).toEqual(COMBINED_RULE);
+  });
+
+  it('drops the gateway rule when the gateway is no longer deployed', async () => {
+    currentRules = [{ ...COMBINED_RULE }];
+    await ensureEnvSecurityGroup('glimmer', 'vpc-1', 8000, '203.0.113.7/32', null);
+    const authorize = sent.filter((c) => c instanceof AuthorizeSecurityGroupIngressCommand) as AuthorizeSecurityGroupIngressCommand[];
+    expect(authorize).toHaveLength(1);
+    const source = (authorize[0].input as { IpPermissions: Array<Record<string, unknown>> }).IpPermissions[0];
+    expect(source).toEqual(CIDR_RULE);
   });
 });
 
