@@ -9,7 +9,7 @@ kind.
 ```sh
 spinloop runtime init
 spinloop runtime deploy \
-  --project ./my-agentcore-project \
+  --project ./myproject \
   --name strands \
   --model global.anthropic.claude-opus-5-5
 ```
@@ -18,6 +18,13 @@ The command is a group of two: `init` prints the getting-started instructions
 (nothing is created, deployed or invoked), and `deploy` adds the harness and
 deploys it. The project is created first, with the AgentCore CLI — spinloop
 never creates one.
+
+`spinloop runtime init` prints the full flow — install the CLI, create an
+empty project scaffold with `--no-agent` (so spinloop can add the harness
+itself), deploy the harness into it, check the deployment, then dispatch
+through it. The project name must start with a letter and contain only
+alphanumeric characters, up to 23 — `agentcore create --name my-project` is
+rejected by the CLI, `agentcore create --name myproject` is not.
 
 ## The project
 
@@ -60,7 +67,7 @@ harness:
 
 ```sh
 spinloop orchestrator --dispatch agentcore \
-  --dispatch-agentcore ./my-agentcore-project \
+  --dispatch-agentcore ./myproject \
   --dispatch-agentcore-harness strands
 ```
 
