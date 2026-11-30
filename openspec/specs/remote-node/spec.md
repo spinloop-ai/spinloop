@@ -15,13 +15,14 @@ the same operations a local node answers: its status, its metrics, and being
 started, stopped, and read for logs. The control plane's replies SHALL be mapped
 onto the same status and metrics shapes a local node yields, so downstream
 fan-out and rendering treat the two identically. A running node's status
-SHALL in particular carry what its engine is serving — the model it runs, and
-the served name the deploy gave it beside the model id when there is one — so a
-client choosing a node by model matches it the way it matches a local node, and
-the fleet view and the cloud view name it the same. It SHALL also carry where
-its engine answers — the instance's published address, which the control plane
-knows and a daemon on the instance cannot — so a client can reach the engine,
-not only name it; a stopped or undeployed node reports none.
+SHALL in particular carry what its engine is serving — the model it runs, the
+served name the deploy gave it beside the model id when there is one, and the
+context size the stored deploy config recorded — so a client choosing a node
+by model matches it the way it matches a local node, and the fleet view and
+the cloud view name it the same. It SHALL also carry where its engine answers
+— the instance's published address, which the control plane knows and a
+daemon on the instance cannot — so a client can reach the engine, not only
+name it; a stopped or undeployed node reports none.
 
 Whether a node exists at all SHALL be settled by the plane — its
 inventory of deployed nodes — rather than inferred from a control call
@@ -47,10 +48,10 @@ make on a caller's behalf.
 
 - **WHEN** a cloud node is asked for its status as a member of a node set
 - **THEN** it returns a status carrying the endpoint's state, what its engine is
-  serving (the model, and the served name beside it when the deploy gave one),
-  where its engine answers (the instance's published address), and, when the
-  engine has done work, its last-active time, in the same shape a local node's
-  status carries
+  serving (the model, the served name beside it when the deploy gave one, and
+  the context size the deploy recorded), where its engine answers (the
+  instance's published address), and, when the engine has done work, its
+  last-active time, in the same shape a local node's status carries
 
 #### Scenario: A freshly loaded engine shows its model before it has done work
 
@@ -64,7 +65,8 @@ make on a caller's behalf.
 - **WHEN** a running cloud node is asked for its metrics as a member of a
   node set
 - **THEN** it returns the token and system figures in the same stats shape a
-  local node returns
+  local node returns, carrying the context size the stored deploy config
+  recorded
 
 #### Scenario: A rejected control call is a typed outcome
 

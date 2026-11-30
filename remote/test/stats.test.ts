@@ -266,6 +266,29 @@ describe('servedName', () => {
   });
 });
 
+describe('contextSize', () => {
+  it('is relayed from the deploy config on a running instance', async () => {
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+    readDeployConfig.mockResolvedValue({ runner: 'llamacpp', modelId: 'org/m', contextSize: 196608 });
+
+    const result = await handler(statsEvent({ env: 'dev' }));
+    const body = bodyOf(result);
+    expect(statusOf(result)).toBe(200);
+    expect(body.contextSize).toBe(196608);
+  });
+
+  it('is relayed from the deploy config on a stopped instance, so a wake matches it', async () => {
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-stopped', state: 'stopped' });
+    readDeployConfig.mockResolvedValue({ runner: 'llamacpp', modelId: 'org/m', contextSize: 196608 });
+
+    const result = await handler(statsEvent({ env: 'dev' }));
+    const body = bodyOf(result);
+    expect(statusOf(result)).toBe(200);
+    expect(body.state).toBe('stopped');
+    expect(body.contextSize).toBe(196608);
+  });
+});
+
 describe('retainUntil', () => {
   it('is present on a running instance whose tag is in the future', async () => {
     findManagedInstance.mockResolvedValue({

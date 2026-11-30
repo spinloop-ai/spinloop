@@ -624,7 +624,8 @@ func TestCmdInitProviders_NoClobber(t *testing.T) {
 }
 
 // TestFetchGatewayModels_Success decodes the OpenAI list shape into an ordered
-// slice of IDs, and sends the token as a bearer header.
+// slice of models with their reported context sizes, and sends the token as a
+// bearer header.
 func TestFetchGatewayModels_Success(t *testing.T) {
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -635,19 +636,23 @@ func TestFetchGatewayModels_Success(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{
 			"object": "list",
 			"data": []map[string]any{
-				{"id": "m1", "object": "model"},
+				{"id": "m1", "object": "model", "contextSize": 196608},
 				{"id": "m2", "object": "model"},
 			},
 		})
 	}))
 	defer srv.Close()
 
-	ids, err := fetchGatewayModels(context.Background(), srv.URL, "sekret")
+	models, err := fetchGatewayModels(context.Background(), srv.URL, "sekret")
 	if err != nil {
 		t.Fatalf("fetchGatewayModels: %v", err)
 	}
-	if want := []string{"m1", "m2"}; !reflect.DeepEqual(ids, want) {
-		t.Errorf("ids = %v, want %v", ids, want)
+	want := []spinloop.DiscoveredModel{
+		{ID: "m1", ContextSize: 196608},
+		{ID: "m2"},
+	}
+	if !reflect.DeepEqual(models, want) {
+		t.Errorf("models = %v, want %v", models, want)
 	}
 	if gotAuth != "Bearer sekret" {
 		t.Errorf("Authorization = %q, want %q", gotAuth, "Bearer sekret")

@@ -384,7 +384,7 @@ while true; do sleep 0.05; done`)
 	}
 
 	// A start carrying its config pushes and starts in one call.
-	dc := `{"runner":"llamacpp","modelId":"org/model","serveArgs":[],"servedModelName":"org/model-alias"}`
+	dc := `{"runner":"llamacpp","modelId":"org/model","serveArgs":[],"servedModelName":"org/model-alias","contextSize":196608}`
 	if resp, body := do("POST", "/v1/start", "sekrit", dc); resp.StatusCode != 200 || body["state"] != "running" {
 		t.Fatalf("start with body = %d %v", resp.StatusCode, body)
 	}
@@ -394,7 +394,7 @@ while true; do sleep 0.05; done`)
 	// The served name crosses the wire beside the model id: an aliased engine
 	// is addressed by either, and a caller may know only one of them.
 	if resp, body := do("GET", "/v1/status", "sekrit", ""); resp.StatusCode != 200 ||
-		body["model"] != "org/model" || body["servedName"] != "org/model-alias" {
+		body["model"] != "org/model" || body["servedName"] != "org/model-alias" || body["contextSize"] != 196608.0 {
 		t.Fatalf("status after aliased start = %d %v", resp.StatusCode, body)
 	}
 
@@ -428,7 +428,7 @@ while true; do sleep 0.05; done`)
 	// this test drives one tick of by hand rather than running the loop.
 	d.systemSampleOnce(context.Background())
 	if resp, body := do("GET", "/v1/metrics", "sekrit", ""); resp.StatusCode != 200 ||
-		body["state"] != "running" || body["runner"] != "llamacpp" || body["memory"] == nil {
+		body["state"] != "running" || body["runner"] != "llamacpp" || body["memory"] == nil || body["contextSize"] != 196608.0 {
 		t.Fatalf("metrics = %d %v", resp.StatusCode, body)
 	}
 

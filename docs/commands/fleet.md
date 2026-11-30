@@ -404,8 +404,11 @@ gateway's address, its model list populated from the gateway's own
 `GET /v1/models`, and no default model — labelled and keyed by the gateway's
 [`name`](../fleet-file.md#gateway), or its address when the section names none, so a second
 gateway gets its own block rather than overwriting this one (see
-[Gateway](../fleet-file.md#gateway)). This applies equally to a Spinloop that is given but
-names neither a `MODEL` nor an `ALIAS`. The populated model list is only as
+[Gateway](../fleet-file.md#gateway)). Each model the gateway reports a size
+for is configured with that size as its context window and a derived output
+limit, so the harness shows the window the engine actually serves; a model
+the gateway reports no size for is listed unlimited. This applies equally to a
+Spinloop that is given but names neither a `MODEL` nor an `ALIAS`. The populated model list is only as
 fresh as the last run of the command — rerun it to pick up a newly-served
 model — and, since not every harness's config format holds more than one
 model per provider, it applies to opencode and Pi; a launch against lucinate

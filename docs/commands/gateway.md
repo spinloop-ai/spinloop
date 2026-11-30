@@ -195,7 +195,11 @@ beside the file, it configures opencode or Pi with a generic OpenAI-compatible
 provider at the gateway's address, its models populated from the gateway's own
 `GET /v1/models`, and no default model — labelled and keyed by the section's
 `name` (or its address when none is given), so it reads distinctly in a model
-picker and a second gateway does not overwrite this one. See
+picker and a second gateway does not overwrite this one. Each model the
+gateway reports a size for is configured with that size as its context window
+and a derived output limit — the same derivation a Spinloop applies — so the
+harness shows the window the engine actually serves, not the harness's own
+default. A model the gateway reports no size for is listed unlimited. See
 [Launching the harness](fleet.md#launching-the-harness).
 
 ## What it answers
@@ -203,7 +207,7 @@ picker and a second gateway does not overwrite this one. See
 | Path | Meaning |
 | ---- | ------- |
 | `GET /health` | That the gateway is up. It touches no node on purpose — it is how you tell the gateway down from the fleet down. |
-| `GET /v1/models` | The OpenAI list of what a request can reach: what the running nodes report (the served name when a node reports one, else the model id), and, for a stopped node [waking can reach](#waking-a-node), the model it would start with — its own Spinloop source for a `kind: daemon` node, its own stats reply for a `kind: cloud` one. Duplicates once. Nothing reachable is an empty list, not an error. |
+| `GET /v1/models` | The OpenAI list of what a request can reach: what the running nodes report (the served name when a node reports one, else the model id), and, for a stopped node [waking can reach](#waking-a-node), the model it would start with — its own Spinloop source for a `kind: daemon` node, its own stats reply for a `kind: cloud` one. Each item carries the context size the gateway knows for that model — the running node's own report, or the size the config a stopped node would start with declares — where it knows one; an extra field, which OpenAI-compatible clients ignore. Duplicates once. Nothing reachable is an empty list, not an error. |
 | `POST /v1/chat/completions` | Routed to the node serving the request's `model`, the way a launch routes. |
 | `POST /v1/completions` | The same, for the completions endpoint. |
 | `GET /v1/fleet` | The fleet's [topology](#the-fleets-topology) — what a [`spinloop orchestrator`](orchestrator.md) reads to work its backlog. |

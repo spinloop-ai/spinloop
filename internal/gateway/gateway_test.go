@@ -63,9 +63,10 @@ func registerCloudPlane(t *testing.T, url string) {
 type fakeNode struct {
 	mu sync.Mutex
 	// state and what the daemon reports serving.
-	state      string
-	model      string
-	servedName string
+	state       string
+	model       string
+	servedName  string
+	contextSize int
 	// ready is what the daemon reports for `ready`: daemon.ReadyYes,
 	// daemon.ReadyNo, or empty for a daemon whose reading has not landed —
 	// an older build, or a runner with no known health-check convention.
@@ -166,7 +167,7 @@ func (f *fakeNode) daemonMux() *http.ServeMux {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.statusHits++
-		resp := daemon.StatusResponse{State: f.state, Model: f.model, ServedName: f.servedName}
+		resp := daemon.StatusResponse{State: f.state, Model: f.model, ServedName: f.servedName, ContextSize: f.contextSize}
 		if f.state == string(daemon.StateRunning) {
 			resp.Engine = &daemon.EngineEndpoint{
 				Port:         f.enginePort,
@@ -207,6 +208,7 @@ func (f *fakeNode) daemonMux() *http.ServeMux {
 			f.model = dc.ModelID
 		}
 		f.servedName = dc.ServedModelName
+		f.contextSize = dc.ContextSize
 		delay := f.engineDelay
 		noEngine := f.noEngine
 		w.WriteHeader(http.StatusOK)
@@ -379,6 +381,22 @@ func TestUnknownPathNamesTheSurface(t *testing.T) {
 
 // --- models ----------------------------------------------------------------
 
+// modelsItems makes one models request and returns the list items it lists.
+func modelsItems(t *testing.T, h http.Handler) []map[string]any {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "http://gw/v1/models", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HTTP %d, want 200", rec.Code)
+	}
+	var list struct {
+		Data []map[string]any `json:"data"`
+	}
+	json.NewDecoder(rec.Body).Decode(&list)
+	return list.Data
+}
+
 // modelsList makes one models request and returns the ids it lists.
 func modelsList(t *testing.T, h http.Handler) []string {
 	t.Helper()
@@ -413,6 +431,67 @@ func TestModelsListsWhatIsRunning(t *testing.T) {
 	}
 	if slices.Contains(ids, "org/stale") {
 		t.Error("a stopped node with no resolved source contributes nothing")
+	}
+}
+
+// A running node's reported context size rides the list beside its model, so a
+// client can configure the harness's model with the window the engine serves.
+func TestModelsListsARunningNodesContextSize(t *testing.T) {
+	node := newFakeNode(t, string(daemon.StateRunning), "org/model")
+	node.contextSize = 196608
+	cfg := fleetOf(t, []string{"box"}, node)
+	h := New(cfg, "", Options{})
+
+	items := modelsItems(t, h)
+	if len(items) != 1 {
+		t.Fatalf("models = %v, want one item", items)
+	}
+	if items[0]["id"] != "org/model" || items[0]["contextSize"] != 196608.0 {
+		t.Errorf("item = %v, want the model with its reported context size", items[0])
+	}
+}
+
+// A stopped wakeable node lists the context size the config it would start
+// with declares, under the same served-name-first naming.
+func TestModelsListsAWakeableNodesContextSize(t *testing.T) {
+	live := newFakeNode(t, string(daemon.StateRunning), "org/live")
+	cold := newFakeNode(t, string(daemon.StateStopped), "")
+	cfg := fleetOf(t, []string{"live", "cold"}, live, cold)
+	h := New(cfg, "", Options{ConfigFor: cfgForOf(t,
+		map[string]inference.DeployConfig{
+			"live": {Runner: "llamacpp", ModelID: "org/live"},
+			"cold": {Runner: "llamacpp", ModelID: "org/cold", ServedModelName: "cold", ContextSize: 131072},
+		},
+		nil)})
+
+	items := modelsItems(t, h)
+	var coldItem map[string]any
+	for _, item := range items {
+		if item["id"] == "cold" {
+			coldItem = item
+		}
+	}
+	if coldItem == nil {
+		t.Fatalf("models = %v, want the wakeable model listed", items)
+	}
+	if coldItem["contextSize"] != 131072.0 {
+		t.Errorf("cold item = %v, want the context size its config declares", coldItem)
+	}
+}
+
+// A node that reports no context size is listed without one — the same terms
+// it is listed without a served name today.
+func TestModelsListsAModelWithoutAReportedContextSize(t *testing.T) {
+	node := newFakeNode(t, string(daemon.StateRunning), "org/model")
+	cfg := fleetOf(t, []string{"box"}, node)
+	h := New(cfg, "", Options{})
+
+	items := modelsItems(t, h)
+	if len(items) != 1 {
+		t.Fatalf("models = %v, want one item", items)
+	}
+	if _, ok := items[0]["contextSize"]; ok {
+		t.Errorf("an unreported context size should be absent, got %v", items[0])
 	}
 }
 
@@ -490,8 +569,11 @@ func TestModelsListsADeployedCloudNode(t *testing.T) {
 	}}
 	h := New(cfg, "", Options{})
 	m := h.wakeableModels(context.Background())
-	if got := m["env"]; got != "deployed" {
+	if got := m["env"].Name; got != "deployed" {
 		t.Errorf("wakeableModels()[env] = %q, want the served name from its stats reply", got)
+	}
+	if got := m["env"].ContextSize; got != 196608 {
+		t.Errorf("wakeableModels()[env].ContextSize = %d, want the context size from its stats reply", got)
 	}
 }
 
@@ -1233,7 +1315,7 @@ func cloudControlServer(t *testing.T, holds ...string) (url string, started func
 			fmt.Fprint(w, b.String())
 			return
 		}
-		fmt.Fprint(w, `{"state":"stopped","runner":"llamacpp","modelId":"org/deployed","servedName":"deployed"}`)
+		fmt.Fprint(w, `{"state":"stopped","runner":"llamacpp","modelId":"org/deployed","servedName":"deployed","contextSize":196608}`)
 	})
 	mux.HandleFunc("POST /", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()

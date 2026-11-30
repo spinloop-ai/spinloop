@@ -70,12 +70,13 @@ type Daemon struct {
 	system systemSample
 	speed  engineSpeed
 
-	mu         sync.Mutex
-	runner     string
-	model      string
-	servedName string
-	scrape     metrics.ScrapeTarget
-	endpoint   *EngineEndpoint
+	mu          sync.Mutex
+	runner      string
+	model       string
+	servedName  string
+	contextSize int
+	scrape      metrics.ScrapeTarget
+	endpoint    *EngineEndpoint
 }
 
 // log reads the daemon's logger, defaulting to discarding.
@@ -120,17 +121,19 @@ func (d *Daemon) engineEndpoint() *EngineEndpoint {
 
 // SetServed records what the daemon is serving, for status and metrics. The
 // served name is the name the engine answers to — an alias when one is set —
-// and is empty when the engine answers only to the model.
-func (d *Daemon) SetServed(runner, model, servedName string) {
+// and is empty when the engine answers only to the model. The context size is
+// the window the engine was started with; zero means the engine was not started
+// from a config that declares one.
+func (d *Daemon) SetServed(runner, model, servedName string, contextSize int) {
 	d.mu.Lock()
-	d.runner, d.model, d.servedName = runner, model, servedName
+	d.runner, d.model, d.servedName, d.contextSize = runner, model, servedName, contextSize
 	d.mu.Unlock()
 }
 
-func (d *Daemon) served() (string, string, string) {
+func (d *Daemon) served() (string, string, string, int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.runner, d.model, d.servedName
+	return d.runner, d.model, d.servedName, d.contextSize
 }
 
 // configPath is the stored deploy config's location in the state directory.
@@ -174,7 +177,7 @@ func (d *Daemon) Push(dc inference.DeployConfig) error {
 	if err := os.WriteFile(d.configPath(), append(data, '\n'), 0o600); err != nil {
 		return err
 	}
-	d.SetServed(dc.Runner, dc.ModelID, dc.ServedModelName)
+	d.SetServed(dc.Runner, dc.ModelID, dc.ServedModelName, dc.ContextSize)
 	return nil
 }
 
@@ -254,9 +257,9 @@ func (d *Daemon) StartEngine() error {
 		argv = append(argv, keyArgs...)
 	}
 	if dc != nil {
-		d.SetServed(dc.Runner, dc.ModelID, dc.ServedModelName)
+		d.SetServed(dc.Runner, dc.ModelID, dc.ServedModelName, dc.ContextSize)
 	}
-	runner, model, _ := d.served()
+	runner, model, _, _ := d.served()
 	d.log().Info("starting engine",
 		slog.String("source", source),
 		slog.String("runner", runner),
@@ -292,6 +295,10 @@ type StatusResponse struct {
 	State  string `json:"state"`
 	Runner string `json:"runner,omitempty"`
 	Model  string `json:"model,omitempty"`
+	// ContextSize is the window the engine was started with. Empty when the
+	// engine was not started from a config that declares one — the same terms
+	// the served name is omitted on.
+	ContextSize int `json:"contextSize,omitempty"`
 	// ServedName is the name the running engine answers to — the served name
 	// its deploy config or Spinloop set — reported beside the model id when
 	// set: an aliased engine answers to both, and a caller may know either.
@@ -364,12 +371,13 @@ type EngineEndpoint struct {
 // engine's log lives, and how long the engine has been idle.
 func (d *Daemon) Status() StatusResponse {
 	state, _, uptime := d.Sup.Status()
-	runner, model, servedName := d.served()
+	runner, model, servedName, contextSize := d.served()
 	resp := StatusResponse{
 		State:         string(state),
 		Runner:        runner,
 		Model:         model,
 		ServedName:    servedName,
+		ContextSize:   contextSize,
 		UptimeSeconds: uptime,
 		LogPath:       d.Sup.LogPath,
 		Version:       d.Version,
@@ -441,12 +449,13 @@ func (d *Daemon) activity() (lastActiveAt string, idleSeconds int) {
 // Errors; an absent source is simply omitted, per the engine-metrics spec.
 func (d *Daemon) Metrics(ctx context.Context) metrics.Stats {
 	state, _, uptime := d.Sup.Status()
-	runner, model, servedName := d.served()
+	runner, model, servedName, contextSize := d.served()
 	stats := metrics.Stats{
 		State:         string(state),
 		Runner:        runner,
 		ModelID:       model,
 		ServedName:    servedName,
+		ContextSize:   contextSize,
 		UptimeSeconds: uptime,
 	}
 	if state == StateRunning {

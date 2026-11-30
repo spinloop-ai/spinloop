@@ -25,6 +25,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"github.com/spinloop-ai/spinloop/internal/contextsize"
 	"github.com/spinloop-ai/spinloop/internal/daemon"
 	"github.com/spinloop-ai/spinloop/internal/inference"
 	"github.com/spinloop-ai/spinloop/internal/metrics"
@@ -267,7 +268,17 @@ func startSupervisedForeground(sel spinloop.Selection, spinloopPath string, engi
 	if model == "" {
 		model = sel.Alias
 	}
-	d.SetServed(sel.Provider, model, sel.Alias)
+	// The window the engine is started with, parsed from the Spinloop's own
+	// CONTEXT so status and metrics report the same fact the engine was given.
+	var contextSize int
+	if sel.Context != "" {
+		n, err := contextsize.Parse(sel.Context)
+		if err != nil {
+			return nil, err
+		}
+		contextSize = n
+	}
+	d.SetServed(sel.Provider, model, sel.Alias, contextSize)
 	// The engine starts through the supervisor directly, so the output hook
 	// that reads its self-reported generation rate is wired here rather than
 	// in StartEngine. A forward-stdio run (empty LogPath) never captures a
