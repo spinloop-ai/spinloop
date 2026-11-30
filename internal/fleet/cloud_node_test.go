@@ -116,9 +116,13 @@ func TestStatusFromCloud(t *testing.T) {
 	got := statusFromCloud(cloud.Response{
 		State: "running", Healthy: boolPtr(true), BaseURL: "http://1.2.3.4:8000/v1",
 		LastActiveAt: "2026-01-02T00:00:00Z", IdleSeconds: 30,
+		PrivateIP: "10.0.0.7",
 	})
 	if got.State != "running" || got.IdleSeconds != 30 || got.LastActiveAt != "2026-01-02T00:00:00Z" {
 		t.Errorf("statusFromCloud = %+v", got)
+	}
+	if got.PrivateIP != "10.0.0.7" {
+		t.Errorf("statusFromCloud should carry the instance's private address, got %q", got.PrivateIP)
 	}
 	// A stopped endpoint reports no activity: nothing to measure from.
 	if got := statusFromCloud(cloud.Response{State: "stopped"}); got.State != "stopped" || got.LastActiveAt != "" {

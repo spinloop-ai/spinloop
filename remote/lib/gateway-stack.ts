@@ -14,8 +14,9 @@ export interface GatewayStackProps extends cdk.StackProps {
   /**
    * Path to the function ZIP — the gateway binary plus the fleet file it serves
    * (and the Spinloop sources the file names), staged by
-   * `spinloop cloud gateway deploy`. Required: the stack refuses to synthesize
-   * without it, rather than deploy a function with no gateway in it.
+   * `spinloop gateway deploy`. Required for a deploy: the stack refuses
+   * to synthesize without it, rather than deploy a function with no gateway
+   * in it. Unused when destroying.
    */
   assetPath: string;
   /**
@@ -25,6 +26,13 @@ export interface GatewayStackProps extends cdk.StackProps {
    */
   callerToken: string;
   /**
+   * Destroy-only synthesis: the stack exists so `cdk destroy` can find and
+   * delete it. Nothing about the deployment is re-evaluated — no asset, no
+   * fail-fast, no VPC import — because the destroy deletes the stack by name
+   * and never deploys the synthesized template.
+   */
+  destroyMode?: boolean;
+  /**
    * The control plane's VPC — the gateway's function runs in it, so the
    * gateway and every engine it serves share one network. The deploy reads
    * it from the control-plane stack's outputs and passes it through as a
@@ -32,19 +40,37 @@ export interface GatewayStackProps extends cdk.StackProps {
    */
   vpcId: string;
   /**
-   * The public subnet ids in that VPC — the gateway's function runs in the
-   * same public subnets the engines launch into. The deploy reads them from
-   * the control-plane stack's outputs and passes them through as a literal
-   * comma-separated list. Required: the stack refuses to synthesize without
-   * it.
+   * The control plane's private subnet ids in that VPC — the gateway's function runs in the
+   * private subnets, routed through the NAT gateway, so it reaches the
+   * engines over the VPC network and the control-plane functions over the
+   * internet. The deploy reads them from the control-plane stack's outputs
+   * and passes them through as a literal comma-separated list. Required: the
+   * stack refuses to synthesize without it.
    */
-  vpcSubnetIds: string;
+  privateSubnetIds: string;
   /**
    * The availability zones of those subnets, comma-separated and in the same
    * order — the stack's attribute import needs them to match the ids.
    * Required: the stack refuses to synthesize without them.
    */
-  vpcSubnetAZs: string;
+  privateSubnetAZs: string;
+  /**
+   * The control plane's start function URL — the gateway's status and wake
+   * calls go through it. Baked into the function's environment as
+   * SPINLOOP_CLOUD_START_URL, which states the plane outright (no
+   * CloudFormation read at runtime). Required.
+   */
+  startUrl: string;
+  /**
+   * The control plane's stop function URL — SPINLOOP_CLOUD_STOP_URL. Required:
+   * a complete set of endpoint variables is a plane in its own right.
+   */
+  stopUrl: string;
+  /**
+   * The control plane's stats function URL — SPINLOOP_CLOUD_STATS_URL.
+   * Required: the gateway's fan-out reads the stats reply for running nodes.
+   */
+  statsUrl: string;
 }
 
 /**
@@ -58,20 +84,30 @@ export interface GatewayStackProps extends cdk.StackProps {
  * own bearer token — the URL's auth is NONE, so the caller's gate is the same
  * as any other hosting of the gateway.
  *
- * The function is VPC-attached to the control plane's VPC (public subnets,
- * the same shape the engines launch into). It reaches a deployed cloud node
- * through its own security group — the engines' per-environment security
- * groups admit the gateway's security group, alongside the deploying
- * machine's CIDR — so the gateway never depends on an address the deploying
- * machine happens to be at. The function's role is scoped to what the gateway
- * needs to do: invoke the control-plane functions it calls (start for a wake,
- * stats for status and metrics) and describe the control-plane stack for
- * discovery. Nothing else.
+ * The function is VPC-attached to the control plane's VPC, in its private
+ * subnets — routed through the NAT gateway, so the gateway reaches the
+ * control-plane functions over the internet and the engines over the VPC
+ * network. It reaches a deployed cloud node through its own security group —
+ * the engines' per-environment security groups admit the gateway's security
+ * group, alongside the deploying machine's CIDR — so the gateway never
+ * depends on an address the deploying machine happens to be at. The plane is
+ * stated outright in the function's environment (the start and stop URLs are
+ * a complete set, and the stats URL rides along), so the gateway never reads
+ * the stack at runtime. The function's role is scoped to what the gateway
+ * needs to do: invoke the control-plane functions it calls. Nothing else.
  */
 export class GatewayStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: GatewayStackProps) {
     super(scope, id, props);
     const cfg = props.config;
+
+    // Destroy-only synthesis: the stack exists so `cdk destroy` can find and
+    // delete it. Nothing about the deployment is re-evaluated — no asset, no
+    // fail-fast, no VPC import — because the destroy deletes the stack by
+    // name and never deploys the synthesized template.
+    if (props.destroyMode) {
+      return;
+    }
 
     if (!props.assetPath) {
       throw new Error(
@@ -88,56 +124,71 @@ export class GatewayStack extends cdk.Stack {
         'the gateway stack needs the control plane VPC — pass -c gatewayVpcId=<id> (the deploy reads it from the control-plane stack outputs)',
       );
     }
-    if (!props.vpcSubnetIds) {
+    if (!props.privateSubnetIds) {
       throw new Error(
-        'the gateway stack needs the control plane public subnets — pass -c gatewaySubnetIds=<id,id,...> (the deploy reads them from the control-plane stack outputs)',
+        'the gateway stack needs the control plane private subnets — pass -c gatewayPrivateSubnetIds=<id,id,...> (the deploy reads them from the control-plane stack outputs)',
       );
     }
-    if (!props.vpcSubnetAZs) {
+    if (!props.privateSubnetAZs) {
       throw new Error(
-        'the gateway stack needs the control plane public subnet zones — pass -c gatewaySubnetAZs=<az,az,...> (the deploy reads them from the control-plane stack outputs)',
+        'the gateway stack needs the control plane private subnet zones — pass -c gatewayPrivateSubnetAZs=<az,az,...> (the deploy reads them from the control-plane stack outputs)',
+      );
+    }
+    if (!props.startUrl) {
+      throw new Error(
+        'the gateway stack needs the control plane start URL — pass -c gatewayStartUrl=<url> (the deploy reads it from the control-plane stack outputs)',
+      );
+    }
+    if (!props.stopUrl) {
+      throw new Error(
+        'the gateway stack needs the control plane stop URL — pass -c gatewayStopUrl=<url> (the deploy reads it from the control-plane stack outputs)',
+      );
+    }
+    if (!props.statsUrl) {
+      throw new Error(
+        'the gateway stack needs the control plane stats URL — pass -c gatewayStatsUrl=<url> (the deploy reads it from the control-plane stack outputs)',
       );
     }
 
-    // The control plane's functions and stack, imported from the control-plane
-    // stack's outputs. The CLI refuses to deploy when the plane is not
-    // deployed, so the import resolves at deploy time.
+    // The control plane's functions, imported from the control-plane stack's
+    // outputs. The CLI refuses to deploy when the plane is not deployed, so
+    // the import resolves at deploy time.
     const startFnArn = cdk.Fn.importValue('cloud-vm-llm:StartFnArn');
     const statsFnArn = cdk.Fn.importValue('cloud-vm-llm:StatsFnArn');
-    const controlPlaneArn = cdk.Fn.importValue('cloud-vm-llm:StackArn');
 
-    // The control plane's VPC — the gateway runs in it, in the public subnets,
-    // so the gateway and every engine it serves share one network. The ids
-    // are literals from the CLI (read from the control-plane stack's outputs),
-    // so this is an attribute import, not a lookup.
-    const subnetIds = props.vpcSubnetIds
+    // The control plane's VPC — the gateway runs in it, in the private subnets
+    // routed through the NAT gateway, so the gateway and every engine it
+    // serves share one network. The ids are literals from the CLI (read from
+    // the control-plane stack's outputs), so this is an attribute import, not
+    // a lookup.
+    const subnetIds = props.privateSubnetIds
       .split(',')
       .map((id) => id.trim())
       .filter(Boolean);
-    const subnetAzs = props.vpcSubnetAZs
+    const subnetAzs = props.privateSubnetAZs
       .split(',')
       .map((az) => az.trim())
       .filter(Boolean);
     if (subnetIds.length === 0) {
       throw new Error(
-        'the gateway stack needs at least one public subnet id — pass -c gatewaySubnetIds=<id,id,...>',
+        'the gateway stack needs at least one private subnet id — pass -c gatewayPrivateSubnetIds=<id,id,...>',
       );
     }
     if (subnetAzs.length !== subnetIds.length) {
       throw new Error(
-        `the gateway stack needs one availability zone per subnet id (got ${subnetIds.length} ids, ${subnetAzs.length} zones) — pass -c gatewaySubnetAZs=<az,az,...> in the same order`,
+        `the gateway stack needs one availability zone per subnet id (got ${subnetIds.length} ids, ${subnetAzs.length} zones) — pass -c gatewayPrivateSubnetAZs=<az,az,...> in the same order`,
       );
     }
     const vpc = ec2.Vpc.fromVpcAttributes(this, 'Vpc', {
       vpcId: props.vpcId,
       availabilityZones: subnetAzs,
-      publicSubnetIds: subnetIds,
+      privateSubnetIds: subnetIds,
     });
 
     // The gateway's own security group: no ingress (the Function URL is
     // reached through the Lambda service, not the VPC network), all outbound —
-    // the gateway reaches the engines over the public EIP and the
-    // control-plane functions over the internet.
+    // the gateway reaches the engines over the VPC network and the
+    // control-plane functions over the internet through the NAT gateway.
     const gatewaySg = new ec2.SecurityGroup(this, 'GatewaySg', {
       vpc,
       description: 'The spinloop gateway - outbound to the engines and the control plane',
@@ -175,13 +226,15 @@ export class GatewayStack extends cdk.Stack {
       environment: {
         SPINLOOP_LAMBDA: '1',
         SPINLOOP_API_TOKEN: props.callerToken,
+        // The plane is stated outright: a complete set of endpoint variables
+        // is a plane in its own right, so the gateway never reads the stack
+        // at runtime and needs no CloudFormation permission.
+        SPINLOOP_CLOUD_START_URL: props.startUrl,
+        SPINLOOP_CLOUD_STOP_URL: props.stopUrl,
+        SPINLOOP_CLOUD_STATS_URL: props.statsUrl,
       },
       vpc,
-      vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
-      // The control plane's VPC is public subnets with no NAT (the engines
-      // launch into the same shape), so the gateway needs to be allowed into
-      // public subnets to reach the engines' public EIPs and the internet.
-      allowPublicSubnet: true,
+      vpcSubnets: { subnets: vpc.privateSubnets },
       securityGroups: [gatewaySg],
     });
 
@@ -201,15 +254,6 @@ export class GatewayStack extends cdk.Stack {
         actions: ['lambda:InvokeFunction'],
         resources: [startFnArn, statsFnArn],
         conditions: { Bool: { 'lambda:InvokedViaFunctionUrl': true } },
-      }),
-    );
-
-    // Plane discovery: the gateway resolves the control plane from the
-    // control-plane stack's outputs, the same way every other fleet client does.
-    gatewayFn.addToRolePolicy(
-      new iam.PolicyStatement({
-        actions: ['cloudformation:DescribeStacks'],
-        resources: [controlPlaneArn],
       }),
     );
 

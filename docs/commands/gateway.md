@@ -25,20 +25,140 @@ Gateway for fleet.yaml is listening on [::]:4000
 Name http://<this-machine>:4000 in the fleet file's gateway section
 ```
 
-## Hosting it on AWS Lambda
-
-The same gateway can be hosted on AWS Lambda instead of on a machine:
-[`spinloop cloud gateway deploy`](cloud.md#hosting-the-gateway-on-aws-lambda)
-stages the function ZIP (the binary, the fleet file and the Spinloop sources
-the file names), deploys the gateway stack, and prints the Function URL to
-name in the `gateway` section — the same address, served the same way, with no
-long-lived host. The deploy and the destroy both take `--dry-run` and
-`--yes`, and the destroy removes the gateway stack and nothing else.
-
 The host it can know is the one it was told to bind; for a wildcard bind the
 machine's own name is only the operator's to know, so the printed address says
 `<this-machine>` and you fill in whatever this machine is called from the other
 side.
+
+## Hosting it on AWS Lambda
+
+The same gateway can be hosted on AWS Lambda instead of on a machine.
+`spinloop gateway deploy --fleet <path>` stages the function ZIP (the gateway
+binary, the fleet file and every Spinloop source the file names, baked under
+`/var/task/config/`), deploys the gateway stack (`cloud-vm-llm-gateway`)
+through the same version-matched-sources machinery as `cloud bootstrap`, and
+prints the Function URL to name in the fleet file's `gateway` section:
+
+```sh
+spinloop gateway deploy --fleet ./fleet.yaml
+```
+
+The deploy requires a caller token — `--api-token <value>` or
+`SPINLOOP_API_TOKEN` — which becomes the function's `SPINLOOP_API_TOKEN` at
+deploy time; the token never enters the ZIP, the command line, the stack
+outputs or the plan. No token refuses the deploy, before anything is built.
+The fleet file baked in names environment variables, and every node and engine
+token resolves from the function's environment at invocation time; a node
+whose source the ZIP cannot provide — an alias, which the machine-local
+registry cannot carry — fails the deploy naming the node and the fix.
+
+The deploy sets `SPINLOOP_API_TOKEN`, `SPINLOOP_CLOUD_START_URL`,
+`SPINLOOP_CLOUD_STOP_URL` and `SPINLOOP_CLOUD_STATS_URL` on the function —
+the control plane's endpoints, stated outright rather than read from a
+CloudFormation stack at runtime. If the fleet file names node tokens (a
+node's `tokenEnv`, `engineTokenEnv`, or the file's fleet-wide `apiKeyEnv`),
+those variables must be set on the function itself — or the gateway fails
+at cold start naming the variable, the same as any hosting. An ungated fleet
+(no token-requiring nodes) needs nothing further.
+
+The function's name is the stack's `GatewayFn` (find it with
+`aws lambda list-functions --query "Functions[?starts_with(FunctionName,
+'cloud-vm-llm-gateway')].FunctionName" --output text`). Setting an
+environment variable with `aws lambda update-function-configuration`
+**replaces the whole `Variables` map** — including the variables the deploy
+set — so the new variables are added to, never instead of, them:
+
+```sh
+aws lambda update-function-configuration --function-name <the gateway function> \
+  --environment "Variables={SPINLOOP_LAMBDA=1,SPINLOOP_API_TOKEN=<the caller token>,SPINLOOP_CLOUD_START_URL=<the start URL>,SPINLOOP_CLOUD_STOP_URL=<the stop URL>,SPINLOOP_CLOUD_STATS_URL=<the stats URL>,OPENAI_API_KEY=<the engine key>}"
+```
+
+The caller token in that command is the one the deploy set; it is visible in
+your shell history and in the function's configuration, the same exposure
+as any function env var.
+
+The stack creates one custom-runtime Lambda (ARM_64, 900 s, bounded-retention
+log group) behind a Lambda Function URL configured for `RESPONSE_STREAM` — the
+same streamed replies as the foreground gateway — with the URL's own auth off:
+the gateway's own bearer token is the only caller gate. The function's role is
+scoped to what the gateway needs: invoking the start and stats control-plane
+functions. The control plane's endpoints are stated outright in the function's
+environment, so the role carries no CloudFormation permission. No instance,
+no EIP, no always-on machine of its own — the control plane's one fixed cost
+for the gateway is the NAT gateway per AZ.
+
+### Reaching cloud nodes
+
+The gateway's function runs **VPC-attached to the control plane's own VPC, in
+the private subnets routed through a NAT gateway** (one per AZ, beside the
+engines' public subnets), with its own security group (outbound only, no
+ingress). A Lambda has no address of its own, so the engines' per-environment
+ingress cannot admit it by IP — instead the environment's security group
+admits the gateway's security group, alongside the deploying machine's CIDR:
+an SG-to-SG rule. The stack records the gateway's security group id in the
+well-known SSM parameter `/cloud-vm-llm/gateway/security-group-id` (destroyed
+with the stack), and the environment deploy — the durable owner of the
+ingress reconciliation — reads that parameter and admits the gateway alongside
+the deploying machine's CIDR. That is how the gateway reaches every deployed
+cloud node **regardless of whether the node has an SG entry for the deploying
+machine**: the rule is the gateway's security group, not an address.
+
+Two paths, both scoped: the gateway reaches the control-plane functions
+(start, stop, stats) over the internet through the NAT gateway, and reaches a
+deployed cloud node at that node's **VPC-private IP** — the instance's
+private address, carried in the start Lambda's status reply as `private_ip` —
+not at the public EIP. The control plane gains a private subnet per AZ beside
+its public subnets (each routed through a NAT gateway, one per AZ), so the
+engines keep their public subnets and EIPs exactly as they are and the
+gateway adds no instance, no EIP and no always-on machine of its own — the
+price of the gateway living inside the VPC is the NAT gateways (one per AZ)
+the control plane gains for it.
+
+The environment deploy reconciles the ingress whenever it supplies an
+allowed CIDR — so after a gateway deploy, re-run the environment deploy
+(`spinloop cloud deploy --node <env> --overwrite --allowed-cidr <your
+address>`) to admit the gateway, and a destroyed gateway stops being admitted
+on the next such deploy. The
+engines' ingress is never widened to `0.0.0.0/0`; the per-environment scoped
+ingress is preserved.
+
+### Credentials
+
+`deploy`, `show` and `destroy` sign with the administrator's ambient
+credentials — environment credentials, an explicit profile or an SSO session —
+and never the stored control-plane credential (`spinloop cloud auth`), the
+same rule `bootstrap` and `bake` follow: the gateway stack is provisioned and
+removed, and a day-to-day key must not stand in for the administrator's. A
+stored credential will not work for any of the three — the stored policy
+grants neither the gateway stack's reads nor the deploy's permissions.
+
+### Showing the gateway
+
+```sh
+spinloop gateway show
+```
+
+prints the deployed gateway's Function URL, the gateway stack's state and
+the region — the address the fleet is served under, and whether the deploy
+is healthy. `--verbose` adds the diagnostics: the function's name, runtime,
+memory, timeout and log group, and the VPC it runs in with its subnets and
+security groups:
+
+```sh
+spinloop gateway show --verbose
+```
+
+`spinloop gateway destroy` removes the gateway stack and nothing else:
+
+```sh
+spinloop gateway destroy   # removes the gateway stack and nothing else
+```
+
+The deploy, show and destroy all take `--region`; the deploy and destroy take
+`--ref`, `--dir`, `--package-manager`, `--dry-run` and `--yes`; the deploy
+also takes `--fleet` and `--api-token`. The destroy removes exactly the
+gateway stack — no environment, instance, control-plane function or other
+stack — and is a no-op when the stack is not deployed.
 
 ## Pointing an agent at it
 

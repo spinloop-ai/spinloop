@@ -260,6 +260,29 @@ describe('remote status activity reporting', () => {
     expect(body).not.toHaveProperty('lastActiveAt');
   });
 
+  it('carries the instance’s private IP, so a VPC-resident caller can reach the engine', async () => {
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-abc', state: 'running', privateIp: '10.0.0.7' });
+
+    const body = bodyOf(await handler(statusEvent, {} as Context));
+    expect(body.state).toBe('running');
+    expect(body.private_ip).toBe('10.0.0.7');
+  });
+
+  it('carries the private IP for a stopped instance too', async () => {
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-abc', state: 'stopped', privateIp: '10.0.0.7' });
+
+    const body = bodyOf(await handler(statusEvent, {} as Context));
+    expect(body.state).toBe('stopped');
+    expect(body.private_ip).toBe('10.0.0.7');
+  });
+
+  it('omits the private IP when the instance reports none', async () => {
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-abc', state: 'running' });
+
+    const body = bodyOf(await handler(statusEvent, {} as Context));
+    expect(body).not.toHaveProperty('private_ip');
+  });
+
   it('makes no SSM call at all for a stopped instance', async () => {
     findManagedInstance.mockResolvedValue({ instanceId: 'i-abc', state: 'stopped' });
 

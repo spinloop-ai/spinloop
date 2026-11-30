@@ -97,7 +97,12 @@ type Response struct {
 	State      string `json:"state"`
 	Healthy    *bool  `json:"healthy"`
 	BaseURL    string `json:"base_url"`
-	APIKey     string `json:"api_key"`
+	// PrivateIP is the instance's private address in the control plane's VPC —
+	// what a caller running inside that VPC (the Lambda-hosted gateway) reaches
+	// the engine at, in place of the public address base_url carries. Absent
+	// for an environment with no running instance.
+	PrivateIP string `json:"private_ip,omitempty"`
+	APIKey    string `json:"api_key"`
 	// Node names the cloud node the reply is about. The wire key stays
 	// `environment`: already-deployed planes answer with it.
 	Node              string `json:"environment"`

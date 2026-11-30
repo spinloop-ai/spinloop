@@ -21,6 +21,15 @@ import (
 // address when neither the node nor its daemon names another.
 const DefaultPath = "/v1"
 
+// PreferPrivateHost makes a node whose status carries a private address
+// (a cloud node reporting its instance's VPC-private IP) be reached there
+// instead of at the address its status reports — the public address. It is
+// set by a client that runs on the same network as the engines (the
+// Lambda-hosted gateway, whose function runs in the control plane's VPC); a
+// client on another machine leaves it false and reaches the engine at the
+// published address. The port and path are unchanged.
+var PreferPrivateHost = false
+
 // EndpointBaseURL is the address a launch gives an agent for an
 // OpenAI-compatible endpoint: the value as given when it carries a path, and
 // the OpenAI-compatible prefix added when it does not, so a gateway at
@@ -423,6 +432,13 @@ func (c *Config) EngineBaseURL(n NodeConfig, status daemon.StatusResponse) (stri
 		if o.Path != "" {
 			path = o.Path
 		}
+	}
+	// A client on the engines' own network reaches them at their private
+	// address, not at the public one the control plane publishes. An explicit
+	// engine override is the operator taking responsibility for reachability,
+	// so it wins over the private address.
+	if PreferPrivateHost && status.PrivateIP != "" && n.Engine == nil {
+		host = status.PrivateIP
 	}
 	if port == 0 && !strings.Contains(host, "://") {
 		if status.Engine == nil {

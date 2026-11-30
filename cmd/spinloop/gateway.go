@@ -47,7 +47,11 @@ address:
     gateway:
       url: http://gateway.internal:4000
 
-The agent then needs only the gateway's token, as OPENAI_API_KEY.`,
+The agent then needs only the gateway's token, as OPENAI_API_KEY.
+
+The gateway subcommands host the same gateway on AWS Lambda: deploy
+stages the function ZIP and deploys the gateway stack, show prints the
+deployed gateway's URL and details, and destroy removes the stack.`,
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -59,6 +63,7 @@ The agent then needs only the gateway's token, as OPENAI_API_KEY.`,
 			return runGatewayCommand(fleetPath, listen, apiToken, apiTokenFile, wakeTimeout, maxRequestBytes, loopback, c.Flags())
 		},
 	}
+	c.AddCommand(gatewayDeployCmd(), gatewayShowCmd(), gatewayDestroyCmd())
 	fs := c.Flags()
 	fs.StringVarP(&fleetPath, "fleet", "f", "", fleetFileUsage)
 	fs.StringVar(&listen, "listen", gateway.DefaultListen, "the address to listen on")
@@ -246,6 +251,12 @@ func runGatewayLambda(fleetPath, apiToken, apiTokenFile string, wakeTimeout time
 	if wakeTimeout > 0 {
 		fleet.WakeTimeout = wakeTimeout
 	}
+	// The function runs in the control plane's VPC, on the engines' own
+	// network: a cloud node is reached at its VPC-private address, not at the
+	// public one the control plane publishes. The foreground gateway, on a
+	// machine outside that network, leaves this false and reaches the engine
+	// at the published address.
+	fleet.PreferPrivateHost = true
 	// The runtime invokes the binary with no arguments: the fleet file is the
 	// one the function ZIP baked in, beside the sources the file names.
 	if fleetPath == "" {

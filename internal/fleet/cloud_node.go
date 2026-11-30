@@ -306,6 +306,7 @@ func statusFromCloud(resp cloud.Response) daemon.StatusResponse {
 		ServedName:   resp.ServedName,
 		LastActiveAt: resp.LastActiveAt,
 		IdleSeconds:  resp.IdleSeconds,
+		PrivateIP:    resp.PrivateIP,
 	}
 	if resp.Healthy != nil {
 		if *resp.Healthy {

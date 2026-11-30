@@ -8,7 +8,6 @@ while you're using it.
 spinloop cloud bootstrap  # once per account: deploy the control plane
 spinloop cloud auth       # store or report the credential this machine signs with
 spinloop cloud bake       # bake the runner AMI(s) a node runs from
-spinloop cloud gateway    # host the fleet gateway on AWS Lambda (deploy/destroy)
 spinloop cloud deploy     # create an endpoint (node) and tell it what to serve
 spinloop cloud start      # boot it; with --print-env, prints the exports your agent needs
 spinloop status --node <name>     # is it up? is it healthy?
@@ -172,89 +171,11 @@ bootstrap`; an older control plane simply omits it, and `spinloop harness open
 
 ## Hosting the gateway on AWS Lambda
 
-The fleet gateway — the one address a fleet is served under — can be hosted on
-AWS Lambda instead of on a machine. `spinloop cloud gateway deploy --fleet
-<path>` stages the function ZIP (the gateway binary, the fleet file and every
-Spinloop source the file names, baked under `/var/task/config/`), deploys the
-gateway stack (`cloud-vm-llm-gateway`) through the same version-matched-sources
-machinery as `bootstrap`, and prints the Function URL to name in the fleet
-file's `gateway` section:
-
-```sh
-spinloop cloud gateway deploy --fleet ./fleet.yaml
-```
-
-The deploy requires a caller token — `--api-token <value>` or `SPINLOOP_API_TOKEN`
-— which becomes the function's `SPINLOOP_API_TOKEN` at deploy time; the token
-never enters the ZIP, the command line, the stack outputs or the plan. No token
-refuses the deploy, before anything is built. The fleet file baked in names
-environment variables, and every node and engine token resolves from the
-function's environment at invocation time; a node whose source the ZIP cannot
-provide — an alias, which the machine-local registry cannot carry — fails the
-deploy naming the node and the fix.
-
-The deploy sets only `SPINLOOP_API_TOKEN` on the function. If the fleet file
-names node tokens (a node's `tokenEnv`, `engineTokenEnv`, or the file's
-fleet-wide `apiKeyEnv`), those variables must be set on the function itself
-— or the gateway fails at cold start naming the variable, the same as any
-hosting. An ungated fleet (no token-requiring nodes) needs nothing further.
-
-The function's name is the stack's `GatewayFn` (find it with
-`aws lambda list-functions --query "Functions[?starts_with(FunctionName,
-'cloud-vm-llm-gateway')].FunctionName" --output text`). Setting an
-environment variable with `aws lambda update-function-configuration`
-**replaces the whole `Variables` map** — including the two the deploy set,
-`SPINLOOP_LAMBDA` and `SPINLOOP_API_TOKEN` — so the new variables are added
-to, never instead of, them:
-
-```sh
-aws lambda update-function-configuration --function-name <the gateway function> \
-  --environment "Variables={SPINLOOP_LAMBDA=1,SPINLOOP_API_TOKEN=<the caller token>,OPENAI_API_KEY=<the engine key>}"
-```
-
-The caller token in that command is the one the deploy set; it is visible in
-your shell history and in the function's configuration, the same exposure
-as any function env var.
-
-The stack creates one custom-runtime Lambda (ARM_64, 900 s, bounded-retention
-log group) behind a Lambda Function URL configured for `RESPONSE_STREAM` — the
-same streamed replies as the foreground gateway — with the URL's own auth off:
-the gateway's own bearer token is the only caller gate. The function's role is
-scoped to what the gateway needs: invoking the start and stats control-plane
-functions and describing the control-plane stack for discovery. No instance,
-no EIP, no always-on resource.
-
-### Reaching cloud nodes
-
-The gateway's function runs **VPC-attached to the control plane's own VPC**,
-in the same public subnets the engines launch into, with its own security
-group (outbound only, no ingress). A Lambda has no address of its own, so the
-engines' per-environment ingress cannot admit it by IP — instead the
-environment's security group admits the gateway's security group, alongside
-the deploying machine's CIDR: an SG-to-SG rule. The stack records the
-gateway's security group id in the well-known SSM parameter
-`/cloud-vm-llm/gateway/security-group-id` (destroyed with the stack), and the
-environment deploy — the durable owner of the ingress reconciliation — reads
-that parameter and admits the gateway alongside the deploying machine's CIDR.
-That is how the gateway reaches every deployed cloud node **regardless of
-whether the node has an SG entry for the deploying machine**: the rule is the
-gateway's security group, not an address.
-
-The environment deploy reconciles the ingress on every deploy — so after a
-gateway deploy, re-run the environment deploy (`spinloop cloud deploy
---node <env> --overwrite --allowed-cidr <your address>`) to admit the
-gateway, and a destroyed gateway stops being admitted on the next deploy. The
-engines' ingress is never widened to `0.0.0.0/0`; the per-environment scoped
-ingress is preserved.
-
-```sh
-spinloop cloud gateway destroy   # removes the gateway stack and nothing else
-```
-
-Both commands take `--ref`, `--dir`, `--region`, `--package-manager`,
-`--dry-run` and `--yes`. The destroy removes exactly the gateway stack — no
-environment, instance, control-plane function or other stack — and is a no-op
-when the stack is not deployed.
+The fleet gateway can be hosted on AWS Lambda — see
+[`spinloop gateway deploy`](gateway.md#hosting-it-on-aws-lambda), which stages
+the function ZIP, deploys the gateway stack and prints the Function URL. The
+gateway lives under `spinloop gateway`, not under `spinloop cloud`, because it
+is the same gateway the foreground command serves — only its hosting differs.
 
 ## Listing nodes
 
@@ -661,7 +582,8 @@ naming who deployed the node first, since it may not be yours.
 `--package-manager`, and `--no-wait` on bake) — see their sections above.
 `gateway deploy` and `gateway destroy` have their own too (`--ref`, `--dir`,
 `--region`, `--package-manager`, `--api-token` on the deploy, and
-`--dry-run`/`--yes` on both) — see [hosting the gateway](#hosting-the-gateway-on-aws-lambda).
+`--dry-run`/`--yes` on both) — see
+[hosting the gateway](gateway.md#hosting-it-on-aws-lambda).
 `logs` has its own set — see [reading the logs](#reading-the-logs).
 
 ## Notes

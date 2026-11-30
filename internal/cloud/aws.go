@@ -254,6 +254,36 @@ func StackOutputs(ctx context.Context, cfg aws.Config, stackName string) (map[st
 	return outputs, nil
 }
 
+// StackInfo is a stack's status and outputs, read in one call — what
+// `gateway show` reports: the state of the deploy and what it published.
+type StackInfo struct {
+	Status  string
+	Outputs map[string]string
+}
+
+// ReadStackInfo reads one stack's status and outputs. An absent stack is
+// reported with the stack name, so a caller can say what is missing rather
+// than reporting an empty plane.
+func ReadStackInfo(ctx context.Context, cfg aws.Config, stackName string) (StackInfo, error) {
+	out, err := cloudformation.NewFromConfig(cfg).DescribeStacks(ctx, &cloudformation.DescribeStacksInput{
+		StackName: aws.String(stackName),
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "does not exist") {
+			return StackInfo{}, fmt.Errorf("stack %q is not deployed", stackName)
+		}
+		return StackInfo{}, err
+	}
+	info := StackInfo{Outputs: map[string]string{}}
+	if len(out.Stacks) > 0 {
+		info.Status = string(out.Stacks[0].StackStatus)
+		for _, o := range out.Stacks[0].Outputs {
+			info.Outputs[aws.ToString(o.OutputKey)] = aws.ToString(o.OutputValue)
+		}
+	}
+	return info, nil
+}
+
 // pricingConfig resolves the AWS config for the pricing call. The pricing
 // service is global, so the endpoint stays us-east-1; the credential, though,
 // resolves with the cloud node's region precedence — the stored

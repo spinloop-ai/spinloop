@@ -28,38 +28,21 @@ const gatewayStackName = "cloud-vm-llm-gateway"
 // line, the stack outputs or the plan.
 const gatewayTokenEnvVar = "SPINLOOP_API_TOKEN"
 
-// Gateway-specific seams, shared by deploy and destroy. The binary stage is
-// the one deploy-time build: it downloads the release's linux/arm64 binary
-// for a clean release, or builds it from the source tree for a dev build.
+// Gateway-specific seams, shared by deploy, destroy and show. The binary
+// stage is the one deploy-time build: it downloads the release's linux/arm64
+// binary for a clean release, or builds it from the source tree for a dev
+// build. The show command reads live — the stack and the function's own
+// config — and takes no CDK machinery, so it has no seams beyond the read.
 var (
 	downloadBinaryFn = cloud.DownloadBinary
 	buildBinaryFn    = buildGatewayBinary
 	outputsFn        = cloud.StackOutputs
+	stackInfoFn      = cloud.ReadStackInfo
+	functionInfoFn   = cloud.GetGatewayFunctionInfo
 )
 
-// cloudGatewayCmd builds the gateway parent and its subcommands: deploy and
-// destroy. The parent does nothing itself — see groupFallback.
-func cloudGatewayCmd() *cobra.Command {
-	c := &cobra.Command{
-		Use:   "gateway",
-		Short: "deploy and remove the fleet gateway on AWS Lambda",
-		Long: `hosts the fleet gateway — the one address a fleet is served under —
-as an AWS Lambda behind a Function URL, via the gateway stack in the
-remote/ CDK project. The deploy stages the function ZIP (the gateway binary
-and the fleet file it serves, with the Spinloop sources the file names),
-deploys the stack, and prints the Function URL to name in the fleet file's
-gateway section. destroy removes the stack and nothing else.`,
-		Args:          groupArgs,
-		SilenceErrors: true,
-		SilenceUsage:  true,
-		RunE:          groupFallback,
-	}
-	c.AddCommand(cloudGatewayDeployCmd(), cloudGatewayDestroyCmd())
-	return c
-}
-
-// cloudGatewayDeployCmd deploys the fleet gateway to AWS Lambda.
-func cloudGatewayDeployCmd() *cobra.Command {
+// gatewayDeployCmd deploys the fleet gateway to AWS Lambda.
+func gatewayDeployCmd() *cobra.Command {
 	var (
 		fleetPath string
 		apiToken  string
@@ -84,7 +67,7 @@ to name in the fleet file's gateway section.`,
 		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, _ []string) error {
 			resolve(c)
-			return runCloudGatewayDeploy(fleetPath, apiToken, ref, dir, region, dryRun, assumeYes, pkgMgr)
+			return runGatewayDeploy(fleetPath, apiToken, ref, dir, region, dryRun, assumeYes, pkgMgr)
 		},
 	}
 	fs := c.Flags()
@@ -101,8 +84,8 @@ to name in the fleet file's gateway section.`,
 	return c
 }
 
-// cloudGatewayDestroyCmd removes the gateway stack.
-func cloudGatewayDestroyCmd() *cobra.Command {
+// gatewayDestroyCmd removes the gateway stack.
+func gatewayDestroyCmd() *cobra.Command {
 	var (
 		ref       string
 		dir       string
@@ -123,7 +106,7 @@ stack.`,
 		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, _ []string) error {
 			resolve(c)
-			return runCloudGatewayDestroy(ref, dir, region, dryRun, assumeYes, pkgMgr)
+			return runGatewayDestroy(ref, dir, region, dryRun, assumeYes, pkgMgr)
 		},
 	}
 	fs := c.Flags()
@@ -138,8 +121,95 @@ stack.`,
 	return c
 }
 
-// cmdCloudGateway runs the command through the tree — the seam the suite calls.
-func cmdCloudGateway(args []string) error { return execCmd(cloudGatewayCmd(), args) }
+// gatewayShowCmd prints the deployed gateway's URL and, with --verbose, the
+// diagnostics: the stack's state, the function's name and config, its VPC
+// and security group, and its log group.
+func gatewayShowCmd() *cobra.Command {
+	var (
+		region  string
+		verbose bool
+	)
+	c := &cobra.Command{
+		Use:   "show",
+		Short: "print the deployed gateway's URL and details",
+		Long: `prints the deployed fleet gateway's Function URL and the state of
+the gateway stack — what the fleet is served under, and whether the deploy
+is healthy. --verbose adds the gateway's diagnostics: the function's name,
+runtime, memory, timeout and log group, and the VPC it runs in with its
+subnets and security groups.`,
+		Args:              cobra.NoArgs,
+		SilenceErrors:     true,
+		SilenceUsage:      true,
+		ValidArgsFunction: noPositionals,
+		RunE: func(c *cobra.Command, _ []string) error {
+			resolve(c)
+			return runGatewayShow(region, verbose)
+		},
+	}
+	fs := c.Flags()
+	fs.StringVar(&region, "region", "", "AWS region (default: AWS_REGION or us-east-1)")
+	fs.BoolVarP(&verbose, "verbose", "v", false, "print more detailed diagnostic information")
+	fs.SetInterspersed(false)
+	return c
+}
+
+// runGatewayShow is the body of `spinloop gateway show`. It reads the live
+// state of the gateway stack — the URL and its status without flags, the
+// function's own configuration with --verbose — and prints it, naming the
+// fix when the gateway is not deployed.
+func runGatewayShow(region string, verbose bool) error {
+	resolvedRegion := resolveRegion(region)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	cfgAWS, err := loadCreds(ctx, resolvedRegion)
+	if err != nil {
+		return fmt.Errorf(
+			"resolving AWS credentials: %w (configure env credentials, a profile or an SSO session)", err)
+	}
+
+	info, err := stackInfoFn(ctx, cfgAWS, gatewayStackName)
+	if err != nil {
+		return err
+	}
+	url := info.Outputs["GatewayUrl"]
+	if url == "" {
+		return fmt.Errorf("the gateway stack is deployed but reported no Function URL — check the stack's outputs in the AWS console")
+	}
+
+	fmt.Printf("gateway:     %s\n", url)
+	fmt.Printf("stack:       %s (%s)\n", gatewayStackName, info.Status)
+	fmt.Printf("region:      %s\n", resolvedRegion)
+
+	if !verbose {
+		return nil
+	}
+
+	fn, err := functionInfoFn(ctx, cfgAWS)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("lambda:      %s\n", fn.Name)
+	if fn.Runtime != "" {
+		fmt.Printf("runtime:     %s\n", fn.Runtime)
+	}
+	fmt.Printf("memory:      %d MB\n", fn.MemoryMB)
+	fmt.Printf("timeout:     %d s\n", fn.TimeoutSeconds)
+	if fn.VpcId != "" {
+		fmt.Printf("vpc:         %s\n", fn.VpcId)
+	}
+	if len(fn.SubnetIds) > 0 {
+		fmt.Printf("subnets:     %s\n", strings.Join(fn.SubnetIds, ", "))
+	}
+	if len(fn.SecurityGroupIds) > 0 {
+		fmt.Printf("security group: %s\n", strings.Join(fn.SecurityGroupIds, ", "))
+	}
+	if fn.LogGroup != "" {
+		fmt.Printf("log group:   %s\n", fn.LogGroup)
+	}
+	return nil
+}
 
 // resolveGatewayToken resolves the caller token the deploy sets on the
 // function: --api-token when given, else the SPINLOOP_API_TOKEN environment
@@ -156,8 +226,8 @@ func resolveGatewayToken(flagValue string) (string, error) {
 		gatewayTokenEnvVar)
 }
 
-// runCloudGatewayDeploy is the body of `spinloop cloud gateway deploy`.
-func runCloudGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun, assumeYes bool, pkgMgr string) error {
+// runGatewayDeploy is the body of `spinloop gateway deploy`.
+func runGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun, assumeYes bool, pkgMgr string) error {
 	if fleetPath == "" {
 		return fmt.Errorf("pass --fleet <path> to name the fleet file to serve")
 	}
@@ -207,7 +277,7 @@ func runCloudGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun,
 	}
 
 	var pm packageManager
-	var vpcId, vpcSubnetIds, vpcSubnetAZs string
+	var vpcId, privateSubnetIds, privateSubnetAZs, startUrl, stopUrl, statsUrl string
 	if !dryRun {
 		selected, err := preflightFn(pmName, pmPinned)
 		if err != nil {
@@ -228,16 +298,17 @@ func runCloudGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun,
 			return fmt.Errorf(
 				"the control plane is not deployed in %s — run `spinloop cloud bootstrap` first", resolvedRegion)
 		}
-		// The gateway stack imports the control plane's ARN outputs and runs in
-		// the control plane's VPC; without them the stack rolls back at
-		// creation. Check them up front so the failure names the fix rather
-		// than the console.
+		// The gateway stack imports the control plane's function ARN outputs
+		// and runs in the control plane's VPC in its private subnets, with the
+		// plane stated outright in the function's environment; without them the
+		// stack rolls back at creation. Check them up front so the failure names
+		// the fix rather than the console.
 		phaseOutputs, err := outputsFn(ctx, cfgAWS, controlPlaneStackName)
 		if err != nil {
 			return err
 		}
 		var missing []string
-		for _, key := range []string{"StartFnArn", "StatsFnArn", "StackArn", "VpcId", "PublicSubnetIds", "PublicSubnetAZs"} {
+		for _, key := range []string{"StartFnArn", "StatsFnArn", "VpcId", "PrivateSubnetIds", "PrivateSubnetAZs", "StartUrl", "StopUrl", "StatsUrl"} {
 			if phaseOutputs[key] == "" {
 				missing = append(missing, key)
 			}
@@ -247,8 +318,11 @@ func runCloudGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun,
 				"the control plane in %s has no %s output — run `spinloop cloud bootstrap` to update it (the gateway stack imports these to scope its role and to run in the control plane's VPC)", resolvedRegion, strings.Join(missing, ", "))
 		}
 		vpcId = phaseOutputs["VpcId"]
-		vpcSubnetIds = phaseOutputs["PublicSubnetIds"]
-		vpcSubnetAZs = phaseOutputs["PublicSubnetAZs"]
+		privateSubnetIds = phaseOutputs["PrivateSubnetIds"]
+		privateSubnetAZs = phaseOutputs["PrivateSubnetAZs"]
+		startUrl = phaseOutputs["StartUrl"]
+		stopUrl = phaseOutputs["StopUrl"]
+		statsUrl = phaseOutputs["StatsUrl"]
 	} else {
 		pm, _ = selectPackageManager(pmName)
 	}
@@ -285,7 +359,7 @@ func runCloudGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun,
 		}
 	}
 	zipPath := filepath.Join(stagingDir, "gateway.zip")
-	if err := run("deploy:gateway", pm.script("cdk", "deploy", gatewayStackName, "-c", "gatewayAsset="+zipPath, "-c", "gatewayVpcId="+vpcId, "-c", "gatewaySubnetIds="+vpcSubnetIds, "-c", "gatewaySubnetAZs="+vpcSubnetAZs)...); err != nil {
+	if err := run("deploy:gateway", pm.script("cdk", "deploy", gatewayStackName, "-c", "gatewayAsset="+zipPath, "-c", "gatewayVpcId="+vpcId, "-c", "gatewayPrivateSubnetIds="+privateSubnetIds, "-c", "gatewayPrivateSubnetAZs="+privateSubnetAZs, "-c", "gatewayStartUrl="+startUrl, "-c", "gatewayStopUrl="+stopUrl, "-c", "gatewayStatsUrl="+statsUrl)...); err != nil {
 		return err
 	}
 
@@ -299,14 +373,14 @@ func runCloudGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun,
 	}
 	fmt.Printf("\nThe gateway is deployed.\nName it in the fleet file's gateway section:\n\n    url: %s\n", url)
 	if sg := outputs["GatewaySecurityGroupId"]; sg != "" {
-		fmt.Printf("\nThe gateway runs in the control plane's VPC as %s — its security group admits the gateway on every environment's ingress; a redeploy of the environment reconciles the ingress to admit it.\n", sg)
+		fmt.Printf("\nThe gateway runs in the control plane's VPC as %s — the environment deploys admit it on the engines' ingress when they supply an allowed CIDR (re-run one to admit it now).\n", sg)
 	}
 
 	return pruneSourceCaches(loc)
 }
 
-// runCloudGatewayDestroy is the body of `spinloop cloud gateway destroy`.
-func runCloudGatewayDestroy(ref, dir, region string, dryRun, assumeYes bool, pkgMgr string) error {
+// runGatewayDestroy is the body of `spinloop gateway destroy`.
+func runGatewayDestroy(ref, dir, region string, dryRun, assumeYes bool, pkgMgr string) error {
 	pmName, pmPinned, err := resolvePackageManagerName(pkgMgr)
 	if err != nil {
 		return err
@@ -620,7 +694,7 @@ func writeZip(zipPath, stagingDir string) error {
 // anything is built or deployed.
 func renderGatewayPlan(account, region, fleetPath, ref, cdkDir string, alreadyDeployed bool, pm packageManager) {
 	w := os.Stderr
-	fmt.Fprintln(w, "spinloop cloud gateway deploy — the fleet gateway on AWS Lambda")
+	fmt.Fprintln(w, "spinloop gateway deploy — the fleet gateway on AWS Lambda")
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "AWS account:  %s\n", account)
 	fmt.Fprintf(w, "Region:       %s\n", region)
@@ -632,13 +706,14 @@ func renderGatewayPlan(account, region, fleetPath, ref, cdkDir string, alreadyDe
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "The gateway stack creates:")
 	fmt.Fprintln(w, "  • a custom-runtime Lambda (ARM_64, 900 s, in the control plane's VPC) — the fleet gateway binary")
-	fmt.Fprintln(w, "    (public subnets, same shape the engines launch into)")
+	fmt.Fprintln(w, "    (the control plane's private subnets, routed through the NAT gateway)")
 	fmt.Fprintln(w, "  • a Function URL (auth NONE, RESPONSE_STREAM) — the only address the fleet is served under")
 	fmt.Fprintln(w, "  • a security group for the gateway (outbound to the engines and the control plane)")
 	fmt.Fprintln(w, "  • an SSM parameter recording the gateway's security group id, so the control plane admits the gateway on every environment's ingress")
 	fmt.Fprintln(w, "  • a log group (bounded retention)")
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Cost: a function invocation per request and the log group — no instance, no EIP, no always-on resource.")
+	fmt.Fprintln(w, "Cost: a function invocation per request and the log group — no instance of its own. The control plane gains one NAT gateway per AZ for")
+	fmt.Fprintln(w, "the gateway's private subnets — the price of the gateway living inside the VPC.")
 	fmt.Fprintln(w, "The fleet file, its sources and every token resolve in the function at invocation time; no secret enters the ZIP.")
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "Commands (in %s, using %s):\n", cdkDir, pm.name)
@@ -652,7 +727,7 @@ func renderGatewayPlan(account, region, fleetPath, ref, cdkDir string, alreadyDe
 // the stack being removed, and the commands — before anything is removed.
 func renderGatewayDestroyPlan(account, region, ref, cdkDir string, gatewayDeployed bool, pm packageManager) {
 	w := os.Stderr
-	fmt.Fprintln(w, "spinloop cloud gateway destroy — remove the fleet gateway from AWS Lambda")
+	fmt.Fprintln(w, "spinloop gateway destroy — remove the fleet gateway from AWS Lambda")
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "AWS account:  %s\n", account)
 	fmt.Fprintf(w, "Region:       %s\n", region)

@@ -91,7 +91,7 @@ foreground gateway, run as a custom-runtime Lambda rather than in a foreground
 process.
 
 ```sh
-spinloop cloud gateway deploy --fleet ./fleet.yaml
+spinloop gateway deploy --fleet ./fleet.yaml
 ```
 
 The deploy stages the function ZIP — the gateway binary, the fleet file and
@@ -114,31 +114,44 @@ provide (an alias, which the alias registry is machine-local, cannot ride
 in) all fail at cold start, naming the problem.
 
 ```sh
-spinloop cloud gateway destroy   # removes the gateway stack and nothing else
+spinloop gateway destroy   # removes the gateway stack and nothing else
 ```
 
-The gateway stack creates no instance, no EIP and no always-on resource — a
+The gateway stack creates no instance, no EIP and no always-on machine — a
 function invocation per request and a log group. The fleet file's `gateway`
 section names the Function URL, and the fleet is then served by the cloud,
-not by any machine.
+not by any machine. (The control plane gains one NAT gateway per AZ for the
+gateway's private subnets.)
 
-The gateway's function runs **VPC-attached to the control plane's own VPC** —
-the same public subnets the engines launch into — with its own security
-group (outbound only). The engines' per-environment ingress cannot admit a
-Lambda by IP (a Lambda has no address of its own), so the environment's
-security group admits the gateway's security group instead — an SG-to-SG
-rule, alongside the deploying machine's CIDR. The gateway stack records the
-gateway's security group id in the SSM parameter
-`/cloud-vm-llm/gateway/security-group-id`, and the environment deploy
-reconciles the ingress to admit both, so the gateway reaches every deployed
-cloud node regardless of the deploying machine's address. After a gateway
-deploy, re-run the environment deploy to admit the gateway; a destroyed
-gateway stops being admitted. The engines' ingress is never widened to
-`0.0.0.0/0`.
+The gateway's function runs **VPC-attached to the control plane's own VPC, in
+the private subnets routed through a NAT gateway** — the same network the
+engines live in — with its own security group (outbound only). The engines'
+per-environment ingress cannot admit a Lambda by IP (a Lambda has no address
+of its own), so the environment's security group admits the gateway's
+security group instead — an SG-to-SG rule, alongside the deploying machine's
+CIDR. The gateway stack records the gateway's security group id in the SSM
+parameter `/cloud-vm-llm/gateway/security-group-id`, and the environment
+deploy reconciles the ingress — whenever it supplies an allowed CIDR — to
+admit both, so the gateway reaches every deployed cloud node regardless of
+the deploying machine's address. After a gateway deploy, re-run the
+environment deploy to admit the gateway; a destroyed gateway stops being
+admitted on the next such deploy. The engines' ingress is never
+widened to `0.0.0.0/0`.
+
+Two paths, both scoped: the gateway reaches the control-plane functions over
+the internet through the NAT gateway, and reaches a deployed cloud node at
+that node's VPC-private IP — the instance's private address, carried in the
+start Lambda's status reply as `private_ip` — not at the public EIP. The
+control plane gains a private subnet per AZ beside its public subnets, each
+routed through a NAT gateway (one per AZ), so the engines keep their public
+subnets and EIPs exactly as they are. The gateway adds no instance, no EIP
+and no always-on machine of its own — the price of the gateway living inside
+the VPC is the NAT gateways (one per AZ, ~$36/month each) the control plane
+gains for it.
 
 ## Where next
 
 - [`spinloop gateway`](../commands/gateway.md) — the full reference
-- [`spinloop cloud gateway`](../commands/cloud.md#hosting-the-gateway-on-aws-lambda) — the Lambda hosting path
+- [`spinloop gateway`](../commands/gateway.md#hosting-it-on-aws-lambda) — the Lambda hosting path, and `show` for the deployed gateway's URL and diagnostics
 - [Work a backlog](work-items.md) — one-shot agents against the gateway, at the fleet's declared pace
 - [The `Spinloop` file](../spinloop-file.md#running-the-model-on-another-machine-you-own) — the `fleet` and `gateway` fields

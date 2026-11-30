@@ -127,15 +127,20 @@ the `remote/` tree at the binary's version (or a `--ref`), installs, and
 timeout with margin), a Function URL (`authType: NONE`, `RESPONSE_STREAM`),
 a log group (bounded retention), a gateway security group (outbound only —
 no ingress), an SSM parameter recording the gateway's security group id, and
-a function role scoped to: `lambda:InvokeFunctionUrl` on the start and stats
-control-plane functions and `cloudformation:DescribeStacks` on the
-control-plane stack (plane discovery). Nothing else. The stack exports the
-Function URL, the gateway's security group id and the region as
+a function role scoped to `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction`
+on the start and stats control-plane functions. Nothing else. The stack
+exports the Function URL, the gateway's security group id and the region as
 CloudFormation outputs, which the deploy prints to name in the fleet file's
 gateway section.
 
-The function runs VPC-attached to the control plane's own VPC (the public
-subnets, the same shape the engines launch into) — D6 is the network story.
+The function runs VPC-attached to the control plane's own VPC — in the
+private subnets routed through the NAT gateway (D6 is the network story). The
+control plane's endpoints are stated outright in the function's environment
+(`SPINLOOP_CLOUD_START_URL` / `STOP_URL` / `STATS_URL`), which is a complete
+set of endpoint variables — a plane in its own right, resolved without a
+CloudFormation read — so the role carries no `cloudformation:DescribeStacks`.
+The function also carries `SPINLOOP_LAMBDA=1` (the Lambda hosting mode) and
+`SPINLOOP_API_TOKEN` (the caller token).
 
 Alternatives considered:
 - *A separate CDK project* — rejected: it would fork the deploy machinery and
@@ -147,38 +152,64 @@ Alternatives considered:
 - *A foreground `spinloop gateway` on an EC2 instance* — rejected: the whole
   point is a serverless front door with no long-lived host.
 
-### D6: The gateway reaches cloud nodes over SG-to-SG, not an IP widening
+### D6: The gateway reaches cloud nodes over SG-to-SG through the VPC, not an IP widening
 
 A Function URL is not reachable from an arbitrary network: the engines are
-reached over their public EIP, and their per-environment security group
-admits only the deploying machine's CIDR. A Lambda-hosted gateway has no
-address of its own — it is a set of network interfaces in the VPC — so an
-IP rule for it cannot be written without widening the engines' ingress to
-`0.0.0.0/0`, which would gut the per-environment scoped ingress the plane
-deliberately keeps. Instead the gateway runs VPC-attached to the control
-plane's own VPC, in the same public subnets the engines launch into, with
-its own security group (outbound only). The engine's security group admits
-that security group — an SG-to-SG rule — alongside the deploying machine's
-CIDR, so the gateway reaches every deployed cloud node regardless of the
-deploying machine's address.
+reached over a published address (their public EIP), and their per-environment
+security group admits only the deploying machine's CIDR. A Lambda-hosted
+gateway has no address of its own — it is a set of network interfaces in the
+VPC — so an IP rule for it cannot be written without widening the engines'
+ingress to `0.0.0.0/0`, which would gut the per-environment scoped ingress
+the plane deliberately keeps. Instead the gateway runs VPC-attached to the
+control
+plane's own VPC, in the private subnets routed through a NAT gateway
+(one per AZ), with its own security group (outbound only). Two paths,
+both scoped:
+
+- *The control plane* — the start and stats functions, behind public Function
+  URLs, are reached over the internet through the NAT gateway. This is what
+  the gateway needs for its status, wake and inventory calls. The plane is
+  stated outright in the function's environment, so the gateway needs no
+  CloudFormation read to resolve it.
+- *The engines* — the gateway reaches a deployed cloud node at its VPC-private
+  IP (the instance's private address, carried in the status reply as
+  `private_ip`), not at the public EIP. An SG-to-SG rule — the engine's
+  security group admits the gateway's security group, alongside the deploying
+  machine's CIDR — covers that path, so the gateway reaches every deployed
+  cloud node regardless of the deploying machine's address.
+
+The control plane gains a private subnet per AZ beside its public subnets —
+one NAT gateway per AZ routes the private subnets — so the engines keep
+their public subnets and their public EIPs exactly as they are, and the
+gateway adds no always-on resource of its own.
 
 The gateway stack records its security group id in the well-known SSM
 parameter `/cloud-vm-llm/gateway/security-group-id` (default removal policy:
 destroy with the stack), so the deploy Lambda — which is the durable owner
-of the environment ingress reconciliation — can admit the gateway on every
+of the environment ingress reconciliation — can admit the gateway on the
 environment's ingress without knowing where the gateway lives. The deploy
 Lambda reads the parameter (best-effort) and reconciles the environment's
-ingress to `[deploying CIDR] + [gateway SG]` — it never writes the gateway's
-rule itself, and a torn-down gateway stops being admitted.
+ingress to `[deploying CIDR] + [gateway SG]` whenever the deploy supplies
+an allowed CIDR — it never writes the gateway's rule itself, and a
+torn-down gateway stops being admitted. A deploy that supplies no allowed
+CIDR leaves the environment's ingress untouched.
 
 Alternatives considered:
 - *Widening the engine SG to `0.0.0.0/0`* — rejected: it removes the
   per-environment scoped ingress the control plane deliberately keeps, and
   the next environment deploy's reconciliation would clobber it.
-- *A NAT-attached gateway Lambda* — rejected: the control plane's VPC is
-  public subnets with an IGW and no NAT (`natGateways: 0`); a NAT gateway
-  would be an always-on resource for no need, and the gateway does not need
-  outbound internet access beyond the control-plane calls it makes.
+- *The gateway proxying to the engine's public EIP* — rejected: the
+  gateway's ENI has no public IP (a VPC-attached Lambda's ENIs are
+  private-only), so the public path has no source to reach an EIP; and the
+  traffic would not match the SG-to-SG rule either — the source of the
+  traffic would be the NAT gateway's public address, not the gateway's
+  security group.
+- *A public-subnet gateway with no NAT* — rejected: the IGW route does not
+  give a private-only ENI internet access, so the control-plane calls
+  would fail outright.
+- *The gateway not being VPC-attached* — rejected: it could not reach the
+  engine's private IP, and its outbound traffic would come from the Lambda
+  service's infrastructure, which no SG rule can admit.
 - *An AWS-managed Lambda prefix list for the SG* — rejected: no such prefix
   list exists in us-east-1 (only dynamodb, secretsmanager, route53-healthchecks,
   vpc-lattice, ec2-instance-connect, s3), and the VPC-attached gateway does
@@ -187,12 +218,18 @@ Alternatives considered:
   reach the engines directly; a separate network would need peering or a
   route, which is more machinery for the same reachability.
 
-### D7: The command is `spinloop cloud gateway`, not a flag on `gateway`
+### D7: The hosting commands are subcommands of `gateway`, not of `cloud`
 
-`spinloop cloud gateway deploy` / `destroy` — the gateway is a cloud
-deployment like any other, and the `cloud` group is where `cloud` deployments
-live. The deploy reuses the bootstrap's machinery (version-matched sources,
-consent gate, `--dry-run`/`--yes`) rather than inventing a new one.
+`spinloop gateway deploy` / `show` / `destroy` — the gateway is a serving
+mode of the foreground command, so its hosting lives under the same name:
+the bare `spinloop gateway` serves the fleet in the foreground, and
+`spinloop gateway deploy` hosts the same gateway on AWS Lambda. The deploy
+reuses the bootstrap's machinery (version-matched sources, consent gate,
+`--dry-run`/`--yes`) rather than inventing a new one; the show command reads
+the live stack and function state with no CDK machinery at all. The hosting
+subcommands are not aliases for `cloud`: the cloud group is for cloud nodes
+(`bootstrap`, `bake`, `deploy`, `start`, …), and the gateway is the front
+door every fleet is served under.
 
 ### D8: The gateway in Lambda does not write logs or files
 
@@ -235,9 +272,9 @@ read-only.
 
 This is a new hosting path, not a migration: `spinloop gateway` (foreground)
 is unchanged and stays the default. A user adopts Lambda hosting by running
-`spinloop cloud gateway deploy --fleet <path>` once per fleet and naming the
+`spinloop gateway deploy --fleet <path>` once per fleet and naming the
 printed Function URL in the fleet file's gateway section. Rollback is
-`spinloop cloud gateway destroy`.
+`spinloop gateway destroy`.
 
 ## Open Questions
 

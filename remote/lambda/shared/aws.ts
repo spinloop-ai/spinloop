@@ -88,6 +88,11 @@ export interface InstanceInfo {
   state: string;
   /** EC2 instance type (e.g. g6e.xlarge), for the stats reply and cost estimation. */
   instanceType?: string;
+  /**
+   * The instance's private IP in the control plane's VPC — what the gateway
+   * reaches the engine at when it runs inside that VPC.
+   */
+  privateIp?: string;
   launchTime?: Date;
   /** Parsed from the Retain-Until tag, if present and a valid datetime. */
   retainUntil?: Date;
@@ -211,6 +216,7 @@ export async function findManagedInstances(
       instanceId: instance.InstanceId!,
       state: instance.State?.Name ?? 'unknown',
       instanceType: instance.InstanceType as string | undefined,
+      privateIp: instance.PrivateIpAddress,
       launchTime: instance.LaunchTime,
       retainUntil: parseRetainUntil(instance.Tags),
       stoppedAt: parseTagDate(instance.Tags, STOPPED_AT_TAG),

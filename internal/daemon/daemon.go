@@ -306,6 +306,12 @@ type StatusResponse struct {
 	// read time, so it is a convenience for a caller that would otherwise
 	// parse a timestamp in a shell pipeline — LastActiveAt is the fact.
 	IdleSeconds int `json:"idleSeconds,omitempty"`
+	// PrivateIP is the node's private address in the network it runs on — a
+	// cloud node's instance, in the control plane's VPC. Empty for a node that
+	// has no such address (a local daemon, an instance with none reported).
+	// A caller running on the same network reaches the engine there; a caller
+	// outside it uses the address Engine carries.
+	PrivateIP string `json:"privateIp,omitempty"`
 	// Engine says where the running engine serves inference. Absent unless
 	// an engine is running: an address for a process that does not exist is
 	// worse than no address.

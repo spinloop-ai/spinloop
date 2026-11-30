@@ -23,7 +23,7 @@ function tempAsset(): string {
 
 function gatewayTemplate(
   context: Record<string, unknown> = {},
-  overrides: { assetPath?: string; callerToken?: string; vpcId?: string; vpcSubnetIds?: string; vpcSubnetAZs?: string } = {},
+  overrides: { assetPath?: string; callerToken?: string; vpcId?: string; privateSubnetIds?: string; privateSubnetAZs?: string; startUrl?: string; stopUrl?: string; statsUrl?: string } = {},
 ): Template {
   const app = new cdk.App({ context });
   const config = loadConfig(app, NO_DOTENV);
@@ -34,8 +34,11 @@ function gatewayTemplate(
       assetPath: overrides.assetPath ?? tempAsset(),
       callerToken: overrides.callerToken ?? 'test-caller-token',
       vpcId: overrides.vpcId ?? 'vpc-test',
-      vpcSubnetIds: overrides.vpcSubnetIds ?? 'subnet-a,subnet-b',
-      vpcSubnetAZs: overrides.vpcSubnetAZs ?? 'us-east-1b,us-east-1c',
+      privateSubnetIds: overrides.privateSubnetIds ?? 'subnet-a,subnet-b',
+      privateSubnetAZs: overrides.privateSubnetAZs ?? 'us-east-1b,us-east-1c',
+      startUrl: overrides.startUrl ?? 'https://start.lambda-url.us-east-1.on.aws/',
+      stopUrl: overrides.stopUrl ?? 'https://stop.lambda-url.us-east-1.on.aws/',
+      statsUrl: overrides.statsUrl ?? 'https://stats.lambda-url.us-east-1.on.aws/',
     }),
   );
 }
@@ -54,6 +57,9 @@ describe('gateway stack', () => {
         Variables: {
           SPINLOOP_LAMBDA: '1',
           SPINLOOP_API_TOKEN: 'test-caller-token',
+          SPINLOOP_CLOUD_START_URL: 'https://start.lambda-url.us-east-1.on.aws/',
+          SPINLOOP_CLOUD_STOP_URL: 'https://stop.lambda-url.us-east-1.on.aws/',
+          SPINLOOP_CLOUD_STATS_URL: 'https://stats.lambda-url.us-east-1.on.aws/',
         },
       },
     });
@@ -67,7 +73,7 @@ describe('gateway stack', () => {
   it('runs the gateway in the control plane VPC and admits it by security group', () => {
     const template = gatewayTemplate();
 
-    // The function is attached to the control plane's public subnets, with
+    // The function is attached to the control plane's private subnets, with
     // the gateway's own security group (no ingress, outbound all).
     template.hasResourceProperties('AWS::Lambda::Function', {
       VpcConfig: {
@@ -95,7 +101,8 @@ describe('gateway stack', () => {
     const template = gatewayTemplate();
 
     // Invoke the start and stats functions (via Function URL) for a wake and a
-    // status read, and describe the control-plane stack for discovery.
+    // status read. The plane is stated outright in the function's environment,
+    // so no CloudFormation permission is needed.
     template.hasResourceProperties('AWS::IAM::Policy', {
       PolicyDocument: {
         Statement: Match.arrayWith([
@@ -113,13 +120,11 @@ describe('gateway stack', () => {
               { 'Fn::ImportValue': 'cloud-vm-llm:StatsFnArn' },
             ]),
           }),
-          Match.objectLike({
-            Action: 'cloudformation:DescribeStacks',
-            Resource: { 'Fn::ImportValue': 'cloud-vm-llm:StackArn' },
-          }),
         ]),
       },
     });
+    // Nothing else: the stated plane needs no other grant.
+    template.resourceCountIs('AWS::IAM::Policy', 1);
   });
 
   it('emits the URL, the gateway security group and the region — never the caller token', () => {
@@ -139,8 +144,11 @@ describe('gateway stack', () => {
           assetPath: '',
           callerToken: 'test-caller-token',
           vpcId: 'vpc-test',
-          vpcSubnetIds: 'subnet-a',
-          vpcSubnetAZs: 'us-east-1b',
+          privateSubnetIds: 'subnet-a',
+          privateSubnetAZs: 'us-east-1b',
+          startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
+          stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
+          statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
         }),
     ).toThrow(/gatewayAsset/);
   });
@@ -156,8 +164,11 @@ describe('gateway stack', () => {
           assetPath: tempAsset(),
           callerToken: '',
           vpcId: 'vpc-test',
-          vpcSubnetIds: 'subnet-a',
-          vpcSubnetAZs: 'us-east-1b',
+          privateSubnetIds: 'subnet-a',
+          privateSubnetAZs: 'us-east-1b',
+          startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
+          stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
+          statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
         }),
     ).toThrow(/SPINLOOP_API_TOKEN/);
   });
@@ -173,8 +184,11 @@ describe('gateway stack', () => {
           assetPath: tempAsset(),
           callerToken: 'test-caller-token',
           vpcId: '',
-          vpcSubnetIds: 'subnet-a',
-          vpcSubnetAZs: 'us-east-1b',
+          privateSubnetIds: 'subnet-a',
+          privateSubnetAZs: 'us-east-1b',
+          startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
+          stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
+          statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
         }),
     ).toThrow(/gatewayVpcId/);
   });
@@ -190,10 +204,13 @@ describe('gateway stack', () => {
           assetPath: tempAsset(),
           callerToken: 'test-caller-token',
           vpcId: 'vpc-test',
-          vpcSubnetIds: '',
-          vpcSubnetAZs: 'us-east-1b',
+          privateSubnetIds: '',
+          privateSubnetAZs: 'us-east-1b',
+          startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
+          stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
+          statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
         }),
-    ).toThrow(/gatewaySubnetIds/);
+    ).toThrow(/gatewayPrivateSubnetIds/);
   });
 
   it('refuses to synthesize when the subnet list is empty of ids', () => {
@@ -207,10 +224,13 @@ describe('gateway stack', () => {
           assetPath: tempAsset(),
           callerToken: 'test-caller-token',
           vpcId: 'vpc-test',
-          vpcSubnetIds: ' , ,',
-          vpcSubnetAZs: 'us-east-1b',
+          privateSubnetIds: ' , ,',
+          privateSubnetAZs: 'us-east-1b',
+          startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
+          stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
+          statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
         }),
-    ).toThrow(/at least one public subnet/);
+    ).toThrow(/at least one private subnet/);
   });
 
   it('refuses to synthesize without the subnet zones', () => {
@@ -224,10 +244,73 @@ describe('gateway stack', () => {
           assetPath: tempAsset(),
           callerToken: 'test-caller-token',
           vpcId: 'vpc-test',
-          vpcSubnetIds: 'subnet-a',
-          vpcSubnetAZs: '',
+          privateSubnetIds: 'subnet-a',
+          privateSubnetAZs: '',
+          startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
+          stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
+          statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
         }),
-    ).toThrow(/gatewaySubnetAZs/);
+    ).toThrow(/gatewayPrivateSubnetAZs/);
+  });
+
+  it('refuses to synthesize without the control plane start URL', () => {
+    const app = new cdk.App();
+    const config = loadConfig(app, NO_DOTENV);
+    expect(
+      () =>
+        new GatewayStack(app, 'test-gateway', {
+          config,
+          env: { region: config.region },
+          assetPath: tempAsset(),
+          callerToken: 'test-caller-token',
+          vpcId: 'vpc-test',
+          privateSubnetIds: 'subnet-a',
+          privateSubnetAZs: 'us-east-1b',
+          startUrl: '',
+          stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
+          statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
+        }),
+    ).toThrow(/gatewayStartUrl/);
+  });
+
+  it('refuses to synthesize without the control plane stop URL', () => {
+    const app = new cdk.App();
+    const config = loadConfig(app, NO_DOTENV);
+    expect(
+      () =>
+        new GatewayStack(app, 'test-gateway', {
+          config,
+          env: { region: config.region },
+          assetPath: tempAsset(),
+          callerToken: 'test-caller-token',
+          vpcId: 'vpc-test',
+          privateSubnetIds: 'subnet-a',
+          privateSubnetAZs: 'us-east-1b',
+          startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
+          stopUrl: '',
+          statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
+        }),
+    ).toThrow(/gatewayStopUrl/);
+  });
+
+  it('refuses to synthesize without the control plane stats URL', () => {
+    const app = new cdk.App();
+    const config = loadConfig(app, NO_DOTENV);
+    expect(
+      () =>
+        new GatewayStack(app, 'test-gateway', {
+          config,
+          env: { region: config.region },
+          assetPath: tempAsset(),
+          callerToken: 'test-caller-token',
+          vpcId: 'vpc-test',
+          privateSubnetIds: 'subnet-a',
+          privateSubnetAZs: 'us-east-1b',
+          startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
+          stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
+          statsUrl: '',
+        }),
+    ).toThrow(/gatewayStatsUrl/);
   });
 
   it('refuses to synthesize when the zones do not match the ids', () => {
@@ -241,8 +324,11 @@ describe('gateway stack', () => {
           assetPath: tempAsset(),
           callerToken: 'test-caller-token',
           vpcId: 'vpc-test',
-          vpcSubnetIds: 'subnet-a,subnet-b',
-          vpcSubnetAZs: 'us-east-1b',
+          privateSubnetIds: 'subnet-a,subnet-b',
+          privateSubnetAZs: 'us-east-1b',
+          startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
+          stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
+          statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
         }),
     ).toThrow(/one availability zone per subnet id/);
   });

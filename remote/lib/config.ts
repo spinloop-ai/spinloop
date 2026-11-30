@@ -294,23 +294,32 @@ export interface GatewayConfig {
   callerToken: string;
   /**
    * The control plane's VPC — the gateway's function runs in it, in the
-   * control plane's public subnets, so the gateway and every engine it serves
-   * share one network. The deploy reads it from the control-plane stack's
-   * outputs and passes it as a literal context value; the stack refuses to
-   * synthesize without it.
+   * control plane's private subnets, so the gateway and every engine it
+   * serves share one network. The deploy reads it from the control-plane
+   * stack's outputs and passes it as a literal context value; the stack
+   * refuses to synthesize without it.
    */
   vpcId: string;
   /**
-   * The control plane's public subnet ids, comma-separated — the gateway's
-   * function runs in them. The deploy reads them from the control-plane stack
-   * outputs and passes them as a literal context value.
+   * The control plane's private subnet ids, comma-separated — the gateway's
+   * function runs in them. The deploy reads them from the control-plane
+   * stack outputs and passes them as a literal context value.
    */
-  vpcSubnetIds: string;
+  privateSubnetIds: string;
   /**
    * The availability zones of those subnets, comma-separated and in the same
    * order — the gateway stack's attribute import needs them to match the ids.
    */
-  vpcSubnetAZs: string;
+  privateSubnetAZs: string;
+  /**
+   * The control plane's start function URL — the gateway's status and wake
+   * calls go through it. Baked into the function's SPINLOOP_CLOUD_START_URL.
+   */
+  startUrl: string;
+  /** The control plane's stop function URL — the gateway's SPINLOOP_CLOUD_STOP_URL. */
+  stopUrl: string;
+  /** The control plane's stats function URL — the gateway's SPINLOOP_CLOUD_STATS_URL. */
+  statsUrl: string;
 }
 
 export function loadGatewayConfig(app: App): GatewayConfig {
@@ -323,7 +332,10 @@ export function loadGatewayConfig(app: App): GatewayConfig {
       process.env.SPINLOOP_API_TOKEN ?? '',
     ),
     vpcId: contextString(app, 'gatewayVpcId', ''),
-    vpcSubnetIds: contextString(app, 'gatewaySubnetIds', ''),
-    vpcSubnetAZs: contextString(app, 'gatewaySubnetAZs', ''),
+    privateSubnetIds: contextString(app, 'gatewayPrivateSubnetIds', ''),
+    privateSubnetAZs: contextString(app, 'gatewayPrivateSubnetAZs', ''),
+    startUrl: contextString(app, 'gatewayStartUrl', ''),
+    stopUrl: contextString(app, 'gatewayStopUrl', ''),
+    statsUrl: contextString(app, 'gatewayStatsUrl', ''),
   };
 }

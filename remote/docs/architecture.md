@@ -48,7 +48,7 @@ flowchart TB
     dcfg[("SSM: deploy-config")]
     eip["Elastic IP"]
     s3[("S3: weights")]
-    sg["Security group<br/>:port from your /32"]
+    sg["Security group<br/>:port from your /32 + gateway SG"]
     sched["EventBridge<br/>rate(5 min)"]
   end
 
@@ -76,15 +76,19 @@ flowchart TB
    start -->|SSM health| inst
   gfn -->|invoke| start
   gfn -->|invoke| stats
+  gfn -->|http + api key<br/>private IP| inst
   gurl -->|serve| agent
 ```
 
-The Lambdas live **outside the VPC** (no NAT cost) and reach the instance over
-**SSM Run Command** — a `curl` to the on-instance **spinloop daemon**'s
-loopback control API (`127.0.0.1:4242`), which supervises the engine and
-collects its metrics — so nothing is exposed beyond the vLLM port, and that
-only to your `/32`. A stable **Elastic IP** is re-associated on each launch so
-the base URL never changes.
+The lifecycle Lambdas live **outside the VPC** — their SSM traffic adds no NAT
+cost — and reach the instance over **SSM Run Command** — a `curl` to the on-instance **spinloop
+daemon**'s loopback control API (`127.0.0.1:4242`), which supervises the engine
+and collects its metrics — so nothing is exposed beyond the vLLM port, and
+that only to your `/32`. A stable **Elastic IP** is re-associated on each
+launch so the base URL never changes. The **gateway** is the one Lambda that
+lives inside the VPC: it runs VPC-attached to the private subnets (routed
+through the NAT gateway, one per AZ) so it can reach deployed cloud nodes at
+their VPC-private IP.
 
 ## The deploy-config control plane
 
@@ -313,23 +317,32 @@ no environments, no EIP:
 - **The role is scoped to the two control-plane calls the gateway makes**:
   `lambda:InvokeFunctionUrl` + `lambda:InvokeFunction` on the start and stats
   functions (the start function for a wake, the stats function for status and
-  metrics), and `cloudformation:DescribeStacks` on the control-plane stack
-  (discovery, the same way every other fleet client reads the plane).
-- **The function is VPC-attached to the control plane's own VPC** — the same
-  public subnets the engines launch into — with the gateway's own security
-  group (outbound only, no ingress). The engines' per-environment ingress
-  cannot admit a Lambda by IP, so the environment's security group admits
-  the gateway's security group instead — an SG-to-SG rule, alongside the
-  deploying machine's CIDR. The gateway stack records the security group id
-  in the SSM parameter `/cloud-vm-llm/gateway/security-group-id` (destroyed
-  with the stack); the deploy Lambda reconciles every environment's ingress
-  to admit both, so the gateway reaches every deployed cloud node regardless
-  of the deploying machine's address. The engines' ingress is never widened
-  to `0.0.0.0/0`.
+  metrics). The control plane's endpoints are stated outright in the
+  function's environment — `SPINLOOP_CLOUD_START_URL`, `SPINLOOP_CLOUD_STOP_URL`
+  and `SPINLOOP_CLOUD_STATS_URL` — which is a complete set of endpoint
+  variables, a plane in its own right, so no CloudFormation read happens at
+  runtime and the role carries no CloudFormation permission.
+- **The function is VPC-attached to the control plane's own VPC, in the
+  private subnets routed through a NAT gateway** (one per AZ, beside the
+  engines' public subnets) — with the gateway's own security group (outbound
+  only, no ingress). A Lambda has no address of its own, so the engines'
+  per-environment ingress cannot admit it by IP, so the environment's security
+  group admits the gateway's security group instead — an SG-to-SG rule,
+  alongside the deploying machine's CIDR. The gateway stack records the
+  security group id in the SSM parameter `/cloud-vm-llm/gateway/security-group-id`
+  (destroyed with the stack); the deploy Lambda reconciles the environment's
+  ingress — whenever the deploy supplies an allowed CIDR — to admit both,
+  so the gateway reaches every deployed cloud node regardless of the
+  deploying machine's address. The engines'
+  ingress is never widened to `0.0.0.0/0`. The gateway reaches the
+  control-plane functions over the internet through the NAT gateway and a
+  deployed cloud node at that node's VPC-private IP — the instance's private
+  address, carried in the start Lambda's status reply as `private_ip` — not
+  at the public EIP.
 
-`spinloop cloud gateway deploy --fleet <path>` stages the ZIP and drives the
+`spinloop gateway deploy --fleet <path>` stages the ZIP and drives the
 deploy through the same version-matched-sources machinery as bootstrap;
-`spinloop cloud gateway destroy` removes the stack. The Function URL is the
+`spinloop gateway destroy` removes the stack. The Function URL is the
 address the fleet file's gateway section names.
 
 ## Image stack

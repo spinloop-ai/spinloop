@@ -205,22 +205,30 @@ async function status(env: string): Promise<LambdaFunctionURLResult> {
     // start another client began, because it lags a launch.
     const instanceState = instance?.state ?? (eip ? 'stopped' : 'undeployed');
     const comingUp = !instance || instance.state === 'stopped' || instance.state === 'pending';
-    return jsonResponse(200, {
+    const result: Record<string, unknown> = {
       state: starting && comingUp ? 'starting' : instanceState,
       environment: env,
       healthy: false,
       base_url: baseUrl,
       start_in_progress: starting,
-    });
+    };
+    if (instance?.privateIp) {
+      result.private_ip = instance.privateIp;
+    }
+    return jsonResponse(200, result);
   }
   if (!(await isSsmAgentOnline(instance.instanceId))) {
-    return jsonResponse(200, {
+    const result: Record<string, unknown> = {
       state: 'running',
       environment: env,
       healthy: false,
       base_url: baseUrl,
       start_in_progress: starting,
-    });
+    };
+    if (instance.privateIp) {
+      result.private_ip = instance.privateIp;
+    }
+    return jsonResponse(200, result);
   }
   // Concurrently, not in sequence: status is what you type repeatedly while
   // waiting for a box, and this branch should cost the slowest of these calls
@@ -240,6 +248,9 @@ async function status(env: string): Promise<LambdaFunctionURLResult> {
     ...deploy,
     ...activity,
   };
+  if (instance.privateIp) {
+    result.private_ip = instance.privateIp;
+  }
   if (instance.retainUntil) {
     result.retainUntil = instance.retainUntil.toISOString();
   }

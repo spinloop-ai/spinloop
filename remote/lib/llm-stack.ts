@@ -98,12 +98,18 @@ export class LlmStack extends cdk.Stack {
     });
 
     // One public subnet per g6e AZ, so the start Lambda has a target in each
-    // zone to try. No NAT gateways — instances get public IPs directly.
+    // zone to try — the engines launch into these and get public IPs directly.
+    // One private subnet per AZ beside them, each routed through a NAT gateway
+    // (one per AZ), for the gateway Lambda: the engines keep their public IPs
+    // and the SG-to-SG rule, while the gateway reaches the control-plane
+    // functions over the internet and the engines over the VPC network.
     const vpc = new ec2.Vpc(this, 'Vpc', {
       availabilityZones: cfg.availabilityZones,
-      natGateways: 0,
       restrictDefaultSecurityGroup: false,
-      subnetConfiguration: [{ name: 'public', subnetType: ec2.SubnetType.PUBLIC }],
+      subnetConfiguration: [
+        { name: 'public', subnetType: ec2.SubnetType.PUBLIC },
+        { name: 'private', subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
+      ],
     });
 
     // The disposable seed instance's security group: outbound only (Hugging
@@ -941,11 +947,11 @@ export class LlmStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'Region', { value: this.region });
     new cdk.CfnOutput(this, 'WeightsBucket', { value: weightsBucket.bucketName });
     new cdk.CfnOutput(this, 'VpcId', { value: vpc.vpcId });
-    // The public subnet ids and their availability zones, comma-separated and
+    // The private subnet ids and their availability zones, comma-separated and
     // in the same order — consumed by the gateway stack, which runs the
-    // gateway Lambda in the same VPC.
-    new cdk.CfnOutput(this, 'PublicSubnetIds', { value: vpc.publicSubnets.map((s) => s.subnetId).join(',') });
-    new cdk.CfnOutput(this, 'PublicSubnetAZs', { value: vpc.publicSubnets.map((s) => s.availabilityZone).join(',') });
+    // gateway Lambda in them.
+    new cdk.CfnOutput(this, 'PrivateSubnetIds', { value: vpc.privateSubnets.map((s) => s.subnetId).join(',') });
+    new cdk.CfnOutput(this, 'PrivateSubnetAZs', { value: vpc.privateSubnets.map((s) => s.availabilityZone).join(',') });
     // Consumed by the deploy Lambda (via SEED_* env vars) to launch the
     // disposable seed instance.
     new cdk.CfnOutput(this, 'SeedInstanceProfileArn', { value: seedProfile.instanceProfileArn });

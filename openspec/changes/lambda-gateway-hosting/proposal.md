@@ -12,13 +12,15 @@ token, and no extra infrastructure beyond the control plane it already has.
 
 ## What Changes
 
-- **New `spinloop cloud gateway` command group**: `deploy` (builds the gateway
+- **New hosting subcommands of `spinloop gateway`**: `deploy` (builds the gateway
   for the Lambda runtime, stages the function ZIP with the fleet file baked in,
   deploys the gateway stack via the existing `remote/` CDK project, and prints
-  the Function URL to name in the fleet file's gateway section) and `destroy`
-  (removes the stack). Consistent with `spinloop cloud bootstrap` and
-  `spinloop cloud bake`: same downloaded sources, same package-manager driving,
-  same explicit consent + `--dry-run`/`--yes`.
+  the Function URL to name in the fleet file's gateway section), `show` (prints
+  the deployed gateway's Function URL and stack state, with `--verbose` adding
+  the function's diagnostics, read live) and `destroy` (removes the stack).
+  Consistent with `spinloop cloud bootstrap` and `spinloop cloud bake`: same
+  downloaded sources, same package-manager driving, same explicit consent +
+  `--dry-run`/`--yes`.
 - **New gateway stack in `remote/`**: a custom-runtime Lambda (the Go gateway
   binary) with a Lambda Function URL. The URL is the only address the fleet is
   served under — `invokeMode: RESPONSE_STREAM` so a streamed engine reply
@@ -45,18 +47,18 @@ the default hosting.
 ## Capabilities
 
 ### New Capabilities
-- `lambda-gateway-hosting`: the `spinloop cloud gateway` command group, the
-  gateway stack (Lambda + Function URL) in the `remote/` CDK project, the
-  Lambda packaging of the gateway binary with the fleet file baked in, and
-  the function's IAM role.
+- `lambda-gateway-hosting`: the `spinloop gateway` hosting subcommands (deploy,
+  show, destroy), the gateway stack (Lambda + Function URL) in the `remote/`
+  CDK project, the Lambda packaging of the gateway binary with the fleet file
+  baked in, and the function's IAM role.
 
 ### Modified Capabilities
 <!-- none -->
 
 ## Impact
 
-- `cmd/spinloop/` — a new `cloud_gateway.go` (+ tests) and a Lambda-mode
-  entrypoint for the gateway; `cmd/spinloop/cloud.go` gains the `gateway`
+- `cmd/spinloop/` — a new `gateway_hosting.go` (+ tests) and a Lambda-mode
+  entrypoint for the gateway; the `gateway` command gains the hosting
   subcommand registration.
 - `remote/` — a new gateway stack + Lambda asset build in the CDK project.
 - `internal/gateway/` — unchanged; the Lambda host reuses `gateway.New`.

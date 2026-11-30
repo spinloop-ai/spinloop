@@ -47,12 +47,14 @@ func stubGatewaySeams(t *testing.T) *[]recordedStep {
 	outputsFn = func(_ context.Context, _ aws.Config, stack string) (map[string]string, error) {
 		if stack == controlPlaneStackName {
 			return map[string]string{
-				"StartFnArn":      "arn:aws:lambda:us-east-1:1:function:start",
-				"StatsFnArn":      "arn:aws:lambda:us-east-1:1:function:stats",
-				"StackArn":        "arn:aws:cloudformation:us-east-1:1:stack/cloud-vm-llm/abc",
-				"VpcId":           "vpc-abc123",
-				"PublicSubnetIds": "subnet-a,subnet-b",
-				"PublicSubnetAZs": "us-east-1b,us-east-1c",
+				"StartFnArn":       "arn:aws:lambda:us-east-1:1:function:start",
+				"StatsFnArn":       "arn:aws:lambda:us-east-1:1:function:stats",
+				"VpcId":            "vpc-abc123",
+				"PrivateSubnetIds": "subnet-a,subnet-b",
+				"PrivateSubnetAZs": "us-east-1b,us-east-1c",
+				"StartUrl":         "https://start.lambda-url.us-east-1.on.aws/",
+				"StopUrl":          "https://stop.lambda-url.us-east-1.on.aws/",
+				"StatsUrl":         "https://stats.lambda-url.us-east-1.on.aws/",
 			}, nil
 		}
 		return map[string]string{"GatewayUrl": "https://abc123.lambda-url.us-east-1.on.aws/"}, nil
@@ -141,7 +143,7 @@ func TestGatewayDeploy_DryRunRunsNothing(t *testing.T) {
 	t.Chdir(dir)
 	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
 
-	if err := cmdCloudGateway([]string{"deploy", "--fleet", fleetPath, "--dry-run"}); err != nil {
+	if err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--dry-run"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(*steps) != 0 {
@@ -153,7 +155,7 @@ func TestGatewayDeploy_RequiresAFleetFile(t *testing.T) {
 	isolateConfig(t)
 	stubAWSEnv(t)
 	stubGatewaySeams(t)
-	err := cmdCloudGateway([]string{"deploy", "--dry-run"})
+	err := cmdGateway([]string{"deploy", "--dry-run"})
 	if err == nil {
 		t.Fatal("deploy without --fleet should fail")
 	}
@@ -170,7 +172,7 @@ func TestGatewayDeploy_RequiresAToken(t *testing.T) {
 	t.Chdir(dir)
 	t.Setenv("SPINLOOP_API_TOKEN", "")
 
-	err := cmdCloudGateway([]string{"deploy", "--fleet", fleetPath, "--dry-run"})
+	err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--dry-run"})
 	if err == nil {
 		t.Fatal("deploy without a token should fail")
 	}
@@ -201,7 +203,7 @@ func TestGatewayDeploy_RefusesAnAliasSource(t *testing.T) {
 		}
 	}
 
-	err := cmdCloudGateway([]string{"deploy", "--fleet", fleetPath, "--dry-run"})
+	err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--dry-run"})
 	if err == nil {
 		t.Fatal("an alias-sourced node should fail the deploy")
 	}
@@ -230,7 +232,7 @@ func TestGatewayDeploy_StagesTheZipAndCleansUp(t *testing.T) {
 	}
 	t.Cleanup(func() { runStep = origRun })
 
-	if err := cmdCloudGateway([]string{"deploy", "--fleet", fleetPath, "--yes"}); err != nil {
+	if err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--yes"}); err != nil {
 		t.Fatal(err)
 	}
 	if zipPath == "" {
@@ -305,6 +307,48 @@ func TestGatewayDeploy_ZipLayout(t *testing.T) {
 	}
 }
 
+func TestGatewayDeploy_PassesPrivateSubnetsAndPlaneUrls(t *testing.T) {
+	isolateConfig(t)
+	stubAWSEnv(t)
+	steps := stubGatewaySeams(t)
+	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
+	t.Chdir(dir)
+	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
+
+	if err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--yes"}); err != nil {
+		t.Fatal(err)
+	}
+	deploySteps := gatewaySteps(steps)
+	if len(deploySteps) == 0 {
+		t.Fatalf("no cdk deploy step ran: %v", *steps)
+	}
+	deployStep := deploySteps[0]
+	for _, want := range []string{
+		"gatewayPrivateSubnetIds=subnet-a,subnet-b",
+		"gatewayPrivateSubnetAZs=us-east-1b,us-east-1c",
+		"gatewayStartUrl=https://start.lambda-url.us-east-1.on.aws/",
+		"gatewayStopUrl=https://stop.lambda-url.us-east-1.on.aws/",
+		"gatewayStatsUrl=https://stats.lambda-url.us-east-1.on.aws/",
+	} {
+		found := false
+		for _, a := range deployStep.argv {
+			if a == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("the deploy did not pass %s to cdk: %v", want, deployStep.argv)
+		}
+	}
+	// The public subnets are no longer needed — the gateway runs in the
+	// private subnets.
+	for _, a := range deployStep.argv {
+		if strings.Contains(a, "PublicSubnet") {
+			t.Errorf("the deploy still passes a public subnet argument: %s", a)
+		}
+	}
+}
+
 func TestGatewayDeploy_TokenGoesToTheCdkInvocation(t *testing.T) {
 	isolateConfig(t)
 	stubAWSEnv(t)
@@ -313,7 +357,7 @@ func TestGatewayDeploy_TokenGoesToTheCdkInvocation(t *testing.T) {
 	t.Chdir(dir)
 	t.Setenv("SPINLOOP_API_TOKEN", "sekrit-token")
 
-	if err := cmdCloudGateway([]string{"deploy", "--fleet", fleetPath, "--yes"}); err != nil {
+	if err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--yes"}); err != nil {
 		t.Fatal(err)
 	}
 	deploySteps := gatewaySteps(steps)
@@ -351,7 +395,7 @@ func TestGatewayDeploy_PrintsTheFunctionUrl(t *testing.T) {
 	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
 
 	out := captureStdout(t, func() {
-		if err := cmdCloudGateway([]string{"deploy", "--fleet", fleetPath, "--yes"}); err != nil {
+		if err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--yes"}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -369,7 +413,7 @@ func TestGatewayDeploy_DecliningRunsNothing(t *testing.T) {
 	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
 	withStdin(t, "n\n")
 
-	if err := cmdCloudGateway([]string{"deploy", "--fleet", fleetPath}); err != nil {
+	if err := cmdGateway([]string{"deploy", "--fleet", fleetPath}); err != nil {
 		t.Fatal(err)
 	}
 	if len(*steps) != 0 {
@@ -393,7 +437,7 @@ func TestGatewayDeploy_ControlPlaneRequired(t *testing.T) {
 	t.Chdir(dir)
 	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
 
-	err := cmdCloudGateway([]string{"deploy", "--fleet", fleetPath, "--yes"})
+	err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--yes"})
 	if err == nil {
 		t.Fatal("deploy without a control plane should fail")
 	}
@@ -407,7 +451,7 @@ func TestGatewayDestroy_DryRunRunsNothing(t *testing.T) {
 	stubAWSEnv(t)
 	steps := stubGatewaySeams(t)
 
-	if err := cmdCloudGateway([]string{"destroy", "--dry-run"}); err != nil {
+	if err := cmdGateway([]string{"destroy", "--dry-run"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(*steps) != 0 {
@@ -420,7 +464,7 @@ func TestGatewayDestroy_ConfirmsAndRemovesOnlyTheGatewayStack(t *testing.T) {
 	stubAWSEnv(t)
 	steps := stubGatewaySeams(t)
 
-	if err := cmdCloudGateway([]string{"destroy", "--yes"}); err != nil {
+	if err := cmdGateway([]string{"destroy", "--yes"}); err != nil {
 		t.Fatal(err)
 	}
 	destroySteps := gatewaySteps(steps)
@@ -447,7 +491,7 @@ func TestGatewayDestroy_NotDeployedIsANoOp(t *testing.T) {
 	// The stack is absent: destroy should exit cleanly without running anything.
 	stackDeployedFn = func(context.Context, aws.Config, string) (bool, error) { return false, nil }
 
-	if err := cmdCloudGateway([]string{"destroy", "--yes"}); err != nil {
+	if err := cmdGateway([]string{"destroy", "--yes"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(*steps) != 0 {
@@ -466,7 +510,7 @@ func TestGatewayDeploy_DevBuildFailsOutsideTheSourceTree(t *testing.T) {
 	t.Chdir(dir)
 	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
 
-	err := cmdCloudGateway([]string{"deploy", "--fleet", fleetPath, "--yes"})
+	err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--yes"})
 	if err == nil {
 		t.Fatal("a dev build outside the source tree should fail")
 	}
@@ -520,35 +564,25 @@ func TestGatewayDeploy_DevBuildTakesTheSourceTreePath(t *testing.T) {
 	}
 }
 
-// The command appears in --help and in tab completion, under cloud, like its
-// siblings.
+// The command appears in --help and in tab completion, like its siblings.
 func TestGatewayHelpAndCompletion(t *testing.T) {
 	isolateConfig(t)
 
 	out := captureStdout(t, func() {
-		if err := execCmd(cloudGatewayCmd(), []string{"--help"}); err != nil {
+		if err := execCmd(gatewayCmd(), []string{"--help"}); err != nil {
 			t.Fatal(err)
 		}
 	})
-	for _, want := range []string{"deploy", "destroy"} {
+	for _, want := range []string{"deploy", "show", "destroy"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("gateway --help should list %q:\n%s", want, out)
 		}
 	}
 
-	cloudHelp := captureStdout(t, func() {
-		if err := execCmd(cloudCmd(), []string{"--help"}); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if !strings.Contains(cloudHelp, "gateway") {
-		t.Errorf("cloud --help should list gateway:\n%s", cloudHelp)
-	}
-
-	// Tab completion offers the two subcommands.
-	candidates, _ := complete(t, "cloud", "gateway", "")
-	if !hasAll(candidates, "deploy", "destroy") {
-		t.Errorf("cloud gateway completion should offer deploy and destroy, got: %v", candidates)
+	// Tab completion offers the subcommands.
+	candidates, _ := complete(t, "gateway", "")
+	if !hasAll(candidates, "deploy", "show", "destroy") {
+		t.Errorf("gateway completion should offer deploy, show and destroy, got: %v", candidates)
 	}
 }
 
@@ -556,7 +590,7 @@ func TestGatewayHelpAndCompletion(t *testing.T) {
 // siblings.
 func TestGatewayDeployFleetCompletesFiles(t *testing.T) {
 	isolateConfig(t)
-	candidates, directive := complete(t, "cloud", "gateway", "deploy", "--fleet", "")
+	candidates, directive := complete(t, "gateway", "deploy", "--fleet", "")
 	if directive != directiveFile {
 		t.Errorf("--fleet completion directive = %q, want %q", directive, directiveFile)
 	}
@@ -654,7 +688,7 @@ func TestGatewayDeploy_ApiTokenFlagWins(t *testing.T) {
 	t.Chdir(dir)
 	t.Setenv("SPINLOOP_API_TOKEN", "env-token")
 
-	if err := cmdCloudGateway([]string{"deploy", "--fleet", fleetPath, "--api-token", "flag-token", "--yes"}); err != nil {
+	if err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--api-token", "flag-token", "--yes"}); err != nil {
 		t.Fatal(err)
 	}
 	deploySteps := gatewaySteps(steps)
@@ -703,7 +737,7 @@ func TestGatewayDeploy_MissingControlPlaneOutputs(t *testing.T) {
 	t.Chdir(dir)
 	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
 
-	err := cmdCloudGateway([]string{"deploy", "--fleet", fleetPath, "--yes"})
+	err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--yes"})
 	if err == nil {
 		t.Fatal("a control plane without the ARN outputs should fail the deploy")
 	}
