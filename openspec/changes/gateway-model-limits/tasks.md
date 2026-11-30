@@ -24,9 +24,9 @@
 
 ## 5. Docs, spec sync and archive
 
-- [ ] 5.1 Update `docs/commands/gateway.md`, `docs/guides/gateway.md` and any docs naming the models list shape to mention the context-size field; run the docs build or at least confirm the pages render
-- [ ] 5.2 Sync the delta specs into `openspec/specs/{fleet-gateway,daemon-api,remote-node,fleet-routing}/spec.md` and archive the change; run `openspec status --change gateway-model-limits` to confirm
-- [ ] 5.3 Run the full suite (`go test ./...`, `pnpm test` in `remote/`) and `go vet ./...`
+- [x] 5.1 Update `docs/commands/gateway.md`, `docs/guides/gateway.md` and any docs naming the models list shape to mention the context-size field; run the docs build or at least confirm the pages render
+- [x] 5.2 Sync the delta specs into `openspec/specs/{fleet-gateway,daemon-api,remote-node,fleet-routing}/spec.md` and archive the change; run `openspec status --change gateway-model-limits` to confirm
+- [x] 5.3 Run the full suite (`go test ./...`, `pnpm test` in `remote/`) and `go vet ./...`
 
 ## 6. Redeploy and verify
 
