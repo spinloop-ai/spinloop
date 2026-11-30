@@ -25,8 +25,9 @@ import (
 const controlPlaneStackName = cloud.ControlPlaneStackName
 
 // Seams: package variables so tests drive the flow without AWS, a network, or
-// spawning a package manager/cdk. Shared by bootstrap and bake.
-// env carries the variables a step needs on top of the CLI's own environment.
+// spawning a package manager/cdk. Shared by bootstrap, bake and the gateway.
+// env is the extra environment the step needs beyond the ambient one and the
+// control-plane version — the gateway deploy carries the caller token in it.
 type stepRunner func(ctx context.Context, name string, argv []string, workDir string, env []string) error
 
 var (
@@ -296,6 +297,7 @@ func regionEnv(region string) []string {
 
 // execStep runs one external command in workDir, streaming its stdio,
 // mirroring serve.go's exec pattern. Ctrl-C propagates via the context.
+// env is appended to the ambient environment and the control-plane version.
 func execStep(ctx context.Context, name string, argv []string, workDir string, env []string) error {
 	fmt.Fprintf(os.Stderr, "\n$ %s\n", strings.Join(argv, " "))
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)

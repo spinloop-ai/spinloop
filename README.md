@@ -303,7 +303,7 @@ spinloop harness open [<spinloop>] [-H <name>] [--spinloop[=<path>]] [args...]
                                           # launch the harness (a leading Spinloop or alias is
                                           #   applied first)
 spinloop completion <shell>                # tab completion (bash, zsh, powershell)
-spinloop cloud <bootstrap|bake|start|pause|stop|restart|status|metrics|logs|deploy|env|ls|keep|schedule|seed> [path]
+spinloop cloud <bootstrap|bake|start|pause|stop|restart|status|metrics|logs|deploy|env|ls|keep|schedule|seed|gateway> [path]
                                          # control the cloud GPU inference instance
                                          #   (bootstrap does the once-per-account setup;
                                          #    bake bakes the runner AMI(s) it launches from;
@@ -315,7 +315,8 @@ spinloop cloud <bootstrap|bake|start|pause|stop|restart|status|metrics|logs|depl
                                          #    logs reads the shipped logs, alive or not;
                                          #    env prints the running endpoint's env vars;
                                          #    seed fetches model weights into S3 as a
-                                         #      supervised job — start, status, ls, stop)
+                                         #      supervised job — start, status, ls, stop;
+                                         #    gateway hosts the fleet gateway on AWS Lambda)
 spinloop version                           # the version of spinloop you are running
 ```
 

@@ -169,6 +169,14 @@ appears once the control plane has been redeployed with `spinloop cloud
 bootstrap`; an older control plane simply omits it, and `spinloop harness open
 --node` with no Spinloop fails naming that as the fix.
 
+## Hosting the gateway on AWS Lambda
+
+The fleet gateway can be hosted on AWS Lambda — see
+[`spinloop gateway deploy`](gateway.md#hosting-it-on-aws-lambda), which stages
+the function ZIP, deploys the gateway stack and prints the Function URL. The
+gateway lives under `spinloop gateway`, not under `spinloop cloud`, because it
+is the same gateway the foreground command serves — only its hosting differs.
+
 ## Listing nodes
 
 ```sh
@@ -572,6 +580,10 @@ naming who deployed the node first, since it may not be yours.
 
 `bootstrap` and `bake` have their own too (`--ref`, `--dir`, `--region`,
 `--package-manager`, and `--no-wait` on bake) — see their sections above.
+`gateway deploy` and `gateway destroy` have their own too (`--ref`, `--dir`,
+`--region`, `--package-manager`, `--api-token` on the deploy, and
+`--dry-run`/`--yes` on both) — see
+[hosting the gateway](gateway.md#hosting-it-on-aws-lambda).
 `logs` has its own set — see [reading the logs](#reading-the-logs).
 
 ## Notes
@@ -598,3 +610,4 @@ naming who deployed the node first, since it may not be yours.
 - [The `Spinloop` file](../spinloop-file.md) — what the Spinloop serves
 - [`spinloop serve`](serve.md) — the same Spinloop, run on your own machine
 - [`spinloop harness apply`](harness.md#spinloop-harness-apply) — point your agent at the endpoint
+- [`spinloop gateway`](gateway.md) — the foreground hosting of the same gateway

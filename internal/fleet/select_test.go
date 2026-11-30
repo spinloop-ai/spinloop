@@ -329,6 +329,57 @@ func TestEngineBaseURL(t *testing.T) {
 	}
 }
 
+// A client on the engines' own network (the Lambda-hosted gateway) reaches a
+// cloud node at its private address, not at the published one — unless an
+// explicit engine override takes responsibility for reachability.
+func TestEngineBaseURLPrivateHost(t *testing.T) {
+	cfg := &Config{Path: "fleet.yaml"}
+	status := daemon.StatusResponse{
+		PrivateIP: "10.0.0.7",
+		Engine:    &daemon.EngineEndpoint{Host: "198.51.100.7", Port: 8000, Path: "/v1"},
+	}
+
+	// The default: the published address, the way a machine outside the VPC
+	// reaches it.
+	got, err := cfg.EngineBaseURL(NodeConfig{Name: "dev-4", Kind: "cloud"}, status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "http://198.51.100.7:8000/v1" {
+		t.Errorf("base URL = %q, want the published address", got)
+	}
+
+	// Inside the network: the private address, same port and path.
+	PreferPrivateHost = true
+	t.Cleanup(func() { PreferPrivateHost = false })
+	got, err = cfg.EngineBaseURL(NodeConfig{Name: "dev-4", Kind: "cloud"}, status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "http://10.0.0.7:8000/v1" {
+		t.Errorf("base URL = %q, want the private address", got)
+	}
+
+	// An explicit override still wins.
+	got, err = cfg.EngineBaseURL(NodeConfig{Name: "dev-4", Kind: "cloud", Engine: &EngineOverride{Host: "proxy"}}, status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "http://proxy:8000/v1" {
+		t.Errorf("base URL = %q, want the override", got)
+	}
+
+	// A node with no private address is reached at its published address.
+	status.PrivateIP = ""
+	got, err = cfg.EngineBaseURL(NodeConfig{Name: "dev-4", Kind: "cloud"}, status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "http://198.51.100.7:8000/v1" {
+		t.Errorf("base URL = %q, want the published address", got)
+	}
+}
+
 // A loopback-bound engine on a cloud node is refused with both remedies,
 // rather than handed over as an address that cannot connect.
 func TestLoopbackEngineIsRefused(t *testing.T) {

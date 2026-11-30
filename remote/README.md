@@ -50,6 +50,30 @@ successful bake **tags** its AMI with its engine, and the start Lambda launches
 the **newest AMI matching the engine it was told to run**. A failed bake
 produces no new AMI and changes nothing.
 
+The **gateway stack** is separate from the control plane: the fleet gateway —
+the one address a fleet is served under — hosted as a custom-runtime Lambda
+(the same Go binary, the same handler) behind a Function URL that streams.
+`spinloop gateway deploy` stages the ZIP (the binary, the fleet file and
+the Spinloop sources it names) and deploys `cloud-vm-llm-gateway`;
+`spinloop gateway destroy` removes it. It is not part of the bootstrap
+deploy — it is deployed and destroyed on its own, once per fleet.
+
+The gateway's function runs **VPC-attached to the control plane's own VPC, in
+the private subnets routed through a NAT gateway** (one per AZ, beside the
+engines' public subnets), with its own security group — outbound only, no
+ingress. The engines' per-environment ingress cannot admit a Lambda by IP,
+so the environment's security group admits the gateway's security group
+instead — an SG-to-SG rule, alongside the deploying machine's CIDR. The
+gateway stack records its security group id in the SSM parameter
+`/cloud-vm-llm/gateway/security-group-id`, and the deploy Lambda reconciles
+the environment's ingress — whenever the deploy supplies an allowed CIDR —
+to admit both, so the gateway reaches every deployed cloud node regardless
+of the deploying machine's address. The
+gateway reaches the control-plane functions over the internet through the
+NAT gateway, and a deployed cloud node at that node's VPC-private IP — the
+instance's private address, carried in the start Lambda's status reply —
+not at the public EIP.
+
 The control plane **renders** the boot script and the daemon's service unit,
 and the boot script **installs** the spinloop binary that runs them — the
 release its deploy config pins, or the latest release. Keep that coupling
@@ -59,6 +83,7 @@ order launches instances whose daemon never starts.
 
 ```
 spinloop cloud bootstrap ─▶ control-plane stack (Lambdas, S3, VPC, roles) + bake pipelines
+spinloop gateway deploy ─▶ gateway stack ─▶ Function URL (the fleet gateway)
 spinloop cloud bake llamacpp ─▶ Image Builder pipeline ─(async)─▶ AMI (driver + engine), tagged
 spinloop cloud deploy ─▶ deploy Lambda ─▶ creates env <name>: EIP, SG (your CIDR),
                                       │  API key, deploy-config (what to serve)
@@ -76,11 +101,13 @@ coding agent ── OPENAI_BASE_URL=http://<env EIP>:8000/v1 + api key ──▶
 ```
 
 Inference traffic goes directly from your machine to the instance; the Lambdas
-only orchestrate. They live outside the VPC (no NAT gateway cost) and observe
-the engine by running `curl localhost` on the instance via SSM Run Command, so
-nothing is exposed beyond the API port itself, and that only to your IP. A
-stable Elastic IP is re-associated with each launch so the endpoint URL never
-changes.
+only orchestrate. The lifecycle Lambdas live outside the VPC and observe the
+engine by running `curl localhost` on the instance via SSM Run Command, so
+nothing is exposed beyond the API port itself, and that only to your IP. A stable Elastic IP is re-associated with each launch so the
+endpoint URL never changes. The **gateway** is the one Lambda that lives
+inside the VPC — VPC-attached to the private subnets (routed through the NAT
+gateways) so it can reach deployed cloud nodes at their VPC-private IP; the
+lifecycle Lambdas live outside the VPC and add no NAT traffic of their own.
 
 For how the pieces fit together — the stacks, the deploy-config control plane,
 and the wake/idle lifecycle — see [docs/architecture.md](docs/architecture.md).

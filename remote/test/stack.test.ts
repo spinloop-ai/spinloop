@@ -139,17 +139,30 @@ describe('LlmStack (control plane)', () => {
     template.resourceCountIs('AWS::EC2::Volume', 0);
   });
 
-  it('creates no per-environment resources: no EIP, no SSM state, no API key', () => {
+  it('creates no per-environment resources: no environment EIP, no SSM state, no API key', () => {
     // These are created per environment by the deploy Lambda, not the stack.
-    template.resourceCountIs('AWS::EC2::EIP', 0);
     template.resourceCountIs('AWS::SSM::Parameter', 0);
     template.resourceCountIs('AWS::SecretsManager::Secret', 0);
+    // The only EIPs are the NAT gateways' own — one per AZ, never per environment.
+    const natGateways = template.findResources('AWS::EC2::NatGateway');
+    expect(Object.keys(natGateways)).toHaveLength(4);
+    template.resourceCountIs('AWS::EC2::EIP', 4);
   });
 
-  it('creates one public subnet per configured AZ', () => {
+  it('creates one public subnet and one private subnet per configured AZ', () => {
     const subnets = template.findResources('AWS::EC2::Subnet');
     const azs = Object.values(subnets).map((s) => s.Properties.AvailabilityZone);
-    expect(azs.sort()).toEqual(['us-east-1b', 'us-east-1c', 'us-east-1d', 'us-east-1e']);
+    expect(azs.sort()).toEqual([
+      'us-east-1b', 'us-east-1b',
+      'us-east-1c', 'us-east-1c',
+      'us-east-1d', 'us-east-1d',
+      'us-east-1e', 'us-east-1e',
+    ]);
+    // The public subnets launch the engines (a public IP on launch); the
+    // private subnets route through a NAT gateway each — the gateway Lambda
+    // runs there.
+    const natGateways = template.findResources('AWS::EC2::NatGateway');
+    expect(Object.keys(natGateways)).toHaveLength(4);
   });
 
   it('has only the seed security group, with no ingress', () => {
@@ -810,6 +823,21 @@ describe('LlmStack (control plane)', () => {
     expect(Object.keys(template.findOutputs('BaseUrl'))).toHaveLength(0);
     expect(Object.keys(template.findOutputs('EipAddress'))).toHaveLength(0);
     expect(Object.keys(template.findOutputs('InitialDeployConfig'))).toHaveLength(0);
+  });
+
+  it('exports the control-plane functions and stack for the gateway stack to import', () => {
+    // The gateway stack imports these by name: without the export, its
+    // Fn::ImportValue fails at deploy time and the gateway stack rolls back.
+    for (const [name, exportName] of [
+      ['StartFnArn', 'cloud-vm-llm:StartFnArn'],
+      ['StatsFnArn', 'cloud-vm-llm:StatsFnArn'],
+      ['StackArn', 'cloud-vm-llm:StackArn'],
+    ] as const) {
+      const outputs = template.findOutputs(name);
+      expect(Object.keys(outputs)).toHaveLength(1);
+      const output = outputs[Object.keys(outputs)[0]] as { Export?: { Name?: string } };
+      expect(output.Export?.Name).toBe(exportName);
+    }
   });
 });
 

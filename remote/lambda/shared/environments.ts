@@ -32,7 +32,7 @@ import {
   SecretsManagerClient,
 } from '@aws-sdk/client-secrets-manager';
 import { randomBytes } from 'node:crypto';
-import { errorName, listParametersUnder, sleep } from './aws';
+import { errorName, findParameter, listParametersUnder, sleep } from './aws';
 
 const ec2 = new EC2Client({});
 const secretsManager = new SecretsManagerClient({});
@@ -141,23 +141,99 @@ export async function findEnvSecurityGroup(env: string): Promise<string | null> 
 }
 
 /**
+ * The SSM parameter the gateway stack writes with the gateway's security group
+ * id. The deploy Lambda reads it — best-effort — so an environment's ingress
+ * admits the gateway alongside the deploying machine, whatever the deploying
+ * machine's address. A parameter that cannot be read is reported as absent:
+ * the deploy must not fail over an unreadable gateway record.
+ */
+export const GATEWAY_SG_PARAM = '/cloud-vm-llm/gateway/security-group-id';
+
+/** The gateway's security group id, or null when no gateway is deployed. */
+export async function findGatewaySecurityGroupId(): Promise<string | null> {
+  try {
+    const value = await findParameter(GATEWAY_SG_PARAM);
+    return value && value.trim() ? value.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+interface IngressRule {
+  IpProtocol: 'tcp';
+  FromPort: number;
+  ToPort: number;
+  IpRanges?: Array<{ CidrIp: string; Description?: string }>;
+  UserIdGroupPairs?: Array<{ GroupId: string }>;
+}
+
+/**
+ * The ingress the environment's instance SHALL admit: the deploying machine's
+ * own CIDR — the environment's own scoped ingress — plus the gateway's
+ * security group, so a Lambda-hosted gateway can reach the instance without
+ * any rule depending on the deploying machine's address. The gateway is a
+ * fixed account-level source, not a per-environment one, so it is added to
+ * every environment's ingress the same way.
+ *
+ * Both sources ride in one rule: AWS merges same-port rules into a single
+ * entry anyway, and one rule keeps the reconcile's identity comparison exact.
+ */
+function desiredIngress(port: number, allowedCidr: string, gatewaySgId: string | null): IngressRule[] {
+  const rule: IngressRule = {
+    IpProtocol: 'tcp',
+    FromPort: port,
+    ToPort: port,
+    IpRanges: [{ CidrIp: allowedCidr, Description: 'OpenAI-compatible API' }],
+  };
+  if (gatewaySgId) {
+    rule.UserIdGroupPairs = [{ GroupId: gatewaySgId }];
+  }
+  return [rule];
+}
+
+/** A rule's identity, so two lists of rules compare without port-ordering. */
+function ingressIdentity(rule: { FromPort?: number; IpRanges?: Array<{ CidrIp?: string }>; UserIdGroupPairs?: Array<{ GroupId?: string }> }): string {
+  const cidr = rule.IpRanges?.[0]?.CidrIp;
+  const sg = rule.UserIdGroupPairs?.[0]?.GroupId;
+  if (cidr && sg) {
+    return `cidr+sg:${rule.FromPort}:${cidr}:${sg}`;
+  }
+  if (cidr) {
+    return `cidr:${rule.FromPort}:${cidr}`;
+  }
+  if (sg) {
+    return `sg:${rule.FromPort}:${sg}`;
+  }
+  return `other:${rule.FromPort}:${JSON.stringify(rule)}`;
+}
+
+/** Whether the current ingress is exactly the wanted one. */
+function ingressMatches(current: Array<{ FromPort?: number; IpRanges?: Array<{ CidrIp?: string }>; UserIdGroupPairs?: Array<{ GroupId?: string }> }>, wanted: IngressRule[]): boolean {
+  const currentIds = current.map(ingressIdentity).sort();
+  const wantedIds = wanted.map(ingressIdentity).sort();
+  return currentIds.length === wantedIds.length && currentIds.every((id, i) => id === wantedIds[i]);
+}
+
+/**
  * Ensure the environment's security group exists in the shared VPC and admits
- * exactly the allowed CIDR on the serving port. Ingress is per environment —
- * each environment scopes who can reach its own instance — so on a CIDR
- * change the old rules are revoked before the new one is authorised.
+ * exactly its allowed CIDR — plus the gateway's security group, when a gateway
+ * is deployed — on the serving port. Ingress is per environment — each
+ * environment scopes who can reach its own instance — so on a CIDR change the
+ * old rules are revoked before the new ones are authorised.
  */
 export async function ensureEnvSecurityGroup(
   env: string,
   vpcId: string,
   port: number,
   allowedCidr: string,
+  gatewaySgId?: string | null,
 ): Promise<string> {
   let groupId = await findEnvSecurityGroup(env);
   if (!groupId) {
     const created = await ec2.send(
       new CreateSecurityGroupCommand({
         GroupName: `cloud-vm-llm-${env}`,
-        Description: `cloud-vm-llm environment ${env} - ingress restricted to its allowed CIDR`,
+        Description: `cloud-vm-llm environment ${env} - ingress restricted to its allowed CIDR and the gateway`,
         VpcId: vpcId,
         TagSpecifications: [
           {
@@ -176,18 +252,13 @@ export async function ensureEnvSecurityGroup(
     groupId = created.GroupId;
   }
 
-  // Reconcile ingress to exactly [allowedCidr -> port].
+  // Reconcile ingress to exactly [allowedCidr -> port] + [gatewaySg -> port].
   const described = await ec2.send(
     new DescribeSecurityGroupsCommand({ GroupIds: [groupId] }),
   );
   const current = described.SecurityGroups?.[0]?.IpPermissions ?? [];
-  const wanted =
-    current.length === 1 &&
-    current[0].FromPort === port &&
-    current[0].ToPort === port &&
-    current[0].IpRanges?.length === 1 &&
-    current[0].IpRanges[0].CidrIp === allowedCidr;
-  if (wanted) {
+  const wanted = desiredIngress(port, allowedCidr, gatewaySgId ?? null);
+  if (ingressMatches(current, wanted)) {
     return groupId;
   }
   if (current.length > 0) {
@@ -195,19 +266,14 @@ export async function ensureEnvSecurityGroup(
       new RevokeSecurityGroupIngressCommand({ GroupId: groupId, IpPermissions: current }),
     );
   }
-  await ec2.send(
-    new AuthorizeSecurityGroupIngressCommand({
-      GroupId: groupId,
-      IpPermissions: [
-        {
-          IpProtocol: 'tcp',
-          FromPort: port,
-          ToPort: port,
-          IpRanges: [{ CidrIp: allowedCidr, Description: 'OpenAI-compatible API' }],
-        },
-      ],
-    }),
-  );
+  for (const rule of wanted) {
+    await ec2.send(
+      new AuthorizeSecurityGroupIngressCommand({
+        GroupId: groupId,
+        IpPermissions: [rule],
+      }),
+    );
+  }
   return groupId;
 }
 

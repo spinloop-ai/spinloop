@@ -24,6 +24,7 @@ vi.mock('../lambda/shared/environments', () => ({
   ensureEnvEip: async () => ({ publicIp: '198.51.100.7' }),
   ensureEnvSecurityGroup: async () => undefined,
   findEnvSecurityGroup: async () => 'sg-1',
+  findGatewaySecurityGroupId: async () => 'sg-gateway',
   ensureEnvApiKey: async () => 'unchanged',
 }));
 

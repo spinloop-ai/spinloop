@@ -1,6 +1,6 @@
 # What this stack costs
 
-The short version: **~$7/month at rest, plus $1.86 for every hour the GPU
+The short version: **~$150/month at rest, plus $1.86 for every hour the GPU
 instance is actually running.** Nothing scales with request volume — only with
 hours up. An idle instance is stopped, not terminated, for a while (its root
 volume keeps billing while it sleeps), and terminated after the stop retention
@@ -18,12 +18,16 @@ These accrue whether or not the instance is ever launched:
 | Secrets Manager (the endpoint's API key) | $0.40 |
 | Lambdas, EventBridge, SSM, Parameter Store, CloudWatch logs | ~$0 |
 | VPC, subnets, internet gateway | $0 |
-| **Total** | **~$6–7** |
+| NAT gateway per AZ (4, private subnets for the gateway) | ~$144 |
+| **Total** | **~$150** |
 
 The orchestration layer is effectively free: the idle check runs every
-5 minutes but sits comfortably inside the Lambda and EventBridge free tiers,
-and the stack deliberately has no NAT gateway (~$36/month avoided — the
-Lambdas live outside the VPC and reach the instance via SSM instead).
+5 minutes but sits comfortably inside the Lambda and EventBridge free tiers.
+The one deliberate fixed cost is the **NAT gateway per AZ** (four total, one
+beside each private subnet the gateway runs in) — ~$36/month each, ~$144/month,
+and the price of the gateway living inside the VPC. The lifecycle Lambdas live
+outside the VPC and reach the instance via SSM, so they add no NAT traffic of
+their own.
 
 There is **no persistent EBS volume**: the weights live in S3, and the running
 instance's root volume is created from the engine's AMI and deleted on

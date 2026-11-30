@@ -320,6 +320,14 @@ components:
         idleSeconds:
           type: integer
           description: Seconds since `lastActiveAt`. Absent when that is.
+        privateIp:
+          type: string
+          description: |
+            The node's private address in the network it runs on — a cloud
+            node's instance, in the control plane's VPC. Absent for a node
+            that has no such address (a local daemon, an instance with none
+            reported). A caller on the same network reaches the engine there;
+            a caller outside it uses the address `engine` carries.
         engine:
           allOf:
             - $ref: '#/components/schemas/EngineEndpoint'

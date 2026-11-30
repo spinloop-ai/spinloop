@@ -42,16 +42,23 @@ flowchart TB
 
   subgraph runtime["Runtime stack (cloud-vm-llm)"]
     start["StartFn"]
+    stats["StatsFn"]
     stop["StopFn"]
     deploy["DeployFn"]
     dcfg[("SSM: deploy-config")]
     eip["Elastic IP"]
     s3[("S3: weights")]
-    sg["Security group<br/>:port from your /32"]
+    sg["Security group<br/>:port from your /32 + gateway SG"]
     sched["EventBridge<br/>rate(5 min)"]
   end
 
   inst["EC2 g6e (L40S)<br/>runner + weights"]
+
+  subgraph gateway["Gateway stack (cloud-vm-llm-gateway)"]
+    gfn["GatewayFn<br/>(the fleet gateway)"]
+    gurl["Function URL<br/>RESPONSE_STREAM"]
+    gfn --> gurl
+  end
 
   spinloop -->|SigV4 start, status| start
   spinloop -->|SigV4 stop / pause| stop
@@ -67,14 +74,21 @@ flowchart TB
    stop -->|SSM status scrape;<br/>stop, then terminate| inst
    start -->|StartInstances (re-wake)| inst
    start -->|SSM health| inst
+  gfn -->|invoke| start
+  gfn -->|invoke| stats
+  gfn -->|http + api key<br/>private IP| inst
+  gurl -->|serve| agent
 ```
 
-The Lambdas live **outside the VPC** (no NAT cost) and reach the instance over
-**SSM Run Command** — a `curl` to the on-instance **spinloop daemon**'s
-loopback control API (`127.0.0.1:4242`), which supervises the engine and
-collects its metrics — so nothing is exposed beyond the vLLM port, and that
-only to your `/32`. A stable **Elastic IP** is re-associated on each launch so
-the base URL never changes.
+The lifecycle Lambdas live **outside the VPC** — their SSM traffic adds no NAT
+cost — and reach the instance over **SSM Run Command** — a `curl` to the on-instance **spinloop
+daemon**'s loopback control API (`127.0.0.1:4242`), which supervises the engine
+and collects its metrics — so nothing is exposed beyond the vLLM port, and
+that only to your `/32`. A stable **Elastic IP** is re-associated on each
+launch so the base URL never changes. The **gateway** is the one Lambda that
+lives inside the VPC: it runs VPC-attached to the private subnets (routed
+through the NAT gateway, one per AZ) so it can reach deployed cloud nodes at
+their VPC-private IP.
 
 ## The deploy-config control plane
 
@@ -277,6 +291,60 @@ timer and the max-runtime cap (and, on a stopped instance, its termination);
 `spinloop cloud pause` stops an instance on purpose, and a manual
 `spinloop cloud stop` still terminates it immediately.
 
+## Gateway stack
+
+`cloud-vm-llm-gateway` hosts the spinloop **fleet gateway** on AWS Lambda: the
+same `internal/gateway` handler the foreground `spinloop gateway` serves,
+compiled into a custom-runtime binary and run as a `provided.al2` Lambda behind
+a Lambda Function URL. It holds one function and nothing else — no instances,
+no environments, no EIP:
+
+- **Function URL, `authType: NONE`, `RESPONSE_STREAM`.** The gateway's own
+  bearer token is the only caller gate; the URL's own auth is off, exactly as
+  the foreground gateway serves on a public address. `RESPONSE_STREAM` is
+  required — a buffered response would break the gateway's streamed-reply
+  contract.
+- **The fleet file is baked into the ZIP**, beside the Spinloop sources it
+  names (`/var/task/config/fleet.yaml`), resolved the way the foreground gateway
+  resolves it — `Dir` is `/var/task/config`, so the adjacent-`.env` lookup and
+  node Spinloop resolution work unchanged. A node whose source is an alias (the
+  alias registry is machine-local) cannot resolve in the function and fails the
+  startup the way the foreground gateway reports it.
+- **The caller token is a function env var** (`SPINLOOP_API_TOKEN`), set at
+  deploy time — never in the ZIP, never in outputs. Node and engine tokens
+  resolve from the function's environment at invocation time, never from the
+  ZIP.
+- **The role is scoped to the two control-plane calls the gateway makes**:
+  `lambda:InvokeFunctionUrl` + `lambda:InvokeFunction` on the start and stats
+  functions (the start function for a wake, the stats function for status and
+  metrics). The control plane's endpoints are stated outright in the
+  function's environment — `SPINLOOP_CLOUD_START_URL`, `SPINLOOP_CLOUD_STOP_URL`
+  and `SPINLOOP_CLOUD_STATS_URL` — which is a complete set of endpoint
+  variables, a plane in its own right, so no CloudFormation read happens at
+  runtime and the role carries no CloudFormation permission.
+- **The function is VPC-attached to the control plane's own VPC, in the
+  private subnets routed through a NAT gateway** (one per AZ, beside the
+  engines' public subnets) — with the gateway's own security group (outbound
+  only, no ingress). A Lambda has no address of its own, so the engines'
+  per-environment ingress cannot admit it by IP, so the environment's security
+  group admits the gateway's security group instead — an SG-to-SG rule,
+  alongside the deploying machine's CIDR. The gateway stack records the
+  security group id in the SSM parameter `/cloud-vm-llm/gateway/security-group-id`
+  (destroyed with the stack); the deploy Lambda reconciles the environment's
+  ingress — whenever the deploy supplies an allowed CIDR — to admit both,
+  so the gateway reaches every deployed cloud node regardless of the
+  deploying machine's address. The engines'
+  ingress is never widened to `0.0.0.0/0`. The gateway reaches the
+  control-plane functions over the internet through the NAT gateway and a
+  deployed cloud node at that node's VPC-private IP — the instance's private
+  address, carried in the start Lambda's status reply as `private_ip` — not
+  at the public EIP.
+
+`spinloop gateway deploy --fleet <path>` stages the ZIP and drives the
+deploy through the same version-matched-sources machinery as bootstrap;
+`spinloop gateway destroy` removes the stack. The Function URL is the
+address the fleet file's gateway section names.
+
 ## Image stack
 
 `cloud-vm-llm-image` defines an **Image Builder pipeline**, not an image — so
@@ -294,6 +362,7 @@ config's pin, or the latest release), so the AMI never carries a release of it.
 |---|---|
 | Config + validation | `lib/config.ts` |
 | Runtime stack (lambdas, EIP, S3, params) | `lib/llm-stack.ts` |
+| Gateway stack (Lambda + Function URL) | `lib/gateway-stack.ts` |
 | Image Builder pipeline | `lib/image-stack.ts` |
 | Deploy-config contract | `lambda/shared/deploy-config.ts` |
 | Runner registry (one spec per runner: boot, file selection) | `lambda/runners/` |

@@ -1,5 +1,6 @@
 import * as cdk from 'aws-cdk-lib';
-import { loadConfig } from '../lib/config';
+import { loadConfig, loadGatewayConfig } from '../lib/config';
+import { GatewayStack } from '../lib/gateway-stack';
 import { ImageStack } from '../lib/image-stack';
 import { LlmStack } from '../lib/llm-stack';
 
@@ -25,4 +26,26 @@ new LlmStack(app, 'cloud-vm-llm', {
   config,
   env,
   description: 'Scale-to-zero LLM control plane (lifecycle Lambdas, weights bucket, VPC)',
+});
+
+// The gateway stack — the spinloop fleet gateway hosted on AWS Lambda. It is
+// always synthesized so `cdk destroy cloud-vm-llm-gateway` can find and delete
+// it; when the deploy has not passed the function ZIP (`-c gatewayAsset=<path>`)
+// the stack is synthesized in destroy-only mode, which evaluates nothing about
+// the deployment. The gateway is never deployed by the control-plane deploy.
+const gatewayAsset = app.node.tryGetContext('gatewayAsset');
+const gatewayConfig = loadGatewayConfig(app);
+new GatewayStack(app, 'cloud-vm-llm-gateway', {
+  config,
+  assetPath: gatewayAsset ? String(gatewayAsset) : '',
+  callerToken: gatewayConfig.callerToken,
+  vpcId: gatewayConfig.vpcId,
+  privateSubnetIds: gatewayConfig.privateSubnetIds,
+  privateSubnetAZs: gatewayConfig.privateSubnetAZs,
+  startUrl: gatewayConfig.startUrl,
+  stopUrl: gatewayConfig.stopUrl,
+  statsUrl: gatewayConfig.statsUrl,
+  destroyMode: !gatewayAsset,
+  env,
+  description: 'The spinloop fleet gateway, hosted on AWS Lambda',
 });

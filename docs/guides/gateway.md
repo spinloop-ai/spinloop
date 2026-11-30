@@ -18,6 +18,9 @@ serves, and a signal shuts it down cleanly. On startup it resolves the file
 and its own token, and a `tokenEnv` variable set nowhere fails here rather
 than surfacing later as a per-request 401.
 
+The same gateway can be hosted on AWS Lambda instead of on a machine — see
+[Hosted on AWS Lambda](#hosted-on-aws-lambda).
+
 ## What it answers
 
 | Path | Meaning |
@@ -78,8 +81,77 @@ sources as the daemon's token — `--api-token-file`, `SPINLOOP_API_TOKEN`,
 no token refuses to start; the default `:4000` binds every interface, which is
 why the token is not optional there.
 
+## Hosted on AWS Lambda
+
+A fleet with no long-lived host — in particular a fleet of cloud nodes — can
+be served under one address with no machine of its own: the gateway hosted on
+AWS Lambda behind a Lambda Function URL. It is the same handler, the same
+paths, the same bearer-token gate and the same streamed replies as the
+foreground gateway, run as a custom-runtime Lambda rather than in a foreground
+process.
+
+```sh
+spinloop gateway deploy --fleet ./fleet.yaml
+```
+
+The deploy stages the function ZIP — the gateway binary, the fleet file and
+every Spinloop source the file names, baked under `/var/task/config/` —
+deploys the gateway stack (`cloud-vm-llm-gateway`) through the same
+version-matched-sources machinery as `spinloop cloud bootstrap`, and prints
+the Function URL to name in the fleet file's gateway section. The URL is the
+only address the fleet is served under, configured to stream its response
+(`RESPONSE_STREAM`), so a streamed engine reply passes through as it is
+produced.
+
+The ZIP never carries a secret: the fleet file baked in names environment
+variables, the caller token is set on the function at deploy time
+(`--api-token` or `SPINLOOP_API_TOKEN`), and every node and engine token
+resolves from the function's environment at invocation time. The gateway
+refuses to serve without a token — the deploy refuses to deploy one — and the
+same cold-start refusals as the foreground gateway apply: a missing fleet
+file, a token variable set nowhere, or a node whose source the ZIP cannot
+provide (an alias, which the alias registry is machine-local, cannot ride
+in) all fail at cold start, naming the problem.
+
+```sh
+spinloop gateway destroy   # removes the gateway stack and nothing else
+```
+
+The gateway stack creates no instance, no EIP and no always-on machine — a
+function invocation per request and a log group. The fleet file's `gateway`
+section names the Function URL, and the fleet is then served by the cloud,
+not by any machine. (The control plane gains one NAT gateway per AZ for the
+gateway's private subnets.)
+
+The gateway's function runs **VPC-attached to the control plane's own VPC, in
+the private subnets routed through a NAT gateway** — the same network the
+engines live in — with its own security group (outbound only). The engines'
+per-environment ingress cannot admit a Lambda by IP (a Lambda has no address
+of its own), so the environment's security group admits the gateway's
+security group instead — an SG-to-SG rule, alongside the deploying machine's
+CIDR. The gateway stack records the gateway's security group id in the SSM
+parameter `/cloud-vm-llm/gateway/security-group-id`, and the environment
+deploy reconciles the ingress — whenever it supplies an allowed CIDR — to
+admit both, so the gateway reaches every deployed cloud node regardless of
+the deploying machine's address. After a gateway deploy, re-run the
+environment deploy to admit the gateway; a destroyed gateway stops being
+admitted on the next such deploy. The engines' ingress is never
+widened to `0.0.0.0/0`.
+
+Two paths, both scoped: the gateway reaches the control-plane functions over
+the internet through the NAT gateway, and reaches a deployed cloud node at
+that node's VPC-private IP — the instance's private address, carried in the
+start Lambda's status reply as `private_ip` — not at the public EIP. The
+control plane gains a private subnet per AZ beside its public subnets, each
+routed through a NAT gateway (one per AZ), so the engines keep their public
+subnets and EIPs exactly as they are. The gateway adds no instance, no EIP
+and no always-on machine of its own — the price of the gateway living inside
+the VPC is the NAT gateways (one per AZ, ~$36/month each) the control plane
+gains for it.
+
 ## Where next
 
 - [`spinloop gateway`](../commands/gateway.md) — the full reference
+- [`spinloop gateway`](../commands/gateway.md#hosting-it-on-aws-lambda) — the Lambda hosting path, and `show` for the deployed gateway's URL and diagnostics
 - [Work a backlog](work-items.md) — one-shot agents against the gateway, at the fleet's declared pace
 - [The `Spinloop` file](../spinloop-file.md#running-the-model-on-another-machine-you-own) — the `fleet` and `gateway` fields

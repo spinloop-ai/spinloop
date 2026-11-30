@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aws/aws-lambda-go/lambdaurl"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/gateway"
 	"github.com/spinloop-ai/spinloop/internal/inference"
@@ -46,15 +47,23 @@ address:
     gateway:
       url: http://gateway.internal:4000
 
-The agent then needs only the gateway's token, as OPENAI_API_KEY.`,
+The agent then needs only the gateway's token, as OPENAI_API_KEY.
+
+The gateway subcommands host the same gateway on AWS Lambda: deploy
+stages the function ZIP and deploys the gateway stack, show prints the
+deployed gateway's URL and details, and destroy removes the stack.`,
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(c *cobra.Command, args []string) error {
 			resolve(c)
+			if isLambda() {
+				return runGatewayLambda(fleetPath, apiToken, apiTokenFile, wakeTimeout, maxRequestBytes)
+			}
 			return runGatewayCommand(fleetPath, listen, apiToken, apiTokenFile, wakeTimeout, maxRequestBytes, loopback, c.Flags())
 		},
 	}
+	c.AddCommand(gatewayDeployCmd(), gatewayShowCmd(), gatewayDestroyCmd())
 	fs := c.Flags()
 	fs.StringVarP(&fleetPath, "fleet", "f", "", fleetFileUsage)
 	fs.StringVar(&listen, "listen", gateway.DefaultListen, "the address to listen on")
@@ -69,6 +78,49 @@ The agent then needs only the gateway's token, as OPENAI_API_KEY.`,
 
 // cmdGateway runs the command through the tree — the seam the suite calls.
 func cmdGateway(args []string) error { return execCmd(gatewayCmd(), args) }
+
+// buildGatewayHandler resolves the fleet file and the gateway's token, checks
+// the file's token references the way a startup must, and builds the handler.
+// Everything that can fail without serving fails here, before anything listens
+// or serves — the foreground command, the Lambda host and their tests all share
+// it, so a failure reads the same whichever way the gateway is served.
+func buildGatewayHandler(fleetPath, apiToken, apiTokenFile string, maxRequestBytes int64) (*gateway.Handler, string, *fleet.Config, error) {
+	cfg, err := fleet.Resolve(fleetPath)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	token, err := daemonToken(apiToken, apiTokenFile)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	logger, err := commandLogger("")
+	if err != nil {
+		return nil, "", nil, err
+	}
+	// The gateway's own startup failures are the fleet file's: a token variable
+	// it names that is set nowhere fails here, naming the node, rather than
+	// surfacing later as a per-request authentication failure.
+	for _, entry := range cfg.Nodes {
+		if _, err := cfg.Token(entry); err != nil {
+			return nil, "", nil, err
+		}
+		if entry.Kind == fleet.KindCloud {
+			if _, err := cfg.CloudEngineToken(entry); err != nil {
+				return nil, "", nil, err
+			}
+		} else if _, err := cfg.EngineToken(entry); err != nil {
+			return nil, "", nil, err
+		}
+	}
+	// The gateway is the client that wakes a node, so it resolves what each
+	// node runs the way `spinloop fleet start` does: the node's own source,
+	// never a config invented for the request.
+	cfgFor := func(entry fleet.NodeConfig) (inference.DeployConfig, error) {
+		return nodeDeployConfig(cfg, entry)
+	}
+	h := gateway.New(cfg, token, gateway.Options{ConfigFor: cfgFor, Log: logger, MaxRequestBytes: maxRequestBytes})
+	return h, token, cfg, nil
+}
 
 // runGatewayCommand is the body of `spinloop gateway`: the server, and the
 // signal handling that shuts it down cleanly.
@@ -159,43 +211,10 @@ func nodeDeployConfig(cfg *fleet.Config, entry fleet.NodeConfig) (inference.Depl
 // prints the address a fleet file's gateway section names. Everything that can
 // fail without serving fails here, before a listener exists.
 func newGatewayServer(fleetPath, listen, apiToken, apiTokenFile string, maxRequestBytes int64) (*http.Server, net.Listener, error) {
-	cfg, err := fleet.Resolve(fleetPath)
+	h, token, cfg, err := buildGatewayHandler(fleetPath, apiToken, apiTokenFile, maxRequestBytes)
 	if err != nil {
 		return nil, nil, err
 	}
-	token, err := daemonToken(apiToken, apiTokenFile)
-	if err != nil {
-		return nil, nil, err
-	}
-	logger, err := commandLogger("")
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// The gateway's own startup failures are the fleet file's: a token variable
-	// it names that is set nowhere fails here, naming the node, rather than
-	// surfacing later as a per-request authentication failure.
-	for _, entry := range cfg.Nodes {
-		if _, err := cfg.Token(entry); err != nil {
-			return nil, nil, err
-		}
-		if entry.Kind == fleet.KindCloud {
-			if _, err := cfg.CloudEngineToken(entry); err != nil {
-				return nil, nil, err
-			}
-		} else if _, err := cfg.EngineToken(entry); err != nil {
-			return nil, nil, err
-		}
-	}
-
-	// The gateway is the client that wakes a node, so it resolves what each
-	// node runs the way `spinloop fleet start` does: the node's own source,
-	// never a config invented for the request.
-	cfgFor := func(entry fleet.NodeConfig) (inference.DeployConfig, error) {
-		return nodeDeployConfig(cfg, entry)
-	}
-
-	h := gateway.New(cfg, token, gateway.Options{ConfigFor: cfgFor, Log: logger, MaxRequestBytes: maxRequestBytes})
 	ln, err := gateway.Listen(listen, token)
 	if err != nil {
 		return nil, nil, err
@@ -204,6 +223,54 @@ func newGatewayServer(fleetPath, listen, apiToken, apiTokenFile string, maxReque
 	fmt.Printf("Gateway for %s is listening on %s\n", cfg.Path, ln.Addr().String())
 	fmt.Printf("Name %s in the fleet file's gateway section\n\n", fleetURL(ln.Addr().String()))
 	return &http.Server{Handler: h}, ln, nil
+}
+
+// isLambda reports whether this process is the gateway hosted on AWS Lambda:
+// the function's own environment marks it, so the same binary serves the
+// foreground gateway on a machine and the Function URL in the cloud.
+func isLambda() bool { return os.Getenv(lambdaEnvVar) == "1" }
+
+// lambdaEnvVar marks the process as the Lambda-hosted gateway. The gateway
+// stack sets it on the function; nothing else does.
+const lambdaEnvVar = "SPINLOOP_LAMBDA"
+
+// lambdaFleetPathDefault is where the function ZIP carries the fleet file: the
+// gateway's working directory is /var/task, and the fleet lives beneath it in
+// config/, beside the Spinloop sources the file names.
+const lambdaFleetPathDefault = "/var/task/config/fleet.yaml"
+
+// runGatewayLambda is the body of the Lambda-hosted gateway: the same handler,
+// registered with the AWS Lambda adapter instead of a listener. The handler is
+// built exactly as the foreground path builds it — the same startup checks,
+// the same failures, the same fleet resolution — and then blocks in the
+// adapter: it never returns, and the wake timeout it applied never resets.
+func runGatewayLambda(fleetPath, apiToken, apiTokenFile string, wakeTimeout time.Duration, maxRequestBytes int64) error {
+	if maxRequestBytes < 1 {
+		return fmt.Errorf("--max-request-bytes must be at least 1, got %d", maxRequestBytes)
+	}
+	if wakeTimeout > 0 {
+		fleet.WakeTimeout = wakeTimeout
+	}
+	// The function runs in the control plane's VPC, on the engines' own
+	// network: a cloud node is reached at its VPC-private address, not at the
+	// public one the control plane publishes. The foreground gateway, on a
+	// machine outside that network, leaves this false and reaches the engine
+	// at the published address.
+	fleet.PreferPrivateHost = true
+	// The runtime invokes the binary with no arguments: the fleet file is the
+	// one the function ZIP baked in, beside the sources the file names.
+	if fleetPath == "" {
+		fleetPath = os.Getenv("SPINLOOP_FLEET_PATH")
+		if fleetPath == "" {
+			fleetPath = lambdaFleetPathDefault
+		}
+	}
+	h, _, _, err := buildGatewayHandler(fleetPath, apiToken, apiTokenFile, maxRequestBytes)
+	if err != nil {
+		return err
+	}
+	lambdaurl.Start(h)
+	return nil
 }
 
 // fleetURL turns the address the gateway listens on into the URL a fleet file's
