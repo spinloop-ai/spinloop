@@ -94,8 +94,16 @@ type Handler struct {
 	mu         sync.Mutex
 	results    []fleet.NodeResult
 	at         time.Time
-	wakeable   map[string]string
+	wakeable   map[string]wakeableModel
 	wakeableAt time.Time
+}
+
+// wakeableModel is what a request could start a node with: the model it would
+// be started with, under the served-name-first naming, and the context size
+// the config it would start with declares.
+type wakeableModel struct {
+	Name        string
+	ContextSize int
 }
 
 // New builds a gateway handler over a resolved fleet file. The token is the
@@ -267,12 +275,16 @@ func (h *Handler) handleModels(w http.ResponseWriter, r *http.Request) {
 	wakeable := h.wakeableModels(r.Context())
 	seen := map[string]bool{}
 	data := []map[string]any{}
-	add := func(name string) {
+	add := func(name string, contextSize int) {
 		if name == "" || seen[name] {
 			return
 		}
 		seen[name] = true
-		data = append(data, map[string]any{"id": name, "object": "model"})
+		item := map[string]any{"id": name, "object": "model"}
+		if contextSize > 0 {
+			item["contextSize"] = contextSize
+		}
+		data = append(data, item)
 	}
 	for _, res := range results {
 		if !res.OK() || res.Status.State != string(daemon.StateRunning) {
@@ -282,7 +294,7 @@ func (h *Handler) handleModels(w http.ResponseWriter, r *http.Request) {
 		if name == "" {
 			name = res.Status.Model
 		}
-		add(name)
+		add(name, res.Status.ContextSize)
 	}
 	for _, res := range results {
 		if !res.OK() || res.Status.State == string(daemon.StateRunning) {
@@ -291,7 +303,10 @@ func (h *Handler) handleModels(w http.ResponseWriter, r *http.Request) {
 			// node that does not answer its status cannot be started either.
 			continue
 		}
-		add(wakeable[res.Name])
+		wk, ok := wakeable[res.Name]
+		if ok {
+			add(wk.Name, wk.ContextSize)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 }
@@ -305,14 +320,14 @@ func (h *Handler) handleModels(w http.ResponseWriter, r *http.Request) {
 // which bounds how often a cloud node's resolution pays a live control-
 // plane call, the same way it bounds how often a daemon node's pays a
 // Spinloop file read.
-func (h *Handler) wakeableModels(ctx context.Context) map[string]string {
+func (h *Handler) wakeableModels(ctx context.Context) map[string]wakeableModel {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.wakeable != nil && h.now().Sub(h.wakeableAt) < sourcesTTL {
 		return h.wakeable
 	}
 	cfgFor := h.combinedConfigFor(ctx)
-	m := map[string]string{}
+	m := map[string]wakeableModel{}
 	for _, entry := range h.cfg.Nodes {
 		if !h.cfg.NodeWakes(entry) {
 			continue
@@ -326,7 +341,7 @@ func (h *Handler) wakeableModels(ctx context.Context) map[string]string {
 			name = dc.ModelID
 		}
 		if name != "" {
-			m[entry.Name] = name
+			m[entry.Name] = wakeableModel{Name: name, ContextSize: dc.ContextSize}
 		}
 	}
 	h.wakeable = m
@@ -358,7 +373,7 @@ func (h *Handler) cloudConfigFor(ctx context.Context) fleet.ConfigFor {
 		if err != nil {
 			return inference.DeployConfig{}, fmt.Errorf("%s: %w (run `spinloop cloud deploy` if nothing is deployed)", entry.Name, err)
 		}
-		return inference.DeployConfig{ModelID: stats.ModelID, ServedModelName: stats.ServedName}, nil
+		return inference.DeployConfig{ModelID: stats.ModelID, ServedModelName: stats.ServedName, ContextSize: stats.ContextSize}, nil
 	}
 }
 
@@ -418,7 +433,9 @@ func (h *Handler) handleTopology(w http.ResponseWriter, r *http.Request) {
 			// with — and wakeableModels already holds nothing when the fleet
 			// does not wake or no source can be resolved.
 			if st.State != string(daemon.StateRunning) {
-				nt.WakeableModel = wakeable[res.Name]
+				if wk, ok := wakeable[res.Name]; ok {
+					nt.WakeableModel = wk.Name
+				}
 			}
 		}
 		topo.Nodes = append(topo.Nodes, nt)

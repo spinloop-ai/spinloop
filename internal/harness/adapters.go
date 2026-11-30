@@ -66,9 +66,9 @@ func opencodeBlock(p *catalog.Provider, sel spinloop.Selection, contextWindow, o
 		if models == nil {
 			models = map[string]any{}
 		}
-		for _, id := range sel.DiscoveredModels {
-			if _, exists := models[id]; !exists {
-				models[id] = map[string]any{"name": id}
+		for _, dm := range sel.DiscoveredModels {
+			if _, exists := models[dm.ID]; !exists {
+				models[dm.ID] = discoveredModelBlock(dm)
 			}
 		}
 		block["models"] = models
@@ -158,6 +158,30 @@ func (opencodeHarness) RenderProviderConfig(p *catalog.Provider, sel spinloop.Se
 	return os.ReadFile(path)
 }
 
+// discoveredModelBlock is the opencode model entry for a model the gateway
+// reported: its name, plus the context and output limits the gateway reported
+// for it — the context as reported, the output derived from it the same way
+// the Spinloop apply derives it. A model with no reported size carries no
+// limits, the same terms it is listed without one.
+func discoveredModelBlock(dm spinloop.DiscoveredModel) map[string]any {
+	m := map[string]any{"name": dm.ID}
+	if dm.ContextSize > 0 {
+		m["limit"] = map[string]any{"context": dm.ContextSize, "output": contextsize.DefaultOutput(dm.ContextSize)}
+	}
+	return m
+}
+
+// discoveredPiModel is the Pi model entry for a model the gateway reported, on
+// the same terms discoveredModelBlock is built on.
+func discoveredPiModel(dm spinloop.DiscoveredModel) catalog.PiModel {
+	m := catalog.PiModel{ID: dm.ID}
+	if dm.ContextSize > 0 {
+		m.ContextWindow = dm.ContextSize
+		m.MaxTokens = contextsize.DefaultOutput(dm.ContextSize)
+	}
+	return m
+}
+
 // piHarness configures the Pi coding agent via ~/.pi/agent/models.json.
 type piHarness struct{}
 
@@ -182,9 +206,9 @@ func piProvider(p *catalog.Provider, sel spinloop.Selection, resolve func(string
 		for _, m := range prov.Models {
 			existing[m.ID] = true
 		}
-		for _, id := range sel.DiscoveredModels {
-			if !existing[id] {
-				prov.Models = append(prov.Models, catalog.PiModel{ID: id})
+		for _, dm := range sel.DiscoveredModels {
+			if !existing[dm.ID] {
+				prov.Models = append(prov.Models, discoveredPiModel(dm))
 			}
 		}
 	}

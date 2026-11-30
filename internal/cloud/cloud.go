@@ -737,7 +737,11 @@ type StatsResponse struct {
 	// relayed from the node's deploy config — the same field the
 	// status reply's Response.ServedName carries, so a stopped node's
 	// wakeable name matches what it reported while running.
-	ServedName    string      `json:"servedName"`
+	ServedName string `json:"servedName"`
+	// ContextSize is the window the stored deploy config declares — the same
+	// field the status reply carries, so a stopped node's wakeable facts and a
+	// running node's status cannot disagree about the window the engine serves.
+	ContextSize   int         `json:"contextSize"`
 	UptimeSeconds int         `json:"uptimeSeconds"`
 	Tokens        *TokenStats `json:"tokens"`
 	GPUs          []GpuStat   `json:"gpus"`

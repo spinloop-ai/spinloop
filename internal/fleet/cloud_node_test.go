@@ -137,11 +137,12 @@ func TestStatsFromCloud(t *testing.T) {
 	history := []metrics.HistorySample{{Time: 1, CPU: &cpuPct, GPUs: []metrics.HistoryGPU{{Index: 0, Util: 61, Mem: &cpuPct}}}}
 	got := statsFromCloud(cloud.StatsResponse{
 		State: "running", Runner: "llamacpp", ModelID: "org/m", UptimeSeconds: 10,
-		Tokens: tokens, LastActiveAt: "2026-01-02T00:00:00Z", IdleSeconds: 5, Version: "1.2.3",
+		ContextSize: 196608,
+		Tokens:      tokens, LastActiveAt: "2026-01-02T00:00:00Z", IdleSeconds: 5, Version: "1.2.3",
 		History:     history,
 		RetainUntil: "2026-01-02T04:00:00Z",
 	})
-	if got.State != "running" || got.Runner != "llamacpp" || got.ModelID != "org/m" || got.UptimeSeconds != 10 {
+	if got.State != "running" || got.Runner != "llamacpp" || got.ModelID != "org/m" || got.UptimeSeconds != 10 || got.ContextSize != 196608 {
 		t.Errorf("statsFromCloud = %+v", got)
 	}
 	if got.Tokens == nil || got.Tokens.Running != 2 || got.Tokens.Requests == nil || *got.Tokens.Requests != 3 {
@@ -438,16 +439,17 @@ func TestKeeperIsCloudOnly(t *testing.T) {
 // engine that is not running a model, must not be invented into serving one.
 func TestStatusFromCloudServingFacts(t *testing.T) {
 	with := statusFromCloud(cloud.Response{
-		State:      "running",
-		Runner:     "llamacpp",
-		ModelID:    "org/m",
-		ServedName: "m",
+		State:       "running",
+		Runner:      "llamacpp",
+		ModelID:     "org/m",
+		ServedName:  "m",
+		ContextSize: 196608,
 	})
-	if with.Runner != "llamacpp" || with.Model != "org/m" || with.ServedName != "m" {
+	if with.Runner != "llamacpp" || with.Model != "org/m" || with.ServedName != "m" || with.ContextSize != 196608 {
 		t.Errorf("serving facts should map across, got %+v", with)
 	}
 	without := statusFromCloud(cloud.Response{State: "running"})
-	if without.Runner != "" || without.Model != "" || without.ServedName != "" {
+	if without.Runner != "" || without.Model != "" || without.ServedName != "" || without.ContextSize != 0 {
 		t.Errorf("an absent serving fact must stay empty, got %+v", without)
 	}
 }

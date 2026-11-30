@@ -97,6 +97,7 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
       runner: deployConfig.runner,
       modelId: deployConfig.modelId,
       servedName: deployConfig.servedModelName,
+      contextSize: deployConfig.contextSize,
     };
     // A stopped environment can still be retained: its deadline is the control
     // plane's, not the engine's, so it rides this branch too.
@@ -111,6 +112,7 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
     runner: deployConfig.runner,
     modelId: deployConfig.modelId,
     servedName: deployConfig.servedModelName,
+    contextSize: deployConfig.contextSize,
   };
   if (instance.instanceType) {
     result.instanceType = instance.instanceType;

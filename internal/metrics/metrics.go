@@ -21,7 +21,11 @@ type Stats struct {
 	// mirroring daemon.StatusResponse.ServedName from the same record — so a
 	// caller resolving a stopped host's model from its metrics gets the same
 	// name a running host reports on its status.
-	ServedName    string      `json:"servedName,omitempty"`
+	ServedName string `json:"servedName,omitempty"`
+	// ContextSize is the window the engine was started with — the same field
+	// the daemon's status reply carries, from the same served record, so a
+	// caller cannot get one answer from status and another from metrics.
+	ContextSize   int         `json:"contextSize,omitempty"`
 	UptimeSeconds int         `json:"uptimeSeconds,omitempty"`
 	Tokens        *TokenStats `json:"tokens,omitempty"`
 	GPUs          []GpuStat   `json:"gpus,omitempty"`

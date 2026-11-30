@@ -27,6 +27,7 @@ Under `spinloop daemon`, nothing runs until a start request asks, and stopping t
 Returns the current state of the engine:
 - `state`: `idle`, `running`, `stopped`, or `crashed`
 - `runner` / `model`: what is being served, when known
+- `contextSize`: the context window the engine was started with, in tokens (omitted when the Spinloop or deploy config states no CONTEXT)
 - `logPath`: the path to the engine's log file (when running under the daemon)
 - `lastActiveAt`: when the engine last did any work, RFC 3339
 - `idleSeconds`: how long it has been since then
@@ -60,6 +61,7 @@ Returns the current metrics:
 - Host system metrics (GPU, CPU, RAM). On macOS a GPU carries utilisation and name only; its `memoryUsed`, `memoryTotal` and `temperature` are `0`, meaning the host reports none
 - `speed`, the engine's own generation rate in tokens per second, parsed from the timing lines it prints into its captured output (llama.cpp's `print_timing` figure today — its three-second `tg_3s` rate where the line carries a usable one, its whole-task `tg` average otherwise). Present only while the engine runs and has printed a figure within the last sampler interval — a stopped or quiet engine omits it rather than reporting zero, and so does an engine that prints no rate
 - `history`, the daemon's retained system readings — one per sampler tick while an engine ran, each a 0–100% figure per series (`t` time, `c` CPU, `m` memory, `g` per-GPU utilisation and memory) plus an optional `s` speed point for a tick whose interval saw the engine print a generation rate, covering at most the last 10 minutes
+- `contextSize`, the same window `/v1/status` reports
 - `lastActiveAt` and `idleSeconds`, the same pair `/v1/status` reports
 
 The history survives a stop — the readings up to the stop say what the engine

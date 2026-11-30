@@ -1566,10 +1566,11 @@ func applyRoutedSpinloop(sel spinloop.Selection, path string, providers string, 
 // convenience for the harness's picker, not something routing depends on.
 const gatewayModelsTimeout = 10 * time.Second
 
-// fetchGatewayModels returns the model IDs a gateway's GET /models reports, in
-// the order it reports them. token is sent as a bearer token; empty means the
-// gateway is unauthenticated, which Listen only permits on loopback.
-func fetchGatewayModels(ctx context.Context, baseURL, token string) ([]string, error) {
+// fetchGatewayModels returns the models a gateway's GET /models reports, in
+// the order it reports them, beside the context size it reports for each.
+// token is sent as a bearer token; empty means the gateway is unauthenticated,
+// which Listen only permits on loopback.
+func fetchGatewayModels(ctx context.Context, baseURL, token string) ([]spinloop.DiscoveredModel, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(baseURL, "/")+"/models", nil)
 	if err != nil {
 		return nil, err
@@ -1587,19 +1588,20 @@ func fetchGatewayModels(ctx context.Context, baseURL, token string) ([]string, e
 	}
 	var out struct {
 		Data []struct {
-			ID string `json:"id"`
+			ID          string `json:"id"`
+			ContextSize int    `json:"contextSize"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, fmt.Errorf("decoding %s's model list: %w", baseURL, err)
 	}
-	ids := make([]string, 0, len(out.Data))
+	models := make([]spinloop.DiscoveredModel, 0, len(out.Data))
 	for _, m := range out.Data {
 		if m.ID != "" {
-			ids = append(ids, m.ID)
+			models = append(models, spinloop.DiscoveredModel{ID: m.ID, ContextSize: m.ContextSize})
 		}
 	}
-	return ids, nil
+	return models, nil
 }
 
 // gatewayProviderKey is the provider key a gateway-routed selection with no

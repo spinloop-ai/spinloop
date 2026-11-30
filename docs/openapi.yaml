@@ -304,6 +304,13 @@ components:
             The name the engine answers to — the served name its deploy config
             or Spinloop set — reported beside `model` when set. An aliased
             engine answers to both, and a caller may know either.
+        contextSize:
+          type: integer
+          description: |
+            The window the engine was started with — the context size its
+            deploy config or Spinloop declares. Reported beside the model on
+            the same terms the served name is: absent when the engine was
+            not started from a config that declares one.
         uptimeSeconds:
           type: integer
           description: How long the engine has been running. Zero unless running.
@@ -413,6 +420,13 @@ components:
             StatusResponse's `servedName` from the same record — so a caller
             resolving a stopped host's model from its metrics gets the same
             name a running host reports on its status.
+        contextSize:
+          type: integer
+          description: |
+            The window the engine was started with, mirroring StatusResponse's
+            `contextSize` from the same record — so a caller resolving a
+            stopped host's model from its metrics gets the same window a
+            running host reports on its status.
         uptimeSeconds:
           type: integer
         tokens:

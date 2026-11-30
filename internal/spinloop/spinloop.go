@@ -85,11 +85,20 @@ type Selection struct {
 	// is set twice, the consumer's layer merge lets the later line stand.
 	Params []Param
 	// DiscoveredModels is set at apply time, like DisplayName, never parsed
-	// from a Spinloop file: the model IDs a gateway reported when the
-	// selection named neither a model nor an alias to route by. A harness
-	// whose config format holds more than one model per provider uses it to
-	// populate its model list instead of leaving one empty.
-	DiscoveredModels []string
+	// from a Spinloop file: the models a gateway reported when the selection
+	// named neither a model nor an alias to route by. A harness whose config
+	// format holds more than one model per provider uses it to populate its
+	// model list instead of leaving one empty.
+	DiscoveredModels []DiscoveredModel
+}
+
+// DiscoveredModel is one model the gateway reported, beside the context size
+// it reported for it. ContextSize is zero where the gateway reports no size —
+// a model listed without one is configured without limits, the same terms an
+// unreported model is.
+type DiscoveredModel struct {
+	ID          string
+	ContextSize int
 }
 
 // EnvVar is one ENV instruction: an environment variable to set for the local

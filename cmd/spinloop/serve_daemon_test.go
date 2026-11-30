@@ -21,6 +21,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spinloop-ai/spinloop/internal/daemon"
 	"github.com/spinloop-ai/spinloop/internal/inference"
+	"github.com/spinloop-ai/spinloop/internal/spinloop"
 )
 
 // stubEngineDaemon points llamaServerBinary at a long-running script that
@@ -1758,5 +1759,26 @@ func TestEngineKeyArgs(t *testing.T) {
 		t.Error("an engine with no key-file option should be refused")
 	} else if !strings.Contains(err.Error(), "command line") {
 		t.Errorf("the refusal should say why, got: %v", err)
+	}
+}
+
+// An unparseable CONTEXT fails the supervised-foreground construction before
+// anything listens or starts: the daemon must not report a window it never
+// knew, so the error surfaces here rather than from the engine or from status.
+func TestStartSupervisedForeground_BadContext(t *testing.T) {
+	dir := t.TempDir()
+	spinloopPath := filepath.Join(dir, "Spinloop")
+	mustWrite(t, spinloopPath, "PROVIDER llamacpp\nMODEL org/model\nCONTEXT not-a-number\n")
+	sel := spinloop.Selection{Provider: "llamacpp", Context: "not-a-number"}
+	engine, err := engineFor("llamacpp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = startSupervisedForeground(sel, spinloopPath, engine, []string{"llama-server"}, false, "", "", "")
+	if err == nil {
+		t.Fatal("expected an error for an unparseable CONTEXT")
+	}
+	if !strings.Contains(err.Error(), "not-a-number") {
+		t.Errorf("error should name the offending value, got: %v", err)
 	}
 }

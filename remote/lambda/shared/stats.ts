@@ -90,6 +90,13 @@ export interface StatsResult {
    * reported while running.
    */
   servedName?: string;
+  /**
+   * The context window the deploy config declares — the window the engine is
+   * serving. Relayed verbatim from the deploy config, like the runner and
+   * model id beside it; the deploy config always declares one, so this is
+   * present wherever the other deploy facts are.
+   */
+  contextSize?: number;
   /** Uptime in seconds since launch. */
   uptimeSeconds?: number;
   /** Token/request metrics from the daemon's engine scrape. */

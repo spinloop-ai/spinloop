@@ -497,13 +497,20 @@ either, for the same reason.
 Whenever the harness is configured this way — routed at a gateway, with no
 model or alias to apply — the launch SHALL query the gateway's `GET /v1/models`
 and use the result as the harness's model list, so the harness has something to
-choose from instead of an empty one. A failure to complete that query (the
-gateway unreachable, timed out, or answering something unusable) SHALL NOT fail
-the launch: it SHALL warn and configure the harness with an empty model list,
-on the same terms a launch already warns and carries on when it cannot refresh
-a cloud endpoint's key. This model-list population is a capability of
-harnesses whose config format holds more than one model per provider; a harness
-with no such concept is configured with no model or alias.
+choose from instead of an empty one. Where the gateway reports a context size
+for a model, the harness SHALL configure that model with its context and
+output limits set to the gateway's report — the output limit derived from the
+model's context the same way the Spinloop apply derives it — rather than
+leaving the model unlimited, so the harness's view of the model is the window
+the engine actually serves. Where the gateway reports no context size for a
+model, that model SHALL be listed unlimited, the same terms an unreported
+model is today. A failure to complete that query (the gateway unreachable,
+timed out, or answering something unusable) SHALL NOT fail the launch: it
+SHALL warn and configure the harness with an empty model list, on the same
+terms a launch already warns and carries on when it cannot refresh a cloud
+endpoint's key. This model-list population is a capability of harnesses whose
+config format holds more than one model per provider; a harness with no such
+concept is configured with no model or alias.
 
 The provider such a launch configures SHALL be named and keyed by the gateway,
 not by the catalogue's shared generic id: its display name SHALL lead with
@@ -524,6 +531,20 @@ for is "gateway" — lets them find it at all.
   provider at the gateway's address, its model list populated from the
   gateway's `GET /v1/models`, no single default model set, and the harness
   launches against the gateway
+
+#### Scenario: Models are configured with the gateway's reported limits
+
+- **WHEN** a launch routes at a gateway and the gateway's `GET /v1/models`
+  reports a context size for a model
+- **THEN** the harness is configured with that model carrying its context and
+  output limits from the gateway's report, not the harness's own default
+
+#### Scenario: An unreported model is configured unlimited
+
+- **WHEN** a launch routes at a gateway and the gateway's `GET /v1/models`
+  reports no context size for a model
+- **THEN** the harness is configured with that model listed, carrying no
+  limits
 
 #### Scenario: No Spinloop and no gateway still fails
 

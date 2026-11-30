@@ -459,7 +459,10 @@ func TestOpencodeApplyWithDiscoveredModels(t *testing.T) {
 	}
 	h, _ := Lookup("opencode")
 	noEnv := func(string) string { return "" }
-	sel := spinloop.Selection{Provider: "openai-compatible", DiscoveredModels: []string{"m1", "m2"}}
+	sel := spinloop.Selection{Provider: "openai-compatible", DiscoveredModels: []spinloop.DiscoveredModel{
+		{ID: "m1", ContextSize: 196608},
+		{ID: "m2"},
+	}}
 
 	sum, err := h.Apply(cat.Providers["openai-compatible"], sel, 0, 0, true, noEnv)
 	if err != nil {
@@ -488,6 +491,21 @@ func TestOpencodeApplyWithDiscoveredModels(t *testing.T) {
 		if !want[k] {
 			t.Errorf("unexpected model key %q", k)
 		}
+	}
+	// A model the gateway reported a size for carries its limits — the
+	// context as reported, the output derived from it — and one it reported
+	// none for is listed unlimited.
+	if st.Contexts["m1"] != 196608 {
+		t.Errorf("m1 context = %d, want 196608", st.Contexts["m1"])
+	}
+	if st.Outputs["m1"] != 49152 {
+		t.Errorf("m1 output = %d, want 49152 (a quarter of the context)", st.Outputs["m1"])
+	}
+	if _, ok := st.Contexts["m2"]; ok {
+		t.Errorf("m2 context = %d, want no limit for an unreported model", st.Contexts["m2"])
+	}
+	if _, ok := st.Outputs["m2"]; ok {
+		t.Errorf("m2 output = %d, want no limit for an unreported model", st.Outputs["m2"])
 	}
 }
 
@@ -607,7 +625,10 @@ func TestPiApplyWithDiscoveredModels(t *testing.T) {
 	}
 	h, _ := Lookup("pi")
 	noEnv := func(string) string { return "" }
-	sel := spinloop.Selection{Provider: "openai-compatible", DiscoveredModels: []string{"m1", "m2"}}
+	sel := spinloop.Selection{Provider: "openai-compatible", DiscoveredModels: []spinloop.DiscoveredModel{
+		{ID: "m1", ContextSize: 196608},
+		{ID: "m2"},
+	}}
 
 	sum, err := h.Apply(cat.Providers["openai-compatible"], sel, 0, 0, true, noEnv)
 	if err != nil {
@@ -633,6 +654,17 @@ func TestPiApplyWithDiscoveredModels(t *testing.T) {
 		if !want[k] {
 			t.Errorf("unexpected model key %q", k)
 		}
+	}
+	// The same rule the opencode adapter applies: a reported size carries its
+	// window and a derived output, an unreported one is listed unlimited.
+	if st.Contexts["m1"] != 196608 {
+		t.Errorf("m1 context = %d, want 196608", st.Contexts["m1"])
+	}
+	if st.Outputs["m1"] != 49152 {
+		t.Errorf("m1 output = %d, want 49152 (a quarter of the context)", st.Outputs["m1"])
+	}
+	if _, ok := st.Contexts["m2"]; ok {
+		t.Errorf("m2 context = %d, want no limit for an unreported model", st.Contexts["m2"])
 	}
 }
 

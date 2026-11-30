@@ -95,6 +95,7 @@ const deployConfig = (fields: Record<string, unknown> = {}) =>
     runner: 'llamacpp',
     modelId: 'org/Qwen3.8-27B',
     servedModelName: 'qwen3.8-27b',
+    contextSize: 196608,
     ...fields,
   });
 
@@ -139,6 +140,7 @@ describe('remote status activity reporting', () => {
     expect(body.runner).toBe('llamacpp');
     expect(body.modelId).toBe('org/Qwen3.8-27B');
     expect(body.servedName).toBe('qwen3.8-27b');
+    expect(body.contextSize).toBe(196608);
     expect(body.lastActiveAt).toBe('2026-08-09T12:00:00Z');
     expect(body.idleSeconds).toBe(42);
   });
@@ -184,6 +186,7 @@ describe('remote status activity reporting', () => {
     expect(body).not.toHaveProperty('runner');
     expect(body).not.toHaveProperty('modelId');
     expect(body).not.toHaveProperty('servedName');
+    expect(body).not.toHaveProperty('contextSize');
   });
 
   it('treats an omitted idleSeconds as zero, not as absent', async () => {

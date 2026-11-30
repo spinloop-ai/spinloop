@@ -387,10 +387,11 @@ async function readDeployFacts(env: string): Promise<{
   runner?: string;
   modelId?: string;
   servedName?: string;
+  contextSize?: number;
 }> {
   try {
     const cfg = await readDeployConfig(deployConfigParam(env));
-    const facts: { runner?: string; modelId?: string; servedName?: string } = {};
+    const facts: { runner?: string; modelId?: string; servedName?: string; contextSize?: number } = {};
     if (cfg.runner) {
       facts.runner = cfg.runner;
     }
@@ -399,6 +400,9 @@ async function readDeployFacts(env: string): Promise<{
     }
     if (cfg.servedModelName) {
       facts.servedName = cfg.servedModelName;
+    }
+    if (cfg.contextSize) {
+      facts.contextSize = cfg.contextSize;
     }
     return facts;
   } catch (err) {
