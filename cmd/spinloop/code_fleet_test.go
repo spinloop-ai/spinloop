@@ -222,6 +222,13 @@ func TestCodeFleetNoWakeRefuses(t *testing.T) {
 // request whose bearer token does not match wantToken.
 func newModelsGateway(t *testing.T, wantToken string, ids []string) *httptest.Server {
 	t.Helper()
+	return newModelsGatewayWithSizes(t, wantToken, func(id string) int { return 0 }, ids)
+}
+
+// newModelsGatewayWithSizes is newModelsGateway with the context size each
+// model carries — a zero size means the model is listed unreported.
+func newModelsGatewayWithSizes(t *testing.T, wantToken string, sizeFor func(string) int, ids []string) *httptest.Server {
+	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer "+wantToken {
@@ -230,7 +237,11 @@ func newModelsGateway(t *testing.T, wantToken string, ids []string) *httptest.Se
 		}
 		data := make([]map[string]any, len(ids))
 		for i, id := range ids {
-			data[i] = map[string]any{"id": id, "object": "model"}
+			item := map[string]any{"id": id, "object": "model"}
+			if size := sizeFor(id); size > 0 {
+				item["contextSize"] = size
+			}
+			data[i] = item
 		}
 		json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
 	})
@@ -252,7 +263,12 @@ func gatewayKeyForTest(gw *httptest.Server) string {
 // from the gateway's live listing, and no default model.
 func TestCodeFleetNoSpinloopUsesGatewayModels(t *testing.T) {
 	home := isolateConfig(t)
-	gw := newModelsGateway(t, "gw-token", []string{"m1", "m2"})
+	gw := newModelsGatewayWithSizes(t, "gw-token", func(id string) int {
+		if id == "m1" {
+			return 196608
+		}
+		return 0
+	}, []string{"m1", "m2"})
 	t.Setenv("GATEWAY_TOKEN", "gw-token")
 	t.Setenv("OPENAI_API_KEY", "")
 	t.Setenv("OPENAI_BASE_URL", "")
@@ -294,6 +310,19 @@ func TestCodeFleetNoSpinloopUsesGatewayModels(t *testing.T) {
 			t.Errorf("discovered model %q missing from provider.models: %v", id, models)
 		}
 	}
+	// m1 is the model the gateway reports a size for, so it carries its limits.
+	if m1, ok := models["m1"].(map[string]any); !ok {
+		t.Errorf("m1 is not a model entry: %v", models["m1"])
+	} else if limit, ok := m1["limit"].(map[string]any); !ok {
+		t.Errorf("m1 carries no limit: %v", m1)
+	} else if limit["context"] != 196608.0 || limit["output"] != 49152.0 {
+		t.Errorf("m1 limit = %v, want context 196608 and a quarter output", limit)
+	}
+	if m2, ok := models["m2"].(map[string]any); !ok {
+		t.Errorf("m2 is not a model entry: %v", models["m2"])
+	} else if _, ok := m2["limit"]; ok {
+		t.Errorf("m2 should carry no limit, got %v", m2)
+	}
 	opts, _ := entry["options"].(map[string]any)
 	if baseURL, _ := opts["baseURL"].(string); baseURL != gw.URL+"/v1" {
 		t.Errorf("baseURL = %q, want %q", baseURL, gw.URL+"/v1")
@@ -308,7 +337,12 @@ func TestCodeFleetNoSpinloopUsesGatewayModels(t *testing.T) {
 // models.json provider entry instead.
 func TestCodeFleetNoSpinloopUsesGatewayModelsForPi(t *testing.T) {
 	home := isolateConfig(t)
-	gw := newModelsGateway(t, "gw-token", []string{"m1", "m2"})
+	gw := newModelsGatewayWithSizes(t, "gw-token", func(id string) int {
+		if id == "m1" {
+			return 196608
+		}
+		return 0
+	}, []string{"m1", "m2"})
 	t.Setenv("GATEWAY_TOKEN", "gw-token")
 	t.Setenv("OPENAI_API_KEY", "")
 	t.Setenv("OPENAI_BASE_URL", "")
@@ -341,6 +375,28 @@ func TestCodeFleetNoSpinloopUsesGatewayModelsForPi(t *testing.T) {
 	for _, id := range []string{"m1", "m2"} {
 		if !got[id] {
 			t.Errorf("discovered model %q missing from pi's models array: %v", id, models)
+		}
+	}
+	// The model the gateway reports a size for carries its window and a
+	// derived output limit; the unreported one carries neither.
+	for _, raw := range models {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := m["id"].(string)
+		if id == "m1" {
+			if m["contextWindow"] != 196608.0 || m["maxTokens"] != 49152.0 {
+				t.Errorf("m1 = %v, want contextWindow 196608 and maxTokens 49152", m)
+			}
+		}
+		if id == "m2" {
+			if _, ok := m["contextWindow"]; ok {
+				t.Errorf("m2 should carry no contextWindow, got %v", m)
+			}
+			if _, ok := m["maxTokens"]; ok {
+				t.Errorf("m2 should carry no maxTokens, got %v", m)
+			}
 		}
 	}
 }
