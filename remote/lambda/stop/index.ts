@@ -35,6 +35,7 @@ import { isScheduledRunEvent, type ScheduledRunEvent } from '../shared/schedules
 import { decideSeedReap } from '../shared/seed/reap';
 import { latestStream, writeTerminalRecord } from '../shared/seed/status';
 import { wakeLockParam } from '../shared/wake-lock';
+import { startStateParam } from '../shared/start-state';
 
 const TAG_KEY = requireEnv('TAG_KEY');
 const TAG_VALUE = requireEnv('TAG_VALUE');
@@ -278,6 +279,12 @@ async function undeployEnvironment(env: string, dryRun: boolean): Promise<Lambda
     : await deleteParameterIfPresent(wakeLockParam(env));
   if (hadWakeLock) {
     released.push('wake-lock');
+  }
+  const hadStartState = dryRun
+    ? (await findParameter(startStateParam(env))) !== null
+    : await deleteParameterIfPresent(startStateParam(env));
+  if (hadStartState) {
+    released.push('start-state');
   }
 
   console.log(

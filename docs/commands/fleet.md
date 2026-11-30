@@ -129,7 +129,7 @@ has been started at all.
 
 | Outcome | Meaning |
 | --- | --- |
-| *(a state)* | The node answered: `idle`, `running`, `stopped`, `crashed` |
+| *(a state)* | The node answered: `idle`, `running`, `starting`, `stopped`, `crashed` |
 | `unreachable` | No answer at all — refused, timed out, no such host |
 | `unauthorized` | The box is up; the token was rejected |
 | `config-error` | The node could not be called — usually a `tokenEnv` that resolves to nothing |

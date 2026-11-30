@@ -41,6 +41,7 @@ import { DaemonClient } from '../shared/daemon';
 import { jsonResponse } from '../shared/http';
 import { isScheduledRunEvent, type ScheduledRunEvent } from '../shared/schedules';
 import { acquireWakeLock, releaseWakeLock, wakeLockHeld } from '../shared/wake-lock';
+import { recordStart, clearStartRecord, recordFresh } from '../shared/start-state';
 import { weightsPresent } from '../shared/seed';
 import { findSeedInstances, seedAlive } from '../shared/seed/discovery';
 import { seedIdFor } from '../shared/seed/identity';
@@ -167,6 +168,18 @@ async function startHoldsLock(env: string): Promise<boolean> {
 }
 
 /**
+ * Whether a start is in progress: the environment's lock is held, or a start's
+ * record is fresh — whichever client began the start. A start waiting between
+ * attempts holds no lock, so the record is the only thing that shows it. A
+ * read that fails is reported as no start in progress: a status read must not
+ * fail over it.
+ */
+async function startActive(env: string): Promise<boolean> {
+  const [lockHeld, fresh] = await Promise.all([startHoldsLock(env), recordFresh(env)]);
+  return lockHeld || fresh;
+}
+
+/**
  * A `start` schedule firing: the same wake as an on-demand start, with no
  * retention deadline. A running instance is left as it is (the wake reports it
  * ready), and the wake takes the environment's start lock like any other, so a
@@ -194,7 +207,7 @@ async function status(env: string): Promise<LambdaFunctionURLResult> {
   const eip = await findEnvEip(env);
   const baseUrl = eip ? baseUrlFor(eip.publicIp, ENGINE_PORT) : '';
   const instance = await findManagedInstance(TAG_KEY, TAG_VALUE, envFilter(env));
-  const starting = await startHoldsLock(env);
+  const starting = await startActive(env);
   if (!instance || instance.state !== 'running') {
     // No SSM call on this branch: reaching the daemon needs a running box, so
     // a stopped environment reports no activity rather than a made-up one.
@@ -450,6 +463,39 @@ async function goneUnderStart(env: string, instanceId: string): Promise<LambdaFu
 }
 
 /**
+ * Leave the record that a start is in progress, or clear a stale one, from the
+ * wake's reply. A retryable reply (503) is a wait: every client sees the
+ * environment as starting while the start waits to retry. Anything else —
+ * ready, a boot that died, an unexpected error — is a start that is over:
+ * the record is cleared, so a finished start is never reported as in progress.
+ * The pre-lock replies (unconfigured, undeployed, a lock held by another) are
+ * answered before this wrapper runs and are not recorded — they are not a wait
+ * this start is in.
+ */
+async function recordOrClearStartState(env: string, result: LambdaFunctionURLResult): Promise<void> {
+  // The wake only ever returns the jsonResponse shape.
+  const { statusCode } = result as { statusCode: number };
+  if (statusCode === 503) {
+    await recordStart(env, retryAfterOf(result));
+    return;
+  }
+  await clearStartRecord(env);
+}
+
+/** The reply's retry time, or the lock's own retry as the fallback. */
+function retryAfterOf(result: LambdaFunctionURLResult): number {
+  try {
+    const body = JSON.parse((result as { body: string }).body) as { retry_after_seconds?: unknown };
+    if (typeof body?.retry_after_seconds === 'number' && Number.isFinite(body.retry_after_seconds) && body.retry_after_seconds >= 0) {
+      return body.retry_after_seconds;
+    }
+  } catch {
+    // Fall through: the record is best-effort and a malformed body is not fatal.
+  }
+  return LOCK_RETRY_SECONDS;
+}
+
+/**
  * POST — launch the environment's instance if needed and block until serving.
  *
  * Only one start works on an environment at a time: the instance lookup that
@@ -514,7 +560,15 @@ async function wake(
     return startInProgress(env, 'could not take the start lock; retrying');
   }
   try {
-    return await wakeLocked(env, deadline, retainUntil, deployConfig, eip, securityGroupId, baseUrl);
+    const result = await wakeLocked(env, deadline, retainUntil, deployConfig, eip, securityGroupId, baseUrl);
+    await recordOrClearStartState(env, result);
+    return result;
+  } catch (err) {
+    // The start is over and will not answer with a retryable reply. The record
+    // is deliberately left alone: a record in the store belongs to an earlier
+    // attempt of another client — this start wrote none — and it describes
+    // that client's wait, which is still in progress.
+    throw err;
   } finally {
     try {
       await releaseWakeLock(env, owner);

@@ -1,4 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { wakeLockParam } from '../lambda/shared/wake-lock';
+import { startStateParam } from '../lambda/shared/start-state';
 import type { LambdaFunctionURLEvent } from 'aws-lambda';
 import {
   parseDaemonMetrics,
@@ -202,8 +204,41 @@ const LAMBDA_ENV = {
   ENGINE_PORT: '8000',
 };
 
+const store = new Map<string, string>();
+
 const findManagedInstance = vi.fn();
 const readDeployConfig = vi.fn();
+
+vi.mock('@aws-sdk/client-ssm', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@aws-sdk/client-ssm')>()),
+  SSMClient: class {
+    async send(cmd: { constructor: { name: string }; input: { Name: string; Value?: string; Overwrite?: boolean } }) {
+      const kind = cmd.constructor.name;
+      const { Name, Value, Overwrite } = cmd.input;
+      if (kind === 'PutParameterCommand') {
+        if (!Overwrite && store.has(Name)) {
+          throw Object.assign(new Error('ParameterAlreadyExists'), { name: 'ParameterAlreadyExists' });
+        }
+        store.set(Name, Value as string);
+        return {};
+      }
+      if (kind === 'GetParameterCommand') {
+        if (!store.has(Name)) {
+          throw Object.assign(new Error('ParameterNotFound'), { name: 'ParameterNotFound' });
+        }
+        return { Parameter: { Value: store.get(Name) } };
+      }
+      if (kind === 'DeleteParameterCommand') {
+        if (!store.has(Name)) {
+          throw Object.assign(new Error('ParameterNotFound'), { name: 'ParameterNotFound' });
+        }
+        store.delete(Name);
+        return {};
+      }
+      throw new Error(`unexpected ${kind}`);
+    }
+  },
+}));
 
 vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lambda/shared/aws')>()),
@@ -237,6 +272,7 @@ function statsEvent(query: Record<string, string>) {
 // own, which is where retainUntil lives.
 beforeEach(() => {
   vi.clearAllMocks();
+  store.clear();
   readDeployConfig.mockResolvedValue({ runner: 'llamacpp', modelId: 'org/m' });
 });
 
@@ -348,5 +384,64 @@ describe('retainUntil', () => {
     expect(statusOf(result)).toBe(200);
     expect(body.state).toBe('undeployed');
     expect(body).not.toHaveProperty('retainUntil');
+  });
+});
+
+function lockOf(owner: string, expiresAt: Date): string {
+  return JSON.stringify({ owner, expiresAt: expiresAt.toISOString() });
+}
+
+function recordOf(expiresAt: Date): string {
+  return JSON.stringify({ state: 'starting', at: new Date().toISOString(), expiresAt: expiresAt.toISOString() });
+}
+
+const FUTURE = new Date(Date.now() + 3_600_000);
+const PAST = new Date(Date.now() - 3_600_000);
+
+describe('a start in progress', () => {
+  it.each([null, 'stopped', 'pending'])('reports starting with the instance %s and a fresh record', async (state) => {
+    store.set(startStateParam('dev'), recordOf(FUTURE));
+    findManagedInstance.mockResolvedValue(state === null ? null : { instanceId: 'i-x', state });
+
+    const result = await handler(statsEvent({ env: 'dev' }));
+    const body = bodyOf(result);
+    expect(statusOf(result)).toBe(200);
+    expect(body.state).toBe('starting');
+  });
+
+  it('reports starting with a held lock, even with no record', async () => {
+    store.set(wakeLockParam('dev'), lockOf('req-holder', FUTURE));
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-x', state: 'stopped' });
+
+    const result = await handler(statsEvent({ env: 'dev' }));
+    const body = bodyOf(result);
+    expect(body.state).toBe('starting');
+  });
+
+  it('does not report starting for a record whose freshness has passed', async () => {
+    store.set(startStateParam('dev'), recordOf(PAST));
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-x', state: 'stopped' });
+
+    const result = await handler(statsEvent({ env: 'dev' }));
+    const body = bodyOf(result);
+    expect(body.state).toBe('stopped');
+  });
+
+  it('reports running for a running instance under a fresh record', async () => {
+    store.set(startStateParam('dev'), recordOf(FUTURE));
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+
+    const result = await handler(statsEvent({ env: 'dev' }));
+    const body = bodyOf(result);
+    expect(body.state).toBe('running');
+  });
+
+  it('reports starting for an undeployed environment under a fresh record', async () => {
+    store.set(startStateParam('dev'), recordOf(FUTURE));
+    findManagedInstance.mockResolvedValue(null);
+
+    const result = await handler(statsEvent({ env: 'dev' }));
+    const body = bodyOf(result);
+    expect(body.state).toBe('starting');
   });
 });

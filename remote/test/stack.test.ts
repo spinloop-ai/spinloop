@@ -641,14 +641,16 @@ describe('LlmStack (control plane)', () => {
 
     expect(Object.keys(deletable).sort()).toEqual(['schedule', 'start', 'stop']);
     expect(deletable.start).toContain('parameter/cloud-vm-llm/*/wake-lock');
+    expect(deletable.start).toContain('parameter/cloud-vm-llm/*/start-state');
     expect(deletable.start).not.toContain('schedules');
     expect(deletable.schedule).toContain('parameter/cloud-vm-llm/*/schedules');
     expect(deletable.schedule).not.toContain('wake-lock');
-    // Undeploy: the three naming kinds of one environment, each via a per-env
+    // Undeploy: the naming kinds of one environment, each via a per-env
     // path — never a whole-path wildcard that could reach another plane's state.
     expect(deletable.stop).toContain('parameter/cloud-vm-llm/*/deploy-config');
     expect(deletable.stop).toContain('parameter/cloud-vm-llm/*/schedules');
     expect(deletable.stop).toContain('parameter/cloud-vm-llm/*/wake-lock');
+    expect(deletable.stop).toContain('parameter/cloud-vm-llm/*/start-state');
     expect(deletable.stop).not.toContain('"*"');
   });
 

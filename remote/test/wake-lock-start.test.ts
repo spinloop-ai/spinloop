@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context, LambdaFunctionURLEvent, LambdaFunctionURLResult } from 'aws-lambda';
 import { wakeLockParam } from '../lambda/shared/wake-lock';
+import { startStateParam } from '../lambda/shared/start-state';
 
 // Starts for one environment take a lock, so two starts close together launch
 // one instance, and a start whose instance is stopped under it ends promptly
@@ -157,6 +158,10 @@ function lockOf(owner: string, expiresAt: Date): string {
   return JSON.stringify({ owner, expiresAt: expiresAt.toISOString() });
 }
 
+function recordOf(at: Date, expiresAt: Date): string {
+  return JSON.stringify({ state: 'starting', at: at.toISOString(), expiresAt: expiresAt.toISOString() });
+}
+
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 beforeEach(() => {
@@ -282,6 +287,30 @@ describe('the lock is released on every ending', () => {
     runInstance.mockRejectedValue(new Error('boom'));
     await expect(start(event('dev'), contextOf('req-1'))).rejects.toThrow('boom');
     expect(store.has(wakeLockParam('dev'))).toBe(false);
+  });
+
+  it('clears the record after ready', async () => {
+    store.set(startStateParam('dev'), recordOf(new Date(), FUTURE));
+    await start(event('dev'), contextOf('req-1'));
+    expect(store.has(startStateParam('dev'))).toBe(false);
+  });
+
+  it('leaves the record of an earlier attempt when the start fails unexpectedly', async () => {
+    // Another client's start wrote this record; this start wrote none, and the
+    // record describes that client's wait, so it must survive the error.
+    store.set(startStateParam('dev'), recordOf(new Date(), FUTURE));
+    runInstance.mockRejectedValue(new Error('boom'));
+    await expect(start(event('dev'), contextOf('req-1'))).rejects.toThrow('boom');
+    expect(store.has(startStateParam('dev'))).toBe(true);
+  });
+
+  it('leaves a record behind when the wake is refused', async () => {
+    findLatestAmi.mockResolvedValue(null);
+    await start(event('dev'), contextOf('req-1'));
+    expect(store.has(startStateParam('dev'))).toBe(true);
+    const record = JSON.parse(store.get(startStateParam('dev'))!);
+    expect(record.state).toBe('starting');
+    expect(new Date(record.expiresAt).getTime()).toBeGreaterThan(Date.now());
   });
 
   it('so the next start is not refused', async () => {
@@ -427,7 +456,7 @@ describe('status while a start is in progress', () => {
     expect(body.start_in_progress).toBe(false);
   });
 
-  it('shows the start from the moment it takes the lock, and not after it ends', async () => {
+  it('shows the start from the moment it takes the lock, and keeps it shown while the record is fresh', async () => {
     let during: Record<string, any> | undefined;
     findLatestAmi.mockImplementation(async () => {
       during = bodyOf(await start(event('dev', 'GET'), contextOf('req-read')));
@@ -439,19 +468,24 @@ describe('status while a start is in progress', () => {
 
     expect(during?.state).toBe('starting');
     expect(during?.start_in_progress).toBe(true);
-    expect(after.start_in_progress).toBe(false);
+    // The start has ended, but its record is fresh for the retry it named, so
+    // a client reading in the wait window still sees the start.
+    expect(after.state).toBe('starting');
+    expect(after.start_in_progress).toBe(true);
   });
 
-  it('does not show a start that is only waiting to retry for capacity', async () => {
+  it('shows a start that is only waiting to retry for capacity', async () => {
     findLatestAmi.mockResolvedValue({ imageId: 'ami-test1', rootVolumeSizeGb: 80 });
     runInstance.mockRejectedValue(awsError('InsufficientInstanceCapacity'));
 
     const refused = await start(event('dev'), contextOf('req-1'));
     expect(bodyOf(refused).state).toBe('no-capacity');
 
+    // The start released its lock and is waiting to retry, but its record is
+    // fresh for the wait it named, so a client reading in the wait sees it.
     const body = await read();
-    expect(body.state).toBe('stopped');
-    expect(body.start_in_progress).toBe(false);
+    expect(body.state).toBe('starting');
+    expect(body.start_in_progress).toBe(true);
   });
 
   it('leaves the lock as the holder had it', async () => {
@@ -461,6 +495,52 @@ describe('status while a start is in progress', () => {
     await read();
 
     expect(JSON.parse(store.get(wakeLockParam('dev'))!).owner).toBe('req-holder');
+  });
+});
+
+describe('status while a start is waiting between attempts', () => {
+  const read = async () => bodyOf(await start(event('dev', 'GET'), contextOf('req-read')));
+
+  it.each([null, 'stopped', 'pending'])('shows a fresh record with the instance %s', async (state) => {
+    store.set(startStateParam('dev'), recordOf(new Date(), FUTURE));
+    findManagedInstance.mockResolvedValue(state === null ? null : { instanceId: 'i-x', state });
+
+    const body = await read();
+
+    expect(body.state).toBe('starting');
+    expect(body.start_in_progress).toBe(true);
+  });
+
+  it('does not show a record whose freshness has passed', async () => {
+    store.set(startStateParam('dev'), recordOf(PAST, PAST));
+    findManagedInstance.mockResolvedValue(null);
+
+    const body = await read();
+
+    expect(body.state).toBe('stopped');
+    expect(body.start_in_progress).toBe(false);
+  });
+
+  it('still answers when the record cannot be read', async () => {
+    store.set(startStateParam('dev'), recordOf(new Date(), FUTURE));
+    ssmFailures.set('GetParameterCommand', awsError('ThrottlingException'));
+    findManagedInstance.mockResolvedValue(null);
+
+    const body = await read();
+
+    // The lock read and the record read fail together, so the reply is as if no start were in progress.
+    expect(body.start_in_progress).toBe(false);
+  });
+
+  it('keeps a running instance running under a fresh record', async () => {
+    store.set(startStateParam('dev'), recordOf(new Date(), FUTURE));
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+    isSsmAgentOnline.mockResolvedValue(false);
+
+    const body = await read();
+
+    expect(body.state).toBe('running');
+    expect(body.start_in_progress).toBe(true);
   });
 });
 

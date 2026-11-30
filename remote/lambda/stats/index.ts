@@ -20,6 +20,8 @@ import {
   taggedEnvNames,
 } from '../shared/environments';
 import { jsonResponse } from '../shared/http';
+import { wakeLockHeld } from '../shared/wake-lock';
+import { recordFresh } from '../shared/start-state';
 import { type StatsResult } from '../shared/stats';
 
 const TAG_KEY = requireEnv('TAG_KEY');
@@ -46,6 +48,23 @@ function retainUntilIfActive(instance: InstanceInfo | null): string | undefined 
     return until.toISOString();
   }
   return undefined;
+}
+
+/**
+ * Whether a start is in progress: the environment's lock is held, or a start's
+ * record is fresh — whichever client began the start. A start waiting between
+ * attempts holds no lock, so the record is the only thing that shows it. A
+ * read that fails is reported as no start in progress: a stats read must not
+ * fail over either.
+ */
+async function startInProgress(env: string): Promise<boolean> {
+  let lockHeld = false;
+  try {
+    lockHeld = await wakeLockHeld(env);
+  } catch (err) {
+    console.log(JSON.stringify({ phase: 'lock-read', environment: env, error: errorName(err) }));
+  }
+  return lockHeld || (await recordFresh(env));
 }
 
 /**
@@ -87,9 +106,11 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
   const instance = await findManagedInstance(TAG_KEY, TAG_VALUE, envFilter(env));
 
   if (!instance || instance.state !== 'running') {
+    const starting = await startInProgress(env);
+    const comingUp = !instance || instance.state === 'stopped' || instance.state === 'pending';
     const result: StatsResult = {
       environment: env,
-      state: instance?.state ?? (instance ? 'stopped' : 'undeployed'),
+      state: starting && comingUp ? 'starting' : (instance?.state ?? (instance ? 'stopped' : 'undeployed')),
       runner: deployConfig.runner,
       modelId: deployConfig.modelId,
       servedName: deployConfig.servedModelName,

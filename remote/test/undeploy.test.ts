@@ -155,8 +155,11 @@ function fullPlane() {
       throw awsError('ParameterNotFound');
     }
     if (commandName(cmd) === 'DeleteParameterCommand') {
-      // wake-lock was never there; the other two were.
+      // wake-lock and start-state were never there; the other two were.
       if (cmd.input.Name === '/cloud-vm-llm/glimmer/wake-lock') {
+        throw awsError('ParameterNotFound');
+      }
+      if (cmd.input.Name === '/cloud-vm-llm/glimmer/start-state') {
         throw awsError('ParameterNotFound');
       }
       return {};
@@ -224,12 +227,13 @@ describe('undeploy', () => {
       { SecretId: 'cloud-vm-llm/glimmer/daemon-token', ForceDeleteWithoutRecovery: true },
     ]);
     // Only this node's SSM state was deleted — and its schedule was
-    // deleted from the group by its own hashed-name prefix. The wake-lock was
-    // never there; its tolerated ParameterNotFound does not make the report.
+    // deleted from the group by its own hashed-name prefix. The wake-lock and
+    // the start-state were never there; their tolerated ParameterNotFound does
+    // not make the report.
     for (const [, input] of sent(ssmSend).filter(([n]) => n === 'DeleteParameterCommand')) {
       expect(input.Name.startsWith('/cloud-vm-llm/glimmer/')).toBe(true);
     }
-    expect(sentNames(ssmSend).filter((n) => n === 'DeleteParameterCommand')).toHaveLength(3);
+    expect(sentNames(ssmSend).filter((n) => n === 'DeleteParameterCommand')).toHaveLength(4);
     expect(sent(schedulerSend)).toContainEqual([
       'DeleteScheduleCommand',
       { Name: `${schedulerNamePrefix('glimmer')}1`, GroupName: 'test-group' },
@@ -309,6 +313,59 @@ describe('undeploy', () => {
     // An absent secret and absent schedules are tolerated, not errors.
     expect(secretsSend.mock.calls.length).toBeGreaterThan(0); // described, not deleted
     expect(sentNames(secretsSend)).not.toContain('DeleteSecretCommand');
+  });
+
+  it('releases the start-state record beside the wake-lock', async () => {
+    fullPlane();
+    ssmSend.mockImplementation(async (cmd: { input: { Name?: string } }) => {
+      if (commandName(cmd) === 'GetParameterCommand') {
+        if (cmd.input.Name === '/cloud-vm-llm/glimmer/deploy-config') {
+          return { Parameter: { Value: '{"runner":"llamacpp","modelId":"org/m","servedModelName":"m","contextSize":1}' } };
+        }
+        if (cmd.input.Name === '/cloud-vm-llm/glimmer/schedules') {
+          return { Parameter: { Value: '[]' } };
+        }
+        if (cmd.input.Name === '/cloud-vm-llm/glimmer/start-state') {
+          return { Parameter: { Value: '{"state":"starting","at":"2026-11-30T00:00:00.000Z","expiresAt":"2030-01-01T00:00:00.000Z"}' } };
+        }
+      }
+      if (commandName(cmd) === 'DeleteParameterCommand') {
+        if (cmd.input.Name === '/cloud-vm-llm/glimmer/wake-lock') {
+          throw awsError('ParameterNotFound');
+        }
+        return {};
+      }
+      return {};
+    });
+
+    const body = bodyOf(await handler(undeployEvent(), {} as Context));
+    expect(body.released).toContain('start-state');
+    // The start-state was actually deleted — the undeploy cannot leave a
+    // finished node reporting a start in progress.
+    expect(sent(ssmSend)).toContainEqual(['DeleteParameterCommand', { Name: '/cloud-vm-llm/glimmer/start-state' }]);
+  });
+
+  it('reports the start-state record on a dry run and deletes nothing', async () => {
+    fullPlane();
+    ssmSend.mockImplementation(async (cmd: { input: { Name?: string } }) => {
+      if (commandName(cmd) === 'GetParameterCommand') {
+        if (cmd.input.Name === '/cloud-vm-llm/glimmer/deploy-config') {
+          return { Parameter: { Value: '{"runner":"llamacpp","modelId":"org/m","servedModelName":"m","contextSize":1}' } };
+        }
+        if (cmd.input.Name === '/cloud-vm-llm/glimmer/schedules') {
+          return { Parameter: { Value: '[]' } };
+        }
+        if (cmd.input.Name === '/cloud-vm-llm/glimmer/start-state') {
+          return { Parameter: { Value: '{"state":"starting","at":"2026-11-30T00:00:00.000Z","expiresAt":"2030-01-01T00:00:00.000Z"}' } };
+        }
+      }
+      throw awsError('ParameterNotFound');
+    });
+
+    const body = bodyOf(await handler(undeployEvent(true), {} as Context));
+    expect(body.dryRun).toBe(true);
+    expect(body.released).toContain('start-state');
+    expect(sentNames(ssmSend).some((n) => n === 'DeleteParameterCommand')).toBe(false);
   });
 
   it('a GET with the undeploy action is still the state report, never a teardown', async () => {

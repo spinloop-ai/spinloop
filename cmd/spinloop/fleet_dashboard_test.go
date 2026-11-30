@@ -812,6 +812,9 @@ func TestDashHealthTierFor(t *testing.T) {
 		{"start in flight over an idle report is attention, never not serving",
 			fleet.NodeResult{Outcome: fleet.OutcomeOK, Metrics: metrics.Stats{State: "idle"}},
 			dashAction{verb: "start"}, dashAttention},
+		{"starting is attention, never healthy",
+			fleet.NodeResult{Outcome: fleet.OutcomeOK, Metrics: metrics.Stats{State: "starting"}},
+			dashAction{}, dashAttention},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

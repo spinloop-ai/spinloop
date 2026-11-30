@@ -294,9 +294,7 @@ whichever machine began the start, until the instance is running. Once it is
 running but still loading the model it reads `running` and not ready, as
 before. Two starts for one endpoint never launch two instances: the second is
 told "another start is in progress" and retries on its own, so running
-`start` twice, or from two machines, is safe. A start that is waiting for GPU
-capacity is between attempts, not in progress, and `status` does not show it.
-Stopping an endpoint during a start is always allowed; the start ends and
+`start` twice, or from two machines, is safe. A start that is waiting to retry — for GPU capacity, or for any other wait it named — releases its lock between attempts, but it leaves a record in the control plane, so `status` still shows `starting` while the start waits, and every client sees it. Stopping an endpoint during a start is always allowed; the start ends and
 reports that the instance was stopped, and a client that keeps retrying will
 wake it again.
 

@@ -370,15 +370,16 @@ func dashReadingAge(r fleet.NodeResult, now time.Time, staleAfter time.Duration)
 // then a crashed engine or a failed outcome is unhealthy; then a running
 // engine the daemon has explicitly reported not ready is attention — the case
 // this tier exists for, a cloud node whose process is up but still loading
-// weights; then an answer that carries no state at all is unknown; then a node
-// that answered with nothing serving is not serving, a faded dot rather than
-// the green of a node that is up and serving — idle, the daemon with nothing
-// started; stopped, a daemon engine that was stopped; undeployed, a cloud
-// cloud node with no instance at all; anything else, including a running
-// engine the daemon reports no readiness for at all (an older daemon, or a
-// runner with no known health check), is healthy, so this degrades to the
-// pre-readiness behaviour rather than showing a tier the daemon cannot
-// actually back.
+// weights; then a start in progress is attention, the same "working on
+// something" reading as an action in flight; then an answer that carries no
+// state at all is unknown; then a node that answered with nothing serving is
+// not serving, a faded dot rather than the green of a node that is up and
+// serving — idle, the daemon with nothing started; stopped, a daemon engine
+// that was stopped; undeployed, a cloud cloud node with no instance at all;
+// anything else, including a running engine the daemon reports no readiness
+// for at all (an older daemon, or a runner with no known health check), is
+// healthy, so this degrades to the pre-readiness behaviour rather than showing
+// a tier the daemon cannot actually back.
 func dashHealthTierFor(r fleet.NodeResult, a dashAction, stale bool) dashHealthTier {
 	switch {
 	case a.verb != "":
@@ -390,6 +391,8 @@ func dashHealthTierFor(r fleet.NodeResult, a dashAction, stale bool) dashHealthT
 	case !r.OK() || r.Metrics.State == "crashed":
 		return dashUnhealthy
 	case r.Metrics.State == "running" && r.Metrics.Ready == "not-ready":
+		return dashAttention
+	case r.Metrics.State == "starting":
 		return dashAttention
 	case r.Metrics.State == "":
 		return dashUnknown
