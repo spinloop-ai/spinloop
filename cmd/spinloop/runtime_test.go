@@ -222,7 +222,7 @@ func TestRuntimeInit_PrintsInstructions(t *testing.T) {
 	}
 	for _, want := range []string{
 		"npm install -g @aws/agentcore",
-		"agentcore create --name myproject --no-agent",
+		"agentcore create --name myproject --template empty",
 		"spinloop runtime deploy --project . --name strands",
 		"agentcore status --json",
 		"spinloop orchestrator --dispatch agentcore",

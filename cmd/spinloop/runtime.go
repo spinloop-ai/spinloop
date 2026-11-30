@@ -68,10 +68,10 @@ func runRuntimeInit() error {
   1. Install the AgentCore CLI (Node.js 20.x or newer):
        npm install -g @aws/agentcore
 
-  2. Create the project — an empty scaffold, so spinloop can add the harness
-     (the name must start with a letter and contain only alphanumeric
-     characters, up to 23):
-       agentcore create --name myproject --no-agent
+  2. Create the project — an empty scaffold, with no harness of its own
+     (the default template); the name must start with a letter and
+     contain only alphanumeric characters, up to 23:
+       agentcore create --name myproject --template empty
        cd myproject
 
   3. Deploy the strands harness into the project:
