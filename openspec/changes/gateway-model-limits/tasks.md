@@ -30,5 +30,5 @@
 
 ## 6. Redeploy and verify
 
-- [ ] 6.1 Apply the CDK change (the two Lambdas) and redeploy the control plane; verify the deployed gateway's `/v1/models` reports the context size
-- [ ] 6.2 Launch through the deployed gateway with `spinloop code --fleet <fleet>` and confirm the harness config carries the model's context and output limits, not the schema default
+- [x] 6.1 Apply the CDK change (the two Lambdas) and redeploy the control plane; verify the deployed gateway's `/v1/models` reports the context size
+- [x] 6.2 Launch through the deployed gateway with `spinloop code --fleet <fleet>` and confirm the harness config carries the model's context and output limits, not the schema default
