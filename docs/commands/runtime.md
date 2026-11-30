@@ -20,7 +20,7 @@ deploys it. The project is created first, with the AgentCore CLI — spinloop
 never creates one.
 
 `spinloop runtime init` prints the full flow — install the CLI, create an
-empty project scaffold with `--no-agent` (so spinloop can add the harness
+empty project scaffold (`--template empty`, so spinloop can add the harness
 itself), deploy the harness into it, check the deployment, then dispatch
 through it. The project name must start with a letter and contain only
 alphanumeric characters, up to 23 — `agentcore create --name my-project` is
