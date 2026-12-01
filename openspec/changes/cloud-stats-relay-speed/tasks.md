@@ -13,4 +13,4 @@
 
 ## 3. Verify
 
-- [ ] 3.1 Run `go test ./...` and `pnpm test` in `remote/`; verify all suites pass
+- [x] 3.1 Run `go test ./...` and `pnpm test` in `remote/`; verify all suites pass
