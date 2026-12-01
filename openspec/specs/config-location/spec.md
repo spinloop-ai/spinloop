@@ -24,16 +24,18 @@ stored control-plane credentials, the daemon state directory, and the CDK source
 directory. There SHALL be one resolver; the location SHALL NOT be computed
 independently in more than one place.
 
-What lives there SHALL be only state that is genuinely this machine's — a secret
-the caller stored, a build cache, or a daemon's own working state. No cloud
-node, control endpoint, plane address, or other fact about the cloud SHALL
-be recorded there, because the cloud is the record of the cloud.
-
 #### Scenario: All spinloop-owned state shares one root
 
 - **WHEN** the config directory resolves to a given path
 - **THEN** `config.json`, the stored credentials, the daemon state directory and
   the CDK source directory all resolve beneath that same path
+
+### Requirement: Only machine-local state lives in the config directory
+
+What lives there SHALL be only state that is genuinely this machine's — a secret
+the caller stored, a build cache, or a daemon's own working state. No cloud
+node, control endpoint, plane address, or other fact about the cloud SHALL
+be recorded there, because the cloud is the record of the cloud.
 
 #### Scenario: No cloud fact is stored
 

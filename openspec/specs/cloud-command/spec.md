@@ -88,9 +88,7 @@ Control-plane credentials SHALL be stored in `cloud-<region>.json` keystore
 files where the file store is in use (and in the OS keystore where one is
 reachable), with the same owner-only file modes as before. Nodes SHALL be
 stored nowhere: there is no `clouds/<name>/cloud.json` to write, read, or
-migrate, because the plane is the record of what is deployed. The CLI SHALL NOT
-read or write `remotes/<name>/remote.json` or `remote-<region>.json`, and SHALL
-NOT read a `clouds/<name>/cloud.json` left behind by an earlier version.
+migrate, because the plane is the record of what is deployed.
 
 #### Scenario: Writes use the new path
 
@@ -103,6 +101,12 @@ NOT read a `clouds/<name>/cloud.json` left behind by an earlier version.
 - **WHEN** `spinloop cloud deploy --node staging` finishes
 - **THEN** nothing beneath the configuration directory names `staging`, and
   `spinloop cloud ls` lists it from the plane
+
+### Requirement: Old registration files are never read or written
+
+The CLI SHALL NOT read or write `remotes/<name>/remote.json` or
+`remote-<region>.json`, and SHALL NOT read a `clouds/<name>/cloud.json`
+left behind by an earlier version.
 
 #### Scenario: Old registration is not found
 

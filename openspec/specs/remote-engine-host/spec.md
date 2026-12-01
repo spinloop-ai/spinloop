@@ -17,19 +17,14 @@ idleness rather than forming their own.
 ## Requirements
 ### Requirement: The instance engine runs under the daemon behind a token
 
-At boot the instance SHALL run `spinloop daemon` as its engine host, bound to
-every interface behind a per-environment bearer token, instead of a
+
+At boot the instance SHALL run `spinloop daemon` as its engine host, bound
+to every interface behind a per-environment bearer token, instead of a
 per-runner engine unit. The daemon's config directory SHALL be pinned to a
-fixed system path via `SPINLOOP_CONFIG_DIR` on its service unit, so it does not
-depend on `$HOME` (which a systemd service does not get) — what the boot
-writes and what the daemon reads are the same location. The boot sequence
-SHALL derive the daemon's deploy config from the environment's stored deploy
-config — with the cloud-owned settings (bind address and port, API-key
-delivery, the synced local weights path) resolved into it — write it under
-that pinned config directory, and request the engine's start through the
-control API once the daemon answers, so the boot start is the same explicit
-API start any client performs. The engine command the daemon runs SHALL be
-equivalent to the one the boot script previously installed for that runner.
+fixed system path via `SPINLOOP_CONFIG_DIR` on its service unit, so it does
+not depend on `$HOME` (which a systemd service does not get) — what the boot
+writes and what the daemon reads are the same location.
+
 
 #### Scenario: Boot starts the engine through the daemon
 
@@ -38,12 +33,30 @@ equivalent to the one the boot script previously installed for that runner.
 - **THEN** the daemon starts that engine serving the synced weights, and the
   endpoint answers on the instance's serving port as before
 
+### Requirement: The boot sequence
+
+
+The boot sequence SHALL derive the daemon's deploy config from the
+environment's stored deploy config — with the cloud-owned settings (bind
+address and port, API-key delivery, the synced local weights path) resolved
+into it — write it under that pinned config directory, and request the
+engine's start through the control API once the daemon answers, so the boot
+start is the same explicit API start any client performs.
+
+
 #### Scenario: The daemon reads what the boot wrote
 
 - **WHEN** the boot writes the deploy config under the daemon's pinned
   `SPINLOOP_CONFIG_DIR` and requests a start
 - **THEN** the daemon finds that deploy config and starts the engine, rather
   than reporting nothing to serve
+
+### Requirement: The engine command the daemon runs SHALL
+
+
+The engine command the daemon runs SHALL be equivalent to the one the boot
+script previously installed for that runner.
+
 
 #### Scenario: The control API is exposed only behind a token
 
@@ -59,18 +72,6 @@ own VPC, in the private subnets (with the gateway — a public subnet would give
 the Lambda no internet access for its AWS API calls) — with their own
 outbound-only security group — so the control plane reaches the engines and
 the daemon over the VPC network while its AWS API calls ride the NAT gateway.
-The control plane SHALL record its security group id in the well-known SSM
-parameter `/cloud-vm-llm/control-plane/security-group-id`, destroyed with the
-control plane, so the deploy Lambda can admit it on every environment without
-knowing where the control plane lives. The environment's security group SHALL
-admit the control plane's security group on both the engine port and the
-control API's port — the engine port alongside the deploying CIDR and the
-gateway's security group, the control API's port alone — so the control plane
-reaches the daemon at the instance's VPC-private IP whatever address the
-control plane happens to be at. The boot-failure marker remains the one SSM
-call on the wake path: the marker is a file on disk with no HTTP endpoint, so
-the start Lambda reads it over SSM and the stop and stats Lambdas carry no
-SSM grant at all.
 
 #### Scenario: The control plane reaches the daemon over the VPC network
 
@@ -92,8 +93,23 @@ SSM grant at all.
 - **THEN** it admits only the deploying CIDR and the gateway's security group
   on the engine port and nothing on the control API's port, rather than
   failing the deploy
+  The control plane SHALL record its security group id in the well-known SSM
+parameter `/cloud-vm-llm/control-plane/security-group-id`, destroyed with the
+control plane, so the deploy Lambda can admit it on every environment without
+knowing where the control plane lives.
+  The environment's security group SHALL
+admit the control plane's security group on both the engine port and the
+control API's port — the engine port alongside the deploying CIDR and the
+gateway's security group, the control API's port alone — so the control plane
+reaches the daemon at the instance's VPC-private IP whatever address the
+control plane happens to be at.
+  The boot-failure marker remains the one SSM
+call on the wake path: the marker is a file on disk with no HTTP endpoint, so
+the start Lambda reads it over SSM and the stop and stats Lambdas carry no
+SSM grant at all.
 
 ### Requirement: Control Lambdas read the daemon
+
 
 The stats path SHALL obtain engine and system metrics by calling the
 on-instance daemon's metrics endpoint at the instance's VPC-private IP,
@@ -103,22 +119,6 @@ preserve the reply shape `spinloop cloud metrics` renders today. The control
 plane SHALL NOT collect metrics by running per-metric shell commands on the
 instance.
 
-The idle check SHALL read the daemon's **status** endpoint at the instance's
-VPC-private IP and take the idle duration it reports as the answer to "has
-this engine been working?". It SHALL NOT compare counters itself, and the
-control plane SHALL keep no activity history of its own — no stored counter,
-no last-change time, no last-wake time.
-
-The wake's health poll SHALL likewise ask the instance's engine at its
-VPC-private IP over the VPC network, rather than over SSM.
-
-A daemon that cannot be reached, and a daemon whose reply carries no
-last-active time, SHALL both be treated as showing no activity, so an instance
-in either state is terminated once the idle threshold passes rather than left
-running. There SHALL be no second way of judging idleness for a daemon that
-does not report one: an instance running an spinloop older than this behaviour
-is handled by deploying the control plane after the images that carry it, not
-by a compatibility path in the check.
 
 #### Scenario: Stats flow through the daemon
 
@@ -127,6 +127,16 @@ by a compatibility path in the check.
   daemon's metrics endpoint and render in the existing bar, table and JSON
   formats unchanged
 
+### Requirement: The idle check SHALL read the daemon's
+
+
+The idle check SHALL read the daemon's **status** endpoint at the instance's
+VPC-private IP and take the idle duration it reports as the answer to "has
+this engine been working?". It SHALL NOT compare counters itself, and the
+control plane SHALL keep no activity history of its own — no stored counter,
+no last-change time, no last-wake time.
+
+
 #### Scenario: Idle detection uses the daemon's own idle time
 
 - **WHEN** the idle check runs against an instance whose daemon reports a
@@ -134,11 +144,30 @@ by a compatibility path in the check.
 - **THEN** it decides from the idle duration the daemon reports, and reads no
   counters and no stored activity history
 
+### Requirement: The wake's health poll SHALL likewise ask
+
+
+The wake's health poll SHALL likewise ask the instance's engine at its
+VPC-private IP over the VPC network, rather than over SSM. A daemon that
+cannot be reached, and a daemon whose reply carries no last-active time,
+SHALL both be treated as showing no activity, so an instance in either state
+is terminated once the idle threshold passes rather than left running.
+
+
 #### Scenario: An unreachable daemon shows no activity
 
 - **WHEN** the idle check cannot reach the daemon on an instance
 - **THEN** the instance is treated as showing no activity and is terminated
   once the idle threshold passes
+
+### Requirement: There SHALL be no second way of
+
+
+There SHALL be no second way of judging idleness for a daemon that does not
+report one: an instance running an spinloop older than this behaviour is
+handled by deploying the control plane after the images that carry it, not
+by a compatibility path in the check.
+
 
 #### Scenario: A daemon reporting no last-active time shows no activity
 
@@ -146,7 +175,10 @@ by a compatibility path in the check.
   time
 - **THEN** the instance is treated as showing no activity, and no counters are
   read to second-guess that
+
 ### Requirement: Crash recovery is preserved
+
+
 
 The instance SHALL restart a crashed engine automatically: a check installed
 by the boot SHALL ask the daemon's status periodically and request a start
@@ -155,6 +187,8 @@ rather than relying on an AMI-baked copy, and SHALL read the environment's
 bearer token from the root-only token file at runtime — never embedded in
 its own contents. The daemon itself remains restart-free; the recovery loop
 is instance plumbing.
+
+
 
 #### Scenario: Crashed engine comes back
 
@@ -170,9 +204,13 @@ is instance plumbing.
 
 ### Requirement: Engine logs keep shipping
 
+
+
 The engine's output SHALL continue to reach its CloudWatch log group and stay
 size-bounded on disk, sourced from the daemon's engine log file at its stable
 path. The boot log's shipping is unchanged.
+
+
 
 #### Scenario: Engine log reaches CloudWatch via the daemon's file
 
@@ -181,11 +219,15 @@ path. The boot log's shipping is unchanged.
 
 ### Requirement: Spinloop is installed during boot, not baked into the AMI
 
+
+
 The runtime AMIs for both runners SHALL NOT include a pinned spinloop release.
 Instead, the instance's boot sequence SHALL fetch and install the spinloop
 binary early — before the `spinloop-daemon` systemd unit is written and
 enabled — so the daemon has a binary to run once its unit starts. An AMI
 bake SHALL NOT need to change when only spinloop's own code changes.
+
+
 
 #### Scenario: The AMI carries no spinloop binary or version pin
 
@@ -207,6 +249,8 @@ bake SHALL NOT need to change when only spinloop's own code changes.
 
 ### Requirement: The spinloop install is idempotent
 
+
+
 The boot's spinloop install step SHALL be safe to run more than once: given the
 same resolved version, re-running it SHALL succeed without re-downloading an
 already-correct install, and an interrupted attempt SHALL never leave a
@@ -214,6 +258,8 @@ partially-installed or corrupted binary in place. The downloaded release
 SHALL be checksum-verified against its own published checksums before
 installation is considered complete, matching the verification the AMI bake
 performed previously.
+
+
 
 #### Scenario: Re-running the install step is a no-op when already correct
 
@@ -237,11 +283,15 @@ performed previously.
 
 ### Requirement: Spinloop version resolves from the deploy config, defaulting to latest
 
+
+
 The version of spinloop a boot installs SHALL come from the environment's
 deploy config: an explicit pinned version SHALL install exactly that release,
 and an absent pin SHALL install the latest published release. A pinned
 version that does not exist as a release SHALL fail the boot loudly rather
 than silently falling back to another version.
+
+
 
 #### Scenario: No pin installs latest
 

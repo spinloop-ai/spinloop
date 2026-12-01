@@ -12,18 +12,11 @@ them, and how its state is determined when it dies without reporting.
 
 ### Requirement: A seed is identified by the weights it produces
 
-A seed request SHALL be identified by what it would put into storage, derived
-from the same inputs that determine where the weights live. Two requests for the
-same weights SHALL therefore carry the same identity, and requests for different
-weights SHALL carry different identities, without a caller supplying or
-remembering an identifier.
-
-The identity SHALL be legible to an operator — something that can be read in a
-listing and typed into a command — rather than an opaque digest, and SHALL be
-stable across restarts of the control plane.
-
-A seed's identity SHALL NOT include the environment that asked for it: weights
-are shared, so one seed serves every environment that names that model.
+A seed request SHALL be identified by what it would put into storage,
+derived from the same inputs that determine where the weights live. Two
+requests for the same weights SHALL therefore carry the same identity, and
+requests for different weights SHALL carry different identities, without a
+caller supplying or remembering an identifier.
 
 #### Scenario: The same weights yield the same identity
 
@@ -36,6 +29,14 @@ are shared, so one seed serves every environment that names that model.
   locations
 - **THEN** they resolve to different seed identities
 
+### Requirement: The identity SHALL be legible to an
+
+The identity SHALL be legible to an operator — something that can be read in
+a listing and typed into a command — rather than an opaque digest, and SHALL
+be stable across restarts of the control plane. A seed's identity SHALL NOT
+include the environment that asked for it: weights are shared, so one seed
+serves every environment that names that model.
+
 #### Scenario: An operator can name a seed
 
 - **WHEN** an operator sees a seed in a listing
@@ -46,24 +47,9 @@ are shared, so one seed serves every environment that names that model.
 
 Requesting a seed that is already in flight SHALL join the existing job
 rather than start a second one, and SHALL report that job's identity.
-Convergence SHALL NOT depend on the caller having a lock or on the
-requests being spaced apart: two requests arriving at the same moment
-SHALL still produce one job. A seed whose compute has ceased — failed,
-stopped or reaped — is not in flight: a request for its weights SHALL
-start a fresh job for them rather than report the ceased seed as
-running.
-
-Requesting a seed for different weights SHALL start its own job, so
-unrelated seeds proceed in parallel.
-
-The number of jobs in flight at once SHALL be capped, counted over
-seeds whose compute is alive, and a request that would exceed the cap
-SHALL be refused with a reply that says so, so that a caller in a loop
-cannot launch unbounded compute.
-
-Once weights are present, a repeat request SHALL do nothing unless it
-explicitly asks to seed them again, so that re-seeding is deliberate
-rather than accidental.
+Convergence SHALL NOT depend on the caller having a lock or on the requests
+being spaced apart: two requests arriving at the same moment SHALL still
+produce one job.
 
 #### Scenario: A second request joins the first
 
@@ -82,6 +68,13 @@ rather than accidental.
 - **WHEN** two requests for the same weights arrive concurrently
 - **THEN** exactly one job exists afterwards, and both replies name it
 
+### Requirement: A seed whose compute has ceased —
+
+A seed whose compute has ceased — failed, stopped or reaped — is not in
+flight: a request for its weights SHALL start a fresh job for them rather
+than report the ceased seed as running. Requesting a seed for different
+weights SHALL start its own job, so unrelated seeds proceed in parallel.
+
 #### Scenario: Unrelated seeds run in parallel
 
 - **WHEN** seeds are requested for two different models
@@ -91,6 +84,15 @@ rather than accidental.
 
 - **WHEN** a request would exceed the cap on jobs in flight
 - **THEN** it is refused, and the reply says the cap was reached
+
+### Requirement: The number of jobs in flight at
+
+The number of jobs in flight at once SHALL be capped, counted over seeds
+whose compute is alive, and a request that would exceed the cap SHALL be
+refused with a reply that says so, so that a caller in a loop cannot launch
+unbounded compute. Once weights are present, a repeat request SHALL do
+nothing unless it explicitly asks to seed them again, so that re-seeding is
+deliberate rather than accidental.
 
 #### Scenario: A stopped seed holds no slot against the cap
 
@@ -107,23 +109,11 @@ rather than accidental.
 ### Requirement: A seed always stops costing money
 
 A seed's compute SHALL cease on success and on failure alike, without an
-operator intervening. No single failure mode SHALL be able to leave it running:
-the guarantee SHALL NOT rest solely on the job's own code completing, because a
-job killed by the kernel or hung on a network read runs no code.
-
-A seed SHALL have a bounded maximum lifetime, after which its compute ceases
-whatever state it believes it is in. A seed that has stopped making progress for
-longer than a stall threshold SHALL be treated as failed and its compute ceased,
-rather than left to hold resources until the maximum lifetime expires.
-
-Judging whether a seed is still making progress SHALL use the seed's own progress
-reports. It SHALL NOT be judged by the means used to judge an idle inference
-instance, which reports activity through an engine supervisor that a seed does
-not run.
-
-An operator override that holds an instance alive for debugging SHALL be honoured
-by the automatic paths, so a seed can be kept for inspection deliberately while
-still never being left running by accident.
+operator intervening. No single failure mode SHALL be able to leave it
+running: the guarantee SHALL NOT rest solely on the job's own code
+completing, because a job killed by the kernel or hung on a network read
+runs no code. A seed SHALL have a bounded maximum lifetime, after which its
+compute ceases whatever state it believes it is in.
 
 #### Scenario: A successful seed stops
 
@@ -141,6 +131,15 @@ still never being left running by accident.
 - **WHEN** a seed's process dies without running any of its own shutdown code
 - **THEN** its compute still ceases
 
+### Requirement: A seed that has stopped making progress
+
+A seed that has stopped making progress for longer than a stall threshold
+SHALL be treated as failed and its compute ceased, rather than left to hold
+resources until the maximum lifetime expires. Judging whether a seed is
+still making progress SHALL use the seed's own progress reports. It SHALL
+NOT be judged by the means used to judge an idle inference instance, which
+reports activity through an engine supervisor that a seed does not run.
+
 #### Scenario: The maximum lifetime is enforced
 
 - **WHEN** a seed has been running longer than the maximum seed lifetime
@@ -151,6 +150,12 @@ still never being left running by accident.
 - **WHEN** a seed has reported no progress for longer than the stall threshold
 - **THEN** it is treated as failed and its compute ceases, without waiting for the
   maximum lifetime
+
+### Requirement: An operator override that holds an instance
+
+An operator override that holds an instance alive for debugging SHALL be
+honoured by the automatic paths, so a seed can be kept for inspection
+deliberately while still never being left running by accident.
 
 #### Scenario: Idleness is judged from the seed's own reports
 
@@ -165,23 +170,13 @@ still never being left running by accident.
 
 ### Requirement: Progress and outcome are reported durably
 
-A seed SHALL report its progress and its outcome to CloudWatch as it works, in a
-form that both yields metrics and preserves a readable per-seed history. The
-reports SHALL outlive the compute that produced them, so a failed seed can be
-diagnosed after the instance that failed is gone.
-
-Reports SHALL carry enough to answer "what is it doing and how far has it got":
-the phase of work, the proportion transferred, and on failure a message naming
-what went wrong. Terminal outcomes — succeeded, failed, stopped — SHALL be
-reported as metrics, so that an alarm can be raised on them without reading logs.
-
-Metric identity SHALL NOT include the seed's identity, so that seeding a model
-does not create a metric that is billed for ever after that model is forgotten.
-Per-seed detail SHALL be carried in the record rather than in metric identity.
-
-A seed's records SHALL be addressable by its identity, so reading one seed's
-history does not require scanning others'. A re-seed of the same weights SHALL
-NOT have its records interleaved with the earlier attempt's.
+A seed SHALL report its progress and its outcome to CloudWatch as it works,
+in a form that both yields metrics and preserves a readable per-seed
+history. The reports SHALL outlive the compute that produced them, so a
+failed seed can be diagnosed after the instance that failed is gone. Reports
+SHALL carry enough to answer "what is it doing and how far has it got": the
+phase of work, the proportion transferred, and on failure a message naming
+what went wrong.
 
 #### Scenario: Progress is visible while the seed runs
 
@@ -194,6 +189,15 @@ NOT have its records interleaved with the earlier attempt's.
 - **WHEN** a seed fails and its compute ceases
 - **THEN** the records naming what went wrong are still readable
 
+### Requirement: Terminal outcomes — succeeded, failed, stopped —
+
+Terminal outcomes — succeeded, failed, stopped — SHALL be reported as
+metrics, so that an alarm can be raised on them without reading logs. Metric
+identity SHALL NOT include the seed's identity, so that seeding a model does
+not create a metric that is billed for ever after that model is forgotten.
+Per-seed detail SHALL be carried in the record rather than in metric
+identity.
+
 #### Scenario: Outcomes are alarm-able
 
 - **WHEN** a seed reaches a terminal outcome
@@ -205,6 +209,12 @@ NOT have its records interleaved with the earlier attempt's.
 - **THEN** the number of distinct billed metrics does not grow with the number of
   models seeded
 
+### Requirement: A seed's records SHALL be addressable by
+
+A seed's records SHALL be addressable by its identity, so reading one seed's
+history does not require scanning others'. A re-seed of the same weights
+SHALL NOT have its records interleaved with the earlier attempt's.
+
 #### Scenario: A re-seed is distinguishable from the attempt before it
 
 - **WHEN** weights are seeded again after an earlier attempt
@@ -213,6 +223,7 @@ NOT have its records interleaved with the earlier attempt's.
 
 ### Requirement: A seed's state combines what it reported with whether it exists
 
+
 A seed's state SHALL be derived from both its reports and the existence of its
 compute, because either alone is misleading: reports stop arriving when a job
 dies mid-way, and a live job that has not yet reported anything is not idle.
@@ -220,6 +231,7 @@ dies mid-way, and a live job that has not yet reported anything is not idle.
 A seed whose compute no longer exists and whose last report was not terminal
 SHALL be reported as failed, never as still in progress. A seed whose compute
 exists but which has reported nothing yet SHALL be reported as starting.
+
 
 #### Scenario: A seed that died mid-transfer is not reported as running
 
@@ -239,19 +251,11 @@ exists but which has reported nothing yet SHALL be reported as starting.
 
 ### Requirement: The transfer is robust without staging the whole model
 
-A seed SHALL NOT require local storage proportional to the size of the model it
-transfers, so that seeding a larger model does not require resizing anything.
-
-A transfer failure SHALL cost only the portion being transferred when it failed,
-not the whole file and not the whole job, so that a network blip part way through
-a large file does not restart it. Where a portion cannot be transferred after
-bounded retries, the seed SHALL fall back to a means that does complete rather
-than fail the job, so that robustness is never traded away for the absence of
-staging.
-
-Each file's integrity SHALL be verified against the checksum the source
-publishes, and a file that fails verification SHALL fail the seed rather than be
-stored, so that the manifest's guarantee is real.
+A seed SHALL NOT require local storage proportional to the size of the model
+it transfers, so that seeding a larger model does not require resizing
+anything. A transfer failure SHALL cost only the portion being transferred
+when it failed, not the whole file and not the whole job, so that a network
+blip part way through a large file does not restart it.
 
 #### Scenario: A model larger than local storage is seeded
 
@@ -262,6 +266,15 @@ stored, so that the manifest's guarantee is real.
 
 - **WHEN** a transfer fails part way through a large file
 - **THEN** only the failed portion is retried
+
+### Requirement: Where a portion cannot be transferred after
+
+Where a portion cannot be transferred after bounded retries, the seed SHALL
+fall back to a means that does complete rather than fail the job, so that
+robustness is never traded away for the absence of staging. Each file's
+integrity SHALL be verified against the checksum the source publishes, and a
+file that fails verification SHALL fail the seed rather than be stored, so
+that the manifest's guarantee is real.
 
 #### Scenario: A portion that keeps failing does not fail the job
 
@@ -275,6 +288,7 @@ stored, so that the manifest's guarantee is real.
 
 ### Requirement: Which files a seed takes is declared per engine
 
+
 Which of a model repository's files an engine needs SHALL be stated as a
 selection rule per engine, not as a script fragment, so that adding an engine
 does not mean writing boot shell.
@@ -282,6 +296,7 @@ does not mean writing boot shell.
 Where an engine requires exactly one file and the selection matches more than
 one, the seed SHALL fail and say so, rather than choose one and store an
 incomplete model.
+
 
 #### Scenario: An engine that takes the whole repository
 
@@ -300,6 +315,7 @@ incomplete model.
 
 ### Requirement: Seeding depends on no baked machine image
 
+
 Starting a seed SHALL NOT require a machine image to have been built first, so
 that seeding cannot fail because a bake has not run, and so that a seed does not
 borrow an image built for something else in order to obtain its tooling.
@@ -307,6 +323,7 @@ borrow an image built for something else in order to obtain its tooling.
 Whatever the seed needs beyond its base image SHALL be obtained from sources
 within the deployment's own control or within its cloud provider, rather than
 from a third party reached over the internet at boot.
+
 
 #### Scenario: Seeding into a deployment with no baked image
 
@@ -320,10 +337,12 @@ from a third party reached over the internet at boot.
 
 ### Requirement: Seed credentials are not disclosed
 
+
 The credential used to fetch from a gated model source SHALL NOT appear in any
 log the seed produces, in the boot output of its compute, or in that compute's
 console output. It SHALL be read by the program that needs it, not passed through
 a shell.
+
 
 #### Scenario: The source credential stays out of the logs
 

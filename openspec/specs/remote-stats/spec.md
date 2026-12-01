@@ -10,7 +10,12 @@ running cloud inference instance.
 
 ### Requirement: An environment's metrics are reported
 
-The system SHALL provide a `metrics` command (`spinloop metrics --node <name>`) that reports the current state of a cloud inference instance. It SHALL select which environment it reports on using the same `--node <name>` flag every other read verb uses. A Spinloop given as an argument is read only for its `ENV` instructions and adjacent `.env`, never to select the environment. When the instance is running, the report SHALL include the spinloop version from the daemon, carried by the stats Lambda reply.
+The system SHALL provide a `metrics` command (`spinloop metrics --node
+<name>`) that reports the current state of a cloud inference instance. It
+SHALL select which environment it reports on using the same `--node <name>`
+flag every other read verb uses. A Spinloop given as an argument is read
+only for its `ENV` instructions and adjacent `.env`, never to select the
+environment.
 
 #### Scenario: Stats with a running instance
 
@@ -27,6 +32,11 @@ The system SHALL provide a `metrics` command (`spinloop metrics --node <name>`) 
 - **WHEN** the user runs `spinloop metrics --node dev-2`
 - **THEN** the command reports on the `dev-2` environment's instance
 
+### Requirement: When the instance is running, the report
+
+When the instance is running, the report SHALL include the spinloop version
+from the daemon, carried by the stats Lambda reply.
+
 #### Scenario: Version is shown in stats output
 
 - **WHEN** the user runs `spinloop metrics --node <name>` with a running instance
@@ -40,7 +50,9 @@ The system SHALL provide a `metrics` command (`spinloop metrics --node <name>`) 
 
 ### Requirement: An environment's cost is reported on request
 
+
 When the user passes `--cost`, the stats report SHALL include an estimated on-demand cost for the current running session. The cost SHALL be computed from the instance type's on-demand price (fetched from the AWS Price List API for the deployed region) multiplied by the elapsed time since launch. Without `--cost`, no price lookup is performed and no cost is shown.
+
 
 #### Scenario: Cost is shown with flag
 
@@ -54,7 +66,12 @@ When the user passes `--cost`, the stats report SHALL include an estimated on-de
 
 ### Requirement: The metrics report's tabular display
 
-The stats output SHALL support four formats via the `--format` flag: `gauge` (default), `bar`, `table`, and `json`. The `gauge` format SHALL produce a compact display with horizontal progress gauges for the current reading, colour-coded by utilization level. The `bar` format SHALL produce a compact display drawing each resource series as a sparkline of the daemon's retained history, with each point colour-coded by its own utilization level. The `table` format SHALL produce a tab-separated key-value table, one line per metric, with the key column left-aligned and values right of it. The `json` format SHALL output the response as a JSON object to standard output. Progress and error messages SHALL go to standard error regardless of format.
+The stats output SHALL support four formats via the `--format` flag: `gauge`
+(default), `bar`, `table`, and `json`. The `gauge` format SHALL produce a
+compact display with horizontal progress gauges for the current reading,
+colour-coded by utilization level. The `bar` format SHALL produce a compact
+display drawing each resource series as a sparkline of the daemon's retained
+history, with each point colour-coded by its own utilization level.
 
 #### Scenario: Clean output
 
@@ -75,6 +92,13 @@ The stats output SHALL support four formats via the `--format` flag: `gauge` (de
 
 - **WHEN** the user runs `spinloop metrics --node <name> --format=bar`
 - **THEN** the output is in bar format, drawing each resource series as a sparkline of the daemon's retained history
+
+### Requirement: The `table` format SHALL produce a tab-separated
+
+The `table` format SHALL produce a tab-separated key-value table, one line
+per metric, with the key column left-aligned and values right of it. The
+`json` format SHALL output the response as a JSON object to standard output.
+Progress and error messages SHALL go to standard error regardless of format.
 
 #### Scenario: Gauge format is explicit
 
@@ -98,7 +122,12 @@ The stats output SHALL support four formats via the `--format` flag: `gauge` (de
 
 ### Requirement: The metrics report refreshes on request
 
-The system SHALL support a `--watch`/`-w` flag that repeatedly queries metrics every 60 seconds. When enabled, the command SHALL clear the screen and redraw the output in place for each refresh, producing no scrollback accumulation. Each refresh SHALL pre-render the metrics output into a buffer before clearing the screen, so the redisplay is instantaneous after the network round-trip. The command SHALL continue until the user sends `SIGINT` (Ctrl+C) or `SIGTERM`, at which point it SHALL exit cleanly.
+The system SHALL support a `--watch`/`-w` flag that repeatedly queries
+metrics every 60 seconds. When enabled, the command SHALL clear the screen
+and redraw the output in place for each refresh, producing no scrollback
+accumulation. Each refresh SHALL pre-render the metrics output into a buffer
+before clearing the screen, so the redisplay is instantaneous after the
+network round-trip.
 
 #### Scenario: Watch mode repeats output
 
@@ -115,6 +144,11 @@ The system SHALL support a `--watch`/`-w` flag that repeatedly queries metrics e
 - **WHEN** the user runs `spinloop metrics --node <name> --watch --format=json`
 - **THEN** each refresh clears the screen and outputs a JSON object
 
+### Requirement: The command SHALL continue until the user
+
+The command SHALL continue until the user sends `SIGINT` (Ctrl+C) or
+`SIGTERM`, at which point it SHALL exit cleanly.
+
 #### Scenario: Watch with cost
 
 - **WHEN** the user runs `spinloop metrics --node <name> --watch --cost`
@@ -129,19 +163,9 @@ The system SHALL support a `--watch`/`-w` flag that repeatedly queries metrics e
 
 The metrics report SHALL include how long it has been since the endpoint's
 engine last did any work, taken from the activity the on-instance daemon
-tracks, in every format the command supports. The figure exists to answer "is
-this endpoint doing anything?" at a glance, without the reader having to infer
-it from the running-request count.
-
-The figure SHALL be labelled "last active" rather than "idle": `idle` is
-already an engine *state* meaning nothing has been started, and one report
-SHALL NOT carry two meanings of the word. The elapsed time SHALL be rendered
-the same way the command's other durations are, so an uptime and a last-active
-figure read alike.
-
-An endpoint whose daemon reports no activity — because no engine has run yet,
-or because the daemon could not be reached — SHALL omit the figure rather than
-show one implying the endpoint has been quiet since it started.
+tracks, in every format the command supports. The figure exists to answer
+"is this endpoint doing anything?" at a glance, without the reader having to
+infer it from the running-request count.
 
 #### Scenario: A working endpoint reports its last activity
 
@@ -156,11 +180,25 @@ show one implying the endpoint has been quiet since it started.
   `--format=table`, or `--format=json`
 - **THEN** each output carries the last-active figure in its own idiom
 
+### Requirement: The figure SHALL be labelled "last active"
+
+The figure SHALL be labelled "last active" rather than "idle": `idle` is
+already an engine *state* meaning nothing has been started, and one report
+SHALL NOT carry two meanings of the word. The elapsed time SHALL be rendered
+the same way the command's other durations are, so an uptime and a
+last-active figure read alike.
+
 #### Scenario: An endpoint that has done nothing omits the figure
 
 - **WHEN** the user runs `spinloop metrics --node <name>` against an endpoint whose
   engine has not yet done any work
 - **THEN** the report shows no last-active figure
+
+### Requirement: An endpoint whose daemon reports no activity
+
+An endpoint whose daemon reports no activity — because no engine has run
+yet, or because the daemon could not be reached — SHALL omit the figure
+rather than show one implying the endpoint has been quiet since it started.
 
 #### Scenario: An unreachable daemon omits the figure
 
@@ -171,7 +209,9 @@ show one implying the endpoint has been quiet since it started.
 
 ### Requirement: History in the metrics report
 
+
 When the on-instance daemon's metrics reply carries a history of system readings, the report SHALL carry it through to the command's output: the `json` format SHALL include the readings, and the `bar` format SHALL draw them. Where the daemon's reply carries no history, the report SHALL omit the field and the `bar` format SHALL fall back per the bar format specification. The control plane's relay of the daemon's reply SHALL NOT alter the readings it carries.
+
 
 #### Scenario: JSON carries the daemon's history
 
@@ -192,34 +232,9 @@ When the on-instance daemon's metrics reply carries a history of system readings
 
 The stats Lambda's reply SHALL carry the instance's retention deadline — the
 time until which the idle sweep leaves the instance alone, parsed from the
-instance's Retain-Until tag, which the Lambda already reads — when that tag is
-a time in the future, and SHALL omit it when the tag is absent or a time that
-has passed. The deadline is a fact the control plane holds about the instance,
-not one the on-instance daemon reports: it SHALL be present for a stopped
-instance the sweep would otherwise terminate, and absent for an environment
-with no instance at all.
-
-A control plane that predates the field SHALL simply omit it, with no error:
-every reader of the reply treats an absent deadline as "no active retention"
-rather than as a failure.
-
-The client SHALL map the deadline onto the shared stats shape every fleet and
-cloud stats surface reads from, so a dashboard panel, a one-shot fleet report,
-and a one-shot cloud report cannot word the same read differently.
-
-The deadline SHALL be reported on the report's active-figure line — rendered by
-the client as a relative remaining time, e.g. `keep for 2h`, not the absolute
-timestamp — in every format the command supports, and omitted in every format
-when the read carries none, following the same omission rule the active figure
-uses for a figure it does not have.
-
-The relative remaining time SHALL be worded in hours and minutes only, with
-any zero unit dropped — `keep for 2h`, `keep for 1h 30m`, `keep for 24m` — and
-SHALL NOT carry a seconds component: a keep is set in minutes or hours, and in
-a panel that re-renders, a seconds figure changes on every refresh without
-changing what the operator can do about it. A remaining time of less than a
-minute SHALL still render — as `keep for 1m` — so the figure is present for
-any future deadline and absent only once the deadline has passed.
+instance's Retain-Until tag, which the Lambda already reads — when that tag
+is a time in the future, and SHALL omit it when the tag is absent or a time
+that has passed.
 
 #### Scenario: A retained instance's stats carry the deadline
 
@@ -234,6 +249,15 @@ any future deadline and absent only once the deadline has passed.
 - **THEN** the reply carries no deadline: a passed tag holds no active
   retention
 
+### Requirement: The deadline is a fact the control
+
+The deadline is a fact the control plane holds about the instance, not one
+the on-instance daemon reports: it SHALL be present for a stopped instance
+the sweep would otherwise terminate, and absent for an environment with no
+instance at all. A control plane that predates the field SHALL simply omit
+it, with no error: every reader of the reply treats an absent deadline as
+"no active retention" rather than as a failure.
+
 #### Scenario: An untagged or instance-less environment carries no deadline
 
 - **WHEN** the user reads the stats of an instance with no Retain-Until tag,
@@ -247,6 +271,12 @@ any future deadline and absent only once the deadline has passed.
 - **THEN** the read succeeds, the deadline is simply absent, and the rest of
   the report renders as before
 
+### Requirement: The client SHALL map the deadline onto
+
+The client SHALL map the deadline onto the shared stats shape every fleet
+and cloud stats surface reads from, so a dashboard panel, a one-shot fleet
+report, and a one-shot cloud report cannot word the same read differently.
+
 #### Scenario: Every format carries the deadline
 
 - **WHEN** the user reads the stats of a retained environment with `bar`,
@@ -254,11 +284,27 @@ any future deadline and absent only once the deadline has passed.
 - **THEN** each output carries the deadline in its own idiom on the active
    figure's line, and each omits it when the read carries none
 
+### Requirement: The deadline SHALL be reported on the
+
+The deadline SHALL be reported on the report's active-figure line — rendered
+by the client as a relative remaining time, e.g. `keep for 2h`, not the
+absolute timestamp — in every format the command supports, and omitted in
+every format when the read carries none, following the same omission rule
+the active figure uses for a figure it does not have.
+
 #### Scenario: The relative time carries no seconds
 
 - **WHEN** the user reads the stats of a retained environment whose deadline
   is two hours, five minutes, and thirty seconds away
 - **THEN** the report's active-figure line renders `keep for 2h 5m`
+
+### Requirement: The relative remaining time SHALL be worded
+
+The relative remaining time SHALL be worded in hours and minutes only, with
+any zero unit dropped — `keep for 2h`, `keep for 1h 30m`, `keep for 24m` —
+and SHALL NOT carry a seconds component: a keep is set in minutes or hours,
+and in a panel that re-renders, a seconds figure changes on every refresh
+without changing what the operator can do about it.
 
 #### Scenario: A whole-hour or whole-minute deadline drops zero units
 
@@ -268,6 +314,12 @@ any future deadline and absent only once the deadline has passed.
 - **THEN** the report's active-figure line renders `keep for 2h`, and later
   `keep for 24m`
 
+### Requirement: A remaining time of less than a
+
+A remaining time of less than a minute SHALL still render — as `keep for 1m`
+— so the figure is present for any future deadline and absent only once the
+deadline has passed.
+
 #### Scenario: A sub-minute keep still renders
 
 - **WHEN** the user reads the stats of a retained environment whose deadline
@@ -276,7 +328,11 @@ any future deadline and absent only once the deadline has passed.
 
 ### Requirement: The stats reply carries the engine's generation speed
 
-When the on-instance daemon's metrics reply carries a current generation speed — the engine's own generation rate in tokens per second, present only while the engine runs and has printed a timing figure since the last sampling tick — the stats reply SHALL carry it through unchanged, the same way the retained history readings ride the relay. The reply SHALL omit the figure when the daemon's reply carries none (an engine that reports no speed, a quiet engine, or a daemon that predates the figure), when the instance is stopped, and when the daemon is unreachable, and no reader SHALL treat an absent figure as a rate of zero. The client SHALL map the figure onto the shared stats shape every fleet and cloud stats surface reads from, so a dashboard panel, a one-shot fleet report, and a one-shot cloud report cannot word the same read differently.
+When the on-instance daemon's metrics reply carries a current generation
+speed — the engine's own generation rate in tokens per second, present only
+while the engine runs and has printed a timing figure since the last
+sampling tick — the stats reply SHALL carry it through unchanged, the same
+way the retained history readings ride the relay.
 
 #### Scenario: A generating engine's speed rides the reply
 
@@ -288,10 +344,23 @@ When the on-instance daemon's metrics reply carries a current generation speed �
 - **WHEN** the user reads the stats of a running instance whose daemon reports no current generation speed (an engine that printed no figure since the last tick, or one that reports none)
 - **THEN** the reply omits the figure, and the surfaces reading it omit or zero the speed row per the speed row's own rule
 
+### Requirement: The reply SHALL omit the figure when
+
+The reply SHALL omit the figure when the daemon's reply carries none (an
+engine that reports no speed, a quiet engine, or a daemon that predates the
+figure), when the instance is stopped, and when the daemon is unreachable,
+and no reader SHALL treat an absent figure as a rate of zero.
+
 #### Scenario: A stopped instance reports no current speed
 
 - **WHEN** the user reads the stats of a stopped instance
 - **THEN** the reply carries no current generation speed, and any history readings it carries keep their own speed points
+
+### Requirement: The client SHALL map the figure onto
+
+The client SHALL map the figure onto the shared stats shape every fleet and
+cloud stats surface reads from, so a dashboard panel, a one-shot fleet
+report, and a one-shot cloud report cannot word the same read differently.
 
 #### Scenario: An unreachable daemon omits the figure
 

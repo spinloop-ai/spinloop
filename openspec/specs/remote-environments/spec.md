@@ -12,6 +12,7 @@ machine's local state — is the record of what is deployed.
 
 ### Requirement: Node name validity
 
+
 A node name SHALL be a plain name, not a path: it SHALL NOT contain a
 path separator, and it SHALL satisfy the shape the control plane accepts for a
 node name. A `--node` value that is not a plain identifier SHALL be
@@ -20,6 +21,7 @@ rejected saying a node name is a plain identifier.
 Because a name identifies one node on the plane the caller's credentials
 resolve, the same name on two planes SHALL be two nodes, and the same
 name on one plane SHALL be one node however many people use it.
+
 
 #### Scenario: A path-like value is not a name
 
@@ -42,12 +44,14 @@ name on one plane SHALL be one node however many people use it.
 
 ### Requirement: Listing nodes
 
+
 `spinloop cloud ls` SHALL print every node deployed on the resolved
 plane with its deployer, what it serves, its address and its state, rather than
 what this machine has recorded. With no nodes on the plane it SHALL say
 so plainly rather than printing nothing. Where the plane cannot be resolved or
 reached it SHALL fail naming where it looked rather than printing a partial
 list.
+
 
 #### Scenario: Listing shows each node
 
@@ -89,18 +93,11 @@ list.
 
 ### Requirement: A node names the harness provider
 
-When a Spinloop is applied with an `--node <name>` flag, the harness provider
-SHALL be keyed on the node name rather than the `PROVIDER` value, and
-the default model SHALL read as `<node>/<model>`. The `PROVIDER` entry
+When a Spinloop is applied with an `--node <name>` flag, the harness
+provider SHALL be keyed on the node name rather than the `PROVIDER` value,
+and the default model SHALL read as `<node>/<model>`. The `PROVIDER` entry
 SHALL still supply the engine configuration (its options, API-key node
-variable, and base URL). The flag SHALL name a node deployed on the
-resolved plane: a value with no such node SHALL fail saying the plane
-holds no node of that name and that `spinloop cloud deploy --node <name>`
-creates one. A Spinloop's own `BASEURL` SHALL still supply the applied base
-URL, as it does when a fleet is named; where the Spinloop states none, the base
-URL SHALL be the node's own address as the plane reports it, without
-starting the node. Unapplying with the same `--node` flag SHALL remove
-the provider that apply wrote.
+variable, and base URL).
 
 #### Scenario: The flag becomes the provider name
 
@@ -116,6 +113,15 @@ the provider that apply wrote.
 - **THEN** the provider is keyed `dev-1` and configured with the Spinloop's
   `BASEURL`
 
+### Requirement: The flag SHALL name a node deployed
+
+The flag SHALL name a node deployed on the resolved plane: a value with no
+such node SHALL fail saying the plane holds no node of that name and that
+`spinloop cloud deploy --node <name>` creates one. A Spinloop's own
+`BASEURL` SHALL still supply the applied base URL, as it does when a fleet
+is named; where the Spinloop states none, the base URL SHALL be the node's
+own address as the plane reports it, without starting the node.
+
 #### Scenario: No BASEURL takes the node's address from the plane
 
 - **WHEN** a Spinloop stating no `BASEURL` is applied with `--node dev-1`
@@ -129,6 +135,11 @@ the provider that apply wrote.
 - **THEN** the command fails saying the plane holds no such node and that
   `spinloop cloud deploy --node missing` creates it
 
+### Requirement: Unapplying with the same `--node` flag SHALL
+
+Unapplying with the same `--node` flag SHALL remove the provider that apply
+wrote.
+
 #### Scenario: Unapply removes the node-named provider
 
 - **WHEN** a Spinloop is applied with `--node dev-1` and then unapplied with
@@ -137,16 +148,10 @@ the provider that apply wrote.
 
 ### Requirement: Cloud provider display name
 
-When a Spinloop is applied with an `--node` flag, the harness provider's display
-name SHALL be distinct from that of the local engine of the same kind, so the
-cloud environment and a local provider built from the same `PROVIDER` entry
-are told apart in a harness model picker. The display name SHALL combine the
-catalogue engine's display name with the environment name named by the flag
-(for example `llama.cpp (dev-2)`); when the catalogue entry has no display
-name, the environment name SHALL be used on its own. This labelling SHALL apply
-only to the display name — the provider key, the `<environment>/<model>`
-default model, the engine options, the API-key environment variable, and the
-base URL are unchanged from the existing cloud-naming behaviour.
+When a Spinloop is applied with an `--node` flag, the harness provider's
+display name SHALL be distinct from that of the local engine of the same
+kind, so the cloud environment and a local provider built from the same
+`PROVIDER` entry are told apart in a harness model picker.
 
 #### Scenario: A cloud provider is labelled with its environment
 
@@ -156,12 +161,26 @@ base URL are unchanged from the existing cloud-naming behaviour.
   is `llama.cpp (dev-2)`, distinct from a local `llamacpp` provider's
   `llama.cpp`
 
+### Requirement: The display name SHALL combine the
+
+The display name SHALL combine the catalogue engine's display name with the
+environment name named by the flag (for example `llama.cpp (dev-2)`); when
+the catalogue entry has no display name, the environment name SHALL be used
+on its own.
+
 #### Scenario: A local and a cloud engine of the same kind are distinguishable
 
 - **WHEN** both a local `llamacpp` provider and a cloud `dev-2` provider built
   from the same engine are present in the harness config
 - **THEN** their display names differ, so the two appear as separate rows in
   the harness model picker rather than two identical `llama.cpp` rows
+
+### Requirement: This labelling SHALL apply
+
+This labelling SHALL apply only to the display name — the provider key, the
+`<environment>/<model>` default model, the engine options, the API-key
+environment variable, and the base URL are unchanged from the existing
+cloud-naming behaviour.
 
 #### Scenario: An engine with no display name falls back to the environment name
 
@@ -171,18 +190,12 @@ base URL are unchanged from the existing cloud-naming behaviour.
 
 ### Requirement: A node resolves by name on the plane
 
-A node SHALL be resolved by its name and nothing else: the node
-of that name on the plane the caller's credentials and region resolve. No name
-SHALL resolve by a different rule from any other, and no local file SHALL be
+A node SHALL be resolved by its name and nothing else: the node of that name
+on the plane the caller's credentials and region resolve. No name SHALL
+resolve by a different rule from any other, and no local file SHALL be
 consulted for any name, so a command that resolves a node never
-special-cases the name it was given and never depends on what this machine has
-deployed.
-
-Where the caller's variables supply a complete set of control endpoints, those
-SHALL be the plane, so the cloud commands work in a place with no
-CloudFormation-visible stack. In that case the **name given** SHALL be the
-node identifier sent with each control call — the identifier the shared
-lifecycle endpoints use to tell one instance from another.
+special-cases the name it was given and never depends on what this machine
+has deployed.
 
 #### Scenario: A named node is found on the plane
 
@@ -196,6 +209,14 @@ lifecycle endpoints use to tell one instance from another.
 - **WHEN** a command runs with `--node prod` and a file for a node
   `prod` exists under the configuration directory from an earlier version
 - **THEN** the command uses the plane's answer and does not read that file
+
+### Requirement: Where the caller's variables supply a complete
+
+Where the caller's variables supply a complete set of control endpoints,
+those SHALL be the plane, so the cloud commands work in a place with no
+CloudFormation-visible stack. In that case the **name given** SHALL be the
+node identifier sent with each control call — the identifier the shared
+lifecycle endpoints use to tell one instance from another.
 
 #### Scenario: Overrides configure a plane with no stack
 
