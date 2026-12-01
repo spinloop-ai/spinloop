@@ -144,14 +144,17 @@ func TestSavePreferenceKeepsAliases(t *testing.T) {
 
 func TestNamesAndLookup(t *testing.T) {
 	names := Names()
-	if len(names) != 3 || names[0] != "lucinate" || names[1] != "opencode" || names[2] != "pi" {
-		t.Errorf("Names = %v, want [lucinate opencode pi]", names)
+	if len(names) != 4 || names[0] != "lucinate" || names[1] != "opencode" || names[2] != "pi" || names[3] != "strands" {
+		t.Errorf("Names = %v, want [lucinate opencode pi strands]", names)
 	}
 	if _, ok := Lookup("pi"); !ok {
 		t.Error("Lookup(pi) should succeed")
 	}
 	if _, ok := Lookup("lucinate"); !ok {
 		t.Error("Lookup(lucinate) should succeed")
+	}
+	if _, ok := Lookup("strands"); !ok {
+		t.Error("Lookup(strands) should succeed")
 	}
 	if _, ok := Lookup("nope"); ok {
 		t.Error("Lookup(nope) should fail")

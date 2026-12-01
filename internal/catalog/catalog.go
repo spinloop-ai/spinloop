@@ -17,11 +17,11 @@ import (
 // override.
 const ProvidersEnv = "SPINLOOP_PROVIDERS"
 
-// baseURLEnv names the environment variable that overrides the provider's API
+// BaseURLEnv names the environment variable that overrides the provider's API
 // base URL, regardless of which provider is selected. The --base-url flag takes
 // precedence over it; both win over the catalogue's static and per-provider
 // (optionsFromEnv) base URLs.
-const baseURLEnv = "SPINLOOP_BASE_URL"
+const BaseURLEnv = "SPINLOOP_BASE_URL"
 
 // providersYAML is the externalised provider/model-family catalogue, embedded
 // into the binary at build time but maintained as a plain file.
@@ -200,7 +200,7 @@ func BuildProviderBlock(id string, p *Provider, modelOverride, baseURLOverride s
 
 	options := p.ResolveOptions(resolve)
 	if baseURLOverride == "" {
-		baseURLOverride = resolve(baseURLEnv)
+		baseURLOverride = resolve(BaseURLEnv)
 	}
 	if baseURLOverride != "" {
 		options["baseURL"] = baseURLOverride
@@ -316,7 +316,7 @@ func BuildPiProvider(id string, p *Provider, modelOverride, baseURLOverride stri
 
 	options := p.ResolveOptions(resolve)
 	if baseURLOverride == "" {
-		baseURLOverride = resolve(baseURLEnv)
+		baseURLOverride = resolve(BaseURLEnv)
 	}
 	// Precedence: the explicit override (--base-url, then SPINLOOP_BASE_URL), then
 	// the provider's own endpoint variable, then the catalogue's Pi endpoint,
@@ -403,7 +403,7 @@ func BuildLucinateConnection(id string, p *Provider, modelOverride, baseURLOverr
 
 	options := p.ResolveOptions(resolve)
 	if baseURLOverride == "" {
-		baseURLOverride = resolve(baseURLEnv)
+		baseURLOverride = resolve(BaseURLEnv)
 	}
 	// Same precedence as BuildPiProvider: explicit override, then the provider's
 	// own endpoint variable, then the catalogue's lucinate endpoint, then its

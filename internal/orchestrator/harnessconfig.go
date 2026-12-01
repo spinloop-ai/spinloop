@@ -36,6 +36,15 @@ type HarnessConfig struct {
 	BaseDir  string `yaml:"baseDir"`
 	Startup  string `yaml:"startup"`
 	Shutdown string `yaml:"shutdown"`
+	// DispatchAgentcore is the AgentCore project directory the
+	// agentcore backend invokes — the way dispatch-image configures
+	// the docker backend. An explicit --dispatch-agentcore flag wins
+	// over it.
+	DispatchAgentcore string `yaml:"dispatch-agentcore"`
+	// DispatchAgentcoreHarness is the harness the agentcore backend
+	// invokes — the way dispatch-image configures the docker backend.
+	// An explicit --dispatch-agentcore-harness flag wins over it.
+	DispatchAgentcoreHarness string `yaml:"dispatch-agentcore-harness"`
 }
 
 // hasLifecycle reports whether hc names a startup or shutdown script — the

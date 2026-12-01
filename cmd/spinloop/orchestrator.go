@@ -21,6 +21,7 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/harness"
 	"github.com/spinloop-ai/spinloop/internal/orchestrator"
+	"github.com/spinloop-ai/spinloop/internal/runtime"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -32,6 +33,7 @@ func orchestratorCmd() *cobra.Command {
 	var listen, apiToken, apiTokenFile string
 	var loopback bool
 	var dispatchBackend, dispatchImage, harnessConfigPath string
+	var dispatchAgentcore, dispatchAgentcoreHarness string
 	c := &cobra.Command{
 		Use:   "orchestrator",
 		Short: "work a backlog of items against the fleet, at the fleet's pace",
@@ -82,7 +84,7 @@ without a separate call to spinloop work list.`,
 			if err != nil {
 				return err
 			}
-			return runOrchestratorCommand(gateway, itemsPath, tokenVar, harnessName, c.Flags().Changed("harness"), logLevel, createItemDirs, listenAddr, apiToken, apiTokenFile, dispatchBackend, c.Flags().Changed("dispatch"), dispatchImage, harnessConfigPath)
+			return runOrchestratorCommand(gateway, itemsPath, tokenVar, harnessName, c.Flags().Changed("harness"), logLevel, createItemDirs, listenAddr, apiToken, apiTokenFile, dispatchBackend, c.Flags().Changed("dispatch"), dispatchImage, harnessConfigPath, dispatchAgentcore, c.Flags().Changed("dispatch-agentcore"), dispatchAgentcoreHarness, c.Flags().Changed("dispatch-agentcore-harness"))
 		},
 	}
 
@@ -99,14 +101,17 @@ without a separate call to spinloop work list.`,
 	fs.BoolVarP(&loopback, "loopback", "l", false, "serve the work list API on loopback on the default port ("+orchestrator.LoopbackListen+"); needs no token")
 	fs.StringVar(&apiTokenFile, "api-token-file", "", "read the work list API's bearer token from this file")
 	fs.StringVar(&apiToken, "api-token", "", "the work list API's bearer token")
-	fs.StringVar(&dispatchBackend, "dispatch", "bare", "how an admitted item's agent runs: bare (a host process) or docker (a container)")
+	fs.StringVar(&dispatchBackend, "dispatch", "bare", "how an admitted item's agent runs: bare (a host process), docker (a container) or agentcore (a deployed AgentCore harness)")
 	fs.StringVar(&dispatchImage, "dispatch-image", "", "the agent image the docker backend runs (default: ghcr.io/spinloop-ai/agent:<spinloop's version>); only meaningful with --dispatch docker")
+	fs.StringVar(&dispatchAgentcore, "dispatch-agentcore", "", "the AgentCore project the agentcore backend invokes; only meaningful with --dispatch agentcore")
+	fs.StringVar(&dispatchAgentcoreHarness, "dispatch-agentcore-harness", "", "the harness the agentcore backend invokes (the name it was deployed under); only meaningful with --dispatch agentcore")
 	fs.StringVar(&harnessConfigPath, "harness-config", "", "the harness.yaml to read (default: harness.yaml beside the items file, where one exists)")
 	compRegister(c, "items", compFiles)
 	compRegister(c, "harness", compHarnessNames)
 	compRegister(c, "log-level", compLogLevel)
 	compRegister(c, "dispatch", compDispatchBackends)
 	compRegister(c, "harness-config", compFiles)
+	compRegister(c, "dispatch-agentcore", compFiles)
 	return c
 }
 
@@ -170,7 +175,7 @@ func orchestratorListenAddr(listen string, listenExplicit, loopback bool) (strin
 // and then the work list API standing before the run's first pass, the way
 // the gateway has its handler in before a signal can arrive, held until the
 // signal ends the run and the server goes down with it.
-func runOrchestratorCommand(gatewayAddr, itemsPath, token, harnessName string, harnessChanged bool, logLevel string, createItemDirs bool, listenAddr, apiToken, apiTokenFile, dispatchBackend string, dispatchChanged bool, dispatchImage, harnessConfigPath string) error {
+func runOrchestratorCommand(gatewayAddr, itemsPath, token, harnessName string, harnessChanged bool, logLevel string, createItemDirs bool, listenAddr, apiToken, apiTokenFile, dispatchBackend string, dispatchChanged bool, dispatchImage, harnessConfigPath, dispatchAgentcore string, dispatchAgentcoreChanged bool, dispatchAgentcoreHarness string, dispatchAgentcoreHarnessChanged bool) error {
 	hc, err := orchestrator.LoadHarnessConfig(harnessConfigPath, itemsPath)
 	if err != nil {
 		return err
@@ -219,6 +224,18 @@ func runOrchestratorCommand(gatewayAddr, itemsPath, token, harnessName string, h
 		backend, backendSource = hc.Dispatch, "harness.yaml's dispatch"
 	}
 
+	// --dispatch-agentcore, and --dispatch-agentcore-harness, win outright;
+	// harness.yaml's own fields are the run's choice where the flag is not
+	// given.
+	agentcoreProject := dispatchAgentcore
+	if !dispatchAgentcoreChanged && hc.DispatchAgentcore != "" {
+		agentcoreProject = hc.DispatchAgentcore
+	}
+	agentcoreHarness := dispatchAgentcoreHarness
+	if !dispatchAgentcoreHarnessChanged && hc.DispatchAgentcoreHarness != "" {
+		agentcoreHarness = hc.DispatchAgentcoreHarness
+	}
+
 	var dispatch orchestrator.Launcher
 	switch backend {
 	case "", "bare":
@@ -232,8 +249,22 @@ func runOrchestratorCommand(gatewayAddr, itemsPath, token, harnessName string, h
 			image = orchestrator.DefaultDockerImage(version)
 		}
 		dispatch = orchestrator.NewDockerLauncher(h, gatewayAddr, token, image, createItemDirs).WithHarnessConfig(hc).WithBaseDir(hc.BaseDir)
+	case "agentcore":
+		if agentcoreProject == "" {
+			return fmt.Errorf("the agentcore backend needs a project: set --dispatch-agentcore, or carry dispatch-agentcore in harness.yaml")
+		}
+		if err := runtime.ValidateProject(agentcoreProject); err != nil {
+			return fmt.Errorf("the agentcore backend's project: %v", err)
+		}
+		if agentcoreHarness == "" {
+			return fmt.Errorf("the agentcore backend needs a harness to invoke: set --dispatch-agentcore-harness, or carry dispatch-agentcore-harness in harness.yaml")
+		}
+		if err := orchestrator.CheckAgentcoreCLI(); err != nil {
+			return err
+		}
+		dispatch = orchestrator.NewAgentcoreLauncher(h, gatewayAddr, token, agentcoreProject, agentcoreHarness, createItemDirs).WithBaseDir(hc.BaseDir)
 	default:
-		return fmt.Errorf("unknown %s %q: expected bare or docker", backendSource, backend)
+		return fmt.Errorf("unknown %s %q: expected bare, docker or agentcore", backendSource, backend)
 	}
 
 	store, err := orchestrator.OpenStore(itemsPath)

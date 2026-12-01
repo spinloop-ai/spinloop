@@ -426,7 +426,7 @@ stored key itself, and nothing needs exporting:
   file into the config (`"apiKey": "{file:/Users/you/.unsloth/studio/auth/…}"`),
   never the key. opencode reads the file itself, so a plain `opencode` and
   opencode's background service both authenticate, however they were started.
-- **Pi and lucinate:** the config references `UNSLOTH_API_KEY`, and
+- **Pi, lucinate and strands:** the config references `UNSLOTH_API_KEY`, and
   `spinloop code` starts the agent with it set.
 
 If `UNSLOTH_API_KEY` is set when you apply, the opencode config references the
@@ -437,8 +437,8 @@ then taken from the harness's default model (for opencode, `unsloth/…`), and
 the endpoint from the harness's config. A harness with no default model, such
 as Pi, is checked for every provider in its config.
 
-- Pi or lucinate started yourself, outside `spinloop code`, still needs
-  `UNSLOTH_API_KEY` exported, because their config only references it.
+- Pi, lucinate or strands started yourself, outside `spinloop code`, still
+  needs `UNSLOTH_API_KEY` exported, because their config only references it.
 - The opencode config holds the key file's path from when it was applied. If
   Studio ever stores its key under a new file name, apply the Spinloop again.
 - A Studio on another machine (a non-local `BASEURL` or `UNSLOTH_BASE_URL`)
