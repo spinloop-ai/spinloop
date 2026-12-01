@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -54,7 +55,7 @@ func TestRankPrefersIdleThenActive(t *testing.T) {
 	}
 	want := Want{Model: "qwen"}
 
-	got, err := cfg.choose(results, want)
+	got, err := cfg.choose(context.Background(), results, want)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +67,7 @@ func TestRankPrefersIdleThenActive(t *testing.T) {
 	}
 
 	want.Prefer = PreferActive
-	got, err = cfg.choose(results, want)
+	got, err = cfg.choose(context.Background(), results, want)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +84,7 @@ func TestBusyEngineIsLastResortUnderIdle(t *testing.T) {
 		runningNode("busy", "qwen", 0),
 		runningNode("quiet", "qwen", 900),
 	}
-	got, err := cfg.choose(results, Want{Model: "qwen"})
+	got, err := cfg.choose(context.Background(), results, Want{Model: "qwen"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,12 +101,12 @@ func TestNeverActiveRanksAtBothEnds(t *testing.T) {
 		runningNode("fresh", "qwen", -1),
 		runningNode("used", "qwen", 30),
 	}
-	if got, err := cfg.choose(results, Want{Model: "qwen"}); err != nil {
+	if got, err := cfg.choose(context.Background(), results, Want{Model: "qwen"}); err != nil {
 		t.Fatal(err)
 	} else if got.Node.Name != "fresh" {
 		t.Errorf("prefer idle chose %q, want fresh", got.Node.Name)
 	}
-	if got, err := cfg.choose(results, Want{Model: "qwen", Prefer: PreferActive}); err != nil {
+	if got, err := cfg.choose(context.Background(), results, Want{Model: "qwen", Prefer: PreferActive}); err != nil {
 		t.Fatal(err)
 	} else if got.Node.Name != "used" {
 		t.Errorf("prefer active chose %q, want used", got.Node.Name)
@@ -119,7 +120,7 @@ func TestTiesBreakByFleetFileOrder(t *testing.T) {
 		runningNode("second", "qwen", 100),
 	}
 	for i := 0; i < 5; i++ {
-		got, err := cfg.choose(results, Want{Model: "qwen"})
+		got, err := cfg.choose(context.Background(), results, Want{Model: "qwen"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -135,7 +136,7 @@ func TestUnreachableNodesAreSkipped(t *testing.T) {
 		downNode("down", OutcomeUnreachable),
 		runningNode("up", "qwen", 10),
 	}
-	got, err := cfg.choose(results, Want{Model: "qwen"})
+	got, err := cfg.choose(context.Background(), results, Want{Model: "qwen"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +149,7 @@ func TestUnreachableNodesAreSkipped(t *testing.T) {
 func TestAliasMatchesWhatTheNodeReports(t *testing.T) {
 	cfg := testConfig(t, "a")
 	results := []NodeResult{runningNode("a", "qwen3", 10)}
-	if _, err := cfg.choose(results, Want{Model: "unsloth/Qwen3:Q4", Alias: "qwen3"}); err != nil {
+	if _, err := cfg.choose(context.Background(), results, Want{Model: "unsloth/Qwen3:Q4", Alias: "qwen3"}); err != nil {
 		t.Errorf("alias should match what the node reports: %v", err)
 	}
 }
@@ -156,7 +157,7 @@ func TestAliasMatchesWhatTheNodeReports(t *testing.T) {
 // A Spinloop naming no model wants any running engine.
 func TestNoModelMatchesAnyRunningNode(t *testing.T) {
 	cfg := testConfig(t, "a")
-	if _, err := cfg.choose([]NodeResult{runningNode("a", "whatever", 1)}, Want{}); err != nil {
+	if _, err := cfg.choose(context.Background(), []NodeResult{runningNode("a", "whatever", 1)}, Want{}); err != nil {
 		t.Errorf("a launch naming no model should take any running node: %v", err)
 	}
 }
@@ -168,7 +169,7 @@ func TestNoneServingCarriesTheFleetState(t *testing.T) {
 		runningNode("other", "different-model", 10),
 		downNode("down", OutcomeUnauthorized),
 	}
-	_, err := cfg.choose(results, Want{Model: "qwen"})
+	_, err := cfg.choose(context.Background(), results, Want{Model: "qwen"})
 	var none *ErrNoneServing
 	if !errors.As(err, &none) {
 		t.Fatalf("err = %v, want ErrNoneServing", err)
@@ -186,7 +187,7 @@ func TestNoneServingCarriesTheFleetState(t *testing.T) {
 func TestWholeFleetDownNamesEveryNode(t *testing.T) {
 	cfg := testConfig(t, "a", "b")
 	results := []NodeResult{downNode("a", OutcomeUnreachable), downNode("b", OutcomeConfigError)}
-	_, err := cfg.choose(results, Want{Model: "qwen"})
+	_, err := cfg.choose(context.Background(), results, Want{Model: "qwen"})
 	if err == nil {
 		t.Fatal("expected a failure")
 	}
@@ -202,7 +203,7 @@ func TestWholeFleetDownNamesEveryNode(t *testing.T) {
 func TestPinnedNodeServingSomethingElseFails(t *testing.T) {
 	cfg := testConfig(t, "gpu")
 	results := []NodeResult{runningNode("gpu", "other-model", 5)}
-	_, err := cfg.choose(results, Want{Model: "qwen", Node: "gpu"})
+	_, err := cfg.choose(context.Background(), results, Want{Model: "qwen", Node: "gpu"})
 	if err == nil {
 		t.Fatal("expected a failure")
 	}
@@ -216,7 +217,7 @@ func TestPinnedNodeServingSomethingElseFails(t *testing.T) {
 func TestPinnedNodeUnreachableFails(t *testing.T) {
 	cfg := testConfig(t, "gpu")
 	results := []NodeResult{downNode("gpu", OutcomeUnreachable)}
-	_, err := cfg.choose(results, Want{Model: "qwen", Node: "gpu"})
+	_, err := cfg.choose(context.Background(), results, Want{Model: "qwen", Node: "gpu"})
 	if err == nil || !strings.Contains(err.Error(), "gpu") {
 		t.Fatalf("err = %v, want one naming the pinned node", err)
 	}
@@ -433,14 +434,15 @@ func TestEngineKeyResolution(t *testing.T) {
 	cfg := &Config{Path: "fleet.yaml", Dir: t.TempDir()}
 	gated := daemon.StatusResponse{Engine: &daemon.EngineEndpoint{Port: 8080, RequiresKey: true}}
 	open := daemon.StatusResponse{Engine: &daemon.EngineEndpoint{Port: 8080}}
+	ctx := context.Background()
 
 	// An ungated engine needs nothing.
-	if key, err := cfg.engineKeyFor(NodeConfig{Name: "a"}, open); err != nil || key != "" {
+	if key, _, err := cfg.engineKeyFor(ctx, NodeConfig{Name: "a"}, open); err != nil || key != "" {
 		t.Errorf("key = %q, %v; want empty and no error", key, err)
 	}
 
 	// A gated engine whose node names no variable fails, naming both.
-	_, err := cfg.engineKeyFor(NodeConfig{Name: "gated"}, gated)
+	_, _, err := cfg.engineKeyFor(ctx, NodeConfig{Name: "gated"}, gated)
 	if err == nil {
 		t.Fatal("a gated engine with no key reference should fail")
 	}
@@ -452,50 +454,25 @@ func TestEngineKeyResolution(t *testing.T) {
 
 	t.Setenv("NODE_ENGINE_KEY", "sk-node")
 	node := NodeConfig{Name: "gated", EngineTokenEnv: "NODE_ENGINE_KEY"}
-	if key, err := cfg.engineKeyFor(node, gated); err != nil || key != "sk-node" {
-		t.Errorf("key = %q, %v; want sk-node", key, err)
+	key, fromPlane, err := cfg.engineKeyFor(ctx, node, gated)
+	if err != nil || key != "sk-node" || fromPlane {
+		t.Errorf("key = %q, fromPlane %v, %v; want sk-node from the variable", key, fromPlane, err)
 	}
 }
 
-// A remote's engine is always gated by its key — the control plane reports the
-// instance, never the gate — so its key is looked up whatever the status says,
-// from the node's own reference or the fleet's, and a remote with no resolvable
-// key fails before a launch depends on it.
-func TestCloudEngineKeyResolution(t *testing.T) {
+// A daemon node is untouched by the fleet's key, and never asks the plane:
+// an ungated engine needs none.
+func TestDaemonEngineKeyIgnoresFleetKey(t *testing.T) {
 	cfg := &Config{Path: "fleet.yaml", Dir: t.TempDir(), APIKeyEnv: "FLEET_KEY"}
 	t.Setenv("FLEET_KEY", "sk-fleet")
-	t.Setenv("NODE_ENGINE_KEY", "sk-node")
-	// The control plane reports no engine gate at all.
-	empty := daemon.StatusResponse{}
-
-	// The fleet's key, by default.
-	remote := NodeConfig{Name: "cloud", Kind: KindCloud}
-	if key, err := cfg.engineKeyFor(remote, empty); err != nil || key != "sk-fleet" {
-		t.Errorf("key = %q, %v; want sk-fleet", key, err)
-	}
-
-	// The node's own reference overrides it.
-	own := NodeConfig{Name: "cloud", Kind: KindCloud, EngineTokenEnv: "NODE_ENGINE_KEY"}
-	if key, err := cfg.engineKeyFor(own, empty); err != nil || key != "sk-node" {
-		t.Errorf("key = %q, %v; want sk-node", key, err)
-	}
-
-	// No key named anywhere fails, naming the node and both places to fix it.
-	cfg.APIKeyEnv = ""
-	_, err := cfg.engineKeyFor(NodeConfig{Name: "cloud", Kind: KindCloud}, empty)
-	if err == nil {
-		t.Fatal("a remote with no key named should fail")
-	}
-	for _, want := range []string{"cloud", "engineTokenEnv", "apiKeyEnv"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("message should mention %q, got: %v", want, err)
-		}
-	}
-
-	// A daemon is untouched by the fleet's key: an ungated engine needs none.
+	reads := stubPlaneKeys(t, nil)
 	daemonNode := NodeConfig{Name: "box", Kind: KindDaemon, Host: "box.local"}
-	if key, err := cfg.engineKeyFor(daemonNode, daemon.StatusResponse{Engine: &daemon.EngineEndpoint{Port: 8080}}); err != nil || key != "" {
+	key, _, err := cfg.engineKeyFor(context.Background(), daemonNode, daemon.StatusResponse{Engine: &daemon.EngineEndpoint{Port: 8080}})
+	if err != nil || key != "" {
 		t.Errorf("daemon key = %q, %v; want empty and no error", key, err)
+	}
+	if *reads != 0 {
+		t.Errorf("a daemon node read the plane %d times, want 0", *reads)
 	}
 }
 
@@ -515,7 +492,7 @@ func TestWokenNodeIsRecognisedOnASecondLaunch(t *testing.T) {
 		Alias:   "gemma-4-12b-it",
 		ModelID: "Zambizi/slim-gemma-4-12b-gguf",
 	}
-	got, err := cfg.choose(woken, want)
+	got, err := cfg.choose(context.Background(), woken, want)
 	if err != nil {
 		t.Fatalf("a second launch should reuse the woken node: %v", err)
 	}
@@ -524,13 +501,13 @@ func TestWokenNodeIsRecognisedOnASecondLaunch(t *testing.T) {
 	}
 
 	// Without the id it is genuinely unrecognisable, which is the bug.
-	if _, err := cfg.choose(woken, Want{Alias: "gemma-4-12b-it"}); err == nil {
+	if _, err := cfg.choose(context.Background(), woken, Want{Alias: "gemma-4-12b-it"}); err == nil {
 		t.Error("the alias alone should not match the reported repo id")
 	}
 
 	// And a node serving something else still does not match.
 	other := []NodeResult{runningNode("local", "someone/else", 5)}
-	if _, err := cfg.choose(other, want); err == nil {
+	if _, err := cfg.choose(context.Background(), other, want); err == nil {
 		t.Error("an unrelated model should not match")
 	}
 }
@@ -550,7 +527,7 @@ func TestNotReadyNodeIsNotSelected(t *testing.T) {
 		notReadyNode("loading", "qwen"),
 		runningNode("up", "qwen", 10),
 	}
-	got, err := cfg.choose(results, Want{Model: "qwen"})
+	got, err := cfg.choose(context.Background(), results, Want{Model: "qwen"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -564,7 +541,7 @@ func TestNotReadyNodeIsNotSelected(t *testing.T) {
 func TestNotReadyIsTheSameAsNothingServing(t *testing.T) {
 	cfg := testConfig(t, "loading")
 	results := []NodeResult{notReadyNode("loading", "qwen")}
-	_, err := cfg.choose(results, Want{Model: "qwen"})
+	_, err := cfg.choose(context.Background(), results, Want{Model: "qwen"})
 	var none *ErrNoneServing
 	if !errors.As(err, &none) {
 		t.Fatalf("err = %v, want ErrNoneServing", err)
@@ -582,7 +559,7 @@ func TestUnknownReadinessStillSelects(t *testing.T) {
 	if results[0].Status.Ready != "" {
 		t.Fatal("this fixture should report no readiness reading")
 	}
-	if _, err := cfg.choose(results, Want{Model: "qwen"}); err != nil {
+	if _, err := cfg.choose(context.Background(), results, Want{Model: "qwen"}); err != nil {
 		t.Errorf("a node reporting no readiness should still be selected: %v", err)
 	}
 }
@@ -590,7 +567,7 @@ func TestUnknownReadinessStillSelects(t *testing.T) {
 func TestPinnedNodeStillStartingSaysSo(t *testing.T) {
 	cfg := testConfig(t, "gpu")
 	results := []NodeResult{notReadyNode("gpu", "qwen")}
-	_, err := cfg.choose(results, Want{Model: "qwen", Node: "gpu"})
+	_, err := cfg.choose(context.Background(), results, Want{Model: "qwen", Node: "gpu"})
 	if err == nil {
 		t.Fatal("expected a failure")
 	}

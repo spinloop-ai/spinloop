@@ -155,7 +155,7 @@ func (c *Config) Wake(ctx context.Context, w Want, cfgFor ConfigFor, results []N
 		}
 		ready := v.(daemon.StatusResponse)
 		cand.result = NodeResult{Name: cand.entry.Name, Outcome: OutcomeOK, Status: ready}
-		return c.choiceFor(cand, w, true, engineKey)
+		return c.choiceFor(ctx, cand, w, true, engineKey)
 	}
 	return nil, fmt.Errorf(
 		"no node in %s could serve %s:\n  %s",
@@ -259,7 +259,7 @@ func (c *Config) WaitLoading(ctx context.Context, w Want, results []NodeResult, 
 	cand.result = NodeResult{Name: cand.entry.Name, Outcome: OutcomeOK, Status: ready}
 	// Not woken: this engine was started by whoever started it, so its key is
 	// looked up rather than being the one a wake just gated it with.
-	return c.choiceFor(cand, w, false, "")
+	return c.choiceFor(ctx, cand, w, false, "")
 }
 
 // waitReady blocks until the node reports running *and* its engine answers.

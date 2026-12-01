@@ -16,9 +16,10 @@ spinloop gateway --api-token-file /run/secrets/gateway
 It runs in the foreground, the way [`spinloop serve`](serve.md) does: it holds
 the fleet file it serves, and a signal shuts it down cleanly. On startup it
 resolves the fleet file and its own token, and checks the token references the
-file names — a `tokenEnv` or `engineTokenEnv` variable set nowhere fails here,
-naming the node, rather than surfacing later as a per-request authentication
-failure. It prints the address to name in the fleet file's `gateway` section:
+file names — a `tokenEnv`, `engineTokenEnv` or `apiKeyEnv` variable that is
+named but set nowhere fails here, naming the node, rather than surfacing later
+as a per-request authentication failure. A `kind: cloud` node needs no key
+reference: its key is read from the control plane. It prints the address to name in the fleet file's `gateway` section:
 
 ```
 Gateway for fleet.yaml is listening on [::]:4000
@@ -238,12 +239,17 @@ request until the wake timeout.
 
 The request's body goes out unmodified and streamed replies are flushed as
 they are produced, so a `stream: true` request streams through. The caller's
-authorisation never travels past the gateway: the engine is reached with the
-key its fleet entry names (`engineTokenEnv`, or the fleet-wide `apiKeyEnv` for
-a `kind: cloud` node), and an ungated engine is reached with none. The reply
-the engine gives is the reply the caller gets — the gateway never retries
-another node, and an upstream failure reaches the caller as an error naming
-the node.
+authorisation never travels past the gateway: a `kind: daemon` node's engine
+is reached with the key its fleet entry names (`engineTokenEnv`), and an
+ungated engine with none. A `kind: cloud` node's engine is reached with the key
+the control plane holds for that node, read on first use and kept in memory
+(never on disk); `engineTokenEnv`, else the fleet-wide `apiKeyEnv`, is used only
+when the plane cannot be read. If a cloud node's engine answers `401` to a key
+read from the plane — the node was redeployed with a new key since — the
+gateway reads the key again and, if it has changed, sends the same request once
+more to the same node. Otherwise the reply the engine gives is the reply the
+caller gets: the gateway never retries another node, and an upstream failure
+reaches the caller as an error naming the node.
 
 ### The fleet's topology
 

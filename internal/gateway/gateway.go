@@ -488,7 +488,7 @@ func (h *Handler) handleCompletion(w http.ResponseWriter, r *http.Request) {
 	want := fleet.Want{Model: model, Prefer: prefer}
 
 	results := h.reading(ctx)
-	choice, err := h.cfg.Choose(h.reachable(results), want)
+	choice, err := h.cfg.Choose(ctx, h.reachable(results), want)
 	if err != nil {
 		var none *fleet.ErrNoneServing
 		if !errors.As(err, &none) {
@@ -643,7 +643,9 @@ func (h *Handler) matchingConfigFor(model string, base fleet.ConfigFor) fleet.Co
 // proxy forwards the request to the chosen engine and the engine's reply back
 // to the caller, unmodified: the body goes out as it came in, a streamed
 // reply passes through as it is produced, and the reply the engine gives is
-// the reply the caller gets — the gateway never retries another node.
+// the reply the caller gets — the gateway never retries another node. The one
+// resend is to the same node, after a 401 on a key read from the control
+// plane: see keyRefreshTransport.
 func (h *Handler) proxy(w http.ResponseWriter, r *http.Request, body []byte, choice *fleet.Choice) {
 	target, err := url.Parse(choice.BaseURL)
 	if err != nil {
@@ -664,6 +666,7 @@ func (h *Handler) proxy(w http.ResponseWriter, r *http.Request, body []byte, cho
 		FlushInterval: -1,
 		// The default transport, with its connection pooling and no overall
 		// request timeout: a completion may take as long as the model takes.
+		Transport: h.transportFor(body, choice),
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			h.log.Error("route failed",
 				slog.String("node", choice.Node.Name),
@@ -678,13 +681,80 @@ func (h *Handler) proxy(w http.ResponseWriter, r *http.Request, body []byte, cho
 	out.ContentLength = int64(len(body))
 	if choice.APIKey != "" {
 		// The caller's authoriser never travels past the gateway: the engine
-		// is reached with the key its fleet entry names, resolved the way
-		// every other fleet client resolves it.
+		// is reached with the key resolved for its node the way every other
+		// fleet client resolves it — a cloud node's from the control plane,
+		// a daemon node's from the variable its fleet entry names.
 		out.Header.Set("Authorization", "Bearer "+choice.APIKey)
 	} else {
 		out.Header.Del("Authorization")
 	}
 	p.ServeHTTP(w, out)
+}
+
+// transportFor returns the transport a proxied request is sent with: the
+// default one, wrapped to refresh a cloud node's key on a 401 when the key
+// sent was read from the control plane. A key that did not come from the
+// plane cannot be read again, so its 401 passes straight through.
+func (h *Handler) transportFor(body []byte, choice *fleet.Choice) http.RoundTripper {
+	if !choice.KeyFromPlane {
+		return http.DefaultTransport
+	}
+	node := choice.Node
+	return &keyRefreshTransport{
+		base: http.DefaultTransport,
+		body: body,
+		sent: choice.APIKey,
+		refresh: func(ctx context.Context) (string, error) {
+			return h.cfg.RefreshCloudEngineKey(ctx, node)
+		},
+		onRefresh: func(err error, changed bool) {
+			if err != nil {
+				h.log.Warn("engine key refresh failed",
+					slog.String("node", node.Name),
+					slog.String("error", err.Error()))
+				return
+			}
+			h.log.Info("engine key refreshed",
+				slog.String("node", node.Name),
+				slog.Bool("changed", changed))
+		},
+	}
+}
+
+// keyRefreshTransport sends a request once and, when the engine answers 401,
+// reads the node's key again; if the key has changed it sends the request a
+// second time with the new key and returns that reply, whatever it is.
+// Otherwise the first reply is returned unchanged. llama-server refuses a key
+// before writing any body, so a resend never follows partial output. body is
+// the buffered request body, replayed for the second attempt.
+type keyRefreshTransport struct {
+	base      http.RoundTripper
+	body      []byte
+	sent      string
+	refresh   func(context.Context) (string, error)
+	onRefresh func(err error, changed bool)
+}
+
+func (t *keyRefreshTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
+	}
+	fresh, rerr := t.refresh(req.Context())
+	changed := rerr == nil && fresh != "" && fresh != t.sent
+	if t.onRefresh != nil {
+		t.onRefresh(rerr, changed)
+	}
+	if !changed {
+		return resp, nil
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	again := req.Clone(req.Context())
+	again.Body = io.NopCloser(bytes.NewReader(t.body))
+	again.ContentLength = int64(len(t.body))
+	again.Header.Set("Authorization", "Bearer "+fresh)
+	return t.base.RoundTrip(again)
 }
 
 // joinPath joins a base path and a request path with at most one slash

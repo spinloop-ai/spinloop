@@ -1007,7 +1007,7 @@ func TestLoopbackBoundEngineFailsNamingTheFix(t *testing.T) {
 			Engine: &daemon.EngineEndpoint{Port: 8080, LoopbackOnly: true},
 		}},
 	}
-	_, err := cfg.Choose(h.reachable(results), fleet.Want{Model: "org/wanted"})
+	_, err := cfg.Choose(context.Background(), h.reachable(results), fleet.Want{Model: "org/wanted"})
 	if err == nil {
 		t.Fatal("nothing reachable serves the model, so the request must fail")
 	}
@@ -1036,7 +1036,7 @@ func TestReachableRoutesToARemoteNode(t *testing.T) {
 			Engine:     &daemon.EngineEndpoint{Host: "1.2.3.4", Port: 8000, Path: "/v1"},
 		}},
 	}
-	choice, err := cfg.Choose(h.reachable(results), fleet.Want{Model: "wanted"})
+	choice, err := cfg.Choose(context.Background(), h.reachable(results), fleet.Want{Model: "wanted"})
 	if err != nil {
 		t.Fatalf("a request for the cloud node's model should route to it: %v", err)
 	}
@@ -1255,6 +1255,10 @@ func TestNothingCanServeNamesEveryRefusal(t *testing.T) {
 
 // --- waking a cloud node -----------------------------------------------------
 
+// cloudPlaneKey is the key cloudControlServer's plane holds for every node,
+// and the one its engine accepts.
+const cloudPlaneKey = "sk-plane"
+
 // cloudControlServer serves a deployed-but-stopped cloud node's status
 // until its instance is booted (POST), after which it reports running with
 // an engine that actually answers an OpenAI-compatible completion — so a
@@ -1281,17 +1285,26 @@ func cloudControlServer(t *testing.T, holds ...string) (url string, started func
 	)
 	engineHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		// The engine takes the key the plane holds for the node, the way an
+		// instance's engine is started with it.
+		if r.Header.Get("Authorization") != "Bearer "+cloudPlaneKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"error":{"message":"Invalid API Key","type":"authentication_error","code":401}}`)
+			return
+		}
 		fmt.Fprint(w, `{"id":"cmpl-1","object":"chat.completion","choices":[{"message":{"role":"assistant","content":"hello"}}]}`)
 	})
 	statusBody := func() string {
 		mu.Lock()
 		defer mu.Unlock()
+		// One URL answers both the status and the env read on this fake, so
+		// every reply carries the node's key the way the env endpoint does.
 		if engine == nil {
-			return `{"state":"stopped"}`
+			return `{"state":"stopped","api_key":"` + cloudPlaneKey + `"}`
 		}
 		return fmt.Sprintf(
-			`{"state":"running","runner":"llamacpp","modelId":"org/deployed","servedName":"deployed","base_url":"http://%s/v1"}`,
-			engine.Addr())
+			`{"state":"running","runner":"llamacpp","modelId":"org/deployed","servedName":"deployed","base_url":"http://%s/v1","api_key":%q}`,
+			engine.Addr(), cloudPlaneKey)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
