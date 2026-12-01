@@ -44,10 +44,10 @@ type dashDetailLogMsg struct {
 	result fleet.NodeResult
 }
 
-// openDetail opens the full-screen view on the node under the cursor and
+// openNodeDetail opens the full-screen view on the node under the cursor and
 // starts its log tail. The cursor does not move, so the node in view is
 // entries[cursor] for as long as the view stays open.
-func (m *dashModel) openDetail() tea.Cmd {
+func (m *dashModel) openNodeDetail() tea.Cmd {
 	m.detail = true
 	m.detailLogGen++
 	m.detailLogBusy = false

@@ -66,7 +66,13 @@ func dashModelFor(ctx context.Context, target fleetTarget) (dashModel, error) {
 		results = append(results, e.standing)
 		actions = append(actions, dashAction{})
 	}
-	return dashModel{fleetPath: describeTarget(cfg), entries: entries, results: results, actions: actions, gauge: true}, nil
+	// The gateway card, when the file names a gateway. A token reference that
+	// resolves to nothing fails the board open, the same way a node's does.
+	gw, err := gatewayCardFor(cfg)
+	if err != nil {
+		return dashModel{}, err
+	}
+	return dashModel{fleetPath: describeTarget(cfg), entries: entries, results: results, actions: actions, gw: gw, gauge: true}, nil
 }
 
 // runDashProgram runs the view on the alternate screen. Bubble Tea restores

@@ -315,3 +315,77 @@ func accessDenied(err error) bool {
 	}
 	return strings.Contains(err.Error(), "not authorized to perform")
 }
+
+// LogSourceGateway is the source label the gateway's own events carry: the
+// log the deployed function writes, distinct from the engine and boot groups.
+const LogSourceGateway = "gateway"
+
+// GatewayLogTail caps how many events a gateway log read pulls — the same tail
+// the cloud node's engine logs use. The gateway writes a bounded stream, and a
+// follow of it must not page an unbounded window.
+const GatewayLogTail = 1000
+
+// FetchGatewayLogs reads the deployed gateway's own log group — the group the
+// function's live config names — with the caller's own AWS credentials, keeping
+// the most recent limit events, oldest first. A group that does not exist is
+// an error, not a skip: the gateway is the one log source the fleet has, and a
+// read that found nothing in it is a failed read, not a quiet one.
+func FetchGatewayLogs(ctx context.Context, region, group string, limit int, start time.Time) (LogResult, error) {
+	if group == "" {
+		return LogResult{}, fmt.Errorf("the gateway is not deployed — no log group is known")
+	}
+	awsCfg, err := LoadAWSConfig(ctx, region)
+	if err != nil {
+		return LogResult{}, err
+	}
+	return fetchGatewayGroup(ctx, cloudwatchlogs.NewFromConfig(awsCfg), group, limit, start, region)
+}
+
+// fetchGatewayGroup pages one gateway log group's window, keeping the most
+// recent limit events. CloudWatch returns events oldest first with no "last N"
+// mode, so the cap is applied by trimming the front as the pages arrive: memory
+// stays bounded by limit however much the window holds, and what survives is
+// genuinely the tail. A group that does not exist is reported, not skipped.
+func fetchGatewayGroup(ctx context.Context, api logsAPI, group string, limit int, start time.Time, region string) (LogResult, error) {
+	in := &cloudwatchlogs.FilterLogEventsInput{
+		LogGroupName: aws.String(group),
+	}
+	if !start.IsZero() {
+		in.StartTime = aws.Int64(start.UnixMilli())
+	}
+	var (
+		kept    []LogEvent
+		dropped int
+	)
+	for page := 1; ; page++ {
+		out, err := api.FilterLogEvents(ctx, in)
+		if err != nil {
+			var notFound *cwltypes.ResourceNotFoundException
+			if errors.As(err, &notFound) {
+				return LogResult{}, fmt.Errorf("the gateway's log group %s does not exist", group)
+			}
+			return LogResult{}, logsError(region, err)
+		}
+		for _, e := range out.Events {
+			kept = append(kept, logEventFrom(e, LogSourceGateway))
+		}
+		// Trim in blocks rather than per event, so the cap costs amortised
+		// constant work over a long window.
+		if limit > 0 && len(kept) >= 2*limit {
+			excess := len(kept) - limit
+			kept = append(kept[:0], kept[excess:]...)
+			dropped += excess
+		}
+		if out.NextToken == nil || *out.NextToken == "" {
+			break
+		}
+		if page >= maxLogPages {
+			return LogResult{}, fmt.Errorf(
+				"%s holds more output than can be paged through for this window (stopped after %d requests)",
+				group, maxLogPages)
+		}
+		in.NextToken = out.NextToken
+	}
+	sortEvents(kept)
+	return LogResult{Events: kept, Omitted: dropped}, nil
+}
