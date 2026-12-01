@@ -5,10 +5,8 @@ import {
   findManagedInstance,
   findManagedInstances,
   findParameter,
-  isSsmAgentOnline,
   readDeployConfig,
   requireEnv,
-  runShellCommand,
   STOPPED_AT_TAG,
   stopEngineDaemon,
   stopInstance,
@@ -18,15 +16,17 @@ import {
 } from '../shared/aws';
 import {
   deleteEnvApiKey,
+  deleteEnvDaemonToken,
   deleteSecurityGroup,
   deployConfigParam,
   ENV_TAG_KEY,
   environmentFrom,
   findEnvEip,
   findEnvSecurityGroup,
+  readEnvDaemonToken,
   releaseEip,
 } from '../shared/environments';
-import { DAEMON_STATUS_CMD, parseDaemonStatus } from '../shared/daemon';
+import { DaemonClient } from '../shared/daemon';
 import { decideIdle, idleFromDaemonStatus, type MetricsResult } from '../shared/idle';
 import { jsonResponse } from '../shared/http';
 import { clearEnvSchedules, describeEnvSchedules } from '../shared/schedule-mirror';
@@ -113,7 +113,7 @@ async function manualStop(event: LambdaFunctionURLEvent): Promise<LambdaFunction
       return pauseInstance(instance, env, force);
     }
     if (!force) {
-      await stopEngineDaemon(instance.instanceId);
+      await stopEngineDaemon(await daemonClient(env, instance));
     }
     await terminateInstance(instance.instanceId);
     console.log(
@@ -189,7 +189,7 @@ async function pauseInstance(
   }
   await tagInstance(instance.instanceId, STOPPED_AT_TAG, new Date().toISOString());
   if (!force) {
-    await stopEngineDaemon(instance.instanceId);
+    await stopEngineDaemon(await daemonClient(env, instance));
   }
   await stopInstance(instance.instanceId);
   console.log(
@@ -256,6 +256,9 @@ async function undeployEnvironment(env: string, dryRun: boolean): Promise<Lambda
   }
   if (await deleteEnvApiKey(env, dryRun)) {
     released.push('api-key');
+  }
+  if (await deleteEnvDaemonToken(env, dryRun)) {
+    released.push('daemon-token');
   }
   const schedules = dryRun
     ? await describeEnvSchedules(env, SCHEDULE_GROUP)
@@ -351,7 +354,7 @@ async function idleCheck(instance: InstanceInfo): Promise<void> {
   if (env) {
     try {
       await readDeployConfig(deployConfigParam(env));
-      metrics = await scrapeIdle(instance.instanceId);
+      metrics = await scrapeIdle(env, instance);
     } catch (err) {
       console.log(
         JSON.stringify({
@@ -385,7 +388,7 @@ async function idleCheck(instance: InstanceInfo): Promise<void> {
     // stopped instance with its stop time already recorded, and a stale tag on
     // a still-running instance is ignored by the running path.
     await tagInstance(instance.instanceId, STOPPED_AT_TAG, now.toISOString());
-    await stopEngineDaemon(instance.instanceId);
+    await stopEngineDaemon(await daemonClient(env, instance));
     await stopInstance(instance.instanceId);
     console.log(
       JSON.stringify({ mode: 'idle', action: 'stop', environment: env, instanceId: instance.instanceId }),
@@ -485,18 +488,38 @@ export async function seedSweep(): Promise<void> {
   }
 }
 
-async function scrapeIdle(instanceId: string): Promise<MetricsResult> {
+/**
+ * The daemon the control plane reaches the instance through — a direct client
+ * on the instance's VPC-private IP, authenticated with the environment's
+ * daemon token. Null when the instance has no environment, no private IP to
+ * address, or its token cannot be read — every caller treats that as "the
+ * daemon cannot be reached" rather than failing the sweep.
+ */
+async function daemonClient(env: string | undefined, instance: InstanceInfo): Promise<DaemonClient | null> {
+  if (!env || !instance.privateIp) {
+    return null;
+  }
   try {
-    if (!(await isSsmAgentOnline(instanceId))) {
-      console.log(JSON.stringify({ mode: 'idle', warning: 'ssm agent offline' }));
+    const token = await readEnvDaemonToken(env);
+    if (!token) {
+      return null;
+    }
+    return new DaemonClient(instance.privateIp, token);
+  } catch (err) {
+    console.log(JSON.stringify({ mode: 'idle', warning: `daemon-token ${errorName(err)}` }));
+    return null;
+  }
+}
+
+async function scrapeIdle(env: string | undefined, instance: InstanceInfo): Promise<MetricsResult> {
+  try {
+    const client = await daemonClient(env, instance);
+    const daemon = client ? await client.status() : null;
+    if (!daemon) {
+      console.log(JSON.stringify({ mode: 'idle', warning: 'daemon unreachable' }));
       return { ok: false };
     }
-    const result = await runShellCommand(instanceId, DAEMON_STATUS_CMD, 30);
-    if (result.status !== 'Success') {
-      console.log(JSON.stringify({ mode: 'idle', warning: `scrape ${result.status}` }));
-      return { ok: false };
-    }
-    const idle = idleFromDaemonStatus(parseDaemonStatus(result.stdout));
+    const idle = idleFromDaemonStatus(daemon);
     if (!idle.ok) {
       // Either the reply was not the daemon's, or it carried no last-active
       // time — an spinloop baked before daemon-owned idle detection. Both mean

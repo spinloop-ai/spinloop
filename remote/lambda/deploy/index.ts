@@ -5,9 +5,11 @@ import {
   baseUrlFor,
   deployConfigParam,
   ensureEnvApiKey,
+  ensureEnvDaemonToken,
   ensureEnvEip,
   ensureEnvSecurityGroup,
   environmentFrom,
+  findControlPlaneSecurityGroupId,
   findEnvSecurityGroup,
   findGatewaySecurityGroupId,
 } from '../shared/environments';
@@ -136,15 +138,17 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
   // optional afterwards, when an absent value means "leave ingress alone".
   let baseUrl: string;
   let apiKeyAction: string;
+  let daemonTokenAction: string;
   try {
     const eip = await ensureEnvEip(env);
     baseUrl = baseUrlFor(eip.publicIp, PORT);
     if (allowedCidr) {
-      // The gateway, when one is deployed, is admitted alongside the
-      // deploying machine — the gateway reaches this instance regardless of
-      // the deploying machine's address.
+      // The gateway and the control plane, when deployed, are admitted
+      // alongside the deploying machine — both reach this instance regardless
+      // of the deploying machine's address.
       const gatewaySgId = await findGatewaySecurityGroupId();
-      await ensureEnvSecurityGroup(env, VPC_ID, PORT, allowedCidr, gatewaySgId);
+      const controlPlaneSgId = await findControlPlaneSecurityGroupId();
+      await ensureEnvSecurityGroup(env, VPC_ID, PORT, allowedCidr, gatewaySgId, controlPlaneSgId);
     } else if (!(await findEnvSecurityGroup(env))) {
       return jsonResponse(400, {
         error: `node ${JSON.stringify(env)} has no security group yet — provide allowedCidr`,
@@ -154,6 +158,10 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
     // state); without one the secret is generated only if absent and never
     // regenerated. The reply carries the action, never the value.
     apiKeyAction = await ensureEnvApiKey(env, apiKey || undefined);
+    // The daemon token is generated on first deploy and left unchanged on a
+    // redeploy — a new value would invalidate a running instance's daemon and
+    // its boot. Rotation is explicit, the same terms as the API key.
+    daemonTokenAction = await ensureEnvDaemonToken(env);
   } catch (err) {
     console.log(JSON.stringify({ action: 'deploy', environment: env, error: errorName(err) }));
     return jsonResponse(502, {
@@ -203,6 +211,8 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
     // Present only when the deploy supplied a key — the action taken on the
     // environment's secret, never the value.
     ...(apiKey ? { apiKeyAction } : {}),
+    // The daemon token's action, never its value.
+    daemonTokenAction,
     // A wake before the seed finishes would sync an incomplete prefix, so the
     // reply names the command that says when it is done rather than quoting an
     // estimate and leaving the operator to guess.

@@ -37,7 +37,11 @@ const AMI_ROOT_DEVICE = '/dev/sda1';
 // 3.6.0: the llama.cpp pin moved from b10435 to v1.1.0 — the recipe version is
 // the only thing that forces a fresh AMI, so the pin change alone would
 // otherwise produce none.
-const RUNNER_VERSION = { vllm: '3.5.0', llamacpp: '3.6.0' } as const;
+// 3.7.0 (llamacpp) / 3.6.0 (vllm): the baked crash-nudge script is now inert —
+// the boot writes the real one at every launch (reading the token file at
+// runtime) — so the AMI no longer carries a working nudge to the loopback
+// daemon. Bump forces the fresh AMI either way.
+const RUNNER_VERSION = { vllm: '3.6.0', llamacpp: '3.7.0' } as const;
 
 /**
  * Bakes a slim, model-agnostic AMI **per runner** — vLLM (a `uv` venv) and
@@ -270,12 +274,15 @@ function commonPreamble(): string {
               # restarts it (that is spinloop's contract), so a baked timer asks
               # for a start when — and only when — status says crashed. A
               # deliberate stop stays stopped. Enabled by the boot script once
-              # the daemon's unit exists.
+              # the daemon's unit exists. The boot writes this script fresh at
+              # every launch (reading the environment's token file at runtime),
+              # so the baked copy is inert — the timer exists only to be
+              # enabled by the boot, which is also what writes the real script.
               cat >/usr/local/bin/spinloop-nudge <<'SCRIPT'
               #!/bin/sh
-              # Only a crashed engine is nudged; a deliberate stop stays stopped.
-              curl -s --max-time 5 http://127.0.0.1:4242/v1/status | grep -q '"state":"crashed"' || exit 0
-              curl -s --max-time 15 -X POST http://127.0.0.1:4242/v1/start
+              # Inert: the boot writes the real crash-nudge script at every
+              # launch. This copy exists only so the baked unit has a target.
+              exit 0
               SCRIPT
               chmod 0755 /usr/local/bin/spinloop-nudge
               cat >/etc/systemd/system/spinloop-nudge.service <<'UNIT'

@@ -1023,6 +1023,24 @@ func TestDeploy_ReseedReachesTheRequest(t *testing.T) {
 	}
 }
 
+// The daemon token's action is carried back without the value, like the key's.
+func TestDeploy_DaemonTokenActionReachesTheReply(t *testing.T) {
+	stubAWSEnv(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"deployed":true,"daemonTokenAction":"created"}`))
+	}))
+	defer server.Close()
+
+	cfg := Config{DeployURL: server.URL, Region: "eu-west-1"}
+	resp, err := Deploy(context.Background(), cfg, inference.DeployConfig{Runner: "vllm"}, "", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.DaemonTokenAction != "created" {
+		t.Errorf("DaemonTokenAction = %q, want created", resp.DaemonTokenAction)
+	}
+}
+
 // A supplied key rides the signed body beside the other request-scoped fields
 // — never on inference.DeployConfig, so it is never persisted or read back.
 func TestDeploy_APIKeyReachesTheRequest(t *testing.T) {

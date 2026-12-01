@@ -22,6 +22,7 @@ const stopEngineDaemon = vi.fn();
 const stopInstance = vi.fn();
 const terminateInstance = vi.fn();
 const tagInstance = vi.fn();
+const readEnvDaemonToken = vi.fn();
 
 vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lambda/shared/aws')>()),
@@ -30,6 +31,11 @@ vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   stopInstance: (...args: unknown[]) => stopInstance(...args),
   terminateInstance: (...args: unknown[]) => terminateInstance(...args),
   tagInstance: (...args: unknown[]) => tagInstance(...args),
+}));
+
+vi.mock('../lambda/shared/environments', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lambda/shared/environments')>()),
+  readEnvDaemonToken: (...args: unknown[]) => readEnvDaemonToken(...args),
 }));
 
 let handler: (event: ScheduledRunEvent) => Promise<unknown>;
@@ -45,12 +51,13 @@ function runEvent(action: 'start' | 'stop' = 'stop'): ScheduledRunEvent {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  readEnvDaemonToken.mockResolvedValue('daemon-token-test');
   stopEngineDaemon.mockResolvedValue(undefined);
 });
 
 describe('a scheduled stop', () => {
   it('pauses a running instance without terminating it', async () => {
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7' });
 
     await handler(runEvent());
 
@@ -58,7 +65,7 @@ describe('a scheduled stop', () => {
       { Name: 'tag:cloud-vm-llm:env', Values: ['dev'] },
     ]);
     expect(tagInstance).toHaveBeenCalledWith('i-run', 'Stopped-At', expect.any(String));
-    expect(stopEngineDaemon).toHaveBeenCalledWith('i-run');
+    expect(stopEngineDaemon).toHaveBeenCalledWith(expect.anything());
     expect(stopInstance).toHaveBeenCalledWith('i-run');
     expect(terminateInstance).not.toHaveBeenCalled();
   });

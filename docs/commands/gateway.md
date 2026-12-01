@@ -101,14 +101,18 @@ for the gateway is the NAT gateway per AZ.
 The gateway's function runs **VPC-attached to the control plane's own VPC, in
 the private subnets routed through a NAT gateway** (one per AZ, beside the
 engines' public subnets), with its own security group (outbound only, no
-ingress). A Lambda has no address of its own, so the engines' per-environment
+ingress). The control plane's lifecycle Lambdas (start, stop, stats) run in
+the same private subnets with their own outbound-only control-plane security
+group. A Lambda has no address of its own, so the engines' per-environment
 ingress cannot admit it by IP — instead the environment's security group
-admits the gateway's security group, alongside the deploying machine's CIDR:
-an SG-to-SG rule. The stack records the gateway's security group id in the
-well-known SSM parameter `/cloud-vm-llm/gateway/security-group-id` (destroyed
-with the stack), and the environment deploy — the durable owner of the
-ingress reconciliation — reads that parameter and admits the gateway alongside
-the deploying machine's CIDR. That is how the gateway reaches every deployed
+admits the gateway's and the control plane's security groups alongside the
+deploying machine's CIDR, on the engine port — the control plane's group
+alone on the daemon's port: SG-to-SG rules. The stacks record the security
+group ids in well-known SSM parameters (`/cloud-vm-llm/gateway/security-group-id`
+and `/cloud-vm-llm/control-plane/security-group-id`, each destroyed with its
+stack), and the environment deploy — the durable owner of the ingress
+reconciliation — reads both parameters and admits both groups alongside the
+deploying machine's CIDR. That is how the gateway reaches every deployed
 cloud node **regardless of whether the node has an SG entry for the deploying
 machine**: the rule is the gateway's security group, not an address.
 

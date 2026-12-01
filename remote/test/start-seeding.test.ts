@@ -1,7 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context, LambdaFunctionURLEvent, LambdaFunctionURLResult } from 'aws-lambda';
 import type { InstanceInfo } from '../lambda/shared/aws';
-import { DAEMON_STATUS_CMD } from '../lambda/shared/daemon';
 
 // The weights gate of the start Lambda: a wake must not launch an instance
 // whose weights are still seeding, and a wake with absent weights starts the
@@ -33,12 +32,14 @@ const runInstance = vi.fn();
 const findLatestAmi = vi.fn();
 const tagInstance = vi.fn();
 const associateEip = vi.fn();
-const isSsmAgentOnline = vi.fn();
 const runShellCommand = vi.fn();
 const readDeployConfig = vi.fn();
 const findEnvEip = vi.fn();
 const findEnvSecurityGroup = vi.fn();
 const readEnvApiKey = vi.fn();
+const readEnvDaemonToken = vi.fn();
+const fetchMock = vi.fn();
+vi.stubGlobal('fetch', fetchMock);
 const weightsPresent = vi.fn();
 const launchSeedInstance = vi.fn();
 const buildSeedJob = vi.fn();
@@ -55,7 +56,6 @@ vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   findLatestAmi: (...args: unknown[]) => findLatestAmi(...args),
   tagInstance: (...args: unknown[]) => tagInstance(...args),
   associateEip: (...args: unknown[]) => associateEip(...args),
-  isSsmAgentOnline: (...args: unknown[]) => isSsmAgentOnline(...args),
   runShellCommand: (...args: unknown[]) => runShellCommand(...args),
   readDeployConfig: (...args: unknown[]) => readDeployConfig(...args),
 }));
@@ -65,6 +65,7 @@ vi.mock('../lambda/shared/environments', async (importOriginal) => ({
   findEnvEip: (...args: unknown[]) => findEnvEip(...args),
   findEnvSecurityGroup: (...args: unknown[]) => findEnvSecurityGroup(...args),
   readEnvApiKey: (...args: unknown[]) => readEnvApiKey(...args),
+  readEnvDaemonToken: (...args: unknown[]) => readEnvDaemonToken(...args),
 }));
 
 vi.mock('../lambda/shared/seed', () => ({
@@ -145,16 +146,24 @@ beforeEach(() => {
   findEnvEip.mockResolvedValue({ publicIp: '198.51.100.7', allocationId: 'eipalloc-test' });
   findEnvSecurityGroup.mockResolvedValue('sg-test');
   readEnvApiKey.mockResolvedValue('sk-test');
-  isSsmAgentOnline.mockResolvedValue(true);
-  runShellCommand.mockImplementation((_instanceId: string, command: string) =>
-    command === DAEMON_STATUS_CMD
-      ? Promise.resolve({ status: 'Success', stdout: JSON.stringify({ state: 'stopped' }) })
-      : Promise.resolve({ status: 'Success', stdout: '200' }),
-  );
+  readEnvDaemonToken.mockResolvedValue('daemon-token-test');
+  // The daemon answers its status probe, and the engine answers /health 200.
+  fetchMock.mockImplementation(async (url: string | URL) => {
+    const u = String(url);
+    if (u.endsWith('/v1/status')) {
+      return new Response(JSON.stringify({ state: 'running' }), { status: 200 });
+    }
+    if (u.endsWith('/health')) {
+      return new Response('', { status: 200 });
+    }
+    return new Response('', { status: 404 });
+  });
+  // No boot-failure marker.
+  runShellCommand.mockResolvedValue({ status: 'Success', stdout: '' });
   startInstance.mockResolvedValue(undefined);
   startEngineDaemon.mockResolvedValue(true);
   findManagedInstance.mockResolvedValue(null);
-  getInstance.mockResolvedValue({ instanceId: 'i-new', state: 'running', launchTime: new Date() });
+  getInstance.mockResolvedValue({ instanceId: 'i-new', state: 'running', privateIp: '10.0.0.7', launchTime: new Date() });
   runInstance.mockResolvedValue('i-new');
   findLatestAmi.mockResolvedValue({ imageId: 'ami-test1', rootVolumeSizeGb: 80 });
   launchSeedInstance.mockResolvedValue({ seedId: SEED_ID, instanceId: 'i-seed', started: true });

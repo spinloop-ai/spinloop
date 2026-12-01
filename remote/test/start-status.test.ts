@@ -1,12 +1,12 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context, LambdaFunctionURLEvent, LambdaFunctionURLResult } from 'aws-lambda';
-import { DAEMON_STATUS_CMD, DAEMON_UNREACHABLE } from '../lambda/shared/daemon';
 
 // The status branch of the start Lambda is the only place the control plane
 // asks the daemon "when did this engine last do work?". These tests drive that
 // branch with the AWS calls stubbed, covering what it reports, what it does
-// when the daemon cannot answer, and that it does not serialise the two SSM
-// calls it makes.
+// when the daemon cannot answer, and that it does not serialise the two
+// probes it makes. The daemon and health probes are direct HTTP fetches now,
+// so the tests stub the global fetch rather than SSM commands.
 
 const LAMBDA_ENV = {
   TAG_KEY: 'cloud-vm-llm:managed',
@@ -27,15 +27,16 @@ const LAMBDA_ENV = {
 };
 
 const findManagedInstance = vi.fn();
-const isSsmAgentOnline = vi.fn();
 const runShellCommand = vi.fn();
 const readDeployConfig = vi.fn();
 const findEnvEip = vi.fn();
+const readEnvDaemonToken = vi.fn();
+const fetchMock = vi.fn();
+vi.stubGlobal('fetch', fetchMock);
 
 vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lambda/shared/aws')>()),
   findManagedInstance: (...args: unknown[]) => findManagedInstance(...args),
-  isSsmAgentOnline: (...args: unknown[]) => isSsmAgentOnline(...args),
   runShellCommand: (...args: unknown[]) => runShellCommand(...args),
   readDeployConfig: (...args: unknown[]) => readDeployConfig(...args),
 }));
@@ -43,6 +44,7 @@ vi.mock('../lambda/shared/aws', async (importOriginal) => ({
 vi.mock('../lambda/shared/environments', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lambda/shared/environments')>()),
   findEnvEip: (...args: unknown[]) => findEnvEip(...args),
+  readEnvDaemonToken: (...args: unknown[]) => readEnvDaemonToken(...args),
 }));
 
 vi.mock('../lambda/shared/seed', () => ({
@@ -82,14 +84,26 @@ function bodyOf(result: LambdaFunctionURLResult): Record<string, unknown> {
 }
 
 /** A healthy engine: the health curl answers 200. */
-const HEALTHY = { status: 'Success', stdout: '200' };
+const healthy = () => new Response('', { status: 200 });
 
-const daemonReply = (fields: Record<string, unknown>) => ({
-  status: 'Success',
-  stdout: JSON.stringify({ state: 'running', ...fields }),
-});
+/** Route the two probes — the daemon's status and the engine's health. */
+function route(daemon: Response | Promise<Response> | Error, health: Response = healthy()) {
+  return async (url: string | URL) => {
+    const u = String(url);
+    if (u.endsWith('/v1/status')) {
+      if (daemon instanceof Error) {
+        throw daemon;
+      }
+      return await daemon;
+    }
+    if (u.endsWith('/health')) {
+      return health;
+    }
+    return new Response('', { status: 404 });
+  };
+}
 
-/** The stored deploy config the status branch reads its model facts from. */
+/** A stored deploy config the status branch reads its model facts from. */
 const deployConfig = (fields: Record<string, unknown> = {}) =>
   readDeployConfig.mockResolvedValue({
     runner: 'llamacpp',
@@ -102,23 +116,22 @@ const deployConfig = (fields: Record<string, unknown> = {}) =>
 beforeEach(() => {
   vi.clearAllMocks();
   findEnvEip.mockResolvedValue({ publicIp: '198.51.100.7' });
-  findManagedInstance.mockResolvedValue({ instanceId: 'i-abc', state: 'running' });
-  isSsmAgentOnline.mockResolvedValue(true);
+  findManagedInstance.mockResolvedValue({ instanceId: 'i-abc', state: 'running', privateIp: '10.0.0.7' });
+  readEnvDaemonToken.mockResolvedValue('daemon-token-test');
   // A deploy config is present for a running environment by default; tests
   // that care about the model facts override it, the rest ignore it.
   deployConfig();
 });
 
-/** Route each SSM invocation by the command it was given. */
-function ssmRouter(daemon: unknown, health: unknown = HEALTHY) {
-  return (_id: string, command: string) =>
-    Promise.resolve(command === DAEMON_STATUS_CMD ? daemon : health);
-}
-
 describe('remote status activity reporting', () => {
   it('reports the daemon’s last-active time for a running endpoint', async () => {
-    runShellCommand.mockImplementation(
-      ssmRouter(daemonReply({ lastActiveAt: '2026-08-09T12:00:00Z', idleSeconds: 42 })),
+    fetchMock.mockImplementation(
+      route(
+        new Response(
+          JSON.stringify({ state: 'running', lastActiveAt: '2026-08-09T12:00:00Z', idleSeconds: 42 }),
+          { status: 200 },
+        ),
+      ),
     );
 
     const body = bodyOf(await handler(statusEvent, {} as Context));
@@ -131,8 +144,13 @@ describe('remote status activity reporting', () => {
   it('reports what the environment is serving alongside its activity', async () => {
     // The model facts come from the stored deploy config (the default one
     // here); the daemon supplies only the activity.
-    runShellCommand.mockImplementation(
-      ssmRouter(daemonReply({ lastActiveAt: '2026-08-09T12:00:00Z', idleSeconds: 42 })),
+    fetchMock.mockImplementation(
+      route(
+        new Response(
+          JSON.stringify({ state: 'running', lastActiveAt: '2026-08-09T12:00:00Z', idleSeconds: 42 }),
+          { status: 200 },
+        ),
+      ),
     );
 
     const body = bodyOf(await handler(statusEvent, {} as Context));
@@ -150,7 +168,7 @@ describe('remote status activity reporting', () => {
     // whenever the instance is running — even before the engine has answered a
     // request. That is the case a router needs, so the model is not gated on
     // activity.
-    runShellCommand.mockImplementation(ssmRouter(daemonReply({})));
+    fetchMock.mockImplementation(route(new Response(JSON.stringify({ state: 'running' }), { status: 200 })));
 
     const body = bodyOf(await handler(statusEvent, {} as Context));
     expect(body.state).toBe('running');
@@ -164,8 +182,13 @@ describe('remote status activity reporting', () => {
     // A deploy before the served-name feature stored no servedModelName, so
     // the report carries the model id but no served name.
     deployConfig({ servedModelName: '' });
-    runShellCommand.mockImplementation(
-      ssmRouter(daemonReply({ lastActiveAt: '2026-08-09T12:00:00Z', idleSeconds: 5 })),
+    fetchMock.mockImplementation(
+      route(
+        new Response(
+          JSON.stringify({ state: 'running', lastActiveAt: '2026-08-09T12:00:00Z', idleSeconds: 5 }),
+          { status: 200 },
+        ),
+      ),
     );
 
     const body = bodyOf(await handler(statusEvent, {} as Context));
@@ -175,8 +198,13 @@ describe('remote status activity reporting', () => {
 
   it('omits the model facts when the deploy config cannot be read', async () => {
     readDeployConfig.mockRejectedValue(new Error('InvalidParameter'));
-    runShellCommand.mockImplementation(
-      ssmRouter(daemonReply({ lastActiveAt: '2026-08-09T12:00:00Z', idleSeconds: 5 })),
+    fetchMock.mockImplementation(
+      route(
+        new Response(
+          JSON.stringify({ state: 'running', lastActiveAt: '2026-08-09T12:00:00Z', idleSeconds: 5 }),
+          { status: 200 },
+        ),
+      ),
     );
 
     const result = await handler(statusEvent, {} as Context);
@@ -192,8 +220,13 @@ describe('remote status activity reporting', () => {
   it('treats an omitted idleSeconds as zero, not as absent', async () => {
     // The daemon omits idleSeconds rather than sending 0 while the engine is
     // working right now. The timestamp is the gate, so this must survive.
-    runShellCommand.mockImplementation(
-      ssmRouter(daemonReply({ lastActiveAt: '2026-08-09T12:00:00Z' })),
+    fetchMock.mockImplementation(
+      route(
+        new Response(
+          JSON.stringify({ state: 'running', lastActiveAt: '2026-08-09T12:00:00Z' }),
+          { status: 200 },
+        ),
+      ),
     );
 
     const body = bodyOf(await handler(statusEvent, {} as Context));
@@ -204,26 +237,30 @@ describe('remote status activity reporting', () => {
   it('asks the daemon and the health endpoint concurrently, not in sequence', async () => {
     const inFlight = new Set<string>();
     let seenTogether = false;
-    runShellCommand.mockImplementation(async (_id: string, command: string) => {
-      inFlight.add(command);
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const u = String(url);
+      const key = u.endsWith('/health') ? 'health' : 'daemon';
+      inFlight.add(key);
       // Yield so the other call can start if it was issued concurrently.
       await new Promise((resolve) => setTimeout(resolve, 5));
       if (inFlight.size > 1) {
         seenTogether = true;
       }
-      inFlight.delete(command);
-      return command === DAEMON_STATUS_CMD
-        ? daemonReply({ lastActiveAt: '2026-08-09T12:00:00Z', idleSeconds: 1 })
-        : HEALTHY;
+      inFlight.delete(key);
+      return key === 'health'
+        ? healthy()
+        : new Response(JSON.stringify({ state: 'running', lastActiveAt: '2026-08-09T12:00:00Z', idleSeconds: 1 }), { status: 200 });
     });
 
     await handler(statusEvent, {} as Context);
-    expect(runShellCommand).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(seenTogether).toBe(true);
   });
 
   it('omits the fields when the engine has done no work yet', async () => {
-    runShellCommand.mockImplementation(ssmRouter(daemonReply({ state: 'idle' })));
+    fetchMock.mockImplementation(
+      route(new Response(JSON.stringify({ state: 'idle' }), { status: 200 })),
+    );
 
     const body = bodyOf(await handler(statusEvent, {} as Context));
     expect(body.healthy).toBe(true);
@@ -232,11 +269,11 @@ describe('remote status activity reporting', () => {
   });
 
   it.each([
-    ['unreachable', { status: 'Success', stdout: `${DAEMON_UNREACHABLE}\n` }],
-    ['unparseable', { status: 'Success', stdout: 'curl: (7) Failed to connect' }],
-    ['a failed SSM command', { status: 'Failed', stdout: '' }],
+    ['unreachable', new Error('connection refused')],
+    ['unparseable', new Response('curl: (7) Failed to connect', { status: 200 })],
+    ['a non-ok reply', new Response('', { status: 500 })],
   ])('degrades quietly when the daemon reply is %s', async (_name, daemon) => {
-    runShellCommand.mockImplementation(ssmRouter(daemon));
+    fetchMock.mockImplementation(route(daemon));
 
     const result = await handler(statusEvent, {} as Context);
     expect(structured(result).statusCode).toBe(200);
@@ -249,12 +286,14 @@ describe('remote status activity reporting', () => {
     expect(body).not.toHaveProperty('lastActiveAt');
   });
 
-  it('survives an SSM error without failing the report', async () => {
-    runShellCommand.mockImplementation((_id: string, command: string) =>
-      command === DAEMON_STATUS_CMD
-        ? Promise.reject(new Error('InvalidInstanceId'))
-        : Promise.resolve(HEALTHY),
-    );
+  it('survives a fetch error without failing the report', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const u = String(url);
+      if (u.endsWith('/health')) {
+        return healthy();
+      }
+      throw new Error('InvalidInstanceId');
+    });
 
     const result = await handler(statusEvent, {} as Context);
     expect(structured(result).statusCode).toBe(200);
@@ -265,6 +304,8 @@ describe('remote status activity reporting', () => {
 
   it('carries the instance’s private IP, so a VPC-resident caller can reach the engine', async () => {
     findManagedInstance.mockResolvedValue({ instanceId: 'i-abc', state: 'running', privateIp: '10.0.0.7' });
+
+    fetchMock.mockImplementation(route(new Response(JSON.stringify({ state: 'running' }), { status: 200 })));
 
     const body = bodyOf(await handler(statusEvent, {} as Context));
     expect(body.state).toBe('running');
@@ -282,11 +323,13 @@ describe('remote status activity reporting', () => {
   it('omits the private IP when the instance reports none', async () => {
     findManagedInstance.mockResolvedValue({ instanceId: 'i-abc', state: 'running' });
 
+    fetchMock.mockImplementation(route(new Response(JSON.stringify({ state: 'running' }), { status: 200 })));
+
     const body = bodyOf(await handler(statusEvent, {} as Context));
     expect(body).not.toHaveProperty('private_ip');
   });
 
-  it('makes no SSM call at all for a stopped instance', async () => {
+  it('makes no daemon call at all for a stopped instance', async () => {
     findManagedInstance.mockResolvedValue({ instanceId: 'i-abc', state: 'stopped' });
 
     const body = bodyOf(await handler(statusEvent, {} as Context));
@@ -294,9 +337,9 @@ describe('remote status activity reporting', () => {
     expect(body.healthy).toBe(false);
     expect(body).not.toHaveProperty('lastActiveAt');
     // Reaching the daemon needs a running box, so the branch returns before
-    // spending an SSM round trip to learn nothing.
+    // making any call to learn nothing.
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(runShellCommand).not.toHaveBeenCalled();
-    expect(isSsmAgentOnline).not.toHaveBeenCalled();
   });
 
   it('reports nothing when the instance is undeployed', async () => {
@@ -306,16 +349,18 @@ describe('remote status activity reporting', () => {
     const body = bodyOf(await handler(statusEvent, {} as Context));
     expect(body.state).toBe('undeployed');
     expect(body).not.toHaveProperty('lastActiveAt');
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(runShellCommand).not.toHaveBeenCalled();
   });
 
-  it('skips the daemon when the SSM agent is offline', async () => {
-    isSsmAgentOnline.mockResolvedValue(false);
+  it('skips the daemon when the token cannot be read', async () => {
+    readEnvDaemonToken.mockRejectedValue(new Error('ResourceNotFoundException'));
 
     const body = bodyOf(await handler(statusEvent, {} as Context));
     expect(body.state).toBe('running');
-    expect(body.healthy).toBe(false);
+    expect(body.healthy).toBe(true);
     expect(body).not.toHaveProperty('lastActiveAt');
-    expect(runShellCommand).not.toHaveBeenCalled();
+    // The health probe still runs; only the daemon is skipped.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

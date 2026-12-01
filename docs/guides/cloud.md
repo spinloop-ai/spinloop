@@ -39,11 +39,11 @@ spinloop cloud deploy --node qwen3.6-27b
 Deploy reads the Spinloop and its preset — `PROVIDER` picks the engine, so the
 file that runs a model locally under [`spinloop serve`](local-serving.md)
 deploys the same model remotely — provisions the node (Elastic IP, API
-key, ingress) and records it, with your name and the deploy time, on the
-control plane. The plane is the record of what is deployed: every machine with
-credentials for it lists the same nodes, and a name taken there is
-taken for everyone. A redeploy over a node the plane already holds, or
-one that is running, needs `--overwrite` and a stated `--allowed-cidr` — it
+key, daemon token, ingress) and records it, with your name and the deploy
+time, on the control plane. The plane is the record of what is deployed:
+every machine with credentials for it lists the same nodes, and a name
+taken there is taken for everyone. A redeploy over a node the plane
+already holds, or one that is running, needs `--overwrite` and a stated `--allowed-cidr` — it
 never silently clobbers a running instance, and never silently widens a
 colleague's ingress. A fresh node defaults to letting only your own IP
 through (`--allowed-cidr` changes that).

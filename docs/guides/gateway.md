@@ -128,18 +128,22 @@ gateway's private subnets.)
 
 The gateway's function runs **VPC-attached to the control plane's own VPC, in
 the private subnets routed through a NAT gateway** — the same network the
-engines live in — with its own security group (outbound only). The engines'
-per-environment ingress cannot admit a Lambda by IP (a Lambda has no address
-of its own), so the environment's security group admits the gateway's
-security group instead — an SG-to-SG rule, alongside the deploying machine's
-CIDR. The gateway stack records the gateway's security group id in the SSM
-parameter `/cloud-vm-llm/gateway/security-group-id`, and the environment
+engines live in — with its own security group (outbound only). The
+control plane's lifecycle Lambdas (start, stop, stats) run in the same
+private subnets with their own outbound-only control-plane security group.
+The engines' per-environment ingress cannot admit a Lambda by IP (a Lambda
+has no address of its own), so the environment's security group admits the
+gateway's and the control plane's security groups instead — an SG-to-SG
+rule, alongside the deploying machine's CIDR. The stacks record the
+security group ids in well-known SSM parameters (`/cloud-vm-llm/gateway/security-group-id`
+and `/cloud-vm-llm/control-plane/security-group-id`), and the environment
 deploy reconciles the ingress — whenever it supplies an allowed CIDR — to
-admit both, so the gateway reaches every deployed cloud node regardless of
-the deploying machine's address. After a gateway deploy, re-run the
-environment deploy to admit the gateway; a destroyed gateway stops being
-admitted on the next such deploy. The engines' ingress is never
-widened to `0.0.0.0/0`.
+admit all three sources on the engine port, and the control plane's group
+alone on the daemon port, so the gateway and the control plane reach every
+deployed cloud node regardless of the deploying machine's address. After a
+gateway deploy, re-run the environment deploy to admit the gateway; a
+destroyed gateway stops being admitted on the next such deploy. The
+engines' ingress is never widened to `0.0.0.0/0`.
 
 Two paths, both scoped: the gateway reaches the control-plane functions over
 the internet through the NAT gateway, and reaches a deployed cloud node at

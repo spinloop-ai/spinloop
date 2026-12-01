@@ -11,6 +11,7 @@ import {
   aws_s3_assets as s3assets,
   aws_scheduler as scheduler,
   aws_secretsmanager as secretsmanager,
+  aws_ssm as ssm,
 } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { buildSync } from 'esbuild';
@@ -100,9 +101,12 @@ export class LlmStack extends cdk.Stack {
     // One public subnet per g6e AZ, so the start Lambda has a target in each
     // zone to try — the engines launch into these and get public IPs directly.
     // One private subnet per AZ beside them, each routed through a NAT gateway
-    // (one per AZ), for the gateway Lambda: the engines keep their public IPs
-    // and the SG-to-SG rule, while the gateway reaches the control-plane
-    // functions over the internet and the engines over the VPC network.
+    // (one per AZ), for the Lambdas that run in the VPC: the gateway and the
+    // control plane's start, stop and stats Lambdas. A Lambda attached to a
+    // public subnet gets no internet access, so the lifecycle Lambdas (whose
+    // whole job is AWS API calls plus a call to the daemon over the VPC
+    // network) ride the private subnets like the gateway — the NAT gateway
+    // gives them internet access, and the private network reaches the daemons.
     const vpc = new ec2.Vpc(this, 'Vpc', {
       availabilityZones: cfg.availabilityZones,
       restrictDefaultSecurityGroup: false,
@@ -119,6 +123,29 @@ export class LlmStack extends cdk.Stack {
       vpc,
       description: 'cloud-vm-llm seed instance - outbound only',
       allowAllOutbound: true,
+    });
+
+    // The control plane's own security group: the start, stop and stats
+    // Lambdas run VPC-attached in the private subnets (with the gateway), so
+    // their AWS API calls reach the internet through the NAT gateway while
+    // their calls to the daemons ride the private network. Outbound only, no
+    // ingress — like the gateway's one security group. Its id is recorded in a
+    // well-known SSM parameter the deploy Lambda reads best-effort, so the
+    // environment ingress admits it alongside the deploying CIDR and the
+    // gateway's security group.
+    const controlPlaneSg = new ec2.SecurityGroup(this, 'ControlPlaneSg', {
+      vpc,
+      description: 'The spinloop control plane - outbound to the engines and the daemons',
+      allowAllOutbound: true,
+    });
+
+    // The deploy Lambda reads this to admit the control plane on every
+    // environment's ingress, alongside the deploying machine and the gateway.
+    // The parameter is destroyed with the stack, so a torn-down control plane
+    // stops being admitted.
+    new ssm.StringParameter(this, 'ControlPlaneSgId', {
+      parameterName: '/cloud-vm-llm/control-plane/security-group-id',
+      stringValue: controlPlaneSg.securityGroupId,
     });
 
     // Optional Hugging Face token, used only by the seed job for gated repos.
@@ -307,16 +334,20 @@ export class LlmStack extends cdk.Stack {
     const runShellScriptDocArn = `arn:${cdk.Aws.PARTITION}:ssm:${cdk.Aws.REGION}::document/AWS-RunShellScript`;
 
     const describeStatement = new iam.PolicyStatement({
-      actions: ['ec2:DescribeInstances', 'ssm:DescribeInstanceInformation', 'ssm:GetCommandInvocation'],
+      actions: ['ec2:DescribeInstances'],
       resources: ['*'],
     });
-    // ssm:SendCommand authorises the document AND the target instance as
-    // separate resources. A tag condition can only hold on the instance — the
-    // AWS-managed AWS-RunShellScript document is untagged, so putting both ARNs
-    // in one conditioned statement denies the document and the whole call fails
-    // with AccessDenied (which silently broke every health-check and idle
-    // scrape). Grant them in two statements: instance tag-scoped, document open.
-    const sendCommandStatements = () => [
+    // The boot-failure marker is the one SSM call left on the wake path: the
+    // marker is a file on disk with no HTTP endpoint, so the start Lambda reads
+    // it over SSM. Every other daemon call is a direct HTTP fetch. SendCommand
+    // authorises the document AND the target instance as separate resources.
+    // A tag condition can only hold on the instance — the AWS-managed
+    // AWS-RunShellScript document is untagged, so putting both ARNs in one
+    // conditioned statement denies the document and the whole call fails with
+    // AccessDenied. Grant them in two statements: instance tag-scoped,
+    // document open. GetCommandInvocation is unscoped (the same tolerance the
+    // old describe statement gave it).
+    const markerStatements = () => [
       new iam.PolicyStatement({
         actions: ['ssm:SendCommand'],
         resources: [`arn:${cdk.Aws.PARTITION}:ec2:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:instance/*`],
@@ -325,6 +356,10 @@ export class LlmStack extends cdk.Stack {
       new iam.PolicyStatement({
         actions: ['ssm:SendCommand'],
         resources: [runShellScriptDocArn],
+      }),
+      new iam.PolicyStatement({
+        actions: ['ssm:GetCommandInvocation'],
+        resources: ['*'],
       }),
     ];
     // The per-environment SSM state (the deploy-config) lives under
@@ -354,6 +389,12 @@ export class LlmStack extends cdk.Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       architecture: lambda.Architecture.ARM_64,
+      // VPC-attached to the private subnets, like the gateway — the Lambda
+      // needs internet access for its AWS API calls, which a public subnet
+      // would not give it. The private network is what reaches the daemon.
+      vpc,
+      vpcSubnets: { subnets: vpc.privateSubnets },
+      securityGroups: [controlPlaneSg],
       // 15 min (Lambda max) so a cold wake — S3 sync + weight load — can return
       // "ready" in one call rather than making spinloop poll through a 503.
       timeout: cdk.Duration.seconds(900),
@@ -432,7 +473,7 @@ export class LlmStack extends cdk.Stack {
     seedLaunchStatements().forEach((s) => startFn.addToRolePolicy(s));
     // Read-only on the weights: only to check whether the manifest is there.
     weightsBucket.grantRead(startFn, 'models/*');
-    sendCommandStatements().forEach((s) => startFn.addToRolePolicy(s));
+    markerStatements().forEach((s) => startFn.addToRolePolicy(s));
     // Find the latest baked AMI, the environment's EIP and its security group.
     // These Describe calls have no resource-level scoping.
     startFn.addToRolePolicy(
@@ -474,6 +515,12 @@ export class LlmStack extends cdk.Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       architecture: lambda.Architecture.ARM_64,
+      // VPC-attached to the private subnets, like the start Lambda, so the
+      // idle scrape and the daemon stop reach the instance over the VPC
+      // network while the AWS API calls ride the NAT gateway.
+      vpc,
+      vpcSubnets: { subnets: vpc.privateSubnets },
+      securityGroups: [controlPlaneSg],
       timeout: cdk.Duration.seconds(120),
       memorySize: 256,
       logGroup: lambdaLogGroup('StopFnLogGroup', 'stop'),
@@ -506,7 +553,6 @@ export class LlmStack extends cdk.Stack {
       }),
     );
     stopFn.addToRolePolicy(describeStatement);
-    sendCommandStatements().forEach((s) => stopFn.addToRolePolicy(s));
     stopFn.addToRolePolicy(readEnvParamsStatement);
     // The seed pass: reap stalled or over-age seeds and record why.
     stopFn.addToRolePolicy(seedTerminateStatement());
@@ -544,13 +590,14 @@ export class LlmStack extends cdk.Stack {
         ],
       }),
     );
-    // The node's own API-key secret, under the shared cloud-vm-llm scope.
-    // Delete alone is not enough: the undeploy asks the secret whether it
-    // exists before deleting it, and a denied Describe would abort the
-    // teardown after the instance is already gone.
+    // The node's own secrets, under the shared cloud-vm-llm scope. Delete
+    // alone is not enough: the undeploy asks the secret whether it exists
+    // before deleting it, and a denied Describe would abort the teardown
+    // after the instance is already gone. GetSecretValue is for the daemon
+    // token the idle scrape reads at call time.
     stopFn.addToRolePolicy(
       new iam.PolicyStatement({
-        actions: ['secretsmanager:DescribeSecret', 'secretsmanager:DeleteSecret'],
+        actions: ['secretsmanager:DescribeSecret', 'secretsmanager:DeleteSecret', 'secretsmanager:GetSecretValue'],
         resources: [envSecretArn],
       }),
     );
@@ -674,6 +721,12 @@ export class LlmStack extends cdk.Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       architecture: lambda.Architecture.ARM_64,
+      // VPC-attached to the private subnets, like the start Lambda, so the
+      // metrics scrape and the version read reach the daemon over the VPC
+      // network.
+      vpc,
+      vpcSubnets: { subnets: vpc.privateSubnets },
+      securityGroups: [controlPlaneSg],
       timeout: cdk.Duration.seconds(90),
       memorySize: 256,
       logGroup: lambdaLogGroup('StatsFnLogGroup', 'stats'),
@@ -682,9 +735,11 @@ export class LlmStack extends cdk.Stack {
       },
     });
     statsFn.addToRolePolicy(describeStatement);
-    sendCommandStatements().forEach((s) => statsFn.addToRolePolicy(s));
-    statsFn.addToRolePolicy(envParamsStatement);
-    // Read the API key from Secrets Manager to auth the /metrics curl.
+    // Read-only on the deploy-config: inventory lists the plane's nodes, and
+    // the per-node branch reads one — neither writes state.
+    statsFn.addToRolePolicy(readEnvParamsStatement);
+    // Read the environment's secrets — the daemon token (and, where the
+    // reply carries one, the API key) — to authenticate the direct calls.
     statsFn.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['secretsmanager:GetSecretValue'],
@@ -953,7 +1008,8 @@ export class LlmStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'VpcId', { value: vpc.vpcId });
     // The private subnet ids and their availability zones, comma-separated and
     // in the same order — consumed by the gateway stack, which runs the
-    // gateway Lambda in them.
+    // gateway Lambda in them. The start, stop and stats Lambdas run in the
+    // same subnets (see above).
     new cdk.CfnOutput(this, 'PrivateSubnetIds', { value: vpc.privateSubnets.map((s) => s.subnetId).join(',') });
     new cdk.CfnOutput(this, 'PrivateSubnetAZs', { value: vpc.privateSubnets.map((s) => s.availabilityZone).join(',') });
     // Consumed by the deploy Lambda (via SEED_* env vars) to launch the

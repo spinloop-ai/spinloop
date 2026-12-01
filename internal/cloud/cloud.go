@@ -140,6 +140,11 @@ type Response struct {
 	// old key). It carries the action, never the value — a deploy never
 	// returns the key itself.
 	APIKeyAction string `json:"apiKeyAction"`
+	// DaemonTokenAction is what the deploy did to the node's daemon-token
+	// secret: "created" (a new secret) or "unchanged" (an existing one —
+	// the daemon token is never regenerated). Present on every deploy. It
+	// carries the action, never the value.
+	DaemonTokenAction string `json:"daemonTokenAction"`
 	// RetainUntil is the instance's retention deadline, returned when the
 	// Retain-Until tag is present (set-keep or start --keep). camelCase to
 	// match the Lambda's JSON.

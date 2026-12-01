@@ -1,6 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context, LambdaFunctionURLResult } from 'aws-lambda';
-import { DAEMON_STATUS_CMD } from '../lambda/shared/daemon';
 import type { ScheduledRunEvent } from '../lambda/shared/schedules';
 
 // A `start` schedule firing reaches the same wake as an on-demand start: a
@@ -29,14 +28,17 @@ const findManagedInstance = vi.fn();
 const getInstance = vi.fn();
 const startEngineDaemon = vi.fn();
 const startInstance = vi.fn();
+const associateEip = vi.fn();
 const runInstance = vi.fn();
 const tagInstance = vi.fn();
-const isSsmAgentOnline = vi.fn();
 const runShellCommand = vi.fn();
 const readDeployConfig = vi.fn();
 const findEnvEip = vi.fn();
 const findEnvSecurityGroup = vi.fn();
 const readEnvApiKey = vi.fn();
+const readEnvDaemonToken = vi.fn();
+const fetchMock = vi.fn();
+vi.stubGlobal('fetch', fetchMock);
 
 vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lambda/shared/aws')>()),
@@ -44,9 +46,9 @@ vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   getInstance: (...args: unknown[]) => getInstance(...args),
   startEngineDaemon: (...args: unknown[]) => startEngineDaemon(...args),
   startInstance: (...args: unknown[]) => startInstance(...args),
+  associateEip: (...args: unknown[]) => associateEip(...args),
   runInstance: (...args: unknown[]) => runInstance(...args),
   tagInstance: (...args: unknown[]) => tagInstance(...args),
-  isSsmAgentOnline: (...args: unknown[]) => isSsmAgentOnline(...args),
   runShellCommand: (...args: unknown[]) => runShellCommand(...args),
   readDeployConfig: (...args: unknown[]) => readDeployConfig(...args),
 }));
@@ -56,6 +58,7 @@ vi.mock('../lambda/shared/environments', async (importOriginal) => ({
   findEnvEip: (...args: unknown[]) => findEnvEip(...args),
   findEnvSecurityGroup: (...args: unknown[]) => findEnvSecurityGroup(...args),
   readEnvApiKey: (...args: unknown[]) => readEnvApiKey(...args),
+  readEnvDaemonToken: (...args: unknown[]) => readEnvDaemonToken(...args),
 }));
 
 vi.mock('../lambda/shared/seed', () => ({ weightsPresent: async () => true }));
@@ -104,19 +107,27 @@ beforeEach(() => {
   findEnvEip.mockResolvedValue({ publicIp: '198.51.100.7', allocationId: 'eipalloc-test' });
   findEnvSecurityGroup.mockResolvedValue('sg-test');
   readEnvApiKey.mockResolvedValue('sk-test');
-  isSsmAgentOnline.mockResolvedValue(true);
-  runShellCommand.mockImplementation((_instanceId: string, command: string) =>
-    command === DAEMON_STATUS_CMD
-      ? Promise.resolve({ status: 'Success', stdout: JSON.stringify({ state: 'stopped' }) })
-      : Promise.resolve({ status: 'Success', stdout: '200' }),
-  );
+  readEnvDaemonToken.mockResolvedValue('daemon-token-test');
+  // The daemon answers its status probe and the engine answers /health 200.
+  fetchMock.mockImplementation(async (url: string | URL) => {
+    const u = String(url);
+    if (u.endsWith('/v1/status')) {
+      return new Response(JSON.stringify({ state: 'running' }), { status: 200 });
+    }
+    if (u.endsWith('/health')) {
+      return new Response('', { status: 200 });
+    }
+    return new Response('', { status: 404 });
+  });
+  // No boot-failure marker.
+  runShellCommand.mockResolvedValue({ status: 'Success', stdout: '' });
   startEngineDaemon.mockResolvedValue(true);
 });
 
 describe('a scheduled start', () => {
   it('re-wakes a stopped instance, with no retention deadline', async () => {
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-off', state: 'stopped' });
-    getInstance.mockResolvedValue({ instanceId: 'i-off', state: 'running', launchTime: new Date() });
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-off', state: 'stopped', privateIp: '10.0.0.7' });
+    getInstance.mockResolvedValue({ instanceId: 'i-off', state: 'running', privateIp: '10.0.0.7', launchTime: new Date() });
 
     const result = await handler(runEvent('start'), context);
     expect(structured(result).statusCode).toBe(200);
@@ -126,8 +137,8 @@ describe('a scheduled start', () => {
   });
 
   it('leaves a running instance alone', async () => {
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
-    getInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', launchTime: new Date() });
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7' });
+    getInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7', launchTime: new Date() });
 
     const result = await handler(runEvent('start'), context);
     expect(structured(result).statusCode).toBe(200);
@@ -146,8 +157,8 @@ describe('a scheduled start', () => {
   });
 
   it('takes the environment’s start lock and releases it afterwards', async () => {
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
-    getInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', launchTime: new Date() });
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7' });
+    getInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7', launchTime: new Date() });
 
     await handler(runEvent('start'), context);
 

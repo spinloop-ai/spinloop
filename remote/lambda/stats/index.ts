@@ -6,15 +6,9 @@ import {
   type InstanceInfo,
   readDeployConfig,
   requireEnv,
-  runShellCommand,
 } from '../shared/aws';
 import { type DeployConfig, parseDeployConfig } from '../shared/deploy-config';
-import {
-  DAEMON_METRICS_CMD,
-  DAEMON_STATUS_CMD,
-  parseDaemonMetrics,
-  parseDaemonStatus,
-} from '../shared/daemon';
+import { DaemonClient } from '../shared/daemon';
 import {
   baseUrlFor,
   deployConfigParam,
@@ -22,6 +16,7 @@ import {
   environmentFrom,
   findEnvEip,
   listEnvDeployConfigs,
+  readEnvDaemonToken,
   taggedEnvNames,
 } from '../shared/environments';
 import { jsonResponse } from '../shared/http';
@@ -57,9 +52,10 @@ function retainUntilIfActive(instance: InstanceInfo | null): string | undefined 
  * The stats Lambda called by `spinloop cloud metrics`. The control plane
  * contributes what only it knows — environment, instance id/type, uptime
  * since launch — and everything measured (engine token counters, GPU, CPU,
- * RAM) comes from the on-instance spinloop daemon's /v1/metrics, fetched with
- * one SSM curl; the daemon's version rides along from /v1/status in a
- * parallel second. Collection itself lives in spinloop's internal/metrics.
+ * RAM) comes from the on-instance spinloop daemon's /v1/metrics, fetched
+ * directly over the VPC network; the daemon's version rides along from
+ * /v1/status in a parallel second. Collection itself lives in spinloop's
+ * internal/metrics.
  *
  * Without an `env` query parameter the same URL answers the plane's
  * inventory instead — every node it holds — because an inventory is a
@@ -128,33 +124,33 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
 
   const errors: string[] = [];
   try {
-    // Both scrapes go over SSM, so they run side by side — the same
-    // composition the start Lambda uses for its daemon probe — keeping the
-    // handler within its existing latency budget.
+    const client = await daemonClient(env, instance);
+    // Both scrapes go over the VPC network, so they run side by side — the
+    // same composition the start Lambda uses for its daemon probe — keeping
+    // the handler within its existing latency budget.
     const [metrics, version] = await Promise.all([
-      runShellCommand(instance.instanceId, DAEMON_METRICS_CMD, 30),
-      readDaemonVersion(instance.instanceId),
+      client?.metrics() ?? Promise.resolve(null),
+      readDaemonVersion(client),
     ]);
-    const daemon = metrics.status === 'Success' ? parseDaemonMetrics(metrics.stdout) : null;
-    if (daemon) {
-      result.tokens = daemon.tokens;
-      result.gpus = daemon.gpus;
-      result.cpu = daemon.cpu;
-      result.memory = daemon.memory;
+    if (metrics) {
+      result.tokens = metrics.tokens;
+      result.gpus = metrics.gpus;
+      result.cpu = metrics.cpu;
+      result.memory = metrics.memory;
       // Relayed verbatim, like the activity pair below: the daemon decides
       // what counts — the window, the cadence, the retention — and the relay
       // does not reshape the readings.
-      result.history = daemon.history;
+      result.history = metrics.history;
       // Relayed verbatim, like the history above: the daemon decides what
       // counts as a figure, and an absent speed means "not reported" rather
       // than a rate of zero.
-      result.speed = daemon.speed;
+      result.speed = metrics.speed;
       // Relayed verbatim: the daemon decides what counts as activity, and an
       // absent pair means "nothing to report" rather than "idle since boot".
-      result.lastActiveAt = daemon.lastActiveAt;
-      result.idleSeconds = daemon.idleSeconds;
-      if (daemon.errors?.length) {
-        errors.push(...daemon.errors);
+      result.lastActiveAt = metrics.lastActiveAt;
+      result.idleSeconds = metrics.idleSeconds;
+      if (metrics.errors?.length) {
+        errors.push(...metrics.errors);
       }
     } else {
       errors.push('daemon: unreachable or unrecognisable metrics reply');
@@ -174,20 +170,43 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
 
 /**
  * Ask the instance's daemon which spinloop build it runs, for the report's
- * version line. Every failure — SSM error, unreachable daemon, an older
- * daemon without the field — yields undefined, so a working metrics reply
- * never degrades because the version is an add-on, not a health signal.
+ * version line. Every failure — an unreachable daemon, an older daemon
+ * without the field — yields undefined, so a working metrics reply never
+ * degrades because the version is an add-on, not a health signal.
  */
-async function readDaemonVersion(instanceId: string): Promise<string | undefined> {
+async function readDaemonVersion(client: DaemonClient | null): Promise<string | undefined> {
+  if (!client) {
+    return undefined;
+  }
   try {
-    const result = await runShellCommand(instanceId, DAEMON_STATUS_CMD, 10);
-    if (result.status !== 'Success') {
-      return undefined;
-    }
-    return parseDaemonStatus(result.stdout)?.version || undefined;
+    const daemon = await client.status();
+    return daemon?.version || undefined;
   } catch (err) {
     console.log(JSON.stringify({ phase: 'daemon-version', error: errorName(err) }));
     return undefined;
+  }
+}
+
+/**
+ * The daemon the control plane reaches the instance through — a direct client
+ * on the instance's VPC-private IP, authenticated with the environment's
+ * daemon token. Null when the instance has no private IP to address, or the
+ * environment's token cannot be read — every caller treats that as "the
+ * daemon cannot be reached" rather than failing the reply.
+ */
+async function daemonClient(env: string, instance: InstanceInfo): Promise<DaemonClient | null> {
+  if (!instance.privateIp) {
+    return null;
+  }
+  try {
+    const token = await readEnvDaemonToken(env);
+    if (!token) {
+      return null;
+    }
+    return new DaemonClient(instance.privateIp, token);
+  } catch (err) {
+    console.log(JSON.stringify({ phase: 'daemon-token', environment: env, error: errorName(err) }));
+    return null;
   }
 }
 

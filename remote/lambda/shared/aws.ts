@@ -24,7 +24,7 @@ import {
 } from '@aws-sdk/client-ssm';
 import { randomUUID } from 'node:crypto';
 import { type DeployConfig, parseDeployConfig } from './deploy-config';
-import { DAEMON_STOP_CMD, DAEMON_UNREACHABLE, daemonStartCmd } from './daemon';
+import { type DaemonClient } from './daemon';
 
 const ec2 = new EC2Client({});
 const ssm = new SSMClient({});
@@ -177,6 +177,7 @@ export async function getInstance(instanceId: string): Promise<InstanceInfo> {
   return {
     instanceId,
     state: instance.State?.Name ?? 'unknown',
+    privateIp: instance.PrivateIpAddress,
     launchTime: instance.LaunchTime,
     retainUntil: parseRetainUntil(instance.Tags),
     stoppedAt: parseTagDate(instance.Tags, STOPPED_AT_TAG),
@@ -461,14 +462,16 @@ export async function runShellCommand(
 
 /**
  * Ask the daemon on an instance to stop its engine, best-effort. Returns true
- * when the daemon answered with a success status, false when it did not answer
- * or the command failed. This is deliberately tolerant: a crashed daemon should
- * not prevent the Lambda from proceeding to stop the EC2 instance.
+ * when the daemon answered at all, false when the request was not delivered.
+ * This is deliberately tolerant: a crashed daemon should not prevent the
+ * Lambda from proceeding to stop the EC2 instance.
  */
-export async function stopEngineDaemon(instanceId: string): Promise<boolean> {
+export async function stopEngineDaemon(client: DaemonClient | null): Promise<boolean> {
+  if (!client) {
+    return false;
+  }
   try {
-    const result = await runShellCommand(instanceId, DAEMON_STOP_CMD, 10);
-    return result.status === 'Success';
+    return await client.stop();
   } catch {
     return false;
   }
@@ -481,10 +484,12 @@ export async function stopEngineDaemon(instanceId: string): Promise<boolean> {
  * so a false here means the request was not delivered, not that the engine
  * will not run.
  */
-export async function startEngineDaemon(instanceId: string, body: string): Promise<boolean> {
+export async function startEngineDaemon(client: DaemonClient | null, body: string): Promise<boolean> {
+  if (!client) {
+    return false;
+  }
   try {
-    const result = await runShellCommand(instanceId, daemonStartCmd(body), 15);
-    return result.status === 'Success' && !result.stdout.includes(DAEMON_UNREACHABLE);
+    return await client.start(body);
   } catch {
     return false;
   }

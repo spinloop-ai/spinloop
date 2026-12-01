@@ -1,9 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LambdaFunctionURLEvent } from 'aws-lambda';
 import {
-  DAEMON_METRICS_CMD,
-  DAEMON_STATUS_CMD,
-  DAEMON_UNREACHABLE,
   parseDaemonMetrics,
   parseDaemonStatus,
 } from '../lambda/shared/daemon';
@@ -136,10 +133,6 @@ describe('parseDaemonMetrics', () => {
     expect(parsed!.idleSeconds).toBe(600);
   });
 
-  it('returns null for the unreachable marker', () => {
-    expect(parseDaemonMetrics(`${DAEMON_UNREACHABLE}\n`)).toBeNull();
-  });
-
   it('returns null for empty output', () => {
     expect(parseDaemonMetrics('')).toBeNull();
   });
@@ -151,13 +144,6 @@ describe('parseDaemonMetrics', () => {
   it('returns null for JSON that is not a daemon reply', () => {
     expect(parseDaemonMetrics('42')).toBeNull();
     expect(parseDaemonMetrics('{"error":"missing bearer token"}')).toBeNull();
-  });
-});
-
-describe('DAEMON_METRICS_CMD', () => {
-  it('curls the loopback daemon and marks failure', () => {
-    expect(DAEMON_METRICS_CMD).toContain('http://127.0.0.1:4242/v1/metrics');
-    expect(DAEMON_METRICS_CMD).toContain(DAEMON_UNREACHABLE);
   });
 });
 
@@ -192,10 +178,6 @@ describe('parseDaemonStatus', () => {
     expect(parsed!.idleSeconds).toBeUndefined();
   });
 
-  it('returns null for the unreachable marker', () => {
-    expect(parseDaemonStatus(`${DAEMON_UNREACHABLE}\n`)).toBeNull();
-  });
-
   it('returns null for empty output', () => {
     expect(parseDaemonStatus('')).toBeNull();
   });
@@ -207,13 +189,6 @@ describe('parseDaemonStatus', () => {
   it('returns null for JSON that is not a daemon reply', () => {
     expect(parseDaemonStatus('42')).toBeNull();
     expect(parseDaemonStatus('{"error":"missing bearer token"}')).toBeNull();
-  });
-});
-
-describe('DAEMON_STATUS_CMD', () => {
-  it('curls the loopback daemon and marks failure', () => {
-    expect(DAEMON_STATUS_CMD).toContain('http://127.0.0.1:4242/v1/status');
-    expect(DAEMON_STATUS_CMD).toContain(DAEMON_UNREACHABLE);
   });
 });
 
@@ -229,13 +204,11 @@ const LAMBDA_ENV = {
 
 const findManagedInstance = vi.fn();
 const readDeployConfig = vi.fn();
-const runShellCommand = vi.fn();
 
 vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lambda/shared/aws')>()),
   findManagedInstance: (...args: unknown[]) => findManagedInstance(...args),
   readDeployConfig: (...args: unknown[]) => readDeployConfig(...args),
-  runShellCommand: (...args: unknown[]) => runShellCommand(...args),
 }));
 
 let handler: (event: LambdaFunctionURLEvent) => Promise<unknown>;
@@ -265,7 +238,6 @@ function statsEvent(query: Record<string, string>) {
 beforeEach(() => {
   vi.clearAllMocks();
   readDeployConfig.mockResolvedValue({ runner: 'llamacpp', modelId: 'org/m' });
-  runShellCommand.mockResolvedValue({ status: 'Failed', stdout: '' });
 });
 
 const futureTag = '2030-01-02T04:00:00.000Z';

@@ -1,6 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context, LambdaFunctionURLEvent, LambdaFunctionURLResult } from 'aws-lambda';
-import { DAEMON_STATUS_CMD } from '../lambda/shared/daemon';
 import { wakeLockParam } from '../lambda/shared/wake-lock';
 
 // Starts for one environment take a lock, so two starts close together launch
@@ -44,7 +43,6 @@ const runInstance = vi.fn();
 const findLatestAmi = vi.fn();
 const tagInstance = vi.fn();
 const associateEip = vi.fn();
-const isSsmAgentOnline = vi.fn();
 const runShellCommand = vi.fn();
 const readDeployConfig = vi.fn();
 const stopEngineDaemon = vi.fn();
@@ -52,6 +50,9 @@ const stopInstance = vi.fn();
 const findEnvEip = vi.fn();
 const findEnvSecurityGroup = vi.fn();
 const readEnvApiKey = vi.fn();
+const readEnvDaemonToken = vi.fn();
+const fetchMock = vi.fn();
+vi.stubGlobal('fetch', fetchMock);
 
 function awsError(name: string): Error {
   return Object.assign(new Error(name), { name });
@@ -102,7 +103,6 @@ vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   findLatestAmi: (...args: unknown[]) => findLatestAmi(...args),
   tagInstance: (...args: unknown[]) => tagInstance(...args),
   associateEip: (...args: unknown[]) => associateEip(...args),
-  isSsmAgentOnline: (...args: unknown[]) => isSsmAgentOnline(...args),
   runShellCommand: (...args: unknown[]) => runShellCommand(...args),
   readDeployConfig: (...args: unknown[]) => readDeployConfig(...args),
   stopEngineDaemon: (...args: unknown[]) => stopEngineDaemon(...args),
@@ -116,6 +116,7 @@ vi.mock('../lambda/shared/environments', async (importOriginal) => ({
   findEnvEip: (...args: unknown[]) => findEnvEip(...args),
   findEnvSecurityGroup: (...args: unknown[]) => findEnvSecurityGroup(...args),
   readEnvApiKey: (...args: unknown[]) => readEnvApiKey(...args),
+  readEnvDaemonToken: (...args: unknown[]) => readEnvDaemonToken(...args),
 }));
 
 vi.mock('../lambda/shared/seed', () => ({ weightsPresent: async () => true }));
@@ -175,18 +176,26 @@ beforeEach(() => {
   findEnvEip.mockResolvedValue({ publicIp: '198.51.100.7', allocationId: 'eipalloc-test' });
   findEnvSecurityGroup.mockResolvedValue('sg-test');
   readEnvApiKey.mockResolvedValue('sk-test');
-  isSsmAgentOnline.mockResolvedValue(true);
-  runShellCommand.mockImplementation((_id: string, command: string) =>
-    command === DAEMON_STATUS_CMD
-      ? Promise.resolve({ status: 'Success', stdout: JSON.stringify({ state: 'stopped' }) })
-      : Promise.resolve({ status: 'Success', stdout: '200' }),
-  );
+  readEnvDaemonToken.mockResolvedValue('daemon-token-test');
+  // The daemon answers its status probe, and the engine answers /health 200.
+  fetchMock.mockImplementation(async (url: string | URL) => {
+    const u = String(url);
+    if (u.endsWith('/v1/status')) {
+      return new Response(JSON.stringify({ state: 'running' }), { status: 200 });
+    }
+    if (u.endsWith('/health')) {
+      return new Response('', { status: 200 });
+    }
+    return new Response('', { status: 404 });
+  });
+  // No boot-failure marker.
+  runShellCommand.mockResolvedValue({ status: 'Success', stdout: '' });
   startEngineDaemon.mockResolvedValue(true);
   findLatestAmi.mockResolvedValue({ imageId: 'ami-test1', rootVolumeSizeGb: 80 });
   // The lookup the lock exists to protect: it never sees an instance another
   // start is in the middle of launching.
   findManagedInstance.mockResolvedValue(null);
-  getInstance.mockResolvedValue({ instanceId: 'i-new', state: 'running', launchTime: new Date() });
+  getInstance.mockResolvedValue({ instanceId: 'i-new', state: 'running', privateIp: '10.0.0.7', launchTime: new Date() });
   runInstance.mockImplementation(async () => {
     await wait(30);
     return 'i-new';
@@ -228,7 +237,7 @@ describe('two starts for one environment', () => {
     await start(event('dev'), contextOf('req-1'));
     expect(runInstance).toHaveBeenCalledTimes(1);
 
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-new', state: 'running' });
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-new', state: 'running', privateIp: '10.0.0.7' });
     const retry = await start(event('dev'), contextOf('req-2'));
 
     expect(structured(retry).statusCode).toBe(200);
@@ -361,8 +370,18 @@ describe('status while a start is in progress', () => {
 
   it('keeps a running instance running, and flags the start while its model loads', async () => {
     store.set(wakeLockParam('dev'), lockOf('req-holder', FUTURE));
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
-    isSsmAgentOnline.mockResolvedValue(false);
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7' });
+    // The engine does not serve yet — the health probe fails.
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const u = String(url);
+      if (u.endsWith('/health')) {
+        return new Response('', { status: 503 });
+      }
+      if (u.endsWith('/v1/status')) {
+        return new Response(JSON.stringify({ state: 'running' }), { status: 200 });
+      }
+      return new Response('', { status: 404 });
+    });
 
     const body = await read();
 
@@ -373,7 +392,7 @@ describe('status while a start is in progress', () => {
 
   it('flags a start on a fully reporting running instance too', async () => {
     store.set(wakeLockParam('dev'), lockOf('req-holder', FUTURE));
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7' });
 
     const body = await read();
 
@@ -455,7 +474,7 @@ describe('reads and stops', () => {
 
   it('a pause is carried out while a start holds the lock', async () => {
     store.set(wakeLockParam('dev'), lockOf('req-holder', FUTURE));
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7' });
     const result = await stop(event('dev', 'POST', { action: 'pause' }), contextOf('req-stop'));
     expect(structured(result).statusCode).toBe(200);
     expect(stopInstance).toHaveBeenCalledWith('i-run');
@@ -464,8 +483,8 @@ describe('reads and stops', () => {
 
 describe('a stop during a start', () => {
   it('after the start command ends the start, and releases the lock', async () => {
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-off', state: 'stopped' });
-    getInstance.mockResolvedValue({ instanceId: 'i-off', state: 'stopped' });
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-off', state: 'stopped', privateIp: '10.0.0.7' });
+    getInstance.mockResolvedValue({ instanceId: 'i-off', state: 'stopped', privateIp: '10.0.0.7' });
 
     const result = await start(event('dev'), contextOf('req-1'));
 
@@ -490,11 +509,12 @@ describe('a stop during a start', () => {
     expect(store.has(wakeLockParam('dev'))).toBe(false);
   });
 
-  it('while waiting for the agent ends the start', async () => {
-    isSsmAgentOnline.mockResolvedValue(false);
+  it('while waiting for the daemon ends the start', async () => {
+    // The daemon never answers, and the instance is stopped under it.
+    fetchMock.mockRejectedValue(new Error('connection refused'));
     getInstance
-      .mockResolvedValueOnce({ instanceId: 'i-new', state: 'running' }) // first loop
-      .mockResolvedValueOnce({ instanceId: 'i-new', state: 'stopped' }); // agent loop
+      .mockResolvedValueOnce({ instanceId: 'i-new', state: 'running', privateIp: '10.0.0.7' }) // first loop
+      .mockResolvedValueOnce({ instanceId: 'i-new', state: 'stopped', privateIp: '10.0.0.7' }); // daemon loop
 
     const result = await start(event('dev'), contextOf('req-1'));
 
@@ -504,16 +524,21 @@ describe('a stop during a start', () => {
   });
 
   it('terminated while the engine loads ends the start', async () => {
-    runShellCommand.mockImplementation((_id: string, command: string) =>
-      command === DAEMON_STATUS_CMD
-        ? Promise.resolve({ status: 'Success', stdout: JSON.stringify({ state: 'stopped' }) })
-        : Promise.resolve({ status: 'Success', stdout: '503' }),
-    );
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const u = String(url);
+      if (u.endsWith('/v1/status')) {
+        return new Response(JSON.stringify({ state: 'stopped' }), { status: 200 });
+      }
+      if (u.endsWith('/health')) {
+        return new Response('', { status: 503 });
+      }
+      return new Response('', { status: 404 });
+    });
     getInstance
-      .mockResolvedValueOnce({ instanceId: 'i-new', state: 'running' }) // first loop
-      .mockResolvedValueOnce({ instanceId: 'i-new', state: 'running' }) // agent loop
-      .mockResolvedValueOnce({ instanceId: 'i-new', state: 'running' }) // daemon loop
-      .mockResolvedValueOnce({ instanceId: 'i-new', state: 'terminated' }); // health loop
+      .mockResolvedValueOnce({ instanceId: 'i-new', state: 'running', privateIp: '10.0.0.7' }) // first loop
+      .mockResolvedValueOnce({ instanceId: 'i-new', state: 'running', privateIp: '10.0.0.7' }) // daemon loop
+      .mockResolvedValueOnce({ instanceId: 'i-new', state: 'running', privateIp: '10.0.0.7' }) // health loop
+      .mockResolvedValueOnce({ instanceId: 'i-new', state: 'terminated', privateIp: '10.0.0.7' }); // health loop
 
     const result = await start(event('dev'), contextOf('req-1'));
 
@@ -524,9 +549,9 @@ describe('a stop during a start', () => {
 
   it('is not mistaken for a stop when the instance cannot be looked up yet', async () => {
     getInstance
-      .mockResolvedValueOnce({ instanceId: 'i-new', state: 'running' }) // first loop
-      .mockRejectedValueOnce(new Error('not visible yet')) // agent loop
-      .mockResolvedValue({ instanceId: 'i-new', state: 'running' });
+      .mockResolvedValueOnce({ instanceId: 'i-new', state: 'running', privateIp: '10.0.0.7' }) // first loop
+      .mockRejectedValueOnce(new Error('not visible yet')) // daemon loop
+      .mockResolvedValue({ instanceId: 'i-new', state: 'running', privateIp: '10.0.0.7' });
 
     const result = await start(event('dev'), contextOf('req-1'));
 
@@ -534,10 +559,10 @@ describe('a stop during a start', () => {
   });
 
   it('still re-wakes an instance that was stopped before this start issued its command', async () => {
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7' });
     getInstance
-      .mockResolvedValueOnce({ instanceId: 'i-run', state: 'stopped' }) // first loop: the stop raced discovery
-      .mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+      .mockResolvedValueOnce({ instanceId: 'i-run', state: 'stopped', privateIp: '10.0.0.7' }) // first loop: the stop raced discovery
+      .mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7' });
 
     const result = await start(event('dev'), contextOf('req-1'));
 

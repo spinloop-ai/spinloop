@@ -15,19 +15,21 @@ These accrue whether or not the instance is ever launched:
 | Elastic IP (billed while allocated) | $3.70 |
 | S3 weights (~$0.023/GB — $0.60 for the 26 GB GGUF, ~$1.30 if both engines' weights are kept) | $0.60–1.30 |
 | AMI EBS snapshots (~20 GB used each @ ~$0.05/GB; one per engine baked) | $1–2 |
-| Secrets Manager (the endpoint's API key) | $0.40 |
+| Secrets Manager (the endpoint's API key and the daemon token) | $0.80 |
 | Lambdas, EventBridge, SSM, Parameter Store, CloudWatch logs | ~$0 |
 | VPC, subnets, internet gateway | $0 |
-| NAT gateway per AZ (4, private subnets for the gateway) | ~$144 |
+| NAT gateway per AZ (4, private subnets for the gateway and the lifecycle Lambdas) | ~$144 |
 | **Total** | **~$150** |
 
 The orchestration layer is effectively free: the idle check runs every
 5 minutes but sits comfortably inside the Lambda and EventBridge free tiers.
 The one deliberate fixed cost is the **NAT gateway per AZ** (four total, one
-beside each private subnet the gateway runs in) — ~$36/month each, ~$144/month,
-and the price of the gateway living inside the VPC. The lifecycle Lambdas live
-outside the VPC and reach the instance via SSM, so they add no NAT traffic of
-their own.
+beside each private subnet the gateway and the lifecycle Lambdas run in) —
+~$36/month each, ~$144/month, and the price of the gateway and the control
+plane living inside the VPC. The lifecycle Lambdas ride the same subnets, so
+their AWS API calls add only small NAT data-processing volume on top of the
+gateway's — the cost that buys direct HTTP access to the daemon over the
+private network.
 
 There is **no persistent EBS volume**: the weights live in S3, and the running
 instance's root volume is created from the engine's AMI and deleted on

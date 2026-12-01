@@ -1,6 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context, LambdaFunctionURLEvent, LambdaFunctionURLResult } from 'aws-lambda';
-import { DAEMON_STATUS_CMD } from '../lambda/shared/daemon';
 
 // The wake branch of the start Lambda: a previously stopped instance is
 // re-woken (started, not replaced), a dying instance fails retryably, and a
@@ -32,12 +31,14 @@ const runInstance = vi.fn();
 const findLatestAmi = vi.fn();
 const tagInstance = vi.fn();
 const associateEip = vi.fn();
-const isSsmAgentOnline = vi.fn();
 const runShellCommand = vi.fn();
 const readDeployConfig = vi.fn();
 const findEnvEip = vi.fn();
 const findEnvSecurityGroup = vi.fn();
 const readEnvApiKey = vi.fn();
+const readEnvDaemonToken = vi.fn();
+const fetchMock = vi.fn();
+vi.stubGlobal('fetch', fetchMock);
 
 vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lambda/shared/aws')>()),
@@ -49,7 +50,6 @@ vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   findLatestAmi: (...args: unknown[]) => findLatestAmi(...args),
   tagInstance: (...args: unknown[]) => tagInstance(...args),
   associateEip: (...args: unknown[]) => associateEip(...args),
-  isSsmAgentOnline: (...args: unknown[]) => isSsmAgentOnline(...args),
   runShellCommand: (...args: unknown[]) => runShellCommand(...args),
   readDeployConfig: (...args: unknown[]) => readDeployConfig(...args),
 }));
@@ -59,6 +59,7 @@ vi.mock('../lambda/shared/environments', async (importOriginal) => ({
   findEnvEip: (...args: unknown[]) => findEnvEip(...args),
   findEnvSecurityGroup: (...args: unknown[]) => findEnvSecurityGroup(...args),
   readEnvApiKey: (...args: unknown[]) => readEnvApiKey(...args),
+  readEnvDaemonToken: (...args: unknown[]) => readEnvDaemonToken(...args),
 }));
 
 vi.mock('../lambda/shared/seed', () => ({
@@ -94,8 +95,6 @@ function structured(result: LambdaFunctionURLResult): { statusCode: number; body
   return result as { statusCode: number; body: string };
 }
 
-const HEALTHY = { status: 'Success', stdout: '200' };
-
 beforeEach(() => {
   vi.clearAllMocks();
   // A parsed config, whole: the start's body renders it, and the render would
@@ -113,21 +112,27 @@ beforeEach(() => {
   findEnvEip.mockResolvedValue({ publicIp: '198.51.100.7', allocationId: 'eipalloc-test' });
   findEnvSecurityGroup.mockResolvedValue('sg-test');
   readEnvApiKey.mockResolvedValue('sk-test');
-  isSsmAgentOnline.mockResolvedValue(true);
-  // Command-aware: the daemon-ready phase parses the daemon's status reply,
-  // while the health poll reads a bare HTTP code.
-  runShellCommand.mockImplementation((_instanceId: string, command: string) =>
-    command === DAEMON_STATUS_CMD
-      ? Promise.resolve({ status: 'Success', stdout: JSON.stringify({ state: 'stopped' }) })
-      : Promise.resolve(HEALTHY),
-  );
+  readEnvDaemonToken.mockResolvedValue('daemon-token-test');
+  // The daemon answers its status probe, and the engine answers /health 200.
+  fetchMock.mockImplementation(async (url: string | URL) => {
+    const u = String(url);
+    if (u.endsWith('/v1/status')) {
+      return new Response(JSON.stringify({ state: 'running' }), { status: 200 });
+    }
+    if (u.endsWith('/health')) {
+      return new Response('', { status: 200 });
+    }
+    return new Response('', { status: 404 });
+  });
+  // No boot-failure marker.
+  runShellCommand.mockResolvedValue({ status: 'Success', stdout: '' });
   startEngineDaemon.mockResolvedValue(true);
 });
 
 describe('re-waking a stopped instance', () => {
   it('starts the existing instance instead of launching a new one', async () => {
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-off', state: 'stopped' });
-    getInstance.mockResolvedValue({ instanceId: 'i-off', state: 'running', launchTime: new Date() });
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-off', state: 'stopped', privateIp: '10.0.0.7' });
+    getInstance.mockResolvedValue({ instanceId: 'i-off', state: 'running', privateIp: '10.0.0.7', launchTime: new Date() });
 
     const result = await handler(wakeEvent, context);
     expect(structured(result).statusCode).toBe(200);
@@ -138,7 +143,7 @@ describe('re-waking a stopped instance', () => {
     // re-wake must not bet on the boot script re-running. The start carries
     // the deploy config as its body.
     expect(startEngineDaemon).toHaveBeenCalledWith(
-      'i-off',
+      expect.anything(),
       expect.stringContaining('"runner": "llamacpp"'),
     );
     // The session start is recorded, so the max-runtime cap measures this
@@ -153,8 +158,8 @@ describe('re-waking a stopped instance', () => {
   });
 
   it('leaves a running instance alone', async () => {
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
-    getInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', launchTime: new Date() });
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7' });
+    getInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7', launchTime: new Date() });
 
     const result = await handler(wakeEvent, context);
     expect(structured(result).statusCode).toBe(200);
