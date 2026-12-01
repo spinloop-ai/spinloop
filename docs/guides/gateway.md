@@ -71,7 +71,10 @@ The launch is pointed at the gateway rather than a node, and because the
 gateway resolves the model per request, a launch through one needs no
 Spinloop at all — `spinloop code --fleet ./fleet.yaml` is enough. The agent
 holds exactly the gateway's one credential; the node tokens and engine keys
-live with the gateway.
+live with the gateway. A cloud node's key is read from the control plane, so
+each node keeps its own and nothing needs copying into the gateway's
+environment — redeploy a node with a new key and the gateway picks it up on
+the next request.
 
 ## The gateway's token
 

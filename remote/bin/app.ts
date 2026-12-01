@@ -45,6 +45,7 @@ new GatewayStack(app, 'cloud-vm-llm-gateway', {
   startUrl: gatewayConfig.startUrl,
   stopUrl: gatewayConfig.stopUrl,
   statsUrl: gatewayConfig.statsUrl,
+  envUrl: gatewayConfig.envUrl,
   destroyMode: !gatewayAsset,
   env,
   description: 'The spinloop fleet gateway, hosted on AWS Lambda',

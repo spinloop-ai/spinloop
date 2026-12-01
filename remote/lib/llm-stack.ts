@@ -932,6 +932,10 @@ export class LlmStack extends cdk.Stack {
       value: statsFn.functionArn,
       exportName: 'cloud-vm-llm:StatsFnArn',
     });
+    new cdk.CfnOutput(this, 'EnvFnArn', {
+      value: envFn.functionArn,
+      exportName: 'cloud-vm-llm:EnvFnArn',
+    });
     new cdk.CfnOutput(this, 'StackArn', {
       value: cdk.Stack.of(this).stackId,
       exportName: 'cloud-vm-llm:StackArn',

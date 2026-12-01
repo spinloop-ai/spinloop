@@ -831,6 +831,7 @@ describe('LlmStack (control plane)', () => {
     for (const [name, exportName] of [
       ['StartFnArn', 'cloud-vm-llm:StartFnArn'],
       ['StatsFnArn', 'cloud-vm-llm:StatsFnArn'],
+      ['EnvFnArn', 'cloud-vm-llm:EnvFnArn'],
       ['StackArn', 'cloud-vm-llm:StackArn'],
     ] as const) {
       const outputs = template.findOutputs(name);

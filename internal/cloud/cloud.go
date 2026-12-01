@@ -470,7 +470,11 @@ func Env(ctx context.Context, cfg Config) (*Response, error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("env failed (HTTP %d): %s", resp.StatusCode, resp.Message)
+		detail := resp.Message
+		if detail == "" {
+			detail = resp.Error
+		}
+		return nil, fmt.Errorf("env failed (HTTP %d): %s", resp.StatusCode, detail)
 	}
 	return resp, nil
 }

@@ -49,12 +49,14 @@ func stubGatewaySeams(t *testing.T) *[]recordedStep {
 			return map[string]string{
 				"StartFnArn":       "arn:aws:lambda:us-east-1:1:function:start",
 				"StatsFnArn":       "arn:aws:lambda:us-east-1:1:function:stats",
+				"EnvFnArn":         "arn:aws:lambda:us-east-1:1:function:env",
 				"VpcId":            "vpc-abc123",
 				"PrivateSubnetIds": "subnet-a,subnet-b",
 				"PrivateSubnetAZs": "us-east-1b,us-east-1c",
 				"StartUrl":         "https://start.lambda-url.us-east-1.on.aws/",
 				"StopUrl":          "https://stop.lambda-url.us-east-1.on.aws/",
 				"StatsUrl":         "https://stats.lambda-url.us-east-1.on.aws/",
+				"EnvUrl":           "https://env.lambda-url.us-east-1.on.aws/",
 			}, nil
 		}
 		return map[string]string{"GatewayUrl": "https://abc123.lambda-url.us-east-1.on.aws/"}, nil
@@ -329,6 +331,7 @@ func TestGatewayDeploy_PassesPrivateSubnetsAndPlaneUrls(t *testing.T) {
 		"gatewayStartUrl=https://start.lambda-url.us-east-1.on.aws/",
 		"gatewayStopUrl=https://stop.lambda-url.us-east-1.on.aws/",
 		"gatewayStatsUrl=https://stats.lambda-url.us-east-1.on.aws/",
+		"gatewayEnvUrl=https://env.lambda-url.us-east-1.on.aws/",
 	} {
 		found := false
 		for _, a := range deployStep.argv {
@@ -746,5 +749,38 @@ func TestGatewayDeploy_MissingControlPlaneOutputs(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "StartFnArn") {
 		t.Errorf("error should name the missing outputs, got: %v", err)
+	}
+}
+
+// A control plane deployed before the env function was exported has every
+// other output: the deploy fails naming EnvFnArn and bootstrap as the fix,
+// rather than deploying a gateway that cannot read the nodes' keys.
+func TestGatewayDeploy_PlaneWithoutTheEnvExport(t *testing.T) {
+	isolateConfig(t)
+	stubAWSEnv(t)
+	stubGatewaySeams(t)
+	full := outputsFn
+	outputsFn = func(ctx context.Context, cfg aws.Config, stack string) (map[string]string, error) {
+		out, err := full(ctx, cfg, stack)
+		if stack == controlPlaneStackName {
+			delete(out, "EnvFnArn")
+		}
+		return out, err
+	}
+	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
+	t.Chdir(dir)
+	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
+
+	err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--yes"})
+	if err == nil {
+		t.Fatal("a control plane without the EnvFnArn output should fail the deploy")
+	}
+	for _, want := range []string{"EnvFnArn", "bootstrap"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error should name %q, got: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "StartFnArn") {
+		t.Errorf("error should name only what is missing, got: %v", err)
 	}
 }

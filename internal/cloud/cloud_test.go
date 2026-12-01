@@ -1234,3 +1234,20 @@ func TestStart_NoRetainUntil(t *testing.T) {
 		t.Errorf("start without retainUntil should not send the parameter, got %q", gotRetainUntil)
 	}
 }
+
+// The env Lambda gives its reason under `error`, not `message`; a failed env
+// read carries that reason rather than an empty one.
+func TestEnv_FailureCarriesThePlanesReason(t *testing.T) {
+	stubAWSEnv(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		w.Write([]byte(`{"error":"failed to retrieve endpoint node: AccessDeniedException"}`))
+	}))
+	defer server.Close()
+
+	_, err := Env(context.Background(), Config{EnvURL: server.URL, Region: "eu-west-1", Node: "dev-1"})
+	if err == nil || !strings.Contains(err.Error(), "AccessDeniedException") {
+		t.Errorf("err = %v; want it to carry the plane's reason", err)
+	}
+}

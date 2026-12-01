@@ -532,7 +532,9 @@ with — one generated per node, held in its secret. To choose or change
 it, `--api-key-env VAR` resolves `VAR` from your environment (or the `.env`
 beside the Spinloop) and sends the value: the deploy creates or **rotates** the
 node's key, so the old value stops working — and the reply says which
-happened, never the value itself.
+happened, never the value itself. The fleet commands, `spinloop code --fleet`
+and a running [gateway](gateway.md) read each node's key from the plane, so a
+rotation needs nothing updated anywhere else.
 
 Deploying several nodes this way means running `cloud deploy` once
 per Spinloop file. [`spinloop fleet deploy`](fleet.md#deploying-cloud-nodes)

@@ -244,6 +244,11 @@ type Config struct {
 	// hand rather than loaded from a file works too: with no cache it simply
 	// asks the plane each time.
 	plane *planeInventory
+	// engineKeys holds each cloud node's engine key as read from the plane.
+	// A pointer for the same reasons as plane: narrowed fleets share it, and
+	// a fleet built by hand, with none, reads the plane each time. See
+	// engine_key.go.
+	engineKeys *engineKeyCache
 }
 
 // planeInventory is one fleet's read of the plane's inventory, and the queue a
@@ -423,6 +428,7 @@ func Load(path string) (*Config, error) {
 	cfg.Path = path
 	cfg.Dir = filepath.Dir(path)
 	cfg.plane = &planeInventory{}
+	cfg.engineKeys = newEngineKeyCache()
 	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -467,7 +473,7 @@ func ForCloudNode(ctx context.Context, name string) (*Config, error) {
 	if !cloud.IsNodeName(name) {
 		return nil, cloud.NotNodeName(name)
 	}
-	cfg := &Config{Nodes: []NodeConfig{{Name: name, Kind: KindCloud}}, plane: &planeInventory{}}
+	cfg := &Config{Nodes: []NodeConfig{{Name: name, Kind: KindCloud}}, plane: &planeInventory{}, engineKeys: newEngineKeyCache()}
 	if err := cfg.requireCloudNode(ctx, name); err != nil {
 		return nil, err
 	}
@@ -667,11 +673,12 @@ func (c *Config) EngineToken(n NodeConfig) (string, error) {
 	return c.resolveTokenEnv(fmt.Sprintf("node %q", n.Name), n.EngineTokenEnv)
 }
 
-// CloudEngineToken resolves the key a cloud node's engine requires: the
+// CloudEngineToken resolves a cloud node's fallback key reference: the
 // variable the node names when it names one, else the fleet-wide APIKeyEnv.
-// A remote's engine is always gated by its key, so a node that names no
-// resolvable key fails here, before a launch depends on it — the way every
-// other missing secret in this file is named, the node and the fix.
+// The key a cloud node is reached with comes from the control plane first
+// (see engine_key.go); this is what is used when the plane cannot be read, and
+// what gateway startup checks when a reference is named. It returns an error
+// when neither is named, or when the named variable is set nowhere.
 func (c *Config) CloudEngineToken(n NodeConfig) (string, error) {
 	name := n.EngineTokenEnv
 	if name == "" {

@@ -71,6 +71,11 @@ export interface GatewayStackProps extends cdk.StackProps {
    * Required: the gateway's fan-out reads the stats reply for running nodes.
    */
   statsUrl: string;
+  /**
+   * The control plane's env function URL — SPINLOOP_CLOUD_ENV_URL. Required:
+   * the gateway reads each cloud node's engine key from it.
+   */
+  envUrl: string;
 }
 
 /**
@@ -149,12 +154,18 @@ export class GatewayStack extends cdk.Stack {
         'the gateway stack needs the control plane stats URL — pass -c gatewayStatsUrl=<url> (the deploy reads it from the control-plane stack outputs)',
       );
     }
+    if (!props.envUrl) {
+      throw new Error(
+        'the gateway stack needs the control plane env URL — pass -c gatewayEnvUrl=<url> (the deploy reads it from the control-plane stack outputs)',
+      );
+    }
 
     // The control plane's functions, imported from the control-plane stack's
     // outputs. The CLI refuses to deploy when the plane is not deployed, so
     // the import resolves at deploy time.
     const startFnArn = cdk.Fn.importValue('cloud-vm-llm:StartFnArn');
     const statsFnArn = cdk.Fn.importValue('cloud-vm-llm:StatsFnArn');
+    const envFnArn = cdk.Fn.importValue('cloud-vm-llm:EnvFnArn');
 
     // The control plane's VPC — the gateway runs in it, in the private subnets
     // routed through the NAT gateway, so the gateway and every engine it
@@ -232,6 +243,7 @@ export class GatewayStack extends cdk.Stack {
         SPINLOOP_CLOUD_START_URL: props.startUrl,
         SPINLOOP_CLOUD_STOP_URL: props.stopUrl,
         SPINLOOP_CLOUD_STATS_URL: props.statsUrl,
+        SPINLOOP_CLOUD_ENV_URL: props.envUrl,
       },
       vpc,
       vpcSubnets: { subnets: vpc.privateSubnets },
@@ -239,20 +251,22 @@ export class GatewayStack extends cdk.Stack {
     });
 
     // Invoke the control-plane functions the gateway calls: the start function
-    // for a wake, the stats function for status and metrics. Both grants are
+    // for a wake, the stats function for status and metrics, the env function
+    // for each cloud node's engine key (the env function reads the secret
+    // itself, so no Secrets Manager grant is needed here). Both grants are
     // the two permissions Function URL invocation needs (Oct 2025): the URL
     // action and the invocation action behind it.
     gatewayFn.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['lambda:InvokeFunctionUrl'],
-        resources: [startFnArn, statsFnArn],
+        resources: [startFnArn, statsFnArn, envFnArn],
         conditions: { StringEquals: { 'lambda:FunctionUrlAuthType': 'AWS_IAM' } },
       }),
     );
     gatewayFn.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['lambda:InvokeFunction'],
-        resources: [startFnArn, statsFnArn],
+        resources: [startFnArn, statsFnArn, envFnArn],
         conditions: { Bool: { 'lambda:InvokedViaFunctionUrl': true } },
       }),
     );
