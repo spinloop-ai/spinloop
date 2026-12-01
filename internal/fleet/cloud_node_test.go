@@ -518,7 +518,7 @@ func TestCloudNodeStartStopMetricsOverTheControlPlane(t *testing.T) {
 	})
 	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"state":"running","runner":"llamacpp","modelId":"org/m","uptimeSeconds":9,"tokens":{"running":1,"requests":2},"version":"1.0.0"}`))
+		w.Write([]byte(`{"state":"running","runner":"llamacpp","modelId":"org/m","uptimeSeconds":9,"tokens":{"running":1,"requests":2},"speed":5.29,"version":"1.0.0"}`))
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -539,6 +539,9 @@ func TestCloudNodeStartStopMetricsOverTheControlPlane(t *testing.T) {
 	}
 	if stats.Tokens == nil || stats.Tokens.Running != 1 || stats.Tokens.Requests == nil || *stats.Tokens.Requests != 2 {
 		t.Errorf("metrics tokens not mapped: %+v", stats.Tokens)
+	}
+	if stats.Speed == nil || *stats.Speed != 5.29 {
+		t.Errorf("metrics speed not mapped: %+v", stats.Speed)
 	}
 	stopped, err := node.Stop(ctx)
 	if err != nil || stopped.State != "stopped" {
