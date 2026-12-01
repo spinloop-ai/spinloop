@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spinloop-ai/spinloop/internal/cloud"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
@@ -59,6 +60,9 @@ func TestDashModelForNoGatewayCard(t *testing.T) {
 	}
 	if m.tileCount() != 1 {
 		t.Fatalf("tiles = %d, want 1", m.tileCount())
+	}
+	if cmd := m.startGatewayHealthRound(); cmd != nil {
+		t.Error("a board with no gateway started a health poll")
 	}
 }
 
@@ -472,5 +476,187 @@ func TestDashGatewayDetailStatusSection(t *testing.T) {
 	}
 	if !strings.Contains(view, "status:   up") {
 		t.Errorf("status section omits the reachability:\n%s", view)
+	}
+}
+
+// The wrap toggle turns wrapping off and on for the gateway's details screen.
+func TestDashGatewayWrapToggle(t *testing.T) {
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		cursor:  1,
+		width:   80, height: 24,
+	}
+	m.openGatewayDetail()
+	if m.gw.logClip {
+		t.Fatal("the log does not open wrapped")
+	}
+	m2, _ := m.Update(dashKey("w"))
+	mm := m2.(*dashModel)
+	if !mm.gw.logClip {
+		t.Fatal("w did not turn wrapping off")
+	}
+	if !strings.Contains(mm.View(), "wrap: off") {
+		t.Errorf("header does not name the wrap state:\n%s", mm.View())
+	}
+	m3, _ := mm.Update(dashKey("w"))
+	mm = m3.(*dashModel)
+	if mm.gw.logClip {
+		t.Fatal("w did not turn wrapping back on")
+	}
+}
+
+// A round that returns no events leaves the pane saying it is waiting.
+func TestDashGatewayWaitingForTheLog(t *testing.T) {
+	origProbe := probeGatewayStack
+	probeGatewayStack = func(ctx context.Context) (string, error) {
+		return "/cloud-vm-llm/lambda/gateway", nil
+	}
+	defer func() { probeGatewayStack = origProbe }()
+	origFetch := fetchGatewayLogsFn
+	fetchGatewayLogsFn = func(ctx context.Context, region, group string, limit int, start time.Time) (cloud.LogResult, error) {
+		return cloud.LogResult{}, nil
+	}
+	defer func() { fetchGatewayLogsFn = origFetch }()
+
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		cursor:  1,
+		width:   80, height: 24,
+	}
+	cmd := m.openGatewayDetail()
+	msg := runOpenedLogRound(t, cmd)
+	m2, _ := m.Update(msg)
+	mm := m2.(*dashModel)
+	if !strings.Contains(mm.View(), "waiting for the log") {
+		t.Errorf("pane does not say it is waiting:\n%s", mm.View())
+	}
+}
+
+// A round whose read fails leaves the pane saying why — and never blanks the
+// content that came before it.
+func TestDashGatewayLogReadFailureKeepsContent(t *testing.T) {
+	origProbe := probeGatewayStack
+	probeGatewayStack = func(ctx context.Context) (string, error) {
+		return "/cloud-vm-llm/lambda/gateway", nil
+	}
+	defer func() { probeGatewayStack = origProbe }()
+	calls := 0
+	origFetch := fetchGatewayLogsFn
+	fetchGatewayLogsFn = func(ctx context.Context, region, group string, limit int, start time.Time) (cloud.LogResult, error) {
+		calls++
+		if calls == 1 {
+			return cloud.LogResult{Events: []cloud.LogEvent{
+				{Timestamp: time.Now(), Source: cloud.LogSourceGateway, Message: "gateway line one", ID: "a"},
+			}}, nil
+		}
+		return cloud.LogResult{}, errors.New("the gateway's log group does not exist")
+	}
+	defer func() { fetchGatewayLogsFn = origFetch }()
+
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		cursor:  1,
+		width:   80, height: 24,
+	}
+	cmd := m.openGatewayDetail()
+	msg := runOpenedLogRound(t, cmd)
+	m2, _ := m.Update(msg)
+	mm := m2.(*dashModel)
+	// The next round fails; it must not blank the content that landed first.
+	mm.gw.logBusy = false
+	cmd2 := mm.startGatewayLogRound()
+	msg2, ok := cmd2().(dashGatewayLogMsg)
+	if !ok {
+		t.Fatalf("second round answered %T, want dashGatewayLogMsg", msg2)
+	}
+	m3, _ := mm.Update(msg2)
+	mm3 := m3.(*dashModel)
+	view := mm3.View()
+	if !strings.Contains(view, "gateway line one") {
+		t.Errorf("the failed round blanked the content that came before it:\n%s", view)
+	}
+	if strings.Contains(view, "does not exist") {
+		t.Errorf("a failed round with content already shown should not surface a new reason:\n%s", view)
+	}
+}
+
+// A gateway that is not answering renders the card with its reason, not as up.
+func TestDashGatewayCardNotAnswering(t *testing.T) {
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", up: false, reason: "answered 503", at: time.Now(), cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		width:   80, height: 40,
+	}
+	view := m.View()
+	if !strings.Contains(view, "not answering") || !strings.Contains(view, "answered 503") {
+		t.Errorf("card does not show the reason it cannot be reached:\n%s", view)
+	}
+}
+
+// A very short frame still draws the card and the screen: the log pane is
+// floored at one row rather than collapsing the frame.
+func TestDashGatewayShortFrame(t *testing.T) {
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", up: true, at: time.Now(), cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		cursor:  1,
+		width:   80, height: 5,
+	}
+	m.openGatewayDetail()
+	view := m.View()
+	if !strings.Contains(view, "gateway: gw") {
+		t.Errorf("short frame does not draw the header:\n%s", view)
+	}
+	if !strings.Contains(view, "address:") {
+		t.Errorf("short frame does not draw the status section:\n%s", view)
+	}
+}
+
+// The probe reports the stack's log group, and refuses a function that names
+// none — the same answers `gateway show` prints.
+func TestProbeGatewayStack(t *testing.T) {
+	origStack := stackInfoFn
+	origFunc := functionInfoFn
+	defer func() { stackInfoFn, functionInfoFn = origStack, origFunc }()
+
+	stackInfoFn = func(ctx context.Context, cfg aws.Config, stack string) (cloud.StackInfo, error) {
+		return cloud.StackInfo{Status: "CREATE_COMPLETE"}, nil
+	}
+	functionInfoFn = func(ctx context.Context, cfg aws.Config) (cloud.GatewayFunctionInfo, error) {
+		return cloud.GatewayFunctionInfo{LogGroup: "/cloud-vm-llm/lambda/gateway"}, nil
+	}
+	group, err := probeGatewayStack(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if group != "/cloud-vm-llm/lambda/gateway" {
+		t.Errorf("group = %q, want the function's own log group", group)
+	}
+
+	functionInfoFn = func(ctx context.Context, cfg aws.Config) (cloud.GatewayFunctionInfo, error) {
+		return cloud.GatewayFunctionInfo{}, nil
+	}
+	if _, err := probeGatewayStack(context.Background()); err == nil {
+		t.Fatal("a function that names no log group should be an error")
+	}
+
+	stackInfoFn = func(ctx context.Context, cfg aws.Config, stack string) (cloud.StackInfo, error) {
+		return cloud.StackInfo{}, errors.New("stack is not deployed")
+	}
+	if _, err := probeGatewayStack(context.Background()); err == nil {
+		t.Fatal("a stack that is not deployed should be an error")
 	}
 }
