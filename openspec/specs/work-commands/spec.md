@@ -9,17 +9,9 @@ token, and the run's view of the items is the source of truth.
 
 ### Requirement: The work commands as work list clients
 
-`spinloop work` SHALL be a top-level command group with the subcommands
-add, list, abort, retry, remove, logs, board and priority, each a client of the
-orchestrator's work list API. Every subcommand SHALL take a `--url` flag
-naming the API's base address, and SHALL present the API's token as a
-bearer on every request it makes — resolved from `--api-token`, else
-`--api-token-file`, else the `SPINLOOP_API_TOKEN` environment variable,
-two of the flags given at once being a refusal naming both. A subcommand
-that names no `--url` SHALL fail before it calls the API, naming the flag.
-The commands SHALL be clients of the API alone: they SHALL NOT read or
-write the items file, the state, or the logs directly, and SHALL NOT take
-any lock beside them.
+`spinloop work` SHALL be a top-level command group with the subcommands add,
+list, abort, retry, remove, logs, board and priority, each a client of the
+orchestrator's work list API.
 
 #### Scenario: The API's address is named
 
@@ -32,10 +24,25 @@ any lock beside them.
 - **WHEN** the operator runs a work command with no `--url`
 - **THEN** it fails, naming the `--url` flag, and calls no API
 
+### Requirement: Every subcommand SHALL take a `--url` flag
+
+Every subcommand SHALL take a `--url` flag naming the API's base address,
+and SHALL present the API's token as a bearer on every request it makes —
+resolved from `--api-token`, else `--api-token-file`, else the
+`SPINLOOP_API_TOKEN` environment variable, two of the flags given at once
+being a refusal naming both. A subcommand that names no `--url` SHALL fail
+before it calls the API, naming the flag.
+
 #### Scenario: Two token flags at once
 
 - **WHEN** the operator gives both `--api-token` and `--api-token-file`
 - **THEN** the command fails, naming both flags, and calls no API
+
+### Requirement: The commands SHALL be clients of the
+
+The commands SHALL be clients of the API alone: they SHALL NOT read or write
+the items file, the state, or the logs directly, and SHALL NOT take any lock
+beside them.
 
 #### Scenario: The token comes from the environment
 
@@ -45,21 +52,11 @@ any lock beside them.
 
 ### Requirement: Reading an item's log through the work list API
 
-`spinloop work logs <id>` SHALL call the API's `GET /v1/items/{id}/log`
-path for the item's kept agent output and print it. An item the API
-answers as carrying no output yet SHALL be printed as empty, not treated
-as a fault. An id the run does not carry SHALL be refused, naming it, the
-way the API states it.
-
-Given `-f`/`--follow`, the command SHALL instead poll the API for new
-output and print it as it arrives, the way `tail -f` does: it SHALL keep
-polling while the item's state is `backlog` or `running` — an item named
-before, or just as, it starts is still followed — and SHALL stop once the
-API reports the item `done` or `failed`, printing whatever output arrived
-up to that point first. The operator's interrupt SHALL also end a follow,
-cleanly. The command SHALL NOT itself read the items file, the state, or
-the logs directly: the API's answers are the whole source of what it
-prints and when it stops.
+`spinloop work logs <id>` SHALL call the API's `GET /v1/items/{id}/log` path
+for the item's kept agent output and print it. An item the API answers as
+carrying no output yet SHALL be printed as empty, not treated as a fault. An
+id the run does not carry SHALL be refused, naming it, the way the API
+states it.
 
 #### Scenario: An item's kept output is printed
 
@@ -78,6 +75,15 @@ with no output yet
 carry
 - **THEN** the command fails, naming the id, the way the API states it
 
+### Requirement: Given `-f`/`--follow`, the command SHALL instead poll
+
+Given `-f`/`--follow`, the command SHALL instead poll the API for new output
+and print it as it arrives, the way `tail -f` does: it SHALL keep polling
+while the item's state is `backlog` or `running` — an item named before, or
+just as, it starts is still followed — and SHALL stop once the API reports
+the item `done` or `failed`, printing whatever output arrived up to that
+point first. The operator's interrupt SHALL also end a follow, cleanly.
+
 #### Scenario: A follow streams new output as it arrives
 
 - **WHEN** the operator runs `work logs -f` on a running item, and its
@@ -90,6 +96,12 @@ agent produces more output
 started
 - **THEN** the command keeps polling rather than ending, and starts
 printing output once the item runs
+
+### Requirement: The command SHALL NOT itself read the
+
+The command SHALL NOT itself read the items file, the state, or the logs
+directly: the API's answers are the whole source of what it prints and when
+it stops.
 
 #### Scenario: A follow ends once the item ends
 
@@ -106,14 +118,7 @@ ends
 
 `spinloop work add` SHALL take the item's fields from flags — its id, its
 instructions, its working directory, its tags, repeatable, and its numeric
-priority — and send them to the API's add path as the item to add. The API
-applies the items file's validation on the fields and its own refusals, and the
-command SHALL report the API's answer: where the API refuses, the command SHALL
-fail naming the refusal the way the API states it — a field the validation
-rejects, an id the file already carries, or an id the state has recorded done or
-failed — and where the API accepts, the command SHALL say the item is added. The
-command SHALL NOT itself check the file or the state: the API is the one that
-holds them.
+priority — and send them to the API's add path as the item to add.
 
 #### Scenario: An item's fields come from flags
 
@@ -127,6 +132,15 @@ holds them.
   not a `key=value` pair
 - **THEN** the API refuses, and the command fails naming the item and the fault
 
+### Requirement: The API
+
+The API applies the items file's validation on the fields and its own
+refusals, and the command SHALL report the API's answer: where the API
+refuses, the command SHALL fail naming the refusal the way the API states it
+— a field the validation rejects, an id the file already carries, or an id
+the state has recorded done or failed — and where the API accepts, the
+command SHALL say the item is added.
+
 #### Scenario: An id the file already has
 
 - **WHEN** the operator runs add with an id the items file carries
@@ -138,6 +152,11 @@ holds them.
   recorded done or failed
 - **THEN** the API refuses, naming the record, and the command fails saying so
 
+### Requirement: The
+
+The command SHALL NOT itself check the file or the state: the API is the one
+that holds them.
+
 #### Scenario: An accepted item is reported
 
 - **WHEN** the operator runs add and the API accepts the item
@@ -145,15 +164,10 @@ holds them.
 
 ### Requirement: Listing the work from the work list API
 
-`spinloop work list` SHALL read the API's list and show every item the run holds
-with its record, in the file's order: each item's id, its state — backlog,
-running, done or failed — the node a running item runs on, and when it started
-and ended. An item with no record SHALL show as backlog. The command's output
-SHALL be plain lines a program can consume, one per item, and decoration SHALL
-be drawn only where there is a terminal to draw it on: there, the columns
-SHALL line up as a table, each column as wide as its widest value including
-the heading, and the table SHALL open with a heading row naming the columns.
-`ls` SHALL be an alias of list.
+`spinloop work list` SHALL read the API's list and show every item the run
+holds with its record, in the file's order: each item's id, its state —
+backlog, running, done or failed — the node a running item runs on, and when
+it started and ended. An item with no record SHALL show as backlog.
 
 #### Scenario: Every item shows its state
 
@@ -167,6 +181,14 @@ the heading, and the table SHALL open with a heading row naming the columns.
 - **WHEN** the operator pipes the list into another program
 - **THEN** the pipe carries one plain line per item, in order, with no
   decoration
+
+### Requirement: The command's output
+
+The command's output SHALL be plain lines a program can consume, one per
+item, and decoration SHALL be drawn only where there is a terminal to draw
+it on: there, the columns SHALL line up as a table, each column as wide as
+its widest value including the heading, and the table SHALL open with a
+heading row naming the columns. `ls` SHALL be an alias of list.
 
 #### Scenario: A terminal gets a heading and aligned columns
 
@@ -182,14 +204,12 @@ the heading, and the table SHALL open with a heading row naming the columns.
 
 ### Requirement: Aborting an item through the work list API
 
-`spinloop work abort` SHALL take an item's id and call the API's abort path for
-it, which stops the item's agent the way the run stops one on a clean interrupt
-and puts the item back in the backlog. Only a running item SHALL be abortable:
-the API refuses where the item is not running, naming the item and its state,
-and where the file does not carry the id, naming it, and the command SHALL
-report the API's answer. The command SHALL NOT itself mark the item for abort or
-wait for a run to take a change in: the API's call is the whole ask, and it
-answers once the item is stopped.
+`spinloop work abort` SHALL take an item's id and call the API's abort path
+for it, which stops the item's agent the way the run stops one on a clean
+interrupt and puts the item back in the backlog. Only a running item SHALL
+be abortable: the API refuses where the item is not running, naming the item
+and its state, and where the file does not carry the id, naming it, and the
+command SHALL report the API's answer.
 
 #### Scenario: A running item is stopped
 
@@ -203,6 +223,12 @@ answers once the item is stopped.
 - **THEN** the API refuses, naming the item and its state, and the command
   fails saying so
 
+### Requirement: The command SHALL NOT itself mark the
+
+The command SHALL NOT itself mark the item for abort or wait for a run to
+take a change in: the API's call is the whole ask, and it answers once the
+item is stopped.
+
 #### Scenario: An id the file does not carry
 
 - **WHEN** the operator aborts an id the items file does not carry
@@ -210,13 +236,11 @@ answers once the item is stopped.
 
 ### Requirement: Removing an item through the work list API
 
-`spinloop work remove` SHALL take an item's id and call the API's remove path
-for it, which takes the item out of the work list: the items file, its record,
-and its kept output. A running item SHALL be refused, naming the item and the
-abort that goes first, and an id the file does not carry SHALL be refused,
-naming it, and the command SHALL report the API's answer. The command SHALL NOT
-itself edit the file, the state, or the logs, or wait for a run to take a change
-in: the API's call is the whole ask, and it answers once the item is out.
+`spinloop work remove` SHALL take an item's id and call the API's remove
+path for it, which takes the item out of the work list: the items file, its
+record, and its kept output. A running item SHALL be refused, naming the
+item and the abort that goes first, and an id the file does not carry SHALL
+be refused, naming it, and the command SHALL report the API's answer.
 
 #### Scenario: An item is removed
 
@@ -230,6 +254,12 @@ in: the API's call is the whole ask, and it answers once the item is out.
 - **THEN** the API refuses, naming the item and that it aborts first, and the
   command fails saying so
 
+### Requirement: The command SHALL NOT
+
+The command SHALL NOT itself edit the file, the state, or the logs, or wait
+for a run to take a change in: the API's call is the whole ask, and it
+answers once the item is out.
+
 #### Scenario: An id the file does not carry
 
 - **WHEN** the operator removes an id the items file does not carry
@@ -242,8 +272,7 @@ path to put a failed item back in the backlog, and report the API's answer:
 where the API accepts, the command SHALL say the item is back in the
 backlog; where it refuses — an item that is not failed, naming its state, or
 an id the run does not carry — the command SHALL fail naming the refusal the
-way the API states it. The command SHALL take exactly one id, and SHALL NOT
-itself check the item's state: the API is the one that holds it.
+way the API states it.
 
 #### Scenario: A failed item is retried
 
@@ -258,6 +287,11 @@ itself check the item's state: the API is the one that holds it.
 - **THEN** the API refuses, and the command fails naming the item and its
   state
 
+### Requirement: The command SHALL take exactly one id
+
+The command SHALL take exactly one id, and SHALL NOT itself check the item's
+state: the API is the one that holds it.
+
 #### Scenario: An id the run does not carry is refused
 
 - **WHEN** the operator runs `work retry` naming an id the API does not carry
@@ -269,14 +303,9 @@ itself check the item's state: the API is the one that holds it.
 /v1/items/{id}/priority` path, sending the item's new priority — a whole
 number, negative where the operator means a lower rank — as the item's
 priority, and report the API's answer: where the API accepts, the command
-SHALL say the item's priority is the new one; where it refuses — an id
-the run does not carry — the command SHALL fail naming the refusal the
-way the API states it. The command SHALL take exactly two arguments, the
-id and the number, and SHALL NOT itself check the item's state: the API
-is the one that holds it. A number that is not a whole number is refused
-by the command before it calls the API, naming the argument. The command
-SHALL NOT itself check the file or the state: the API is the one that
-holds them.
+SHALL say the item's priority is the new one; where it refuses — an id the
+run does not carry — the command SHALL fail naming the refusal the way the
+API states it.
 
 #### Scenario: An item's priority is set
 
@@ -289,6 +318,14 @@ holds them.
 - **WHEN** the operator runs `work priority` naming an item and a negative
   number, and the API accepts
 - **THEN** the command says the item's priority is the new number
+
+### Requirement: The command SHALL take exactly two arguments
+
+The command SHALL take exactly two arguments, the id and the number, and
+SHALL NOT itself check the item's state: the API is the one that holds it. A
+number that is not a whole number is refused by the command before it calls
+the API, naming the argument. The command SHALL NOT itself check the file or
+the state: the API is the one that holds them.
 
 #### Scenario: An id the run does not carry is refused
 

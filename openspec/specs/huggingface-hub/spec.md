@@ -11,14 +11,13 @@ slow or unreachable Hub from hanging a command.
 
 ### Requirement: Model reference forms
 
-A Hugging Face model reference SHALL be accepted in every form a user is likely
-to paste: a bare `org/model`, a `hf.co/` or `huggingface.co/` prefixed form, a
-full `https://huggingface.co/org/model` URL including a trailing `/tree/<rev>`
-or `/blob/<rev>/<file>` path, and any of those with llama.cpp's `:QUANT`
-suffix or an `@<revision>` suffix. Parsing SHALL yield the repo id, the
-revision (defaulting to `main`), and the quantisation or file when one was
-named. A reference naming no organisation, or carrying both a `@revision` and a
-`/tree/<rev>` that disagree, SHALL fail naming what was wrong with it.
+A Hugging Face model reference SHALL be accepted in every form a user is
+likely to paste: a bare `org/model`, a `hf.co/` or `huggingface.co/`
+prefixed form, a full `https://huggingface.co/org/model` URL including a
+trailing `/tree/<rev>` or `/blob/<rev>/<file>` path, and any of those with
+llama.cpp's `:QUANT` suffix or an `@<revision>` suffix. Parsing SHALL yield
+the repo id, the revision (defaulting to `main`), and the quantisation or
+file when one was named.
 
 #### Scenario: A pasted model page URL
 
@@ -31,6 +30,11 @@ named. A reference naming no organisation, or carrying both a `@revision` and a
 - **WHEN** `unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_XL` is parsed
 - **THEN** it yields that repo with the quantisation `UD-Q4_K_XL`
 
+### Requirement: A reference naming no organisation, or carrying
+
+A reference naming no organisation, or carrying both a `@revision` and a
+`/tree/<rev>` that disagree, SHALL fail naming what was wrong with it.
+
 #### Scenario: A reference that names no repo
 
 - **WHEN** `qwen3.6` is parsed
@@ -38,16 +42,12 @@ named. A reference naming no organisation, or carrying both a `@revision` and a
 
 ### Requirement: Reading a repo from the Hub
 
-The system SHALL read a repo's published metadata over the Hub's API: the list
-of files it holds, its tags and library, and its `config.json` where one
-exists. The endpoint SHALL be overridable by the conventional `HF_ENDPOINT`
-environment variable so a mirror or a private deployment can be used. Every
-request SHALL carry a bounded timeout, so an unreachable or slow Hub cannot
-hang a command.
-
-Metadata SHALL be read without downloading any weights: a repo's file list and
-`config.json` are enough to describe it, and reading a multi-gigabyte file to
-learn what it is SHALL never happen.
+The system SHALL read a repo's published metadata over the Hub's API: the
+list of files it holds, its tags and library, and its `config.json` where
+one exists. The endpoint SHALL be overridable by the conventional
+`HF_ENDPOINT` environment variable so a mirror or a private deployment can
+be used. Every request SHALL carry a bounded timeout, so an unreachable or
+slow Hub cannot hang a command.
 
 #### Scenario: A repo's files and config are read
 
@@ -60,6 +60,12 @@ learn what it is SHALL never happen.
 - **WHEN** `HF_ENDPOINT` names another host
 - **THEN** metadata requests go to that host rather than `huggingface.co`
 
+### Requirement: Metadata SHALL be read without downloading any
+
+Metadata SHALL be read without downloading any weights: a repo's file list
+and `config.json` are enough to describe it, and reading a multi-gigabyte
+file to learn what it is SHALL never happen.
+
 #### Scenario: An unreachable Hub does not hang
 
 - **WHEN** the endpoint does not respond within the timeout
@@ -68,16 +74,11 @@ learn what it is SHALL never happen.
 ### Requirement: Optional Hugging Face token
 
 A token SHALL be resolved, when one exists, from `HF_TOKEN`, then
-`HUGGING_FACE_HUB_TOKEN`, then the token file the Hugging Face CLI writes under
-its home directory. A resolved token SHALL be sent as the request's bearer
-credential; with no token, requests SHALL be made unauthenticated and public
-repos SHALL work exactly as before. A token SHALL NOT be written to any file
-spinloop produces, printed, or included in narration.
-
-Where a repo is unreadable because it is private or gated, the failure SHALL
-say which — and, when no token was resolved, SHALL say that setting `HF_TOKEN`
-or logging in with the Hugging Face CLI is what makes it readable — rather than
-reporting a bare HTTP status.
+`HUGGING_FACE_HUB_TOKEN`, then the token file the Hugging Face CLI writes
+under its home directory. A resolved token SHALL be sent as the request's
+bearer credential; with no token, requests SHALL be made unauthenticated and
+public repos SHALL work exactly as before. A token SHALL NOT be written to
+any file spinloop produces, printed, or included in narration.
 
 #### Scenario: No token is needed for a public repo
 
@@ -89,6 +90,13 @@ reporting a bare HTTP status.
 - **WHEN** no token variable is set but the Hugging Face CLI's token file holds
   one
 - **THEN** that token is sent as the request's bearer credential
+
+### Requirement: Where a repo is unreadable because it
+
+Where a repo is unreadable because it is private or gated, the failure SHALL
+say which — and, when no token was resolved, SHALL say that setting
+`HF_TOKEN` or logging in with the Hugging Face CLI is what makes it readable
+— rather than reporting a bare HTTP status.
 
 #### Scenario: A gated repo without a token
 
@@ -104,18 +112,11 @@ reporting a bare HTTP status.
 
 Before anything is fetched, the local caches SHALL be consulted for the
 reference: the Hugging Face cache (`HF_HUB_CACHE`, else `HF_HOME`'s hub
-directory, else the conventional `~/.cache/huggingface/hub`) in the layout the
-Hugging Face libraries write, and llama.cpp's own model cache (`LLAMA_CACHE`,
-else its conventional location) which is where `llama-server` puts what it
-downloads itself. A file found SHALL be reported with its path on disk.
-
-A cache entry SHALL count only when the file it names is genuinely present and
-readable — a snapshot entry whose stored content is missing, and a
-partly-downloaded file, SHALL be treated as not cached, so an interrupted
-download is never mistaken for a model that is ready.
-
-Where the cache holds the repo's metadata too, it SHALL be read from there, so
-a model that is already downloaded resolves without a network request at all.
+directory, else the conventional `~/.cache/huggingface/hub`) in the layout
+the Hugging Face libraries write, and llama.cpp's own model cache
+(`LLAMA_CACHE`, else its conventional location) which is where
+`llama-server` puts what it downloads itself. A file found SHALL be reported
+with its path on disk.
 
 #### Scenario: A downloaded model is found
 
@@ -129,6 +130,15 @@ a model that is already downloaded resolves without a network request at all.
   Face tool
 - **THEN** it is found in llama.cpp's cache and its path reported
 
+### Requirement: A cache entry SHALL count only when
+
+A cache entry SHALL count only when the file it names is genuinely present
+and readable — a snapshot entry whose stored content is missing, and a
+partly-downloaded file, SHALL be treated as not cached, so an interrupted
+download is never mistaken for a model that is ready. Where the cache holds
+the repo's metadata too, it SHALL be read from there, so a model that is
+already downloaded resolves without a network request at all.
+
 #### Scenario: An interrupted download is not a cached model
 
 - **WHEN** the cache holds only a partial file for the reference
@@ -141,11 +151,13 @@ a model that is already downloaded resolves without a network request at all.
 
 ### Requirement: Failures name what went wrong
 
+
 Reading Hugging Face SHALL fail with a message naming the cause and the repo:
 a repo that does not exist, a repo that exists but is gated or private, a
 network or timeout failure, and a response that cannot be understood SHALL each
 be distinguishable. No failure SHALL surface as a bare status code or a raw
 transport error.
+
 
 #### Scenario: A repo that does not exist
 

@@ -11,6 +11,20 @@ The client that asks a node to start an engine SHALL supply the API key that
 engine is gated with, in the start request. The node SHALL NOT source a key of
 its own: not from a file beside it, not from its environment, not from a preset.
 
+#### Scenario: A start request gates the engine
+
+- **WHEN** a start request carries an engine API key
+- **THEN** the engine is started requiring that key, and reports itself as
+  requiring one
+
+#### Scenario: The node supplies no key of its own
+
+- **WHEN** a start request carries no key and the node's own environment holds
+  one
+- **THEN** the engine is still ungated: the node's environment is not a source
+
+### Requirement: A keyless start starts an ungated engine
+
 This puts one party in charge of the secret. A client already holds the node's
 bearer token, so it can already run engine commands on that machine and read
 its logs; supplying a key is less than what it can already do. And because the
@@ -20,23 +34,11 @@ node was gated with against what the client believes.
 A start request that carries no key SHALL start an ungated engine, which is
 correct for a node reached only over loopback.
 
-#### Scenario: A start request gates the engine
-
-- **WHEN** a start request carries an engine API key
-- **THEN** the engine is started requiring that key, and reports itself as
-  requiring one
-
 #### Scenario: No key starts an ungated engine
 
 - **WHEN** a start request carries no engine API key
 - **THEN** the engine starts accepting unauthenticated requests, and reports
   that it requires no key
-
-#### Scenario: The node supplies no key of its own
-
-- **WHEN** a start request carries no key and the node's own environment holds
-  one
-- **THEN** the engine is still ungated: the node's environment is not a source
 
 ### Requirement: The key is never passed on a command line
 

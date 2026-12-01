@@ -12,23 +12,11 @@ and lucinate are the supported harnesses.
 
 ### Requirement: Harness command group
 
-`spinloop harness` SHALL be a command group that does nothing on its own: a bare
-`spinloop harness`, and any `harness` invocation whose first word does not name
-one of its subcommands, SHALL show the group's help or fail with the
-unknown-command error naming its subcommands — it SHALL NOT launch anything.
-Its subcommands SHALL be:
-
-- `add`, `remove`, `apply`, `unapply`, `show`, `export` — manage the active
-  harness's configuration, each carrying the flags, arguments, and output its
-  former top-level spelling had;
-- `open` — launch the active harness (see "Launching the harness"); and
-- `config` — report or store the default harness (see "Stored harness
-  preference").
-
-The old top-level spellings of the six config commands SHALL NOT exist.
-Invoking one SHALL fail with an error that names the command's new home —
-giving `spinloop harness add` for `add`, and so on — rather than the generic
-unknown-command message.
+`spinloop harness` SHALL be a command group that does nothing on its own: a
+bare `spinloop harness`, and any `harness` invocation whose first word does
+not name one of its subcommands, SHALL show the group's help or fail with
+the unknown-command error naming its subcommands — it SHALL NOT launch
+anything.
 
 #### Scenario: A subcommand runs under harness
 
@@ -36,10 +24,25 @@ unknown-command message.
 - **THEN** the add command runs with the same flags, arguments, and output that
   the former top-level `add` had before the move
 
+### Requirement: Its subcommands SHALL be
+
+Its subcommands SHALL be: - `add`, `remove`, `apply`, `unapply`, `show`,
+`export` — manage the active harness's configuration, each carrying the
+flags, arguments, and output its former top-level spelling had; - `open` —
+launch the active harness (see "Launching the harness"); and - `config` —
+report or store the default harness (see "Stored harness preference"). The
+old top-level spellings of the six config commands SHALL NOT exist.
+
 #### Scenario: A bare harness shows help and launches nothing
 
 - **WHEN** the user runs `spinloop harness` with no other words
 - **THEN** the group's help is shown and no harness is launched
+
+### Requirement: Invoking one SHALL fail with an error
+
+Invoking one SHALL fail with an error that names the command's new home —
+giving `spinloop harness add` for `add`, and so on — rather than the generic
+unknown-command message.
 
 #### Scenario: The old top-level spelling names its new home
 
@@ -49,11 +52,13 @@ unknown-command message.
 
 ### Requirement: Harness abstraction
 
+
 Each supported harness SHALL own its config format end-to-end behind a common
 interface: a name, the executable that launches it, its config path, and the
 operations apply / remove / read-state. Adding a harness SHALL be a matter of
 implementing that interface and registering it; harness-neutral work
 (catalogue loading, validation, size parsing) stays outside the adapters.
+
 
 #### Scenario: Unknown harness
 
@@ -63,10 +68,12 @@ implementing that interface and registering it; harness-neutral work
 
 ### Requirement: Harness resolution precedence
 
+
 Every command that touches a harness SHALL resolve the active harness with the
 precedence: `--harness`/`-H` flag, then the `SPINLOOP_HARNESS` environment
 variable, then the stored preference, then the default (`opencode`). Output
 that names the active harness SHALL also say where the choice came from.
+
 
 #### Scenario: Flag beats everything
 
@@ -82,12 +89,14 @@ that names the active harness SHALL also say where the choice came from.
 
 ### Requirement: Stored harness preference
 
+
 `spinloop harness config --set <name>` SHALL validate the name against the
 registered harnesses and store it as the default in spinloop's own config file,
 without disturbing the alias registry sharing that file. `spinloop harness
 config`, with no flag — or with `--get` — SHALL print the active harness and
 its source, the stored preference (or that none is set), and the available
 harnesses, without launching anything.
+
 
 #### Scenario: Setting the default
 
@@ -109,12 +118,14 @@ harnesses, without launching anything.
 
 ### Requirement: Launching the harness
 
+
 `spinloop harness open` SHALL launch the active harness's executable, forwarding
 stdio and any trailing arguments untouched. Only `open` launches: a bare
 `spinloop harness` SHALL NOT. When the harness exits with a non-zero code,
 `spinloop` SHALL exit with that same code. When the executable is not on the
 PATH, the error SHALL say which binary is missing and suggest installing the
 harness.
+
 
 #### Scenario: Arguments forwarded verbatim
 
@@ -134,11 +145,13 @@ harness.
 
 ### Requirement: Choosing the harness's working directory
 
+
 `spinloop harness open` and `spinloop code` SHALL accept
 `-w`/`--working-dir <dir>` and SHALL run the launched harness in that
 directory, resolving a relative path against spinloop's own working directory.
 Without the flag, the harness SHALL run where spinloop runs. The flag SHALL
 NOT change where spinloop finds `./Spinloop`, `./fleet.yaml`, or a `.env`.
+
 
 #### Scenario: The harness runs in the named directory
 
@@ -166,9 +179,11 @@ NOT change where spinloop finds `./Spinloop`, `./fleet.yaml`, or a `.env`.
 
 ### Requirement: An invalid working directory is refused
 
+
 When the path given to `--working-dir` does not exist or is not a directory,
 the launch SHALL fail with an error naming the path, before any Spinloop is
 applied or any harness config is written.
+
 
 #### Scenario: A missing directory fails before applying
 
@@ -184,18 +199,12 @@ applied or any harness config is written.
 
 ### Requirement: Applying a Spinloop on launch
 
-`spinloop harness open` SHALL be able to apply a Spinloop before launching, two
-ways. The `--spinloop`/`-O` flag applies one first: given bare it means
-`./Spinloop`, and a named path must be attached (`--spinloop=<path>`) because
-positional arguments belong to the harness — a detached path or alias following
-a bare `--spinloop` SHALL be rejected with the attached form suggested.
-Independently, a *leading* positional argument that names a Spinloop (a path, a
-directory holding one, or a registered alias) SHALL be applied and not
-forwarded — but only when no `--spinloop` was given and flag parsing was not
-ended by an explicit `--`. A `--` immediately after a consumed leading Spinloop
-SHALL be dropped; any other arguments are forwarded byte-for-byte. A leading
-`--` SHALL opt out entirely. An unreadable alias registry SHALL demote the
-leading argument to a forwarded one, never block the launch.
+`spinloop harness open` SHALL be able to apply a Spinloop before launching,
+two ways. The `--spinloop`/`-O` flag applies one first: given bare it means
+`./Spinloop`, and a named path must be attached (`--spinloop=<path>`)
+because positional arguments belong to the harness — a detached path or
+alias following a bare `--spinloop` SHALL be rejected with the attached form
+suggested.
 
 #### Scenario: Leading alias configures then launches
 
@@ -209,10 +218,24 @@ leading argument to a forwarded one, never block the launch.
   `Spinloop`
 - **THEN** `./Spinloop` is applied and the harness launches
 
+### Requirement: Independently, a *leading* positional argument that names
+
+Independently, a *leading* positional argument that names a Spinloop (a
+path, a directory holding one, or a registered alias) SHALL be applied and
+not forwarded — but only when no `--spinloop` was given and flag parsing was
+not ended by an explicit `--`. A `--` immediately after a consumed leading
+Spinloop SHALL be dropped; any other arguments are forwarded byte-for-byte.
+A leading `--` SHALL opt out entirely.
+
 #### Scenario: Detached flag value is caught
 
 - **WHEN** the user runs `spinloop harness open --spinloop ./dev/Spinloop`
 - **THEN** the command fails telling them to write `--spinloop=./dev/Spinloop`
+
+### Requirement: An unreadable alias registry SHALL demote the
+
+An unreadable alias registry SHALL demote the leading argument to a
+forwarded one, never block the launch.
 
 #### Scenario: Explicit opt-out
 
@@ -221,13 +244,12 @@ leading argument to a forwarded one, never block the launch.
 
 ### Requirement: Showing the configured state
 
-`spinloop harness show` SHALL report the active harness (and the source of that
-choice), its config file path, the default model when the harness has one, and
-each configured provider with its base URL and models — including each model's
-context and output limits when set — followed by the registered aliases. It
-SHALL honour the same `--harness`/`-H` override as every other command without
-changing the stored default. An empty config SHALL be reported with a pointer
-to `spinloop harness add`, not an error.
+`spinloop harness show` SHALL report the active harness (and the source of
+that choice), its config file path, the default model when the harness has
+one, and each configured provider with its base URL and models — including
+each model's context and output limits when set — followed by the registered
+aliases. It SHALL honour the same `--harness`/`-H` override as every other
+command without changing the stored default.
 
 #### Scenario: Inspecting another harness
 
@@ -235,6 +257,11 @@ to `spinloop harness add`, not an error.
   default is opencode
 - **THEN** Pi's configured providers are shown and the stored default is
   unchanged
+
+### Requirement: An empty config SHALL be reported with
+
+An empty config SHALL be reported with a pointer to `spinloop harness add`,
+not an error.
 
 #### Scenario: Nothing configured yet
 
@@ -244,21 +271,13 @@ to `spinloop harness add`, not an error.
 
 ### Requirement: Keys reach the launched agent
 
-When spinloop launches a harness, the launched agent's environment SHALL carry the
-active Spinloop's local environment: the whole `.env` file beside that Spinloop, and
-the Spinloop's own `ENV` instructions, in addition to the API key variables spinloop
-can resolve for the catalogue's providers. The precedence, highest to lowest,
-SHALL be the Spinloop's `ENV` instructions, then a variable already present in
-spinloop's own environment, then the adjacent `.env`. An `ENV` instruction SHALL
-therefore override an exported variable; the `.env` SHALL only fill a variable
-that is otherwise unset. These values SHALL be placed only in the launched
-agent's environment — spinloop SHALL NOT mutate its own process environment on this
-path. When spinloop launches with no Spinloop active, the whole-`.env` overlay and the
-`ENV` instructions SHALL NOT be applied, though spinloop SHALL still forward the
-provider keys it can resolve. Neither harness stores a secret itself — each
-resolves a reference when it runs — so a key kept where only spinloop reads it still
-reaches the agent. Failure to read the provider catalogue SHALL NOT prevent the
-launch.
+When spinloop launches a harness, the launched agent's environment SHALL
+carry the active Spinloop's local environment: the whole `.env` file beside
+that Spinloop, and the Spinloop's own `ENV` instructions, in addition to the
+API key variables spinloop can resolve for the catalogue's providers. The
+precedence, highest to lowest, SHALL be the Spinloop's `ENV` instructions,
+then a variable already present in spinloop's own environment, then the
+adjacent `.env`.
 
 #### Scenario: A key only spinloop can see still reaches the agent
 
@@ -272,6 +291,16 @@ launch.
   beside the active Spinloop, and the harness is launched
 - **THEN** the launched agent sees the environment's value, not the `.env` value
 
+### Requirement: An `ENV` instruction SHALL
+
+An `ENV` instruction SHALL therefore override an exported variable; the
+`.env` SHALL only fill a variable that is otherwise unset. These values
+SHALL be placed only in the launched agent's environment — spinloop SHALL
+NOT mutate its own process environment on this path. When spinloop launches
+with no Spinloop active, the whole-`.env` overlay and the `ENV` instructions
+SHALL NOT be applied, though spinloop SHALL still forward the provider keys
+it can resolve.
+
 #### Scenario: The adjacent .env fills a gap for the agent
 
 - **WHEN** a variable is set in the `.env` beside the active Spinloop and is unset in
@@ -284,6 +313,12 @@ launch.
   variable is also present in spinloop's environment and/or the adjacent `.env`,
   and the harness is launched
 - **THEN** the launched agent sees the `ENV` value
+
+### Requirement: Neither harness stores a secret itself —
+
+Neither harness stores a secret itself — each resolves a reference when it
+runs — so a key kept where only spinloop reads it still reaches the agent.
+Failure to read the provider catalogue SHALL NOT prevent the launch.
 
 #### Scenario: Launching without a Spinloop applies no overlay
 
@@ -299,11 +334,13 @@ launch.
 
 ### Requirement: lucinate is a registered harness
 
+
 lucinate SHALL be a registered harness alongside opencode and Pi, selectable by
 the same runtime precedence (`--harness`/`-H` flag, then `SPINLOOP_HARNESS`, then
 the stored preference), and settable as the stored default. Registering it SHALL
 NOT change the default harness (`opencode`) used when nothing selects one, and
 SHALL NOT change how opencode or Pi behave.
+
 
 #### Scenario: lucinate is available
 
@@ -320,21 +357,26 @@ SHALL NOT change how opencode or Pi behave.
 
 ### Requirement: lucinate receives its OpenAI key at launch
 
-When spinloop launches the lucinate harness, it SHALL inject the active provider's
-resolved API key into the launched agent's environment as
-`LUCINATE_OPENAI_API_KEY`, in addition to the provider key variables it already
-forwards. This is what lets lucinate authenticate an OpenAI-compatible
-connection whose stored secret spinloop deliberately left unwritten. As with the
-other harnesses, spinloop SHALL place this value only in the launched agent's
-environment and SHALL NOT write the secret to disk. When spinloop cannot resolve a
-key for the active provider, it SHALL inject nothing under this name and leave
-lucinate to fall back to its own stored secret or auth prompt.
+When spinloop launches the lucinate harness, it SHALL inject the active
+provider's resolved API key into the launched agent's environment as
+`LUCINATE_OPENAI_API_KEY`, in addition to the provider key variables it
+already forwards. This is what lets lucinate authenticate an
+OpenAI-compatible connection whose stored secret spinloop deliberately left
+unwritten.
 
 #### Scenario: The active provider's key reaches lucinate
 
 - **WHEN** spinloop launches lucinate for a provider whose key it can resolve
 - **THEN** the launched agent's environment carries `LUCINATE_OPENAI_API_KEY` set
   to that key
+
+### Requirement: As with the
+
+As with the other harnesses, spinloop SHALL place this value only in the
+launched agent's environment and SHALL NOT write the secret to disk. When
+spinloop cannot resolve a key for the active provider, it SHALL inject
+nothing under this name and leave lucinate to fall back to its own stored
+secret or auth prompt.
 
 #### Scenario: No resolvable key injects nothing
 

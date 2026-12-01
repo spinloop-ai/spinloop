@@ -14,13 +14,9 @@ config commands (`add`, `remove`) and the Spinloop-file commands (`apply`,
 
 The system SHALL parse human-friendly token counts for the context window
 (`--context`/`-c`) and max output tokens (`--output`/`-o`): surrounding
-whitespace, commas, and underscores are ignored; decimal suffixes `k`/`m`/`g`
-(and `b`)/`t` are honoured case-insensitively; a fractional value may precede a
-suffix; a trailing "tokens"/"tok" word is tolerated. An output limit SHALL
-require a context window, SHALL NOT exceed it, and SHALL default to a quarter
-of the context (minimum 1) when unset. When a context is set, the resolved
-context and output limits SHALL be applied to every model the selection
-configures.
+whitespace, commas, and underscores are ignored; decimal suffixes
+`k`/`m`/`g` (and `b`)/`t` are honoured case-insensitively; a fractional
+value may precede a suffix; a trailing "tokens"/"tok" word is tolerated.
 
 #### Scenario: Lenient size parsing
 
@@ -32,6 +28,13 @@ configures.
 
 - **WHEN** the user passes `--output 32k` with no `--context`
 - **THEN** the command fails explaining an output limit needs a context window
+
+### Requirement: An output limit SHALL
+
+An output limit SHALL require a context window, SHALL NOT exceed it, and
+SHALL default to a quarter of the context (minimum 1) when unset. When a
+context is set, the resolved context and output limits SHALL be applied to
+every model the selection configures.
 
 #### Scenario: Output exceeding context
 
@@ -46,30 +49,26 @@ configures.
 
 ### Requirement: API key resolution
 
+
 When a provider declares an API key environment variable, the system SHALL
-resolve its value from the process environment first, and only when the variable
-is unset there SHALL it fall back to a `.env` file **beside the Spinloop being
-applied**. An exported variable therefore always wins; the `.env` only fills a
-gap. When no Spinloop is involved — a selection made entirely from flags — the
-working directory SHALL be used in place of the Spinloop's directory, so a
-project's own `.env` is still found. A missing key SHALL be an error when the
-provider marks it required. A resolved key that does not start with the
-provider's declared prefix SHALL be rejected. Secrets SHALL never be written into
-a Spinloop file.
+resolve its value from the process environment first, and only when the
+variable is unset there SHALL it fall back to a `.env` file **beside the
+Spinloop being applied**. An exported variable therefore always wins; the
+`.env` only fills a gap. When no Spinloop is involved — a selection made
+entirely from flags — the working directory SHALL be used in place of the
+Spinloop's directory,
 
-This precedence — process environment over `.env` — matches the rule the
-`cloud` commands follow, so the whole tool resolves local variables the same
-way.
-
-The file sits beside the Spinloop for the same reason `PRESET` does: a
-Spinloop and the key it needs belong to the same project and travel together,
-and a location relative to the tool cannot be resolved by an installed binary.
 
 #### Scenario: The key travels with the Spinloop
 
 - **WHEN** a Spinloop is applied and a `.env` beside it sets the provider's key
   variable, which is unset in the environment
 - **THEN** that value is used
+
+  The file sits beside the Spinloop for the same reason `PRESET` does: a
+  Spinloop and the key it needs belong to the same project and travel
+  together, and a location relative to the tool cannot be resolved by an
+  installed binary.
 
 #### Scenario: An exported key wins over the .env
 
@@ -82,13 +81,23 @@ and a location relative to the tool cannot be resolved by an installed binary.
 
 - **WHEN** a selection made entirely from flags is applied and a `.env` in the
   working directory sets the provider's key variable, unset in the environment
-- **THEN** that value is used
+- **THEN** that value is used so a project's own `.env` is still found.
 
 #### Scenario: Another project's .env is not consulted
 
 - **WHEN** a Spinloop is applied and the key variable is set only in a `.env`
   belonging to a different directory
 - **THEN** the key does not resolve from that file
+
+### Requirement: Missing and malformed keys
+
+
+A missing key SHALL be an error when the provider marks it required. A
+resolved key that does not start with the provider's declared prefix SHALL
+be rejected. Secrets SHALL never be written into a Spinloop file. This
+precedence — process environment over `.env` — matches the rule the `cloud`
+commands follow, so the whole tool resolves local variables the same way.
+
 
 #### Scenario: Required key missing
 
@@ -106,17 +115,8 @@ and a location relative to the tool cannot be resolved by an installed binary.
 The system SHALL let the user override any provider's API base URL, resolved
 with the precedence: the explicit override, then the `SPINLOOP_BASE_URL`
 environment variable, then the catalogue's per-provider values. The explicit
-override is the `--base-url`/`-u` flag, or the `BASEURL` of the Spinloop being
-applied.
-
-When `apply` is given an `--node <name>` flag and the Spinloop states no
-`BASEURL` of its own, applying it SHALL take the base URL from the named
-environment's registered configuration, so the endpoint's address stays with
-the deployment that owns it rather than in the hand-written Spinloop. The
-system SHALL report that it did so. When the Spinloop states a `BASEURL` of its
-own, that value SHALL be the applied base URL and the environment's own base
-URL SHALL NOT be read; the environment still supplies the provider's name and,
-for a launch, its key.
+override is the `--base-url`/`-u` flag, or the `BASEURL` of the Spinloop
+being applied.
 
 #### Scenario: Flag beats environment and catalogue
 
@@ -124,12 +124,26 @@ for a launch, its key.
   also set
 - **THEN** the configured base URL is `https://gateway/v1`
 
+### Requirement: When `apply` is given an `--node <name>`
+
+When `apply` is given an `--node <name>` flag and the Spinloop states no
+`BASEURL` of its own, applying it SHALL take the base URL from the named
+environment's registered configuration, so the endpoint's address stays with
+the deployment that owns it rather than in the hand-written Spinloop. The
+system SHALL report that it did so.
+
 #### Scenario: Base URL from the named environment
 
 - **WHEN** a Spinloop with no `BASEURL` is applied with `--node dev-1`, and that
   environment's registered configuration names a base URL
 - **THEN** the provider is configured with the base URL from that
   configuration, and the output says where it came from
+
+### Requirement: When the Spinloop states a `BASEURL` of
+
+When the Spinloop states a `BASEURL` of its own, that value SHALL be the
+applied base URL and the environment's own base URL SHALL NOT be read; the
+environment still supplies the provider's name and, for a launch, its key.
 
 #### Scenario: A Spinloop's own BASEURL wins
 
@@ -140,10 +154,12 @@ for a launch, its key.
 
 ### Requirement: Apply feedback
 
+
 After applying a selection the system SHALL report the config file written, the
 provider configured, the default model when one was set, the resolved context
 and output limits when set, and any harness-specific notes (key injection, base
 URL, next steps).
+
 
 #### Scenario: Successful add
 
@@ -154,9 +170,11 @@ URL, next steps).
 
 ### Requirement: Validating a selection
 
+
 A selection SHALL name a provider (`--provider`/`-p`), and applying one SHALL
 additionally require at least one of a model or an alias. The named provider
 MUST exist in the resolved catalogue.
+
 
 #### Scenario: Missing provider
 
@@ -176,9 +194,11 @@ MUST exist in the resolved catalogue.
 
 ### Requirement: Selection model key
 
+
 The model key a harness stores a selection under SHALL be the alias when one is
 given, otherwise the provider-native model id. An explicit `--model` SHALL be
 configured and SHALL become the selection's default model.
+
 
 #### Scenario: Model becomes the default
 
@@ -193,10 +213,12 @@ configured and SHALL become the selection's default model.
 
 ### Requirement: Removing a provider or model
 
+
 `spinloop harness remove` (and `unapply`) SHALL remove the whole provider when no model or
 alias is given, and otherwise SHALL remove exactly the named model — an alias or
 model id each name one key. The command SHALL report how many entries were
 removed, and SHALL report "nothing to remove" (not an error) when none matched.
+
 
 #### Scenario: Removing a whole provider
 

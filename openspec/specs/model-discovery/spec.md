@@ -18,23 +18,28 @@ from the returned `data[].id` list and returning them in stable order. This cove
 discoverable provider — OpenRouter, vLLM, llama.cpp, the generic `openai-compatible`
 endpoint, and Ollama (whose compatibility layer serves `/v1/models`).
 
-The base URL SHALL be resolved with the same precedence a selection uses (`--base-url`,
-then `SPINLOOP_BASE_URL`, then the provider's catalogue value, then its Pi endpoint). A
-provider with no resolvable base URL (for example AWS Bedrock) is not discoverable. When
-the provider declares an API key variable and it resolves to a value, that value SHALL be
-sent as the request's `Authorization` header; a resolved key SHALL NOT be written to disk
-or logged.
-
 #### Scenario: A provider lists the models it serves
 
 - **WHEN** discovery runs for a provider whose endpoint answers `GET {baseURL}/models`
   with a `data` array of objects carrying `id`
 - **THEN** those ids are returned, in stable order, as the provider's discovered models
 
+### Requirement: Base URL precedence for discovery
+
+The base URL SHALL be resolved with the same precedence a selection uses (`--base-url`,
+then `SPINLOOP_BASE_URL`, then the provider's catalogue value, then its Pi endpoint). A
+provider with no resolvable base URL (for example AWS Bedrock) is not discoverable.
+
 #### Scenario: A provider with no endpoint is not discoverable
 
 - **WHEN** discovery runs for a provider with no resolvable base URL (such as AWS Bedrock)
 - **THEN** discovery reports the provider is not discoverable and returns no models
+
+### Requirement: The resolved key is only sent, never stored
+
+When the provider declares an API key variable and it resolves to a value, that value
+SHALL be sent as the request's `Authorization` header; a resolved key SHALL NOT be written
+to disk or logged.
 
 #### Scenario: The resolved key is only sent, never stored
 

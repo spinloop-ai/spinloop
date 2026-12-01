@@ -38,8 +38,11 @@ jobs:
       # between releases, and an unpinned CLI would fail unrelated pull requests
       # the day one lands. Bump it on purpose, with whatever spec fixes the new
       # rules ask for.
+      - name: Install pinned OpenSpec
+        run: npm ci
+
       - name: Validate specs
-        run: npx --yes @fission-ai/openspec@1.8.0 validate --all --strict
+        run: npx openspec validate --all --strict
 
       # validate checks a Purpose section exists; it cannot tell a real one
       # from the stub the archive step writes. This catches the stub, and

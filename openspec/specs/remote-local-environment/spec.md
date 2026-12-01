@@ -16,19 +16,8 @@ The `cloud` control commands that resolve a Spinloop — `deploy`, `start`,
 `stop`, `status`, `stats`, and the other subcommands that take one — SHALL,
 before performing any AWS or control-plane work, load environment variables
 into the process environment from two sources tied to the resolved Spinloop:
-the `.env` file beside that Spinloop, and the Spinloop's
-own `ENV` instructions. The loaded values SHALL be visible to everything the
-command does afterwards — the AWS credential chain, the region resolution, and
-the `SPINLOOP_CLOUD_*` overrides. The Spinloop is read for these local values
-only: which environment the command acts on is selected by the command's
-`--node` flag, with the `default` environment as the fallback, and the Spinloop
-itself names no environment. When a command resolves no Spinloop (no path
-argument and no `./Spinloop`), there is nothing adjacent to load and the command
-SHALL proceed on the process environment alone. When the resolved Spinloop was
-fetched from a URL, there is likewise no local `.env` beside it to load — a
-URL has no local directory — and the command SHALL proceed on the Spinloop's own
-`ENV` instructions and the process environment alone, exactly as the
-no-Spinloop-resolved case does.
+the `.env` file beside that Spinloop, and the Spinloop's own `ENV`
+instructions.
 
 #### Scenario: A .env beside the Spinloop reaches the control calls
 
@@ -42,12 +31,31 @@ no-Spinloop-resolved case does.
 - **THEN** that Spinloop's adjacent `.env` and its `ENV` instructions are loaded
   before the command performs any AWS or control-plane work
 
+### Requirement: The loaded values SHALL be visible to
+
+The loaded values SHALL be visible to everything the command does afterwards
+— the AWS credential chain, the region resolution, and the
+`SPINLOOP_CLOUD_*` overrides. The Spinloop is read for these local values
+only: which environment the command acts on is selected by the command's
+`--node` flag, with the `default` environment as the fallback, and the
+Spinloop itself names no environment.
+
 #### Scenario: No Spinloop, nothing to load
 
 - **WHEN** a `cloud` command runs with no Spinloop resolved and acts on the
   `default` environment
 - **THEN** no adjacent `.env` is read and the command proceeds on the process
   environment alone
+
+### Requirement: When a command resolves no Spinloop (no
+
+When a command resolves no Spinloop (no path argument and no `./Spinloop`),
+there is nothing adjacent to load and the command SHALL proceed on the
+process environment alone. When the resolved Spinloop was fetched from a
+URL, there is likewise no local `.env` beside it to load — a URL has no
+local directory — and the command SHALL proceed on the Spinloop's own `ENV`
+instructions and the process environment alone, exactly as the
+no-Spinloop-resolved case does.
 
 #### Scenario: A URL-sourced Spinloop has no adjacent .env
 
@@ -57,11 +65,13 @@ no-Spinloop-resolved case does.
 
 ### Requirement: Precedence of local environment sources
 
+
 When the same variable is set in more than one source, the value SHALL be chosen
 with the precedence, highest to lowest: the Spinloop's `ENV` instruction, then a
 variable already present in the process environment, then the `.env` beside the
 Spinloop. A variable already set in the process environment SHALL therefore win
 over the `.env`, which only fills gaps; an `ENV` instruction SHALL override both.
+
 
 #### Scenario: The process environment wins over .env
 
@@ -84,10 +94,12 @@ over the `.env`, which only fills gaps; an `ENV` instruction SHALL override both
 
 ### Requirement: ENV is local-only
 
+
 Variables established from the Spinloop's `ENV` instructions (and its adjacent
 `.env`) SHALL affect only the local device invoking `spinloop`. They SHALL NOT be
 included in the deploy payload sent to the instance, nor otherwise transmitted to
 the deployed instance.
+
 
 #### Scenario: Deploy does not forward ENV to the instance
 

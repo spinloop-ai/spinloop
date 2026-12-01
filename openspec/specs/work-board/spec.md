@@ -10,6 +10,7 @@ work list API the one-shot work commands use.
 
 ### Requirement: The board is a full-screen view of the run's work
 
+
 `spinloop work board` SHALL open an interactive, full-screen view of the
 work list the named API holds. Everything the board draws and does — every
 column, card, action and refusal — SHALL come from the work list API: the
@@ -17,6 +18,7 @@ board SHALL NOT read or write the items file, the state, or the logs
 directly, and SHALL NOT take any lock beside them. With no terminal to draw
 on it SHALL refuse before drawing anything, naming `spinloop work list` as
 the command that carries the same information into a pipe.
+
 
 #### Scenario: The board opens on the run
 
@@ -40,6 +42,7 @@ the command that carries the same information into a pipe.
 
 ### Requirement: Columns are states and cards are items
 
+
 The board SHALL draw exactly four columns, standing in this order —
 Backlog, Running, Done, Failed — and every item the list carries SHALL
 appear as a card in exactly the one column its state names; an item the run
@@ -47,6 +50,7 @@ records not at all is backlog. Within a column the cards SHALL stand in the
 order the API listed them, and each column heading SHALL name itself and
 count its cards. A column fuller than the screen is tall SHALL show the
 selected card's neighbourhood rather than drop cards silently.
+
 
 #### Scenario: Every item stands in its state's column
 
@@ -69,6 +73,7 @@ selected card's neighbourhood rather than drop cards silently.
 
 ### Requirement: The card tells the item's situation
 
+
 Each card SHALL show its item's id and its instructions, clipped to the
 card's width rather than wrapped, and its priority where the item has one.
 A running card SHALL also show the node it runs on and the time since it
@@ -76,6 +81,7 @@ started, counted up as it is watched. A card's state SHALL be told by the
 colour that reports it — the amber of running, the green of done, the red
 of failed — as the work list colours the same state, and never by the
 brand accent.
+
 
 #### Scenario: Long instructions are clipped, not wrapped
 
@@ -102,18 +108,8 @@ The operator SHALL move the selection between cards with the arrow keys —
 between columns sideways, within a column up and down — and the board SHALL
 mark the selected card with the brand accent alone. Enter SHALL open that
 item's detail: its instructions — wrapped to the frame's width rather than
-clipped — its directory, its tags, every time its record carries, and,
-where it failed, the reason, likewise wrapped rather than cut at the
-edge. The detail SHALL keep its frame inside the terminal: where a record
-is taller than the room the frame has, the fields show what fits and a
-note counts the rows left behind, and the keys offered there stay
-reachable on screen. While the detail
-stands open the command SHALL keep asking the API for the item's kept
-output and show whatever arrives, an item with no output yet shown as empty
-rather than as a fault; once the item has ended, or dropped out of the
-list, the tailing SHALL stop. Escape SHALL return to the board; while a
-detail stands open the board SHALL not be quit from, and the keys offered
-there are only those that do something there.
+clipped — its directory, its tags, every time its record carries, and, where
+it failed, the reason, likewise wrapped rather than cut at the edge.
 
 #### Scenario: The detail shows the whole item
 
@@ -131,6 +127,13 @@ there are only those that do something there.
   what does not fit is replaced by a note counting its rows, and nothing
   falls past the bottom edge unseen
 
+### Requirement: The detail SHALL keep its frame inside
+
+The detail SHALL keep its frame inside the terminal: where a record is
+taller than the room the frame has, the fields show what fits and a note
+counts the rows left behind, and the keys offered there stay reachable on
+screen.
+
 #### Scenario: The open detail tails the kept output
 
 - **WHEN** the detail of a running item stands open and its agent writes
@@ -143,6 +146,15 @@ there are only those that do something there.
   output for
 - **THEN** its log pane shows empty and the board goes on drawing
 
+### Requirement: While the detail
+
+While the detail stands open the command SHALL keep asking the API for the
+item's kept output and show whatever arrives, an item with no output yet
+shown as empty rather than as a fault; once the item has ended, or dropped
+out of the list, the tailing SHALL stop. Escape SHALL return to the board;
+while a detail stands open the board SHALL not be quit from, and the keys
+offered there are only those that do something there.
+
 #### Scenario: The way back is Escape
 
 - **WHEN** a detail stands open and the operator presses escape
@@ -151,23 +163,12 @@ there are only those that do something there.
 
 ### Requirement: The board acts through the work list API
 
-The board SHALL offer the work list API's actions on the selected
-item: a key that aborts a running item, a key that retries a failed one, a
-key that removes one that is not running, and a key that sets a card's
-priority. A removal and a retry SHALL each ask on screen for confirmation before
-they are sent, defaulting to not proceeding, a declined or abandoned question
-sending nothing and saying so. An accepted action SHALL be shown underway
-on the status line until the API answers, and the answered action's effect
-— the card moving, the card leaving, the card's priority changing — SHALL
-follow on the next read that
-sees it. Where the API refuses — aborting what is not running, retrying what has not failed, removing a
-running item, an id the list no longer carries — the board SHALL show the
-refusal on its status line, worded the way the API states it, and keep
-drawing. While an action is underway the board SHALL keep a spinner moving,
-and the keys it names on screen SHALL be only those that would do
-something to what is selected: abort on a running card, retry on a failed
-one, remove on any card that is not running, and set the priority of any
-card.
+The board SHALL offer the work list API's actions on the selected item: a
+key that aborts a running item, a key that retries a failed one, a key that
+removes one that is not running, and a key that sets a card's priority. A
+removal and a retry SHALL each ask on screen for confirmation before they
+are sent, defaulting to not proceeding, a declined or abandoned question
+sending nothing and saying so.
 
 #### Scenario: A running card is aborted
 
@@ -182,6 +183,13 @@ card.
 - **THEN** the status line says it is back in the backlog and the card
   stands under Backlog once the next read sees it
 
+### Requirement: An accepted action SHALL be shown underway
+
+An accepted action SHALL be shown underway on the status line until the API
+answers, and the answered action's effect — the card moving, the card
+leaving, the card's priority changing — SHALL follow on the next read that
+sees it.
+
 #### Scenario: A retry asks first
 
 - **WHEN** the operator asks to retry a failed card
@@ -193,6 +201,13 @@ card.
 - **THEN** nothing is sent, the board says so, and the card remains under
   Failed
 
+### Requirement: Where the API refuses — aborting what
+
+Where the API refuses — aborting what is not running, retrying what has not
+failed, removing a running item, an id the list no longer carries — the
+board SHALL show the refusal on its status line, worded the way the API
+states it, and keep drawing.
+
 #### Scenario: A removal asks first
 
 - **WHEN** the operator asks to remove a backlog card
@@ -202,6 +217,13 @@ card.
 
 - **WHEN** the operator declines or abandons the removal question
 - **THEN** nothing is sent, the board says so, and the card remains
+
+### Requirement: While an action is underway the board
+
+While an action is underway the board SHALL keep a spinner moving, and the
+keys it names on screen SHALL be only those that would do something to what
+is selected: abort on a running card, retry on a failed one, remove on any
+card that is not running, and set the priority of any card.
 
 #### Scenario: A refusal keeps the board
 
@@ -213,22 +235,12 @@ card.
 ### Requirement: The board adds an item
 
 The operator SHALL be able to add an item to the run's work list without
-leaving the board: a key SHALL open a form over the board showing the
-item's five fields — its id, instructions, working directory, tags, and
-priority — marking the three the item cannot do without, and keeping the
-field that takes keystrokes visibly the selected one. The form SHALL not
-pause the board behind it: reads keep their cadence, and the selection
-keeps its place until the form closes. Sending belongs to the work list
-API — the same add path the one-shot `work add` sends — and the API SHALL
-be the only judge of an item's shape: a refusal SHALL keep the form open,
-carry the refusal into it worded the way the API states it, and leave the
-operator to correct a field and send again. The one field the form SHALL
-guard itself is the priority, which stands only as a number or as nothing.
-Where the API accepts, the form SHALL close, the status line shall say the
-item is added, and the board SHALL ask the list again at once so the new
-card stands under Backlog. Escape SHALL send nothing: an empty form closes
-and says nothing was added, and a form holding anything SHALL ask once
-before discarding it, defaulting to keep.
+leaving the board: a key SHALL open a form over the board showing the item's
+five fields — its id, instructions, working directory, tags, and priority —
+marking the three the item cannot do without, and keeping the field that
+takes keystrokes visibly the selected one. The form SHALL not pause the
+board behind it: reads keep their cadence, and the selection keeps its place
+until the form closes.
 
 #### Scenario: An item is added end to end
 
@@ -243,6 +255,15 @@ before discarding it, defaulting to keep.
 - **THEN** the form stays open carrying the refusal as the API states it,
   and a second send after correcting the id closes it as added
 
+### Requirement: Sending belongs to the work list
+
+Sending belongs to the work list API — the same add path the one-shot `work
+add` sends — and the API SHALL be the only judge of an item's shape: a
+refusal SHALL keep the form open, carry the refusal into it worded the way
+the API states it, and leave the operator to correct a field and send again.
+The one field the form SHALL guard itself is the priority, which stands only
+as a number or as nothing.
+
 #### Scenario: The board lives behind the form
 
 - **WHEN** the form stands open and a running item ends between two reads
@@ -254,6 +275,14 @@ before discarding it, defaulting to keep.
 - **WHEN** the operator presses escape with nothing entered anywhere
 - **THEN** the form closes, nothing is sent, and the board says nothing
   was added
+
+### Requirement: Where the API accepts, the form SHALL
+
+Where the API accepts, the form SHALL close, the status line shall say the
+item is added, and the board SHALL ask the list again at once so the new
+card stands under Backlog. Escape SHALL send nothing: an empty form closes
+and says nothing was added, and a form holding anything SHALL ask once
+before discarding it, defaulting to keep.
 
 #### Scenario: Typed text is discarded deliberately
 
@@ -271,24 +300,12 @@ before discarding it, defaulting to keep.
 
 ### Requirement: The board sets an item's priority
 
-The board SHALL offer a key on the selected card that opens a one-field
-form over the board — the item's new priority — the way the add form
-stands over the board, and nothing more. The field SHALL stand only as a
-whole number or as nothing: keystrokes that are not digits or a leading
-minus SHALL not enter the field, and the form SHALL NOT ask the API
-about anything that is not a number. The form SHALL be pre-filled with
-the item's current priority, so the operator edits the one number rather
-than re-type it. Sending belongs to the work list API — the same path the
-one-shot `work priority` command sends — and the API SHALL be the only
-judge of the ask: a refusal SHALL keep the form open, carry the refusal
-into it worded the way the API states it, and leave the operator to
-correct the field and send again. Where the API accepts, the form SHALL
-close, the status line SHALL say the item's priority is the new number,
-and the board SHALL ask the list again at once so the card's new priority
-stands in the next read. Escape SHALL send nothing: the form closes and
-says nothing was sent. The board SHALL NOT pause behind the form: reads
-keep their cadence, and the selection keeps its place until the form
-closes.
+The board SHALL offer a key on the selected card that opens a one-field form
+over the board — the item's new priority — the way the add form stands over
+the board, and nothing more. The field SHALL stand only as a whole number or
+as nothing: keystrokes that are not digits or a leading minus SHALL not
+enter the field, and the form SHALL NOT ask the API about anything that is
+not a number.
 
 #### Scenario: An item's priority is set from the board
 
@@ -304,12 +321,30 @@ closes.
   no longer carries — the operator may correct the field and send again
 - **THEN** the form stays open carrying the refusal as the API states it
 
+### Requirement: The form SHALL be pre-filled with
+
+The form SHALL be pre-filled with the item's current priority, so the
+operator edits the one number rather than re-type it. Sending belongs to the
+work list API — the same path the one-shot `work priority` command sends —
+and the API SHALL be the only judge of the ask: a refusal SHALL keep the
+form open, carry the refusal into it worded the way the API states it, and
+leave the operator to correct the field and send again.
+
 #### Scenario: A non-numeric priority does not stand
 
 - **WHEN** the operator types text that is not a number into the priority
   field
 - **THEN** the keystroke does not enter the field, and no API call is
   made about it
+
+### Requirement: Where the API accepts, the form SHALL close
+
+Where the API accepts, the form SHALL close, the status line SHALL say the
+item's priority is the new number, and the board SHALL ask the list again at
+once so the card's new priority stands in the next read. Escape SHALL send
+nothing: the form closes and says nothing was sent. The board SHALL NOT
+pause behind the form: reads keep their cadence, and the selection keeps its
+place until the form closes.
 
 #### Scenario: Escape sends nothing
 
@@ -319,12 +354,14 @@ closes.
 
 ### Requirement: The board keeps the run's company
 
+
 While the board stands open it SHALL re-read the work list at a fixed
 cadence, and `r` SHALL ask for a read at once. Where an API call fails,
 the board SHALL NOT exit: it shall keep drawing its last reading, marked
 with its age and no longer presented as the present state of anything, and
 keep asking until the API answers again. The operator's interrupt, or quit,
 SHALL end the board cleanly, restoring the terminal.
+
 
 #### Scenario: A dropped API does not drop the board
 

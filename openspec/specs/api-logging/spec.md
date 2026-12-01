@@ -15,20 +15,11 @@ the machine.
 ### Requirement: A request summary for every API request
 
 Wherever the control API is exposed — under `spinloop daemon`, which always
-exposes it, and under `spinloop serve --api`, which opts in — spinloop SHALL emit
-one log record per request it serves, after the response is complete. The
-record SHALL identify the request method, the request path, the response
+exposes it, and under `spinloop serve --api`, which opts in — spinloop SHALL
+emit one log record per request it serves, after the response is complete.
+The record SHALL identify the request method, the request path, the response
 status, how long the request took, how many bytes the response body carried,
 and the address the request came from.
-
-The summary SHALL be emitted for every request the API handles, including those
-rejected before reaching an endpoint, so an unauthorised request is as visible
-as a served one. It SHALL be emitted whatever the outcome: a request that fails
-is recorded, not dropped.
-
-Emitting the summary SHALL NOT change what the API returns: the status, headers
-and body a caller receives are the same whether or not the record is emitted at
-the configured level.
 
 #### Scenario: A served request is summarised
 
@@ -43,6 +34,15 @@ the configured level.
 - **THEN** it is rejected as it always was, and a summary recording the
   unauthorised status is emitted
 
+### Requirement: The summary SHALL be emitted for every
+
+The summary SHALL be emitted for every request the API handles, including
+those rejected before reaching an endpoint, so an unauthorised request is as
+visible as a served one. It SHALL be emitted whatever the outcome: a request
+that fails is recorded, not dropped. Emitting the summary SHALL NOT change
+what the API returns: the status, headers and body a caller receives are the
+same whether or not the record is emitted at the configured level.
+
 #### Scenario: Every endpoint is covered
 
 - **WHEN** any control endpoint is called — status, start, stop, metrics, logs
@@ -52,15 +52,11 @@ the configured level.
 ### Requirement: Records are graded by severity
 
 Each record SHALL carry a severity so that turning the volume down silences
-routine traffic first and failures last. A summary of a request that succeeded
-SHALL be recorded at debug severity; a summary of a request rejected as
-the caller's fault SHALL be recorded at warning severity; a summary of a request
-that failed inside spinloop SHALL be recorded at error severity.
-
-The consequence SHALL hold in both directions: an operator at the default
-informational severity, or at warning severity, sees rejected and failed
-requests and no successful ones, and an operator running at error severity sees
-only spinloop's own failures.
+routine traffic first and failures last. A summary of a request that
+succeeded SHALL be recorded at debug severity; a summary of a request
+rejected as the caller's fault SHALL be recorded at warning severity; a
+summary of a request that failed inside spinloop SHALL be recorded at error
+severity.
 
 #### Scenario: Routine traffic is silenced without silencing failures
 
@@ -68,6 +64,13 @@ only spinloop's own failures.
   those requests carrying a bad token
 - **THEN** no record is emitted for the successful polls
 - **AND** the rejected request is still recorded
+
+### Requirement: The consequence SHALL hold in both directions
+
+The consequence SHALL hold in both directions: an operator at the default
+informational severity, or at warning severity, sees rejected and failed
+requests and no successful ones, and an operator running at error severity
+sees only spinloop's own failures.
 
 #### Scenario: A server-side failure is recorded at the highest severity
 
@@ -77,22 +80,24 @@ only spinloop's own failures.
 
 ### Requirement: No secret and no payload in a record
 
-A log record SHALL NOT contain the bearer token, in any form, from any source —
-not the `Authorization` header, not a rendering of the request's headers. It
-SHALL NOT contain a request or response body: a pushed deploy config carries
-serve arguments that may hold credentials, and engine output served over the
-logs endpoint may carry prompts and model output. Neither belongs in a log
-that is written to stderr and, in a service manager, forwarded to a shared
-journal.
-
-The path SHALL be recorded, including its query parameters, which carry only
-cursors and bounds.
+A log record SHALL NOT contain the bearer token, in any form, from any
+source — not the `Authorization` header, not a rendering of the request's
+headers. It SHALL NOT contain a request or response body: a pushed deploy
+config carries serve arguments that may hold credentials, and engine output
+served over the logs endpoint may carry prompts and model output. Neither
+belongs in a log that is written to stderr and, in a service manager,
+forwarded to a shared journal.
 
 #### Scenario: A rejected request does not disclose the token offered
 
 - **WHEN** a request carrying an incorrect bearer token is summarised
 - **THEN** the record reports that the request was unauthorised and contains
   neither the offered token nor the expected one
+
+### Requirement: The path SHALL be recorded, including its
+
+The path SHALL be recorded, including its query parameters, which carry only
+cursors and bounds.
 
 #### Scenario: A pushed deploy config is not logged
 
@@ -102,13 +107,11 @@ cursors and bounds.
 
 ### Requirement: The engine lifecycle is recorded
 
-The host SHALL record the supervised engine's lifecycle on the same log as the
-request summaries, wherever it supervises one: that a start was requested and
-what it resolved to serve, that the engine started and the command it started,
-that it was stopped, and that it exited. A start that fails before the engine
-runs SHALL be recorded with the reason. An engine that exits unexpectedly SHALL
-be recorded at error severity, so a crash is visible at any level short of
-silence, while an ordinary start or stop is informational.
+The host SHALL record the supervised engine's lifecycle on the same log as
+the request summaries, wherever it supervises one: that a start was
+requested and what it resolved to serve, that the engine started and the
+command it started, that it was stopped, and that it exited. A start that
+fails before the engine runs SHALL be recorded with the reason.
 
 #### Scenario: A start is traceable end to end
 
@@ -122,6 +125,12 @@ silence, while an ordinary start or stop is informational.
 - **THEN** the failure and its reason are recorded, and the request summary
   records the failed status
 
+### Requirement: An engine that exits unexpectedly SHALL
+
+An engine that exits unexpectedly SHALL be recorded at error severity, so a
+crash is visible at any level short of silence, while an ordinary start or
+stop is informational.
+
 #### Scenario: A crash is recorded at error severity
 
 - **WHEN** the supervised engine exits unexpectedly
@@ -130,18 +139,10 @@ silence, while an ordinary start or stop is informational.
 ### Requirement: The level is configurable
 
 The host SHALL let an operator set the severity threshold at or above which
-records are emitted, choosing between debug, informational, warning and error.
-It SHALL be settable by a command-line flag on both `spinloop daemon` and
-`spinloop serve`, and by an environment variable, with the flag taking precedence
-over the variable. With neither set, the threshold SHALL be informational — so
-rejected and failed requests, and the engine's starts and stops, appear by default,
-and an operator who wants the routine request traffic lowers the threshold to debug
-deliberately.
-
-An unrecognised level SHALL be rejected at startup, naming the accepted values,
-rather than being silently treated as the default: a mistyped level that
-quietly logged everything anyway would be discovered only when the log was
-needed.
+records are emitted, choosing between debug, informational, warning and
+error. It SHALL be settable by a command-line flag on both `spinloop daemon`
+and `spinloop serve`, and by an environment variable, with the flag taking
+precedence over the variable.
 
 #### Scenario: Summaries appear by default
 
@@ -157,6 +158,13 @@ needed.
 - **WHEN** the level is set to warning
 - **THEN** no summary is emitted for a successfully served request
 
+### Requirement: With neither set, the threshold SHALL be
+
+With neither set, the threshold SHALL be informational — so rejected and
+failed requests, and the engine's starts and stops, appear by default, and
+an operator who wants the routine request traffic lowers the threshold to
+debug deliberately.
+
 #### Scenario: Debug brings summaries back
 
 - **WHEN** the level is set to debug
@@ -167,6 +175,13 @@ needed.
 - **WHEN** the environment sets one level and the command line sets another
 - **THEN** the command line's level applies
 
+### Requirement: An unrecognised level SHALL be rejected at
+
+An unrecognised level SHALL be rejected at startup, naming the accepted
+values, rather than being silently treated as the default: a mistyped level
+that quietly logged everything anyway would be discovered only when the log
+was needed.
+
 #### Scenario: An unrecognised level fails fast
 
 - **WHEN** the configured level is not one of the accepted values
@@ -175,16 +190,11 @@ needed.
 
 ### Requirement: Records go to the error stream, beside the engine's own output
 
-The host's own records SHALL be written to standard error, so that a foreground
-`spinloop serve` keeps forwarding the engine's own stdout and stderr exactly as
-it does today: spinloop's records sit beside the engine's output rather than
-replacing it, reformatting it, or being mixed into the stream a caller may be
-piping.
-
-The human-facing narration the serve commands already print — the command being
-run, the preset selected, the address the API listens on — SHALL remain
-readable output rather than becoming records the level control can hide,
-except where a line is purely operational and belongs in the log.
+The host's own records SHALL be written to standard error, so that a
+foreground `spinloop serve` keeps forwarding the engine's own stdout and
+stderr exactly as it does today: spinloop's records sit beside the engine's
+output rather than replacing it, reformatting it, or being mixed into the
+stream a caller may be piping.
 
 #### Scenario: Engine output is untouched
 
@@ -192,8 +202,14 @@ except where a line is purely operational and belongs in the log.
 - **THEN** that output is forwarded as before, with spinloop's own records on
   standard error
 
+### Requirement: The human-facing narration the serve commands already
+
+The human-facing narration the serve commands already print — the command
+being run, the preset selected, the address the API listens on — SHALL
+remain readable output rather than becoming records the level control can
+hide, except where a line is purely operational and belongs in the log.
+
 #### Scenario: A dry run is unaffected
 
 - **WHEN** `spinloop serve --dry-run` prints the command it would run
 - **THEN** that output is unchanged at every level
-
