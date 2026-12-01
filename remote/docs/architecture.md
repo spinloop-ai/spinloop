@@ -146,7 +146,7 @@ existing value is never regenerated.
 
 The environment's daemon token is the same pattern, minus the rotation: the
 deploy Lambda creates `cloud-vm-llm/<env>/daemon-token` on first deploy
-(generated, never regenerated, rotation only explicit) and reports only the
+(generated once, never regenerated) and reports only the
 action (`daemonTokenAction: "created" | "unchanged"`), never the value. The
 boot fetches it and writes a root-only token file the daemon reads; the
 control-plane Lambdas fetch it at call time. It is a separate secret from the

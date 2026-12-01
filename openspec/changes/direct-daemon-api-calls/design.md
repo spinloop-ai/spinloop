@@ -65,8 +65,8 @@ config, and read the engine's logs, widening a client-facing credential into
 a process-control surface. The daemon token stays control-plane-only.
 
 The deploy Lambda creates `cloud-vm-llm/<env>/daemon-token` on first deploy
-(generated, never regenerated, rotation only explicit) — the same pattern as
-the API key. The boot fetches it through the instance's existing
+(generated once, never regenerated — the API key's pattern, minus its
+explicit rotation). The boot fetches it through the instance's existing
 `secretsmanager:GetSecretValue` grant on the `cloud-vm-llm/*` pattern and
 writes the token file. The Lambdas fetch it at call time with the same grant
 (already carried by start and stats; stop gains it). The alternative —
