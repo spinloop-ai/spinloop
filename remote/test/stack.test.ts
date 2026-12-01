@@ -955,8 +955,8 @@ describe('ImageStack', () => {
       const [prefix] = r.Properties.Name['Fn::Join'][1];
       return prefix.includes('llamacpp');
     });
-    expect(llamacppComponent!.Properties.Version).toBe('3.6.0');
-    expect(llamacppRecipe!.Properties.Version).toBe('3.6.0');
+    expect(llamacppComponent!.Properties.Version).toBe('3.7.0');
+    expect(llamacppRecipe!.Properties.Version).toBe('3.7.0');
   });
 
   it('tags each AMI with the runtime role and its runner (no model tag)', () => {

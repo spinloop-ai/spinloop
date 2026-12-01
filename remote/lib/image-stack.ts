@@ -37,7 +37,11 @@ const AMI_ROOT_DEVICE = '/dev/sda1';
 // 3.6.0: the llama.cpp pin moved from b10435 to v1.1.0 — the recipe version is
 // the only thing that forces a fresh AMI, so the pin change alone would
 // otherwise produce none.
-const RUNNER_VERSION = { vllm: '3.5.0', llamacpp: '3.6.0' } as const;
+// 3.7.0 (llamacpp) / 3.6.0 (vllm): the baked crash-nudge script is now inert —
+// the boot writes the real one at every launch (reading the token file at
+// runtime) — so the AMI no longer carries a working nudge to the loopback
+// daemon. Bump forces the fresh AMI either way.
+const RUNNER_VERSION = { vllm: '3.6.0', llamacpp: '3.7.0' } as const;
 
 /**
  * Bakes a slim, model-agnostic AMI **per runner** — vLLM (a `uv` venv) and
