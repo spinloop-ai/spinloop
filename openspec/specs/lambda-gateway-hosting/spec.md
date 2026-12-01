@@ -106,9 +106,11 @@ means the token SHALL be required.
 The gateway stack SHALL create a custom-runtime Lambda function (the Go
 gateway binary) with a Lambda Function URL, and SHALL grant the function's
 role only what the gateway needs: invoking the control-plane functions it
-calls — start for a wake, stats for status and metrics. The control plane's
-endpoints are stated outright in the function's environment (`SPINLOOP_CLOUD_START_URL`,
-`SPINLOOP_CLOUD_STOP_URL`, `SPINLOOP_CLOUD_STATS_URL`), which is a complete
+calls — start for a wake, stats for status and metrics, and env for each
+cloud node's engine key. The control plane's endpoints are stated outright in
+the function's environment (`SPINLOOP_CLOUD_START_URL`,
+`SPINLOOP_CLOUD_STOP_URL`, `SPINLOOP_CLOUD_STATS_URL`,
+`SPINLOOP_CLOUD_ENV_URL`), which is a complete
 set of endpoint variables — a plane in its own right, resolved without a
 CloudFormation read — so the role SHALL NOT carry any CloudFormation
 permission. The stack SHALL create a log group with a bounded retention.
@@ -124,8 +126,8 @@ off by the function's own limit.
 #### Scenario: The stack grants only what the gateway needs
 
 - **WHEN** the gateway stack is deployed
-- **THEN** the function's role can invoke the start and stats control-plane
-  functions and nothing else
+- **THEN** the function's role can invoke the start, stats and env
+  control-plane functions and nothing else
 
 #### Scenario: The URL serves the gateway with its own token
 
@@ -144,6 +146,12 @@ off by the function's own limit.
 
 - **WHEN** the Function URL is configured
 - **THEN** it is configured for `RESPONSE_STREAM`, not buffered
+
+#### Scenario: The hosted gateway reads each cloud node's key from the plane
+
+- **WHEN** the hosted gateway routes a request to a cloud node
+- **THEN** it reaches the node's engine with the key the plane's env function
+  returns for that node, and the function's environment holds no engine key
 
 ### Requirement: The gateway behaves as the foreground gateway
 
@@ -228,10 +236,10 @@ gateway is not deployed.
 
 #### Scenario: The gateway states the plane outright
 - **WHEN** the gateway stack is deployed
-- **THEN** the function carries the control plane's start, stop and stats
-  URLs as `SPINLOOP_CLOUD_START_URL`, `SPINLOOP_CLOUD_STOP_URL` and
-  `SPINLOOP_CLOUD_STATS_URL`, so the gateway resolves the plane without a
-  CloudFormation read at runtime
+- **THEN** the function carries the control plane's start, stop, stats and
+  env URLs as `SPINLOOP_CLOUD_START_URL`, `SPINLOOP_CLOUD_STOP_URL`,
+  `SPINLOOP_CLOUD_STATS_URL` and `SPINLOOP_CLOUD_ENV_URL`, so the gateway
+  resolves the plane without a CloudFormation read at runtime
 
 ### Requirement: Showing the deployed gateway
 

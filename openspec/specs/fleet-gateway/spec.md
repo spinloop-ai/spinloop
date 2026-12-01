@@ -212,9 +212,10 @@ loading the model it named, since no engine is being started.
 The request's body SHALL reach the chosen engine unmodified, and the engine's
 reply SHALL reach the caller unmodified, including a streamed reply, which the
 gateway SHALL pass through without holding it back. The gateway SHALL replace
-the caller's authorisation with the engine key it holds for that node — the
-value the node's fleet entry names, resolved the way every other fleet client
-resolves it — and SHALL send no authorisation at all to an engine that needs
+the caller's authorisation with the engine key it holds for that node —
+resolved the way every other fleet client resolves it: for a cloud node, the key
+the control plane holds for that node, and for a daemon node, the value its fleet
+entry names — and SHALL send no authorisation at all to an engine that needs
 none. The gateway SHALL NOT retry a failed request at another node: the reply
 the chosen engine gives is the reply the caller gets.
 
@@ -251,6 +252,13 @@ and the outcome — and the gateway SHALL log no request body.
   fleet entry names the key
 - **THEN** the engine receives the key's value as its authorisation, and the
   caller's token is not sent to the engine
+
+#### Scenario: Each cloud node is reached with its own plane key
+
+- **WHEN** the gateway serves two cloud nodes the control plane holds different
+  keys for, and the fleet file's `apiKeyEnv` holds a third value
+- **THEN** a request routed to either node reaches its engine with that node's
+  own plane key
 
 #### Scenario: A streamed reply passes through
 
@@ -583,3 +591,67 @@ gateway holds no copy of either beyond what it already holds.
 - **WHEN** the fleet file declares no concurrency limits
 - **THEN** the topology carries none, rather than a default the file never
   named
+
+### Requirement: Refreshing a cloud node's engine key
+
+The gateway SHALL keep each cloud node's engine key, as read from the control
+plane, in memory for the life of the process and never write it to disk. When a
+cloud node's engine answers a request with `401` and the key sent came from the
+plane, the gateway SHALL read the key from the plane again and, if it differs,
+send the same request once more to the same node with the new key. This is not
+a retry at another node.
+
+#### Scenario: A key changed since it was read is picked up
+
+- **WHEN** a cloud node is redeployed with a new key after the gateway read its
+  old one, and a request is then routed to it
+- **THEN** the engine's first `401` leads the gateway to read the new key and
+  send the request again, and the caller receives the engine's answer to that
+  second attempt
+
+#### Scenario: An unchanged key is not retried
+
+- **WHEN** a cloud node's engine answers `401` and reading the key from the
+  plane again returns the same key
+- **THEN** the engine's `401` reaches the caller unchanged, and the request is
+  not sent again
+
+#### Scenario: At most one resend per request
+
+- **WHEN** a request is resent with a newly read key and the engine answers
+  `401` again
+- **THEN** that `401` reaches the caller, and the request is not sent a third
+  time
+
+#### Scenario: A fallback key is not refreshed
+
+- **WHEN** a cloud node's key came from the fleet file's references because
+  the plane could not be read, and its engine answers `401`
+- **THEN** the `401` reaches the caller unchanged
+
+#### Scenario: Deployment order does not matter
+
+- **WHEN** the gateway is started before its cloud nodes are deployed, and the
+  nodes are then deployed each with its own generated key
+- **THEN** requests routed to each node are answered, without restarting the
+  gateway or changing its environment
+
+### Requirement: A cloud node needs no key reference at gateway startup
+
+The gateway SHALL NOT fail at startup because a cloud node, and the fleet file,
+name no engine key reference: the key comes from the control plane. A key
+reference that is named but set nowhere SHALL still fail startup naming the node
+and the variable.
+
+#### Scenario: A cloud fleet with no key references starts
+
+- **WHEN** the gateway's fleet file lists cloud nodes and declares no
+  `apiKeyEnv`, and no cloud node names an `engineTokenEnv`
+- **THEN** the gateway starts and listens
+
+#### Scenario: A named but unset reference still fails startup
+
+- **WHEN** the gateway's fleet file declares an `apiKeyEnv` that is set nowhere
+  and lists a cloud node naming no `engineTokenEnv`
+- **THEN** the gateway fails at startup naming the variable, rather than
+  listening
