@@ -54,13 +54,20 @@ whose source the ZIP cannot provide — an alias, which the machine-local
 registry cannot carry — fails the deploy naming the node and the fix.
 
 The deploy sets `SPINLOOP_API_TOKEN`, `SPINLOOP_CLOUD_START_URL`,
-`SPINLOOP_CLOUD_STOP_URL` and `SPINLOOP_CLOUD_STATS_URL` on the function —
-the control plane's endpoints, stated outright rather than read from a
-CloudFormation stack at runtime. If the fleet file names node tokens (a
-node's `tokenEnv`, `engineTokenEnv`, or the file's fleet-wide `apiKeyEnv`),
-those variables must be set on the function itself — or the gateway fails
-at cold start naming the variable, the same as any hosting. An ungated fleet
-(no token-requiring nodes) needs nothing further.
+`SPINLOOP_CLOUD_STOP_URL`, `SPINLOOP_CLOUD_STATS_URL` and
+`SPINLOOP_CLOUD_ENV_URL` on the function — the control plane's endpoints,
+stated outright rather than read from a CloudFormation stack at runtime. A
+`kind: cloud` node's engine key is read from the plane's env endpoint, so a
+fleet of cloud nodes needs no key on the function at all; drop `apiKeyEnv`
+from the fleet file unless you want a fallback. If the fleet file does name
+token variables (a node's `tokenEnv`, `engineTokenEnv`, or the file's
+fleet-wide `apiKeyEnv`), those variables must be set on the function itself —
+or the gateway fails at cold start naming the variable, the same as any
+hosting.
+
+A control plane deployed before the gateway read keys from it has no
+`EnvFnArn` output, and the deploy refuses naming it: run `spinloop cloud
+bootstrap` to update the plane, then deploy the gateway again.
 
 The function's name is the stack's `GatewayFn` (find it with
 `aws lambda list-functions --query "Functions[?starts_with(FunctionName,
@@ -71,7 +78,7 @@ set — so the new variables are added to, never instead of, them:
 
 ```sh
 aws lambda update-function-configuration --function-name <the gateway function> \
-  --environment "Variables={SPINLOOP_LAMBDA=1,SPINLOOP_API_TOKEN=<the caller token>,SPINLOOP_CLOUD_START_URL=<the start URL>,SPINLOOP_CLOUD_STOP_URL=<the stop URL>,SPINLOOP_CLOUD_STATS_URL=<the stats URL>,OPENAI_API_KEY=<the engine key>}"
+  --environment "Variables={SPINLOOP_LAMBDA=1,SPINLOOP_API_TOKEN=<the caller token>,SPINLOOP_CLOUD_START_URL=<the start URL>,SPINLOOP_CLOUD_STOP_URL=<the stop URL>,SPINLOOP_CLOUD_STATS_URL=<the stats URL>,SPINLOOP_CLOUD_ENV_URL=<the env URL>,<a variable the fleet file names>=<its value>}"
 ```
 
 The caller token in that command is the one the deploy set; it is visible in
@@ -82,8 +89,9 @@ The stack creates one custom-runtime Lambda (ARM_64, 900 s, bounded-retention
 log group) behind a Lambda Function URL configured for `RESPONSE_STREAM` — the
 same streamed replies as the foreground gateway — with the URL's own auth off:
 the gateway's own bearer token is the only caller gate. The function's role is
-scoped to what the gateway needs: invoking the start and stats control-plane
-functions. The control plane's endpoints are stated outright in the function's
+scoped to what the gateway needs: invoking the start, stats and env
+control-plane functions (the env function reads each node's key from its
+secret, so the gateway's role needs no Secrets Manager permission). The control plane's endpoints are stated outright in the function's
 environment, so the role carries no CloudFormation permission. No instance,
 no EIP, no always-on machine of its own — the control plane's one fixed cost
 for the gateway is the NAT gateway per AZ.

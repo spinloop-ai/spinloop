@@ -13,6 +13,12 @@
 - [x] 2.2 Add a gateway test with two cloud nodes holding different plane keys and an `apiKeyEnv` holding a third value; verify each node's engine receives its own key
 - [x] 2.3 Change the gateway startup check so a cloud node with no named reference passes and a named-but-unset reference still fails; verify with tests in `cmd/spinloop`
 
+## 2b. Lambda-hosted gateway (remote/, cmd/spinloop/gateway_hosting.go)
+
+- [x] 2b.1 Export `EnvFnArn` from the control-plane stack; give the gateway stack an `envUrl` prop, `SPINLOOP_CLOUD_ENV_URL`, and the env function in both invoke statements; verify with the `remote/` stack tests (`pnpm test`)
+- [x] 2b.2 Make `spinloop gateway deploy` require the `EnvFnArn` and `EnvUrl` outputs and pass `-c gatewayEnvUrl=…`; verify with `cmd/spinloop` gateway hosting tests
+- [x] 2b.3 Update the gateway docs to say the hosted gateway reads keys from the plane and that an older plane needs `spinloop cloud bootstrap` first; verify by reading the page
+
 ## 3. Routing for `spinloop code --fleet`
 
 - [x] 3.1 Verify through a `cmd/spinloop` test (or the existing routed-launch tests) that a fleet-routed launch to a cloud node places the plane key in the agent's environment, and that an exported `OPENAI_API_KEY` still wins

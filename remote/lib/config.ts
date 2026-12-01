@@ -320,6 +320,8 @@ export interface GatewayConfig {
   stopUrl: string;
   /** The control plane's stats function URL — the gateway's SPINLOOP_CLOUD_STATS_URL. */
   statsUrl: string;
+  /** The control plane's env function URL — the gateway's SPINLOOP_CLOUD_ENV_URL. */
+  envUrl: string;
 }
 
 export function loadGatewayConfig(app: App): GatewayConfig {
@@ -337,5 +339,6 @@ export function loadGatewayConfig(app: App): GatewayConfig {
     startUrl: contextString(app, 'gatewayStartUrl', ''),
     stopUrl: contextString(app, 'gatewayStopUrl', ''),
     statsUrl: contextString(app, 'gatewayStatsUrl', ''),
+    envUrl: contextString(app, 'gatewayEnvUrl', ''),
   };
 }

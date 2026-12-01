@@ -277,7 +277,7 @@ func runGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun, assu
 	}
 
 	var pm packageManager
-	var vpcId, privateSubnetIds, privateSubnetAZs, startUrl, stopUrl, statsUrl string
+	var vpcId, privateSubnetIds, privateSubnetAZs, startUrl, stopUrl, statsUrl, envUrl string
 	if !dryRun {
 		selected, err := preflightFn(pmName, pmPinned)
 		if err != nil {
@@ -308,7 +308,7 @@ func runGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun, assu
 			return err
 		}
 		var missing []string
-		for _, key := range []string{"StartFnArn", "StatsFnArn", "VpcId", "PrivateSubnetIds", "PrivateSubnetAZs", "StartUrl", "StopUrl", "StatsUrl"} {
+		for _, key := range []string{"StartFnArn", "StatsFnArn", "EnvFnArn", "VpcId", "PrivateSubnetIds", "PrivateSubnetAZs", "StartUrl", "StopUrl", "StatsUrl", "EnvUrl"} {
 			if phaseOutputs[key] == "" {
 				missing = append(missing, key)
 			}
@@ -323,6 +323,7 @@ func runGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun, assu
 		startUrl = phaseOutputs["StartUrl"]
 		stopUrl = phaseOutputs["StopUrl"]
 		statsUrl = phaseOutputs["StatsUrl"]
+		envUrl = phaseOutputs["EnvUrl"]
 	} else {
 		pm, _ = selectPackageManager(pmName)
 	}
@@ -359,7 +360,7 @@ func runGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun, assu
 		}
 	}
 	zipPath := filepath.Join(stagingDir, "gateway.zip")
-	if err := run("deploy:gateway", pm.script("cdk", "deploy", gatewayStackName, "-c", "gatewayAsset="+zipPath, "-c", "gatewayVpcId="+vpcId, "-c", "gatewayPrivateSubnetIds="+privateSubnetIds, "-c", "gatewayPrivateSubnetAZs="+privateSubnetAZs, "-c", "gatewayStartUrl="+startUrl, "-c", "gatewayStopUrl="+stopUrl, "-c", "gatewayStatsUrl="+statsUrl)...); err != nil {
+	if err := run("deploy:gateway", pm.script("cdk", "deploy", gatewayStackName, "-c", "gatewayAsset="+zipPath, "-c", "gatewayVpcId="+vpcId, "-c", "gatewayPrivateSubnetIds="+privateSubnetIds, "-c", "gatewayPrivateSubnetAZs="+privateSubnetAZs, "-c", "gatewayStartUrl="+startUrl, "-c", "gatewayStopUrl="+stopUrl, "-c", "gatewayStatsUrl="+statsUrl, "-c", "gatewayEnvUrl="+envUrl)...); err != nil {
 		return err
 	}
 

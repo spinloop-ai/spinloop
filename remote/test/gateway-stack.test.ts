@@ -23,7 +23,7 @@ function tempAsset(): string {
 
 function gatewayTemplate(
   context: Record<string, unknown> = {},
-  overrides: { assetPath?: string; callerToken?: string; vpcId?: string; privateSubnetIds?: string; privateSubnetAZs?: string; startUrl?: string; stopUrl?: string; statsUrl?: string } = {},
+  overrides: { assetPath?: string; callerToken?: string; vpcId?: string; privateSubnetIds?: string; privateSubnetAZs?: string; startUrl?: string; stopUrl?: string; statsUrl?: string; envUrl?: string } = {},
 ): Template {
   const app = new cdk.App({ context });
   const config = loadConfig(app, NO_DOTENV);
@@ -39,6 +39,7 @@ function gatewayTemplate(
       startUrl: overrides.startUrl ?? 'https://start.lambda-url.us-east-1.on.aws/',
       stopUrl: overrides.stopUrl ?? 'https://stop.lambda-url.us-east-1.on.aws/',
       statsUrl: overrides.statsUrl ?? 'https://stats.lambda-url.us-east-1.on.aws/',
+      envUrl: overrides.envUrl ?? 'https://env.lambda-url.us-east-1.on.aws/',
     }),
   );
 }
@@ -60,6 +61,7 @@ describe('gateway stack', () => {
           SPINLOOP_CLOUD_START_URL: 'https://start.lambda-url.us-east-1.on.aws/',
           SPINLOOP_CLOUD_STOP_URL: 'https://stop.lambda-url.us-east-1.on.aws/',
           SPINLOOP_CLOUD_STATS_URL: 'https://stats.lambda-url.us-east-1.on.aws/',
+          SPINLOOP_CLOUD_ENV_URL: 'https://env.lambda-url.us-east-1.on.aws/',
         },
       },
     });
@@ -97,11 +99,11 @@ describe('gateway stack', () => {
     });
   });
 
-  it('scopes the function role to the two control-plane calls it makes', () => {
+  it('scopes the function role to the three control-plane calls it makes', () => {
     const template = gatewayTemplate();
 
-    // Invoke the start and stats functions (via Function URL) for a wake and a
-    // status read. The plane is stated outright in the function's environment,
+    // Invoke the start, stats and env functions (via Function URL) for a wake,
+    // a status read and a cloud node's engine key. The plane is stated outright in the function's environment,
     // so no CloudFormation permission is needed.
     template.hasResourceProperties('AWS::IAM::Policy', {
       PolicyDocument: {
@@ -111,6 +113,7 @@ describe('gateway stack', () => {
             Resource: Match.arrayWith([
               { 'Fn::ImportValue': 'cloud-vm-llm:StartFnArn' },
               { 'Fn::ImportValue': 'cloud-vm-llm:StatsFnArn' },
+              { 'Fn::ImportValue': 'cloud-vm-llm:EnvFnArn' },
             ]),
           }),
           Match.objectLike({
@@ -118,6 +121,7 @@ describe('gateway stack', () => {
             Resource: Match.arrayWith([
               { 'Fn::ImportValue': 'cloud-vm-llm:StartFnArn' },
               { 'Fn::ImportValue': 'cloud-vm-llm:StatsFnArn' },
+              { 'Fn::ImportValue': 'cloud-vm-llm:EnvFnArn' },
             ]),
           }),
         ]),
@@ -149,6 +153,7 @@ describe('gateway stack', () => {
           startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
           stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
           statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
+          envUrl: 'https://env.lambda-url.us-east-1.on.aws/',
         }),
     ).toThrow(/gatewayAsset/);
   });
@@ -169,6 +174,7 @@ describe('gateway stack', () => {
           startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
           stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
           statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
+          envUrl: 'https://env.lambda-url.us-east-1.on.aws/',
         }),
     ).toThrow(/SPINLOOP_API_TOKEN/);
   });
@@ -189,6 +195,7 @@ describe('gateway stack', () => {
           startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
           stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
           statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
+          envUrl: 'https://env.lambda-url.us-east-1.on.aws/',
         }),
     ).toThrow(/gatewayVpcId/);
   });
@@ -209,6 +216,7 @@ describe('gateway stack', () => {
           startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
           stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
           statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
+          envUrl: 'https://env.lambda-url.us-east-1.on.aws/',
         }),
     ).toThrow(/gatewayPrivateSubnetIds/);
   });
@@ -229,6 +237,7 @@ describe('gateway stack', () => {
           startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
           stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
           statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
+          envUrl: 'https://env.lambda-url.us-east-1.on.aws/',
         }),
     ).toThrow(/at least one private subnet/);
   });
@@ -249,6 +258,7 @@ describe('gateway stack', () => {
           startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
           stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
           statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
+          envUrl: 'https://env.lambda-url.us-east-1.on.aws/',
         }),
     ).toThrow(/gatewayPrivateSubnetAZs/);
   });
@@ -269,6 +279,7 @@ describe('gateway stack', () => {
           startUrl: '',
           stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
           statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
+          envUrl: 'https://env.lambda-url.us-east-1.on.aws/',
         }),
     ).toThrow(/gatewayStartUrl/);
   });
@@ -289,6 +300,7 @@ describe('gateway stack', () => {
           startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
           stopUrl: '',
           statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
+          envUrl: 'https://env.lambda-url.us-east-1.on.aws/',
         }),
     ).toThrow(/gatewayStopUrl/);
   });
@@ -309,8 +321,30 @@ describe('gateway stack', () => {
           startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
           stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
           statsUrl: '',
+          envUrl: 'https://env.lambda-url.us-east-1.on.aws/',
         }),
     ).toThrow(/gatewayStatsUrl/);
+  });
+
+  it('refuses to synthesize without the control plane env URL', () => {
+    const app = new cdk.App();
+    const config = loadConfig(app, NO_DOTENV);
+    expect(
+      () =>
+        new GatewayStack(app, 'test-gateway', {
+          config,
+          env: { region: config.region },
+          assetPath: tempAsset(),
+          callerToken: 'test-caller-token',
+          vpcId: 'vpc-test',
+          privateSubnetIds: 'subnet-a',
+          privateSubnetAZs: 'us-east-1b',
+          startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
+          stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
+          statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
+          envUrl: '',
+        }),
+    ).toThrow(/gatewayEnvUrl/);
   });
 
   it('refuses to synthesize when the zones do not match the ids', () => {
@@ -329,6 +363,7 @@ describe('gateway stack', () => {
           startUrl: 'https://start.lambda-url.us-east-1.on.aws/',
           stopUrl: 'https://stop.lambda-url.us-east-1.on.aws/',
           statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
+          envUrl: 'https://env.lambda-url.us-east-1.on.aws/',
         }),
     ).toThrow(/one availability zone per subnet id/);
   });

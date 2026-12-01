@@ -108,6 +108,16 @@ Alternative considered: `ModifyResponse` that only drops the cached key, so the
 *next* request works. Rejected: the caller's first request after a key change
 would still fail, and the reported failure is exactly that request.
 
+### The hosted gateway gets the env endpoint
+
+The Lambda-hosted gateway states its plane through `SPINLOOP_CLOUD_*`
+variables and may invoke only the functions its role names. It gains
+`SPINLOOP_CLOUD_ENV_URL` and invoke rights on the env function, imported from a
+new `cloud-vm-llm:EnvFnArn` export. The env function reads the secret itself,
+so the gateway's role needs no Secrets Manager permission. This lets the
+gateway read every node's key, which it already had to hold before (in its
+environment), so nothing new is exposed.
+
 ### Gateway startup checks only named references for cloud nodes
 
 The startup loop calls the fallback resolver for a cloud node only when the node

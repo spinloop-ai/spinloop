@@ -35,6 +35,10 @@ request after a wake reaches the engine with no key at all.
   Otherwise the `401` reaches the caller unchanged.
 - A woken cloud node is reached with its plane key, the same as one already
   running.
+- The gateway hosted on Lambda gets the plane's env URL in its environment and
+  permission to invoke the env function, so it can read the keys too. Without
+  this the hosted gateway, which is the reported setup, would fall back to the
+  same single variable.
 
 ## Capabilities
 
@@ -54,6 +58,8 @@ None.
 - `fleet-gateway`: the key the gateway swaps in for a cloud node is the plane's;
   the gateway reads it again and resends once on an engine `401`; startup no
   longer requires a cloud node to name a key reference.
+- `lambda-gateway-hosting`: the gateway stack states the env URL and grants
+  invoking the env function, beside start and stats.
 
 ## Impact
 
@@ -65,4 +71,9 @@ None.
 - `cmd/spinloop/gateway.go`: startup check for cloud nodes.
 - Callers now need control-plane credentials that can call the env endpoint;
   the gateway and routing already need them to read a cloud node's state.
+- `remote/`: the control-plane stack exports `EnvFnArn`; the gateway stack
+  takes an env URL, sets `SPINLOOP_CLOUD_ENV_URL` and adds the env function to
+  its invoke grants. `spinloop gateway deploy` requires the `EnvFnArn`
+  and `EnvUrl` outputs and passes the URL. An existing plane needs `spinloop
+  cloud bootstrap` before the gateway is deployed again.
 - Docs: the fleet file and gateway pages that describe `apiKeyEnv`.
