@@ -13,7 +13,7 @@ written in the file.
 # fleet.yaml — the machines, and how to reach each
 prefer: idle               # optional; idle (default) or active
 wake: on                   # optional; on (default) or off
-apiKeyEnv: REMOTE_KEY      # optional; the default engine key for kind: cloud nodes
+apiKeyEnv: REMOTE_KEY      # optional; a fallback engine key for kind: cloud nodes
 
 nodes:
   - name: studio           # required, unique; what you type at `fleet start <node>`
@@ -53,7 +53,7 @@ and how to create one.
 | `prefer`    | no        | `idle` (default) or `active` — how routing ranks several nodes that could all serve; see [Spreading or consolidating](#spreading-or-consolidating) |
 | `wake`      | no        | `on` (default) or `off` — whether routing may start an engine on a node that is not running one; see [Waking](#waking) |
 | `concurrency` | no      | The most work the fleet may have in flight at once, for the [`spinloop orchestrator`](commands/orchestrator.md); see [Concurrency](#concurrency) |
-| `apiKeyEnv` | no        | The variable holding the key the fleet's `kind: cloud` nodes share; see [Tokens](#tokens)                 |
+| `apiKeyEnv` | no        | The variable holding a fallback key for the fleet's `kind: cloud` nodes; see [Tokens](#tokens)            |
 | `gateway`   | no        | The address a [`spinloop gateway`](commands/gateway.md) serves the fleet under; see [Gateway](#gateway)    |
 
 ### A node
