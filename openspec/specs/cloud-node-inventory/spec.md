@@ -122,7 +122,8 @@ failures beside it, so a short list is never mistaken for the whole plane.
 
 `spinloop cloud undeploy` SHALL end a node by destroying the resources
 that belong to it alone — its instance, Elastic IP address, security group,
-API-key secret, schedules, and stored deploy configuration — so no allocated
+API-key secret, daemon-token secret, schedules, and stored deploy
+configuration — so no allocated
 address, open port, secret, or schedule survives a node nobody means to
 use again. It SHALL leave the plane's shared resources and every other
 node untouched, and it SHALL report what it released. An undeployed
@@ -134,7 +135,7 @@ holding its name or address.
 - **WHEN** a node with an instance, an address, a key, a schedule and a
   deploy config is undeployed
 - **THEN** the instance is terminated, the address released, the security group
-  deleted, the secret deleted, the schedules removed, and the deploy config
+  deleted, the secrets deleted, the schedules removed, and the deploy config
   deleted
 
 #### Scenario: Other nodes are untouched
