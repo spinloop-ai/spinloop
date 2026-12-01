@@ -1,7 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context, LambdaFunctionURLEvent, LambdaFunctionURLResult } from 'aws-lambda';
 import type { DeployConfig } from '../lambda/shared/deploy-config';
-import { DAEMON_STATUS_CMD } from '../lambda/shared/daemon';
 
 // A boot that dies leaves a running instance with no daemon on it. Left to
 // itself the wake can only report "still starting" until its deadline, so the
@@ -30,12 +29,15 @@ const findManagedInstance = vi.fn();
 const getInstance = vi.fn();
 const startEngineDaemon = vi.fn();
 const startInstance = vi.fn();
-const isSsmAgentOnline = vi.fn();
+const associateEip = vi.fn();
 const runShellCommand = vi.fn();
 const readDeployConfig = vi.fn();
 const findEnvEip = vi.fn();
 const findEnvSecurityGroup = vi.fn();
 const readEnvApiKey = vi.fn();
+const readEnvDaemonToken = vi.fn();
+const fetchMock = vi.fn();
+vi.stubGlobal('fetch', fetchMock);
 
 vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lambda/shared/aws')>()),
@@ -43,7 +45,7 @@ vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   getInstance: (...args: unknown[]) => getInstance(...args),
   startEngineDaemon: (...args: unknown[]) => startEngineDaemon(...args),
   startInstance: (...args: unknown[]) => startInstance(...args),
-  isSsmAgentOnline: (...args: unknown[]) => isSsmAgentOnline(...args),
+  associateEip: (...args: unknown[]) => associateEip(...args),
   runShellCommand: (...args: unknown[]) => runShellCommand(...args),
   readDeployConfig: (...args: unknown[]) => readDeployConfig(...args),
 }));
@@ -53,6 +55,7 @@ vi.mock('../lambda/shared/environments', async (importOriginal) => ({
   findEnvEip: (...args: unknown[]) => findEnvEip(...args),
   findEnvSecurityGroup: (...args: unknown[]) => findEnvSecurityGroup(...args),
   readEnvApiKey: (...args: unknown[]) => readEnvApiKey(...args),
+  readEnvDaemonToken: (...args: unknown[]) => readEnvDaemonToken(...args),
 }));
 
 vi.mock('../lambda/shared/seed', () => ({
@@ -107,10 +110,9 @@ const RECORDED_FAILURE =
 
 /** A daemon that never answers, with the marker holding whatever the boot left. */
 function instanceWith(markerContents: string) {
+  // The daemon never answers: the health/status fetch fails and no engine serves.
+  fetchMock.mockRejectedValue(new Error('connection refused'));
   runShellCommand.mockImplementation((_id: string, command: string) => {
-    if (command === DAEMON_STATUS_CMD) {
-      return Promise.resolve({ status: 'Success', stdout: '' });
-    }
     if (command.includes(BOOT_FAILED_MARKER)) {
       return Promise.resolve({ status: 'Success', stdout: markerContents });
     }
@@ -124,10 +126,10 @@ beforeEach(() => {
   findEnvEip.mockResolvedValue({ publicIp: '198.51.100.7', allocationId: 'eipalloc-test' });
   findEnvSecurityGroup.mockResolvedValue('sg-test');
   readEnvApiKey.mockResolvedValue('sk-test');
-  isSsmAgentOnline.mockResolvedValue(true);
+  readEnvDaemonToken.mockResolvedValue('daemon-token-test');
   startEngineDaemon.mockResolvedValue(true);
-  findManagedInstance.mockResolvedValue({ instanceId: 'i-broken', state: 'running' });
-  getInstance.mockResolvedValue({ instanceId: 'i-broken', state: 'running', launchTime: new Date() });
+  findManagedInstance.mockResolvedValue({ instanceId: 'i-broken', state: 'running', privateIp: '10.0.0.7' });
+  getInstance.mockResolvedValue({ instanceId: 'i-broken', state: 'running', privateIp: '10.0.0.7', launchTime: new Date() });
 });
 
 describe('a boot that died is reported, not waited out', () => {
@@ -160,14 +162,21 @@ describe('a boot that died is reported, not waited out', () => {
     // No marker, and the daemon answers on the second look: the ordinary
     // slow-boot path must not be cut short by the new check.
     let daemonLooks = 0;
-    runShellCommand.mockImplementation((_id: string, command: string) => {
-      if (command === DAEMON_STATUS_CMD) {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const u = String(url);
+      if (u.endsWith('/v1/status')) {
         daemonLooks += 1;
-        return Promise.resolve({
-          status: 'Success',
-          stdout: daemonLooks > 1 ? JSON.stringify({ state: 'stopped' }) : '',
-        });
+        if (daemonLooks > 1) {
+          return new Response(JSON.stringify({ state: 'running' }), { status: 200 });
+        }
+        throw new Error('connection refused');
       }
+      if (u.endsWith('/health')) {
+        return new Response('', { status: 200 });
+      }
+      return new Response('', { status: 404 });
+    });
+    runShellCommand.mockImplementation((_id: string, command: string) => {
       if (command.includes(BOOT_FAILED_MARKER)) {
         return Promise.resolve({ status: 'Success', stdout: '' });
       }
@@ -186,14 +195,21 @@ describe('a boot that died is reported, not waited out', () => {
     // the marker's own text ends a wake. The daemon answers on the second
     // look, so the unreadable marker is read exactly once, in between.
     let daemonLooks = 0;
-    runShellCommand.mockImplementation((_id: string, command: string) => {
-      if (command === DAEMON_STATUS_CMD) {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const u = String(url);
+      if (u.endsWith('/v1/status')) {
         daemonLooks += 1;
-        return Promise.resolve({
-          status: 'Success',
-          stdout: daemonLooks > 1 ? JSON.stringify({ state: 'stopped' }) : '',
-        });
+        if (daemonLooks > 1) {
+          return new Response(JSON.stringify({ state: 'running' }), { status: 200 });
+        }
+        throw new Error('connection refused');
       }
+      if (u.endsWith('/health')) {
+        return new Response('', { status: 200 });
+      }
+      return new Response('', { status: 404 });
+    });
+    runShellCommand.mockImplementation((_id: string, command: string) => {
       if (command.includes(BOOT_FAILED_MARKER)) {
         return Promise.resolve({ status: 'Failed', stdout: '' });
       }

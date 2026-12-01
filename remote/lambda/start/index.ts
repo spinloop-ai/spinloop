@@ -8,7 +8,6 @@ import {
   findManagedInstance,
   getInstance,
   isCapacityError,
-  isSsmAgentOnline,
   readDeployConfig,
   requireEnv,
   runInstance,
@@ -18,6 +17,7 @@ import {
   startEngineDaemon,
   startInstance,
   tagInstance,
+  type InstanceInfo,
 } from '../shared/aws';
 import {
   LATEST_SPINLOOP,
@@ -35,8 +35,9 @@ import {
   findEnvEip,
   findEnvSecurityGroup,
   readEnvApiKey,
+  readEnvDaemonToken,
 } from '../shared/environments';
-import { DAEMON_STATUS_CMD, parseDaemonStatus } from '../shared/daemon';
+import { DaemonClient } from '../shared/daemon';
 import { jsonResponse } from '../shared/http';
 import { isScheduledRunEvent, type ScheduledRunEvent } from '../shared/schedules';
 import { acquireWakeLock, releaseWakeLock, wakeLockHeld } from '../shared/wake-lock';
@@ -88,9 +89,6 @@ const GONE_STATES = new Set(['stopped', 'stopping', 'shutting-down', 'terminated
 // limit a lock stays valid.
 const LOCK_RETRY_SECONDS = 15;
 const LOCK_MARGIN_MS = 30_000;
-
-const HEALTH_COMMAND =
-  `curl -s -o /dev/null -w "%{http_code}" --max-time 5 http://localhost:${ENGINE_PORT}/health || true`;
 
 // Where a dying boot leaves its reason, and where the wake reads it. Under
 // /var/lib (which always exists) rather than the daemon's config dir, which a
@@ -217,26 +215,18 @@ async function status(env: string): Promise<LambdaFunctionURLResult> {
     }
     return jsonResponse(200, result);
   }
-  if (!(await isSsmAgentOnline(instance.instanceId))) {
-    const result: Record<string, unknown> = {
-      state: 'running',
-      environment: env,
-      healthy: false,
-      base_url: baseUrl,
-      start_in_progress: starting,
-    };
-    if (instance.privateIp) {
-      result.private_ip = instance.privateIp;
-    }
-    return jsonResponse(200, result);
-  }
+  // The daemon the control plane reaches the instance through — a missing
+  // private IP or an unreadable token means the daemon cannot be reached,
+  // which the health and activity probes report as such rather than as a
+  // failure of the status reply.
+  const client = await daemonClient(env, instance);
   // Concurrently, not in sequence: status is what you type repeatedly while
   // waiting for a box, and this branch should cost the slowest of these calls
   // rather than their sum. The model facts come from the deploy config — the
   // same source the stats reply reads — and the activity from the daemon.
   const [healthy, activity, deploy] = await Promise.all([
-    checkHealth(instance.instanceId),
-    readDaemonActivity(instance.instanceId),
+    checkHealth(instance),
+    readDaemonActivity(client),
     readDeployFacts(env),
   ]);
   const result: Record<string, unknown> = {
@@ -259,21 +249,20 @@ async function status(env: string): Promise<LambdaFunctionURLResult> {
 
 /**
  * Ask the instance's daemon when its engine last did work. Every failure — an
- * SSM error, an unreachable daemon, an unparseable reply, an engine that has
- * not done any work yet — yields an empty object, so the caller spreads
- * nothing and the report is exactly what it would have been without this. It
- * is kept out of the `healthy` expression so it can never turn a working
- * status into a failing one.
+ * unreachable daemon, an unparseable reply, an engine that has not done any
+ * work yet — yields an empty object, so the caller spreads nothing and the
+ * report is exactly what it would have been without this. It is kept out of
+ * the `healthy` expression so it can never turn a working status into a
+ * failing one.
  */
 async function readDaemonActivity(
-  instanceId: string,
+  client: DaemonClient | null,
 ): Promise<{ lastActiveAt?: string; idleSeconds?: number }> {
+  if (!client) {
+    return {};
+  }
   try {
-    const result = await runShellCommand(instanceId, DAEMON_STATUS_CMD, 10);
-    if (result.status !== 'Success') {
-      return {};
-    }
-    const daemon = parseDaemonStatus(result.stdout);
+    const daemon = await client.status();
     if (!daemon?.lastActiveAt) {
       return {};
     }
@@ -590,10 +579,14 @@ async function wakeLocked(
   // Phase 1: EC2 state -> running (then pin the env's EIP so its URL resolves).
   // Right after RunInstances, DescribeInstances is eventually consistent and
   // may briefly 404 the brand-new instance — tolerate that and keep polling.
+  // The instance is kept from the last poll: the daemon and health probes
+  // below need its private IP.
+  let runningInstance: InstanceInfo | null = null;
   while (Date.now() < deadline) {
     let state: string;
     try {
-      state = (await getInstance(instanceId)).state;
+      runningInstance = await getInstance(instanceId);
+      state = runningInstance.state;
     } catch (err) {
       if (errorName(err) === 'InvalidInstanceID.NotFound') {
         await sleep(POLL_MS);
@@ -644,30 +637,21 @@ async function wakeLocked(
     console.log(JSON.stringify({ phase: 'eip', environment: env, error: errorName(err) }));
   }
 
-  // Phase 2: SSM agent online (registers 30-60 s after boot).
+  // Phase 2: the daemon answers, over the VPC network. The boot's user data
+  // syncs the weights before it enables the daemon, so on a fresh launch the
+  // daemon's first answer is the boot's signal that the deploy config is
+  // stored; on a re-wake the daemon comes back with the instance. Until it
+  // answers there is no one to take a start, so this wait converts a lost
+  // start (and a full-deadline health timeout) into a short pause. The
+  // daemon's reachability subsumes the old SSM-agent-online phase — an
+  // instance whose daemon answers is up and its boot ran its tail.
+  const client = await daemonClient(env, runningInstance);
   while (Date.now() < deadline) {
     const gone = await goneUnderStart(env, instanceId);
     if (gone) {
       return gone;
     }
-    if (await isSsmAgentOnline(instanceId)) {
-      break;
-    }
-    await sleep(POLL_MS);
-  }
-
-  // Phase 2b: the daemon answers. The boot's user data syncs the weights
-  // before it enables the daemon, so on a fresh launch the daemon's first
-  // answer is the boot's signal that the deploy config is stored; on a
-  // re-wake the daemon comes back with the instance. Until it answers there
-  // is no one to take a start, so this wait converts a lost start (and a
-  // full-deadline health timeout) into a short pause.
-  while (Date.now() < deadline) {
-    const gone = await goneUnderStart(env, instanceId);
-    if (gone) {
-      return gone;
-    }
-    if (await daemonAnswers(instanceId)) {
+    if (await daemonAnswers(client)) {
       break;
     }
     // The daemon is installed by the boot, so a boot that died is a daemon
@@ -694,7 +678,7 @@ async function wakeLocked(
   // config the daemon runs. The daemon's /v1/start is idempotent (it refuses
   // with 409 when one already runs), so this is harmless wherever an engine
   // is already up.
-  if (!(await startEngineDaemon(instanceId, startBody(deployConfig)))) {
+  if (!(await startEngineDaemon(client, startBody(deployConfig)))) {
     console.log(
       JSON.stringify({ phase: 'engine-start', environment: env, instanceId, warning: 'daemon did not answer a start request' }),
     );
@@ -705,7 +689,7 @@ async function wakeLocked(
   // loading — so only a 200 (or a 401 from the api-key middleware) means
   // ready; a 503 or connection refused means still loading.
   while (Date.now() < deadline) {
-    if (await checkHealth(instanceId)) {
+    if (await checkHealth(runningInstance)) {
       // Best-effort retain tag: the wake must not fail because of it.
       if (retainUntil) {
         try {
@@ -991,6 +975,11 @@ mkdir -p "$MODEL_DIR"
 aws s3 sync "s3://${WEIGHTS_BUCKET}/${cfg.weightsPrefix}" "$MODEL_DIR/" --region '${REGION}' --no-progress
 
 API_KEY=$(aws secretsmanager get-secret-value --secret-id 'cloud-vm-llm/${env}/api-key' --region '${REGION}' --query SecretString --output text)
+# The daemon's bearer token: the environment's own secret, read here so the
+# daemon authenticates every request with it. The boot writes it root-only
+# (the daemon unit references the file, never the value), and no token ever
+# enters the script, the unit file or the process list.
+DAEMON_TOKEN=$(aws secretsmanager get-secret-value --secret-id 'cloud-vm-llm/${env}/daemon-token' --region '${REGION}' --query SecretString --output text)
 umask 077
 
 ${runnerUnit}
@@ -1017,16 +1006,41 @@ async function bootFailure(instanceId: string): Promise<string | null> {
 }
 
 /**
- * Whether the instance's daemon answers its control API. Every failure — SSM
- * error, an unreachable daemon, an unparseable reply — is "not yet": the
- * caller keeps polling to its deadline.
+ * Whether the instance's daemon answers its control API. Every failure — an
+ * unreachable daemon, an unparseable reply, a missing client — is "not yet":
+ * the caller keeps polling to its deadline.
  */
-async function daemonAnswers(instanceId: string): Promise<boolean> {
+async function daemonAnswers(client: DaemonClient | null): Promise<boolean> {
+  if (!client) {
+    return false;
+  }
   try {
-    const result = await runShellCommand(instanceId, DAEMON_STATUS_CMD, 10);
-    return result.status === 'Success' && parseDaemonStatus(result.stdout) !== null;
+    return (await client.status()) !== null;
   } catch {
     return false;
+  }
+}
+
+/**
+ * The daemon the control plane reaches the instance through: a direct client
+ * on the instance's VPC-private IP, authenticated with the environment's
+ * daemon token. Null when the instance has no private IP to address, or the
+ * environment's token cannot be read — every caller treats that as "the
+ * daemon cannot be reached" rather than failing the wake.
+ */
+async function daemonClient(env: string, instance: InstanceInfo | null): Promise<DaemonClient | null> {
+  if (!instance?.privateIp) {
+    return null;
+  }
+  try {
+    const token = await readEnvDaemonToken(env);
+    if (!token) {
+      return null;
+    }
+    return new DaemonClient(instance.privateIp, token);
+  } catch (err) {
+    console.log(JSON.stringify({ phase: 'daemon-token', environment: env, error: errorName(err) }));
+    return null;
   }
 }
 
@@ -1039,13 +1053,24 @@ function startBody(cfg: DeployConfig): string {
   return runnerSpec(cfg.runner).daemonDeployConfigJson(cfg, MODEL_DIR, Number(ENGINE_PORT));
 }
 
-async function checkHealth(instanceId: string): Promise<boolean> {
+async function checkHealth(instance: InstanceInfo | null): Promise<boolean> {
+  if (!instance?.privateIp) {
+    return false;
+  }
   try {
-    const result = await runShellCommand(instanceId, HEALTH_COMMAND, 30);
-    const code = result.stdout.trim();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    let res: Response;
+    try {
+      res = await fetch(`http://${instance.privateIp}:${ENGINE_PORT}/health`, {
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
     // Only 200/401 count: llama.cpp answers 503 on /health while the model is
     // still loading, and "ready" must never hand out a URL that is not serving.
-    return result.status === 'Success' && (code === '200' || code === '401');
+    return res.status === 200 || res.status === 401;
   } catch (err) {
     console.log(JSON.stringify({ phase: 'health', error: errorName(err) }));
     return false;

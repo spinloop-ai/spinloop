@@ -56,10 +56,11 @@ equivalent to the one the boot script previously installed for that runner.
 ### Requirement: The control plane reaches the daemon over the VPC network
 
 The start, stop and stats Lambdas SHALL run VPC-attached to the control
-plane's own VPC, in the public subnets — the same subnets the engines launch
-into — with their own outbound-only security group, so the control plane
-reaches the engines and the daemon over the VPC network without their AWS API
-calls routing through the NAT gateway. The control plane SHALL record its
+plane's own VPC, in the private subnets (with the gateway — a public subnet
+would give the Lambda no internet access for its AWS API calls) — with their
+own outbound-only security group — so the control plane reaches the engines
+and the daemon over the VPC network while its AWS API calls ride the NAT
+gateway. The control plane SHALL record its
 security group id in the well-known SSM parameter
 `/cloud-vm-llm/control-plane/security-group-id`, destroyed with the control
 plane, so the deploy Lambda can admit it on every environment without

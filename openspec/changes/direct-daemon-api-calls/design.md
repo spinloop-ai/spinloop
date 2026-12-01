@@ -12,6 +12,15 @@ cost. The gateway proves the alternative: a Lambda in the same VPC reaches
 the engine at the instance's VPC-private IP over the VPC network. See
 proposal.md — Why.
 
+One correction to the earlier draft of this design: the lifecycle Lambdas
+were first proposed to run in the public subnets, on the theory that their
+AWS API calls would then reach the internet directly. AWS does not work that
+way — a Lambda attached to a public subnet gets no internet access at all
+("Connecting a function to a public subnet doesn't give it internet access") —
+so the lifecycle Lambdas cannot run there. They ride the private subnets
+with the gateway, which is where the gateway already runs and where the
+NAT gateways already live.
+
 ## Goals / Non-Goals
 
 **Goals:**
@@ -66,19 +75,24 @@ would put the token in a plaintext parameter readable by every Lambda that
 reads deploy-config, and it would conflate the token's lifecycle with the
 config's.
 
-### 3. The lifecycle Lambdas run in the public subnets
+### 3. The lifecycle Lambdas run in the private subnets
 
-The engines launch into the public subnets; the control plane joins them
-there, so the Lambdas' AWS API calls (EC2, SSM, Secrets Manager, S3, logs)
-reach the internet directly rather than through the NAT gateway — the
-property that kept them outside the VPC. The gateway stays in the private
-subnets (its ENI has no public IP — a fleet-facing function that should not
-be public-reachable); the lifecycle Lambdas have no inbound role, so a public
-ENI IP is no new exposure: the environment SG is outbound-only and the
-engines themselves carry public IPs. The alternative — private subnets,
-shared NAT — was considered and rejected: it adds NAT data-processing cost
-on every AWS API call for no hygiene gain, since the Lambdas have no
-inbound surface.
+The engines launch into the public subnets; the control plane does not.
+A Lambda attached to a public subnet gets no internet access — the public
+subnet route to the internet gateway is an EC2 property, not a Lambda one
+("Connecting a function to a public subnet doesn't give it internet access",
+per AWS), so a public-subnet lifecycle Lambda could not make any of its
+AWS API calls (EC2, SSM, Secrets Manager, Scheduler, logs) and would be
+undeployable. The gateway already runs in the private subnets and gets
+internet access through the NAT gateway; the lifecycle Lambdas ride the
+same subnets, for the same reason. The NAT data-processing cost on their
+AWS API calls is accepted: the volume is tiny (a handful of calls per
+wake, stop or stats request) and the gateway is already paying for the
+NAT gateways. The environment SG is outbound-only, so a private-subnet ENI
+is no new exposure for a function with no inbound role. The public
+subnets remain for the engines alone (public IP on launch, direct internet
+access); the gateway and the lifecycle Lambdas stay in the private
+subnets.
 
 ### 4. One outbound-only security group for the three Lambdas
 

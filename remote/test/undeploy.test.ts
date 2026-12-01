@@ -185,6 +185,7 @@ describe('undeploy', () => {
         'elastic-ip:eipalloc-1',
         'security-group:sg-1',
         'api-key',
+        'daemon-token',
         'schedules-parameter',
         `schedule:${schedulerNamePrefix('glimmer')}1`,
         'deploy-config',
@@ -213,10 +214,14 @@ describe('undeploy', () => {
     expect(sentNames(ec2Send).indexOf('DeleteSecurityGroupCommand')).toBeGreaterThan(
       sentNames(ec2Send).indexOf('TerminateInstancesCommand'),
     );
-    // Secret deleted for this node's key only, past recovery.
+    // Both secrets deleted for this node only, past recovery.
     expect(sent(secretsSend)).toContainEqual([
       'DeleteSecretCommand',
       { SecretId: 'cloud-vm-llm/glimmer/api-key', ForceDeleteWithoutRecovery: true },
+    ]);
+    expect(sent(secretsSend)).toContainEqual([
+      'DeleteSecretCommand',
+      { SecretId: 'cloud-vm-llm/glimmer/daemon-token', ForceDeleteWithoutRecovery: true },
     ]);
     // Only this node's SSM state was deleted — and its schedule was
     // deleted from the group by its own hashed-name prefix. The wake-lock was
@@ -271,6 +276,7 @@ describe('undeploy', () => {
       'elastic-ip:eipalloc-1',
       'security-group:sg-1',
       'api-key',
+      'daemon-token',
       'schedules-parameter',
       `schedule:${schedulerNamePrefix('glimmer')}1`,
       'deploy-config',

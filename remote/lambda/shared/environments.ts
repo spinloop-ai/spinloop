@@ -80,6 +80,11 @@ export function apiKeySecretName(env: string): string {
   return `cloud-vm-llm/${env}/api-key`;
 }
 
+/** Secrets Manager name of an environment's daemon token. */
+export function daemonTokenSecretName(env: string): string {
+  return `cloud-vm-llm/${env}/daemon-token`;
+}
+
 /** An environment's base URL, from its Elastic IP. */
 export function baseUrlFor(publicIp: string, port: number | string): string {
   return `http://${publicIp}:${port}/v1`;
@@ -159,6 +164,29 @@ export async function findGatewaySecurityGroupId(): Promise<string | null> {
   }
 }
 
+/**
+ * The SSM parameter the control-plane stack writes with the control plane's
+ * security group id. The deploy Lambda reads it — best-effort — so an
+ * environment's ingress admits the control plane alongside the deploying
+ * machine and the gateway, whatever the control plane's address. A parameter
+ * that cannot be read is reported as absent: the deploy must not fail over an
+ * unreadable control-plane record.
+ */
+export const CONTROL_PLANE_SG_PARAM = '/cloud-vm-llm/control-plane/security-group-id';
+
+/** The control plane's security group id, or null when no control plane is deployed. */
+export async function findControlPlaneSecurityGroupId(): Promise<string | null> {
+  try {
+    const value = await findParameter(CONTROL_PLANE_SG_PARAM);
+    return value && value.trim() ? value.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The daemon's control API port — the port the control plane reaches the daemon on. */
+export const DAEMON_API_PORT = 4242;
+
 interface IngressRule {
   IpProtocol: 'tcp';
   FromPort: number;
@@ -168,41 +196,60 @@ interface IngressRule {
 }
 
 /**
- * The ingress the environment's instance SHALL admit: the deploying machine's
- * own CIDR — the environment's own scoped ingress — plus the gateway's
- * security group, so a Lambda-hosted gateway can reach the instance without
- * any rule depending on the deploying machine's address. The gateway is a
- * fixed account-level source, not a per-environment one, so it is added to
- * every environment's ingress the same way.
+ * The ingress the environment's instance SHALL admit:
  *
- * Both sources ride in one rule: AWS merges same-port rules into a single
- * entry anyway, and one rule keeps the reconcile's identity comparison exact.
+ * - the serving (engine) port: the deploying machine's own CIDR — the
+ *   environment's own scoped ingress — plus the gateway's and the control
+ *   plane's security groups, so a Lambda-hosted gateway and the control plane
+ *   can reach the instance without any rule depending on the deploying
+ *   machine's address; and
+ * - the control API's port: the control plane's security group alone — the
+ *   daemon is a control-plane concern, not a client-facing one.
+ *
+ * Both sources ride in one rule on the engine port: AWS merges same-port
+ * rules into a single entry anyway, and one rule keeps the reconcile's
+ * identity comparison exact.
  */
-function desiredIngress(port: number, allowedCidr: string, gatewaySgId: string | null): IngressRule[] {
-  const rule: IngressRule = {
+function desiredIngress(
+  port: number,
+  allowedCidr: string,
+  gatewaySgId: string | null,
+  controlPlaneSgId: string | null,
+): IngressRule[] {
+  const engineRule: IngressRule = {
     IpProtocol: 'tcp',
     FromPort: port,
     ToPort: port,
     IpRanges: [{ CidrIp: allowedCidr, Description: 'OpenAI-compatible API' }],
   };
-  if (gatewaySgId) {
-    rule.UserIdGroupPairs = [{ GroupId: gatewaySgId }];
+  const engineSgs = [gatewaySgId, controlPlaneSgId].filter((id): id is string => !!id);
+  if (engineSgs.length > 0) {
+    engineRule.UserIdGroupPairs = engineSgs.map((id) => ({ GroupId: id }));
   }
-  return [rule];
+  const wanted = [engineRule];
+  if (controlPlaneSgId) {
+    wanted.push({
+      IpProtocol: 'tcp',
+      FromPort: DAEMON_API_PORT,
+      ToPort: DAEMON_API_PORT,
+      UserIdGroupPairs: [{ GroupId: controlPlaneSgId }],
+    });
+  }
+  return wanted;
 }
 
 /** A rule's identity, so two lists of rules compare without port-ordering. */
 function ingressIdentity(rule: { FromPort?: number; IpRanges?: Array<{ CidrIp?: string }>; UserIdGroupPairs?: Array<{ GroupId?: string }> }): string {
   const cidr = rule.IpRanges?.[0]?.CidrIp;
-  const sg = rule.UserIdGroupPairs?.[0]?.GroupId;
-  if (cidr && sg) {
-    return `cidr+sg:${rule.FromPort}:${cidr}:${sg}`;
+  const sgs = (rule.UserIdGroupPairs ?? []).map((p) => p.GroupId).filter(Boolean).sort().join(',');
+  if (cidr && sgs) {
+    return `cidr+sg:${rule.FromPort}:${cidr}:${sgs}`;
   }
   if (cidr) {
     return `cidr:${rule.FromPort}:${cidr}`;
   }
-  if (sg) {
-    return `sg:${rule.FromPort}:${sg}`;
+  if (sgs) {
+    return `sg:${rule.FromPort}:${sgs}`;
   }
   return `other:${rule.FromPort}:${JSON.stringify(rule)}`;
 }
@@ -216,10 +263,12 @@ function ingressMatches(current: Array<{ FromPort?: number; IpRanges?: Array<{ C
 
 /**
  * Ensure the environment's security group exists in the shared VPC and admits
- * exactly its allowed CIDR — plus the gateway's security group, when a gateway
- * is deployed — on the serving port. Ingress is per environment — each
- * environment scopes who can reach its own instance — so on a CIDR change the
- * old rules are revoked before the new ones are authorised.
+ * exactly the wanted ingress — the allowed CIDR, the gateway's security group
+ * and the control plane's security group on the serving port, and the control
+ * plane's security group alone on the control API's port. Ingress is per
+ * environment — each environment scopes who can reach its own instance — so on
+ * a CIDR or source change the old rules are revoked before the new ones are
+ * authorised.
  */
 export async function ensureEnvSecurityGroup(
   env: string,
@@ -227,13 +276,14 @@ export async function ensureEnvSecurityGroup(
   port: number,
   allowedCidr: string,
   gatewaySgId?: string | null,
+  controlPlaneSgId?: string | null,
 ): Promise<string> {
   let groupId = await findEnvSecurityGroup(env);
   if (!groupId) {
     const created = await ec2.send(
       new CreateSecurityGroupCommand({
         GroupName: `cloud-vm-llm-${env}`,
-        Description: `cloud-vm-llm environment ${env} - ingress restricted to its allowed CIDR and the gateway`,
+        Description: `cloud-vm-llm environment ${env} - ingress restricted to its allowed CIDR, the gateway and the control plane`,
         VpcId: vpcId,
         TagSpecifications: [
           {
@@ -252,12 +302,12 @@ export async function ensureEnvSecurityGroup(
     groupId = created.GroupId;
   }
 
-  // Reconcile ingress to exactly [allowedCidr -> port] + [gatewaySg -> port].
+  // Reconcile ingress to exactly the wanted rules.
   const described = await ec2.send(
     new DescribeSecurityGroupsCommand({ GroupIds: [groupId] }),
   );
   const current = described.SecurityGroups?.[0]?.IpPermissions ?? [];
-  const wanted = desiredIngress(port, allowedCidr, gatewaySgId ?? null);
+  const wanted = desiredIngress(port, allowedCidr, gatewaySgId ?? null, controlPlaneSgId ?? null);
   if (ingressMatches(current, wanted)) {
     return groupId;
   }
@@ -331,6 +381,67 @@ export async function ensureEnvApiKey(env: string, providedKey?: string): Promis
     }),
   );
   return 'created';
+}
+
+/**
+ * Ensure the environment's daemon-token secret exists, generating a value on
+ * first creation. The token is per environment — the daemon on the instance
+ * authenticates every control-API request with it — so it is generated once
+ * and never regenerated by a redeploy: a new value would invalidate a running
+ * instance's daemon and its boot. Rotation is only ever explicit, the same
+ * terms as the API key.
+ */
+export async function ensureEnvDaemonToken(env: string): Promise<'created' | 'unchanged'> {
+  const name = daemonTokenSecretName(env);
+  let exists = false;
+  try {
+    await secretsManager.send(new DescribeSecretCommand({ SecretId: name }));
+    exists = true;
+  } catch (err) {
+    if (errorName(err) !== 'ResourceNotFoundException') {
+      throw err;
+    }
+  }
+  if (exists) {
+    return 'unchanged';
+  }
+  await secretsManager.send(
+    new CreateSecretCommand({
+      Name: name,
+      Description: `Daemon token for the cloud-vm-llm environment ${env}`,
+      SecretString: randomBytes(36).toString('base64url'),
+    }),
+  );
+  return 'created';
+}
+
+/** Read an environment's daemon token. */
+export async function readEnvDaemonToken(env: string): Promise<string> {
+  const result = await secretsManager.send(
+    new GetSecretValueCommand({ SecretId: daemonTokenSecretName(env) }),
+  );
+  return result.SecretString ?? '';
+}
+
+/**
+ * Delete an environment's daemon-token secret, immediately and past recovery —
+ * the node itself is going (or has gone). Returns whether the secret was
+ * there; with dryRun it only reports what it finds.
+ */
+export async function deleteEnvDaemonToken(env: string, dryRun = false): Promise<boolean> {
+  const name = daemonTokenSecretName(env);
+  try {
+    await secretsManager.send(new DescribeSecretCommand({ SecretId: name }));
+  } catch (err) {
+    if (errorName(err) === 'ResourceNotFoundException') {
+      return false;
+    }
+    throw err;
+  }
+  if (!dryRun) {
+    await secretsManager.send(new DeleteSecretCommand({ SecretId: name, ForceDeleteWithoutRecovery: true }));
+  }
+  return true;
 }
 
 /** Read an environment's API key. */

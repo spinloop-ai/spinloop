@@ -1,6 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { DeployConfig } from '../lambda/shared/deploy-config';
-import { DAEMON_API, daemonStartCmd } from '../lambda/shared/daemon';
 
 // The start Lambda reads its wiring from the environment at import time, so
 // stub every required variable before the module loads.
@@ -58,11 +57,13 @@ describe('buildInferenceUserData', () => {
       expect(data).toContain('spinloop-nudge.timer');
       expect(data).not.toContain('llama-server.service');
       expect(data).not.toContain('vllm.service');
-      expect(data).toContain('spinloop daemon --api-addr 127.0.0.1:4242');
+      expect(data).toContain('spinloop daemon --api-addr 0.0.0.0:4242 --api-token-file');
       // The boot starts no engine: the control plane's start request issues
       // the start on every path, and the daemon's first answer is the boot's
-      // signal that its deploy config is stored.
-      expect(data).not.toContain('/v1/start');
+      // signal that its deploy config is stored. Only the crash-nudge script
+      // the boot writes may mention /v1/start — that is its own periodic ask.
+      const bootTail = data.split('cat >/usr/local/bin/spinloop-nudge')[0];
+      expect(bootTail).not.toContain('/v1/start');
     }
   });
 
@@ -193,19 +194,17 @@ describe('buildInferenceUserData', () => {
     expect(data).not.toContain('/var/log/llm/llama-server.log');
   });
 
-  it('sends the start its config body, encoded so the shell never parses it', () => {
-    const body = JSON.stringify({
-      runner: 'llamacpp',
-      modelId: '/opt/llm/model/model.gguf',
-      servedModelName: 'friendly',
-    });
-    const cmd = daemonStartCmd(body);
-    expect(cmd).toContain(`${DAEMON_API}/v1/start`);
-    // The body crosses the shell as base64 alone; decoding the command's
-    // payload back must yield the exact config, quotes and all.
-    const b64 = cmd.match(/echo ([A-Za-z0-9+\/=]+) \| base64 -d/);
-    expect(b64, 'the start must carry its body via base64').not.toBeNull();
-    expect(Buffer.from(b64![1], 'base64').toString('utf8')).toBe(body);
-    expect(cmd).not.toContain(body);
+  it('fetches the daemon token at boot and writes it root-only, never in the script', () => {
+    const data = buildInferenceUserData('prod', LLAMACPP);
+    // The token crosses the boot as a shell variable (fetched from the
+    // environment's secret by the boot's own secrets step) and lands in a
+    // root-only file — never as a literal in the boot script.
+    expect(data).toContain('DAEMON_TOKEN');
+    expect(data).toContain('/var/lib/spinloop/daemon/token');
+    expect(data).not.toContain('daemon-token-test');
+    // The daemon authenticates with the file, not a literal, and the nudge
+    // script reads the file at runtime.
+    expect(data).toContain('--api-token-file');
+    expect(data).toContain('TOKEN=$(cat /var/lib/spinloop/daemon/token)');
   });
 });

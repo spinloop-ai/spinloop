@@ -1,6 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context, LambdaFunctionURLEvent, LambdaFunctionURLResult } from 'aws-lambda';
-import { DAEMON_STATUS_CMD } from '../lambda/shared/daemon';
+// The wake path: a fresh launch, the daemon answers and the engine serves.
+// The daemon and health probes are direct HTTP fetches now, so the tests
+// stub the global fetch rather than SSM commands.
 
 // The fresh-launch branch of the start Lambda: with no existing instance it
 // launches from the newest baked AMI, provisioning the root volume's gp3
@@ -25,6 +27,10 @@ const LAMBDA_ENV = {
   VLLM_LOG_GROUP: '/test/vllm',
 };
 
+const fetchMock = vi.fn();
+vi.stubGlobal('fetch', fetchMock);
+
+const runShellCommand = vi.fn();
 const findManagedInstance = vi.fn();
 const getInstance = vi.fn();
 const startEngineDaemon = vi.fn();
@@ -32,12 +38,11 @@ const runInstance = vi.fn();
 const findLatestAmi = vi.fn();
 const tagInstance = vi.fn();
 const associateEip = vi.fn();
-const isSsmAgentOnline = vi.fn();
-const runShellCommand = vi.fn();
 const readDeployConfig = vi.fn();
 const findEnvEip = vi.fn();
 const findEnvSecurityGroup = vi.fn();
 const readEnvApiKey = vi.fn();
+const readEnvDaemonToken = vi.fn();
 
 vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lambda/shared/aws')>()),
@@ -48,9 +53,8 @@ vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   findLatestAmi: (...args: unknown[]) => findLatestAmi(...args),
   tagInstance: (...args: unknown[]) => tagInstance(...args),
   associateEip: (...args: unknown[]) => associateEip(...args),
-  isSsmAgentOnline: (...args: unknown[]) => isSsmAgentOnline(...args),
-  runShellCommand: (...args: unknown[]) => runShellCommand(...args),
   readDeployConfig: (...args: unknown[]) => readDeployConfig(...args),
+  runShellCommand: (...args: unknown[]) => runShellCommand(...args),
 }));
 
 vi.mock('../lambda/shared/environments', async (importOriginal) => ({
@@ -58,6 +62,7 @@ vi.mock('../lambda/shared/environments', async (importOriginal) => ({
   findEnvEip: (...args: unknown[]) => findEnvEip(...args),
   findEnvSecurityGroup: (...args: unknown[]) => findEnvSecurityGroup(...args),
   readEnvApiKey: (...args: unknown[]) => readEnvApiKey(...args),
+  readEnvDaemonToken: (...args: unknown[]) => readEnvDaemonToken(...args),
 }));
 
 vi.mock('../lambda/shared/seed', () => ({
@@ -91,8 +96,6 @@ function structured(result: LambdaFunctionURLResult): { statusCode: number; body
   return result as { statusCode: number; body: string };
 }
 
-const HEALTHY = { status: 'Success', stdout: '200' };
-
 beforeEach(() => {
   vi.clearAllMocks();
   // A parsed config, whole: the boot script iterates it, and the start's body
@@ -110,17 +113,23 @@ beforeEach(() => {
   findEnvEip.mockResolvedValue({ publicIp: '198.51.100.7', allocationId: 'eipalloc-test' });
   findEnvSecurityGroup.mockResolvedValue('sg-test');
   readEnvApiKey.mockResolvedValue('sk-test');
-  isSsmAgentOnline.mockResolvedValue(true);
-  // Command-aware: the daemon-ready phase parses the daemon's status reply,
-  // while the health poll reads a bare HTTP code.
-  runShellCommand.mockImplementation((_instanceId: string, command: string) =>
-    command === DAEMON_STATUS_CMD
-      ? Promise.resolve({ status: 'Success', stdout: JSON.stringify({ state: 'stopped' }) })
-      : Promise.resolve(HEALTHY),
-  );
+  readEnvDaemonToken.mockResolvedValue('daemon-token-test');
+  // No boot-failure marker: the wake never reads it (the daemon answers).
+  runShellCommand.mockResolvedValue({ status: 'Success', stdout: '' });
+  // The daemon answers its status probe, and the engine answers /health 200.
+  fetchMock.mockImplementation(async (url: string | URL) => {
+    const u = String(url);
+    if (u.endsWith('/v1/status')) {
+      return new Response(JSON.stringify({ state: 'running' }), { status: 200 });
+    }
+    if (u.endsWith('/health')) {
+      return new Response('', { status: 200 });
+    }
+    return new Response('', { status: 404 });
+  });
   startEngineDaemon.mockResolvedValue(true);
   findManagedInstance.mockResolvedValue(null);
-  getInstance.mockResolvedValue({ instanceId: 'i-new', state: 'running', launchTime: new Date() });
+  getInstance.mockResolvedValue({ instanceId: 'i-new', state: 'running', privateIp: '10.0.0.5', launchTime: new Date() });
   runInstance.mockResolvedValue('i-new');
 });
 
@@ -170,7 +179,7 @@ describe('fresh launch', () => {
     // The control plane owns the start on a fresh boot — the boot's user data
     // starts no engine — and the start carries the config it will run.
     expect(startEngineDaemon).toHaveBeenCalledWith(
-      'i-new',
+      expect.anything(),
       expect.stringContaining('"runner": "llamacpp"'),
     );
     const body = startEngineDaemon.mock.calls[0][1] as string;

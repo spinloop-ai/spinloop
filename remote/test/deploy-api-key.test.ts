@@ -7,6 +7,8 @@ const keyCalls: (string | undefined)[] = [];
 let keyAction = 'rotated';
 const persisted: unknown[] = [];
 const gatewaySgCalls: (string | null | undefined)[] = [];
+const controlPlaneSgCalls: (string | null | undefined)[] = [];
+const daemonTokenCalls: string[] = [];
 
 vi.mock('../lambda/shared/aws', () => ({
   requireEnv: (name: string) => (name === 'ENGINE_PORT' ? '8000' : `stub-${name}`),
@@ -22,11 +24,17 @@ vi.mock('../lambda/shared/environments', () => ({
   deployConfigParam: (env: string) => `/cloud-vm-llm/${env}/deploy-config`,
   baseUrlFor: (ip: string, port: number) => `http://${ip}:${port}/v1`,
   ensureEnvEip: async () => ({ publicIp: '198.51.100.7' }),
-  ensureEnvSecurityGroup: async (_env: string, _vpc: string, _port: number, _cidr: string, gatewaySgId?: string | null) => {
+  ensureEnvSecurityGroup: async (_env: string, _vpc: string, _port: number, _cidr: string, gatewaySgId?: string | null, controlPlaneSgId?: string | null) => {
     gatewaySgCalls.push(gatewaySgId);
+    controlPlaneSgCalls.push(controlPlaneSgId);
   },
   findEnvSecurityGroup: async () => 'sg-1',
   findGatewaySecurityGroupId: async () => 'sg-gateway',
+  findControlPlaneSecurityGroupId: async () => 'sg-control-plane',
+  ensureEnvDaemonToken: async (env: string) => {
+    daemonTokenCalls.push(env);
+    return 'created';
+  },
   ensureEnvApiKey: async (_env: string, key?: string) => {
     keyCalls.push(key);
     return keyAction;
@@ -74,6 +82,9 @@ beforeEach(() => {
   keyCalls.length = 0;
   persisted.length = 0;
   keyAction = 'rotated';
+  gatewaySgCalls.length = 0;
+  controlPlaneSgCalls.length = 0;
+  daemonTokenCalls.length = 0;
 });
 
 describe('deploy', () => {
@@ -85,6 +96,21 @@ describe('deploy', () => {
     const res = await handler(post(CONFIG));
     expect(res.statusCode).toBe(200);
     expect(gatewaySgCalls).toEqual(['sg-gateway']);
+  });
+
+  it('admits the control plane alongside the gateway and the deploying machine', async () => {
+    const res = await handler(post(CONFIG));
+    expect(res.statusCode).toBe(200);
+    expect(controlPlaneSgCalls).toEqual(['sg-control-plane']);
+  });
+
+  it('ensures the daemon token and reports its action, never its value', async () => {
+    const res = await handler(post(CONFIG));
+    expect(res.statusCode).toBe(200);
+    expect(daemonTokenCalls).toEqual(['glimmer']);
+    const reply = JSON.parse(res.body);
+    expect(reply.daemonTokenAction).toBe('created');
+    expect(res.body).not.toContain('daemon-token-test');
   });
 });
 

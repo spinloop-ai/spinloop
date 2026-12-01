@@ -19,14 +19,12 @@ const findEnvEip = vi.fn();
 const listEnvDeployConfigs = vi.fn();
 const taggedEnvNames = vi.fn();
 const readDeployConfig = vi.fn();
-const runShellCommand = vi.fn();
 
 vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lambda/shared/aws')>()),
   findManagedInstance: (...args: unknown[]) => findManagedInstance(...args),
   findParameter: (...args: unknown[]) => findParameter(...args),
   readDeployConfig: (...args: unknown[]) => readDeployConfig(...args),
-  runShellCommand: (...args: unknown[]) => runShellCommand(...args),
 }));
 
 vi.mock('../lambda/shared/environments', async (importOriginal) => ({
@@ -81,7 +79,6 @@ beforeEach(() => {
   findEnvEip.mockResolvedValue(null);
   findManagedInstance.mockResolvedValue(null);
   findParameter.mockResolvedValue(null);
-  runShellCommand.mockResolvedValue({ status: 'Failed', stdout: '' });
 });
 
 describe('inventory (GET without env)', () => {

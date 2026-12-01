@@ -270,12 +270,15 @@ function commonPreamble(): string {
               # restarts it (that is spinloop's contract), so a baked timer asks
               # for a start when — and only when — status says crashed. A
               # deliberate stop stays stopped. Enabled by the boot script once
-              # the daemon's unit exists.
+              # the daemon's unit exists. The boot writes this script fresh at
+              # every launch (reading the environment's token file at runtime),
+              # so the baked copy is inert — the timer exists only to be
+              # enabled by the boot, which is also what writes the real script.
               cat >/usr/local/bin/spinloop-nudge <<'SCRIPT'
               #!/bin/sh
-              # Only a crashed engine is nudged; a deliberate stop stays stopped.
-              curl -s --max-time 5 http://127.0.0.1:4242/v1/status | grep -q '"state":"crashed"' || exit 0
-              curl -s --max-time 15 -X POST http://127.0.0.1:4242/v1/start
+              # Inert: the boot writes the real crash-nudge script at every
+              # launch. This copy exists only so the baked unit has a target.
+              exit 0
               SCRIPT
               chmod 0755 /usr/local/bin/spinloop-nudge
               cat >/etc/systemd/system/spinloop-nudge.service <<'UNIT'

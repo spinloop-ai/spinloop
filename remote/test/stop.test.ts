@@ -25,9 +25,10 @@ const stopInstance = vi.fn();
 const startInstance = vi.fn();
 const terminateInstance = vi.fn();
 const tagInstance = vi.fn();
-const isSsmAgentOnline = vi.fn();
-const runShellCommand = vi.fn();
 const readDeployConfig = vi.fn();
+const readEnvDaemonToken = vi.fn();
+const fetchMock = vi.fn();
+vi.stubGlobal('fetch', fetchMock);
 
 vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lambda/shared/aws')>()),
@@ -38,9 +39,12 @@ vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   startInstance: (...args: unknown[]) => startInstance(...args),
   terminateInstance: (...args: unknown[]) => terminateInstance(...args),
   tagInstance: (...args: unknown[]) => tagInstance(...args),
-  isSsmAgentOnline: (...args: unknown[]) => isSsmAgentOnline(...args),
-  runShellCommand: (...args: unknown[]) => runShellCommand(...args),
   readDeployConfig: (...args: unknown[]) => readDeployConfig(...args),
+}));
+
+vi.mock('../lambda/shared/environments', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lambda/shared/environments')>()),
+  readEnvDaemonToken: (...args: unknown[]) => readEnvDaemonToken(...args),
 }));
 
 let handler: (
@@ -78,23 +82,25 @@ beforeEach(() => {
 
 describe('manual stop (terminate)', () => {
   it('stops the engine then terminates the instance', async () => {
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+    readEnvDaemonToken.mockResolvedValue('daemon-token-test');
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7' });
     stopEngineDaemon.mockResolvedValue(true);
 
     const body = bodyOf(await handler(stopEvent(), {} as Context));
     expect(body.state).toBe('terminating');
-    expect(stopEngineDaemon).toHaveBeenCalledWith('i-run');
+    expect(stopEngineDaemon).toHaveBeenCalledWith(expect.anything());
     expect(terminateInstance).toHaveBeenCalledWith('i-run');
     expect(stopInstance).not.toHaveBeenCalled();
   });
 
   it('proceeds to terminate even when daemon is unreachable', async () => {
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+    readEnvDaemonToken.mockResolvedValue('daemon-token-test');
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7' });
     stopEngineDaemon.mockResolvedValue(false);
 
     const body = bodyOf(await handler(stopEvent(), {} as Context));
     expect(body.state).toBe('terminating');
-    expect(stopEngineDaemon).toHaveBeenCalledWith('i-run');
+    expect(stopEngineDaemon).toHaveBeenCalledWith(expect.anything());
     expect(terminateInstance).toHaveBeenCalledWith('i-run');
   });
 
@@ -110,12 +116,13 @@ describe('manual stop (terminate)', () => {
 
 describe('manual pause (stop, never terminate)', () => {
   it('records the stop time, stops the engine, then stops the instance', async () => {
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+    readEnvDaemonToken.mockResolvedValue('daemon-token-test');
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7' });
     stopEngineDaemon.mockResolvedValue(true);
 
     const body = bodyOf(await handler(stopEvent('pause'), {} as Context));
     expect(body.state).toBe('stopping');
-    expect(stopEngineDaemon).toHaveBeenCalledWith('i-run');
+    expect(stopEngineDaemon).toHaveBeenCalledWith(expect.anything());
     expect(stopInstance).toHaveBeenCalledWith('i-run');
     expect(terminateInstance).not.toHaveBeenCalled();
     expect(tagInstance).toHaveBeenCalledWith(
@@ -126,12 +133,13 @@ describe('manual pause (stop, never terminate)', () => {
   });
 
   it('proceeds to stop instance even when daemon is unreachable', async () => {
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+    readEnvDaemonToken.mockResolvedValue('daemon-token-test');
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7' });
     stopEngineDaemon.mockResolvedValue(false);
 
     const body = bodyOf(await handler(stopEvent('pause'), {} as Context));
     expect(body.state).toBe('stopping');
-    expect(stopEngineDaemon).toHaveBeenCalledWith('i-run');
+    expect(stopEngineDaemon).toHaveBeenCalledWith(expect.anything());
     expect(stopInstance).toHaveBeenCalledWith('i-run');
   });
 
@@ -245,23 +253,35 @@ describe('idle sweep (stop running instance)', () => {
                 instanceId: 'i-idle',
                 state: 'running',
                 environment: 'dev',
+                privateIp: '10.0.0.7',
                 launchTime: new Date(Date.now() - 30 * 60 * 1000),
               },
             ]
           : [],
       ),
     );
-    isSsmAgentOnline.mockResolvedValue(true);
-    runShellCommand.mockResolvedValue({
-      status: 'Success',
-      stdout: JSON.stringify({ state: 'running', lastActiveAt: new Date(Date.now() - 20 * 60 * 1000).toISOString(), idleSeconds: 1200 }),
+    readEnvDaemonToken.mockResolvedValue('daemon-token-test');
+    // The daemon reports 20 minutes idle.
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const u = String(url);
+      if (u.endsWith('/v1/status')) {
+        return new Response(
+          JSON.stringify({
+            state: 'running',
+            lastActiveAt: new Date(Date.now() - 20 * 60 * 1000).toISOString(),
+            idleSeconds: 1200,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('', { status: 404 });
     });
     stopEngineDaemon.mockResolvedValue(true);
 
     // Trigger idle sweep via scheduled event
     await handler({ source: 'aws.events' } as never);
 
-    expect(stopEngineDaemon).toHaveBeenCalledWith('i-idle');
+    expect(stopEngineDaemon).toHaveBeenCalledWith(expect.anything());
     expect(stopInstance).toHaveBeenCalledWith('i-idle');
     expect(terminateInstance).not.toHaveBeenCalled();
   });
@@ -276,22 +296,21 @@ describe('idle sweep (stop running instance)', () => {
                 instanceId: 'i-idle',
                 state: 'running',
                 environment: 'dev',
+                privateIp: '10.0.0.7',
                 launchTime: new Date(Date.now() - 30 * 60 * 1000),
               },
             ]
           : [],
       ),
     );
-    isSsmAgentOnline.mockResolvedValue(true);
-    runShellCommand.mockResolvedValue({
-      status: 'Success',
-      stdout: JSON.stringify({ state: 'running', lastActiveAt: new Date(Date.now() - 20 * 60 * 1000).toISOString(), idleSeconds: 1200 }),
-    });
+    readEnvDaemonToken.mockResolvedValue('daemon-token-test');
+    // The daemon is unreachable — the sweep judges by launch age, not the scrape.
+    fetchMock.mockRejectedValue(new Error('connection refused'));
     stopEngineDaemon.mockResolvedValue(false);
 
     await handler({ source: 'aws.events' } as never);
 
-    expect(stopEngineDaemon).toHaveBeenCalledWith('i-idle');
+    expect(stopEngineDaemon).toHaveBeenCalledWith(expect.anything());
     expect(stopInstance).toHaveBeenCalledWith('i-idle');
   });
 });

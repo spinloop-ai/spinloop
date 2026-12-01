@@ -139,9 +139,16 @@ describe('LlmStack (control plane)', () => {
     template.resourceCountIs('AWS::EC2::Volume', 0);
   });
 
-  it('creates no per-environment resources: no environment EIP, no SSM state, no API key', () => {
+  it('creates no per-environment resources: no environment EIP, no per-environment SSM state, no API key', () => {
     // These are created per environment by the deploy Lambda, not the stack.
-    template.resourceCountIs('AWS::SSM::Parameter', 0);
+    // The single SSM parameter the stack does create is the control plane's
+    // own security-group id — a control-plane resource, not per-environment
+    // state.
+    const parameters = template.findResources('AWS::SSM::Parameter');
+    expect(Object.keys(parameters)).toHaveLength(1);
+    expect(Object.values(parameters)[0].Properties.Name).toBe(
+      '/cloud-vm-llm/control-plane/security-group-id',
+    );
     template.resourceCountIs('AWS::SecretsManager::Secret', 0);
     // The only EIPs are the NAT gateways' own — one per AZ, never per environment.
     const natGateways = template.findResources('AWS::EC2::NatGateway');
@@ -159,18 +166,21 @@ describe('LlmStack (control plane)', () => {
       'us-east-1e', 'us-east-1e',
     ]);
     // The public subnets launch the engines (a public IP on launch); the
-    // private subnets route through a NAT gateway each — the gateway Lambda
-    // runs there.
+    // private subnets route through a NAT gateway each — the gateway and the
+    // control plane's lifecycle Lambdas run there.
     const natGateways = template.findResources('AWS::EC2::NatGateway');
     expect(Object.keys(natGateways)).toHaveLength(4);
   });
 
-  it('has only the seed security group, with no ingress', () => {
+  it('has only the seed and control-plane security groups, with no ingress', () => {
     // Environment security groups (per-env allowed CIDR) come from the deploy
-    // Lambda; the stack ships only the egress-only seed SG.
+    // Lambda; the stack ships only the egress-only seed SG and the
+    // control-plane SG the lifecycle Lambdas attach to.
     const groups = Object.values(template.findResources('AWS::EC2::SecurityGroup'));
-    expect(groups).toHaveLength(1);
-    expect(groups[0].Properties.SecurityGroupIngress).toBeUndefined();
+    expect(groups).toHaveLength(2);
+    for (const g of groups) {
+      expect(g.Properties.SecurityGroupIngress).toBeUndefined();
+    }
   });
 
   it('creates the start, stop, deploy, stats, env, seed, update and schedule Lambdas with IAM-authenticated function URLs', () => {
@@ -589,6 +599,9 @@ describe('LlmStack (control plane)', () => {
     expect(byPathResource).toContain('parameter/cloud-vm-llm/*');
     expect(byPathResource).not.toContain('parameter/cloud-vm-llm*');
     expect([byPath!.Action].flat()).toEqual(['ssm:GetParametersByPath']);
+    // The stats Lambda never writes SSM state — no PutParameter grant.
+    expect(actions).not.toContain('ssm:PutParameter');
+    expect(actions).not.toContain('ssm:DeleteParameter');
   });
 
   it('lets the start, schedule and stop Lambdas delete SSM parameters, each only its own', () => {
@@ -637,6 +650,41 @@ describe('LlmStack (control plane)', () => {
     expect(deletable.stop).toContain('parameter/cloud-vm-llm/*/schedules');
     expect(deletable.stop).toContain('parameter/cloud-vm-llm/*/wake-lock');
     expect(deletable.stop).not.toContain('"*"');
+  });
+
+  it('runs the start, stop and stats Lambdas in the private subnets, with the control-plane SG', () => {
+    // The lifecycle Lambdas reach the daemons over the VPC network, but they
+    // also need internet access for their AWS API calls — which a public
+    // subnet does not give a Lambda. The private subnets route through the
+    // NAT gateway; the public subnets are for the engines alone.
+    const fns = template.findResources('AWS::Lambda::Function') as Record<string, any>;
+    const subnets = template.findResources('AWS::EC2::Subnet') as Record<string, any>;
+    const privateSubnets = Object.keys(subnets).filter((id) =>
+      subnets[id].Properties.Tags.some((t: { Key: string; Value: string }) => t.Key === 'aws-cdk:subnet-type' && t.Value === 'Private'),
+    );
+    expect(privateSubnets).toHaveLength(4);
+
+    const lifecycle = Object.values(fns).filter((f) =>
+      ['Launches an environment instance', 'Stops idle environment instances', 'Returns instance metrics'].some((d) =>
+        String(f.Properties.Description).includes(d),
+      ),
+    );
+    expect(lifecycle).toHaveLength(3);
+    for (const f of lifecycle) {
+      const vpcConfig = f.Properties.VpcConfig;
+      const subnetIds = vpcConfig.SubnetIds.map((s: any) => s.Ref);
+      expect(subnetIds.sort()).toEqual(privateSubnets.sort());
+      // No public subnet anywhere in their VPC config.
+      const publicSubnets = Object.keys(subnets).filter((id) =>
+        subnets[id].Properties.Tags.some((t: { Key: string; Value: string }) => t.Key === 'aws-cdk:subnet-type' && t.Value === 'Public'),
+      );
+      for (const id of subnetIds) {
+        expect(publicSubnets).not.toContain(id);
+      }
+      // Attached to the control plane's own security group.
+      expect(vpcConfig.SecurityGroupIds).toHaveLength(1);
+      expect(vpcConfig.SecurityGroupIds[0]['Fn::GetAtt'][0]).toBeDefined();
+    }
   });
 
   it('passes the AMI role tag, weights bucket and subnet list to the start Lambda', () => {
@@ -960,9 +1008,14 @@ describe('ImageStack', () => {
       expect(data).not.toContain('SpinloopVersion');
       expect(data).not.toContain('spinloop_linux_amd64.tar.gz');
       expect(data).not.toContain('install -m 0755 /tmp/spinloop-dl/spinloop /usr/local/bin/spinloop');
-      // The nudge acts only on a crashed engine.
+      // The nudge timer is baked, but the script it runs is inert: the boot
+      // writes the real one fresh at every launch (reading the environment's
+      // token file at runtime), so no token and no state check ever sits in
+      // the baked image.
       expect(data).toContain('spinloop-nudge.timer');
-      expect(data).toContain('"state":"crashed"');
+      expect(data).toContain('exit 0');
+      expect(data).not.toContain('"state":"crashed"');
+      expect(data).not.toContain('/v1/start');
     }
   });
 

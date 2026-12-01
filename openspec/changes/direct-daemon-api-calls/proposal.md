@@ -21,10 +21,10 @@ the slow, truncated, grant-heavy shell hop entirely.
   Secrets Manager secret created by deploy, like the API key, and read by the
   boot through the instance's existing secrets grant.
 - **The lifecycle Lambdas run in the VPC.** `start`, `stop` and `stats`
-  become VPC-attached to the control plane's public subnets (the same subnets
-  the engines launch into, so their AWS API calls stay off the NAT gateway —
-  the property that kept them outside the VPC) with their own outbound-only
-  security group. The gateway is unchanged.
+  become VPC-attached to the control plane's private subnets (with the
+  gateway — a public subnet would give the Lambda no internet access for its
+  AWS API calls) with their own outbound-only security group. The gateway is
+  unchanged.
 - **The environment security group admits the control plane.** The deploy
   Lambda reconciles ingress to the deploying CIDR + gateway SG (if any) +
   control-plane SG on the engine port, and to the control-plane SG alone on

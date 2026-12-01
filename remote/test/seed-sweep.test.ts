@@ -10,10 +10,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const findManagedInstances = vi.fn();
 const terminateInstance = vi.fn();
-const runShellCommand = vi.fn();
-const isSsmAgentOnline = vi.fn();
 const latestStream = vi.fn();
 const writeTerminalRecord = vi.fn();
+const fetchMock = vi.fn();
+vi.stubGlobal('fetch', fetchMock);
 
 vi.mock('../lambda/shared/aws', async () => {
   const actual = await vi.importActual<typeof import('../lambda/shared/aws')>(
@@ -24,8 +24,6 @@ vi.mock('../lambda/shared/aws', async () => {
     findManagedInstances: (...args: unknown[]) => findManagedInstances(...args),
     findManagedInstance: vi.fn().mockResolvedValue(null),
     terminateInstance: (...args: unknown[]) => terminateInstance(...args),
-    runShellCommand: (...args: unknown[]) => runShellCommand(...args),
-    isSsmAgentOnline: (...args: unknown[]) => isSsmAgentOnline(...args),
     readDeployConfig: vi.fn().mockResolvedValue({}),
   };
 });
@@ -74,8 +72,9 @@ describe('the seed sweep', () => {
     const { seedSweep } = await import('../lambda/stop/index');
     await seedSweep();
 
-    expect(runShellCommand).not.toHaveBeenCalled();
-    expect(isSsmAgentOnline).not.toHaveBeenCalled();
+    // The seed sweep judges seeds by their own records, never by the daemon —
+    // no daemon client is built and no fetch is made against the instance.
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('judges liveness from the seed records, not from SSM', async () => {
