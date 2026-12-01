@@ -204,15 +204,17 @@ spinloop dashboard --fleet f.yaml # another fleet file
 | `g` | Toggle every tile's resource series between bar (sparklines of the retained history) and gauge (the current reading) |
 | `s` | Start the selected node — without confirmation — shown only for a node that is not running, and only while it has no action in flight |
 | `k` | Keep a cloud node for a duration you type — shown only for a node that can be kept, and only while it has no action in flight |
-| `a` | Abandon a start in flight on the selected node — the wait ends, the node is free again (a stop in flight is not abortable) |
+| `a` | Abort a start in flight on the selected node — the control plane is asked to cancel it, and the tile is free to start or stop again (a stop in flight is not abortable) |
 | `x` | Stop the selected node — it asks first (`y` sends, `n` or `esc` cancel) — shown only for a node that is running, and only while it has no action in flight |
 | `q` or `Ctrl+C` | Leave |
 
 The board keeps its own cadence: local machines are read every two seconds,
 and a [`kind: cloud`](../fleet-file.md#cloud-nodes) node every 60 — one
 status call a minute, because its status is a signed control-plane call, not a
-local socket, and a cold instance changes state on the scale of minutes. `r`
-is due for every node whatever those deadlines say.
+local socket, and a cold instance changes state on the scale of minutes. A
+node with an action in flight — locally or recorded by the control plane —
+is read on the short interval instead, so the record the board shows cannot
+go stale. `r` is due for every node whatever those deadlines say.
 
 `start` runs the same node operation `fleet start` does, without
 confirmation, and carries no deadline, because a cloud wake takes minutes and
@@ -222,15 +224,21 @@ report — because that is the truth until the report returns. An action is one
 per node, not one per board: while one node is waking, select another and
 start it, and the two wakes run side by side, each reported on its own tile.
 When an action finishes, its tile goes back to the node's next report and its
-outcome lands on the status line at the foot of the view. A start's wait can
-be abandoned: `a` ends the dashboard's wait on the node's in-flight start,
-and the tile is free to start or stop again. The abort ends the wait, not
-the work — a cancelled client cannot take a wake the cloud is carrying back
-— so the line says the wait was *abandoned*, not that the node failed, and a
+outcome lands on the status line at the foot of the view. A start in flight —
+whether this dashboard started it or another session did, which the board
+sees from the control plane's record — can be aborted: `a` asks the control
+plane to cancel the start, clearing the record and deleting the pending retry
+schedule, and the tile is free to start or stop again. The abort is not a
+stop — a launched instance is left running for the idle sweep to collect —
+and the line says the start was *aborted*, not that the node failed, and a
 wake that was in fact completing shows up as a running node on the next
 refresh. A stop in flight is not abortable: it targets an engine already
 running rather than a cold wake with no deadline of its own, and `a` drives
-nothing while one is in progress.
+nothing while one is in progress. While a record is in flight — the control
+plane is carrying the start or stop for another session — the board shows the
+record's own verb and phase on the tile and offers nothing but the abort:
+start, stop and keep are all refused, because a second action would fight
+the record.
 
 `keep` is a cloud-node action: a local daemon has no idle sweep, so
 there is no deadline to set, and the key does not show for one. Pressing it
@@ -269,7 +277,7 @@ spinloop dashboard
 
 `s`, `k`, `x` and `a` drive the node shown exactly as they drive the selected
 node on the grid — the same no-confirmation start, the same keep prompt, the
-same stop confirmation, the same abandon. `q`/`Ctrl+C` are grid keys only and
+same stop confirmation, the same abort. `q`/`Ctrl+C` are grid keys only and
 do nothing here — `Esc` back to the grid first, then quit from there — so a
 stray quit keystroke while looking at a node can't end the session out from
 under you. The one exception is the keep prompt: while it is open it answers

@@ -42,180 +42,139 @@ func TestRenderPhaseIsComputedAtDrawTime(t *testing.T) {
 	if got, want := RenderPhase(boot, base.Add(2*time.Hour)), "booting (2h 0m 0s)"; got != want {
 		t.Errorf("the boot did not count up: %q, want %q", got, want)
 	}
+	// A boot with no start time counts nothing — the record carries none.
+	if got, want := RenderPhase(StartPhase{Kind: PhaseBooting, Detail: "starting"}, base), "booting"; got != want {
+		t.Errorf("RenderPhase(boot, no Since) = %q, want %q", got, want)
+	}
 
-	// An attempt in flight, and a dropped connection carrying the transport
-	// error it dropped with.
+	// An attempt in flight: the trigger is blocked on its own request, and the
+	// line says the start is underway.
 	if got, want := RenderPhase(StartPhase{Kind: PhaseAttempting, Since: base}, base), "waking the instance…"; got != want {
 		t.Errorf("RenderPhase(attempting) = %q, want %q", got, want)
 	}
-	dropped := StartPhase{Kind: PhaseReconnecting, Since: base, RetryAt: base.Add(5 * time.Second), Detail: "EOF"}
-	if got, want := RenderPhase(dropped, base.Add(time.Second)), "connection dropped (EOF) — retrying in 4s"; got != want {
-		t.Errorf("RenderPhase(reconnecting) = %q, want %q", got, want)
-	}
 }
 
-// A seeding reply is not a boot: no instance exists yet, and the line counts
-// up from the first seeding reply. The attempts that follow it poll the same
-// fetch, so they must not restart the clock.
-func TestStartPhasesSeeding(t *testing.T) {
+// A seeding phase names the seed the control plane is fetching and counts
+// down towards the next attempt, not up from a start that never happened.
+func TestRenderPhaseSeeding(t *testing.T) {
 	base := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
-
-	var got []StartPhase
-	progress, onState := StartPhases(func(p StartPhase) { got = append(got, p) })
-
-	onState(cloud.StateInFlight)
-	onState(stateSeeding)
-	progress("seeding the weights (seed llamacpp--org-model--Q4_K_M); retrying in 60s")
-	// The next attempt supersedes nothing: it polls the fetch the seeding
-	// reply reported, and the reply that follows reports the same fetch.
-	onState(cloud.StateInFlight)
-	onState(stateSeeding)
-
-	want := []StartPhaseKind{PhaseAttempting, PhaseSeeding}
-	kinds := make([]StartPhaseKind, len(got))
-	for i, p := range got {
-		kinds[i] = p.Kind
+	seeded := StartPhase{Kind: PhaseSeeding, SeedID: "llamacpp--org-model--Q4_K_M", RetryAt: base.Add(60 * time.Second)}
+	if got, want := RenderPhase(seeded, base.Add(20*time.Second)), "seeding the weights (seed llamacpp--org-model--Q4_K_M) — retrying in 40s"; got != want {
+		t.Errorf("RenderPhase(seeding, +20s) = %q, want %q", got, want)
 	}
-	if len(kinds) != len(want) {
-		t.Fatalf("phases = %v, want %v", kinds, want)
+	// No seed id and no start time: the line names the phase alone.
+	if got, want := RenderPhase(StartPhase{Kind: PhaseSeeding}, base), "seeding the weights"; got != want {
+		t.Errorf("RenderPhase(seeding, nothing) = %q, want %q", got, want)
 	}
-	for i := range want {
-		if kinds[i] != want[i] {
-			t.Fatalf("phases = %v, want %v", kinds, want)
-		}
-	}
-	if got[1].Detail != stateSeeding {
-		t.Errorf("seeding phase detail = %q, want %q", got[1].Detail, stateSeeding)
-	}
-
-	// The rendered line counts up from the first seeding reply at two times.
-	seed := StartPhase{Kind: PhaseSeeding, Since: base, Detail: stateSeeding}
-	if line := RenderPhase(seed, base.Add(30*time.Second)); line != "seeding the weights (30s)" {
-		t.Errorf("RenderPhase(seed, +30s) = %q", line)
-	}
-	if line := RenderPhase(seed, base.Add(13*time.Minute)); line != "seeding the weights (13m 0s)" {
-		t.Errorf("RenderPhase(seed, +13m) = %q", line)
-	}
-	// A phase drawn without a clock renders its name alone, as a boot does.
-	if line := RenderPhase(StartPhase{Kind: PhaseSeeding, Detail: stateSeeding}, base); line != "seeding the weights" {
-		t.Errorf("RenderPhase(seed, no Since) = %q", line)
+	// A seeding phase that carries a start time and no seed id counts up, the
+	// way an in-process wait does.
+	countUp := StartPhase{Kind: PhaseSeeding, Since: base}
+	if got, want := RenderPhase(countUp, base.Add(30*time.Second)), "seeding the weights (30s)"; got != want {
+		t.Errorf("RenderPhase(seeding, count-up) = %q, want %q", got, want)
 	}
 }
 
-// The fetch finishing is a handoff, not a continuation: the reply that
-// reports the instance coming up enters a boot with its own clock, so the
-// line counts the boot up from the handoff rather than carrying the
-// fetch's elapsed time over into it.
-func TestStartPhasesHandsTheSeedingOffToTheBoot(t *testing.T) {
-	var got []StartPhase
-	progress, onState := StartPhases(func(p StartPhase) { got = append(got, p) })
+// LifecyclePhase is the one place a lifecycle record becomes a phase: the
+// record names no start time, so a boot counts no elapsed and a wait counts
+// down towards the record's nominal retry time. A stop is not a phase — it
+// reports its own verb, as a local stop does — so it is nil.
+func TestLifecyclePhase(t *testing.T) {
+	now := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 
-	onState(cloud.StateInFlight)
-	onState(stateSeeding)
-	progress("seeding the weights (seed llamacpp--org-model--Q4_K_M); retrying in 60s")
-	// The weights are in: the next reply reports the instance coming up.
-	onState(cloud.StateInFlight)
-	onState("starting")
-	progress("instance starting; retrying in 5s")
+	if got := LifecyclePhase(Lifecycle{Action: "stop", State: "stopping"}, now); got != nil {
+		t.Errorf("LifecyclePhase(stop) = %+v, want nil — a stop carries its own verb", got)
+	}
 
-	want := []StartPhaseKind{PhaseAttempting, PhaseSeeding, PhaseBooting}
-	kinds := make([]StartPhaseKind, len(got))
-	for i, p := range got {
-		kinds[i] = p.Kind
+	wait := LifecyclePhase(Lifecycle{Action: "start", State: "no-capacity", RetryAfterSeconds: 120}, now)
+	if wait == nil || wait.Kind != PhaseWaitingCapacity {
+		t.Fatalf("LifecyclePhase(no-capacity) = %+v, want a waiting phase", wait)
 	}
-	if len(kinds) != len(want) {
-		t.Fatalf("phases = %v, want %v", kinds, want)
+	if wait.RetryAt != now.Add(120*time.Second) {
+		t.Errorf("RetryAt = %s, want now + 120s", wait.RetryAt)
 	}
-	for i := range want {
-		if kinds[i] != want[i] {
-			t.Fatalf("phases = %v, want %v", kinds, want)
-		}
+	if line := RenderPhase(*wait, now.Add(73*time.Second)); line != "waiting for capacity — retrying in 47s" {
+		t.Errorf("rendered wait = %q", line)
 	}
-	if got[2].Detail != "starting" {
-		t.Errorf("boot phase detail = %q, want the control plane's state", got[2].Detail)
+
+	seed := LifecyclePhase(Lifecycle{Action: "start", State: "seeding", RetryAfterSeconds: 60, SeedID: "llamacpp--org-model--Q4_K_M"}, now)
+	if seed == nil || seed.Kind != PhaseSeeding || seed.SeedID != "llamacpp--org-model--Q4_K_M" {
+		t.Fatalf("LifecyclePhase(seeding) = %+v, want a seeding phase naming the seed", seed)
 	}
-	// The boot's clock starts at the handoff: a little after it began, the
-	// line counts the boot, not the fetch that preceded it.
-	if line := RenderPhase(got[2], got[2].Since.Add(7*time.Second)); line != "booting (7s)" {
-		t.Errorf("rendered boot at +7s = %q, want the boot counting up from the handoff", line)
+
+	boot := LifecyclePhase(Lifecycle{Action: "start", State: "starting"}, now)
+	if boot == nil || boot.Kind != PhaseBooting {
+		t.Fatalf("LifecyclePhase(starting) = %+v, want a boot", boot)
+	}
+	if !boot.Since.IsZero() {
+		t.Errorf("boot Since = %s, want zero — the record carries no start time", boot.Since)
+	}
+	if boot.RetryAt != (time.Time{}) {
+		t.Errorf("boot RetryAt = %s, want zero — a boot has no wait", boot.RetryAt)
+	}
+
+	// A wait whose record named no retry time carries no due time.
+	quiet := LifecyclePhase(Lifecycle{Action: "start", State: "starting"}, now)
+	if quiet.RetryAt != (time.Time{}) {
+		t.Errorf("RetryAt = %s, want zero", quiet.RetryAt)
 	}
 }
 
-// The mapping from cloud.Start's two callbacks onto phases: an attempt goes
-// out, is refused for capacity with a due time for the next one, and the
-// attempt that follows retires the refusal rather than leaving it standing
-// while the instance boots — the defect this phase stream exists for.
-func TestStartPhasesRetiresACapacityWait(t *testing.T) {
+// StartPhases is the adapter cloud.Start's callback is handed: an in-flight
+// attempt reports the attempt, and the record's account of the environment
+// reports the phase the record carries.
+func TestStartPhasesMapsCloudPhases(t *testing.T) {
 	var got []StartPhase
-	progress, onState := StartPhases(func(p StartPhase) { got = append(got, p) })
+	_, onPhase := StartPhases(func(p StartPhase) { got = append(got, p) })
 
-	onState(cloud.StateInFlight)
-	onState("no-capacity")
-	progress("instance no-capacity; retrying in 120s")
-	onState(cloud.StateInFlight)
+	onPhase(cloud.Phase{InFlight: true})
+	if len(got) != 1 || got[0].Kind != PhaseAttempting {
+		t.Fatalf("phases = %+v, want one attempting phase", got)
+	}
+	if got[0].Since.IsZero() {
+		t.Error("the attempt carries no start time")
+	}
 
-	kinds := make([]StartPhaseKind, len(got))
-	for i, p := range got {
-		kinds[i] = p.Kind
+	onPhase(cloud.Phase{State: "no-capacity", RetryAfterSeconds: 120})
+	if len(got) != 2 || got[1].Kind != PhaseWaitingCapacity {
+		t.Fatalf("phases = %+v, want a waiting phase for the capacity refusal", got)
 	}
-	want := []StartPhaseKind{PhaseAttempting, PhaseWaitingCapacity, PhaseWaitingCapacity, PhaseAttempting}
-	if len(kinds) != len(want) {
-		t.Fatalf("phases = %v, want %v", kinds, want)
+	if !got[1].RetryAt.After(got[1].Since) {
+		t.Errorf("the wait's due time (%s) does not follow its start (%s)", got[1].RetryAt, got[1].Since)
 	}
-	for i := range want {
-		if kinds[i] != want[i] {
-			t.Fatalf("phases = %v, want %v", kinds, want)
-		}
+
+	onPhase(cloud.Phase{State: "seeding", SeedID: "llamacpp--org-model--Q4_K_M", RetryAfterSeconds: 60})
+	if len(got) != 3 || got[2].Kind != PhaseSeeding || got[2].SeedID != "llamacpp--org-model--Q4_K_M" {
+		t.Fatalf("phases = %+v, want a seeding phase naming the seed", got)
 	}
-	// The retry-after reaches this caller only on the progress line, and it
-	// lands on the wait the state established.
-	due := got[2].RetryAt.Sub(got[2].Since)
-	if due < 119*time.Second || due > 121*time.Second {
-		t.Errorf("the capacity wait's due time is %s after it began, want about 2m", due)
-	}
-	if last := got[len(got)-1]; last.Kind == PhaseWaitingCapacity {
-		t.Error("the capacity wait outlived the attempt that superseded it")
+
+	onPhase(cloud.Phase{State: "starting"})
+	if len(got) != 4 || got[3].Kind != PhaseBooting {
+		t.Fatalf("phases = %+v, want a boot", got)
 	}
 }
 
-// A reply reporting the instance coming up enters the boot, and the polls that
-// follow are that same boot: its elapsed time counts from the first reply that
-// reported it, rather than restarting on each poll.
-func TestStartPhasesHoldsTheBootAcrossPolls(t *testing.T) {
+// A dropped connection is not a phase the callback reports — it is the raw
+// progress line the CLI prints, carried by its own progress half. The phases
+// the callback reports are the whole of what a caller renders from the
+// stream.
+func TestStartPhasesProgressHalfIsSilent(t *testing.T) {
 	var got []StartPhase
-	progress, onState := StartPhases(func(p StartPhase) { got = append(got, p) })
-
-	onState(cloud.StateInFlight)
-	onState("starting")
-	progress("instance starting; retrying in 5s")
-	onState(cloud.StateInFlight)
-	onState("starting")
-
-	if len(got) != 2 {
-		t.Fatalf("phases = %+v, want the attempt and the boot only", got)
-	}
-	if got[1].Kind != PhaseBooting || got[1].Detail != "starting" {
-		t.Errorf("second phase = %+v, want a boot reporting the control plane's state", got[1])
+	progress, _ := StartPhases(func(p StartPhase) { got = append(got, p) })
+	progress("connection dropped; the start continues — watching it")
+	if len(got) != 0 {
+		t.Errorf("progress printed %d phases, want none — the phases carry the rendering", len(got))
 	}
 }
 
-// A dropped connection is its own phase, carrying the transport error and the
-// wait before the retry, and the attempt that follows retires it.
-func TestStartPhasesReportsADroppedConnection(t *testing.T) {
-	var got []StartPhase
-	progress, onState := StartPhases(func(p StartPhase) { got = append(got, p) })
-
-	onState(cloud.StateInFlight)
-	progress("connection dropped (unexpected EOF); retrying in 5s")
-
-	last := got[len(got)-1]
-	if last.Kind != PhaseReconnecting {
-		t.Fatalf("last phase = %+v, want a reconnect", last)
-	}
-	if last.Detail != "unexpected EOF" {
-		t.Errorf("detail = %q, want the transport error", last.Detail)
-	}
-	if line := RenderPhase(last, last.Since.Add(time.Second)); !strings.Contains(line, "retrying in 4s") {
-		t.Errorf("rendered = %q, want the wait counting down", line)
+// The progress line is what a caller that renders only text — the CLI — prints
+// while the control plane carries the start. It is the record's own line, so
+// the two surfaces cannot word one situation differently.
+func TestStartPhasesProgressLine(t *testing.T) {
+	var lines []string
+	progress, onPhase := StartPhases(func(p StartPhase) { lines = append(lines, RenderPhase(p, time.Now())) })
+	onPhase(cloud.Phase{State: "starting"})
+	progress("connection dropped; the start continues — watching it")
+	if len(lines) != 1 || !strings.Contains(lines[0], "booting") {
+		t.Errorf("lines = %v, want one line naming the boot", lines)
 	}
 }

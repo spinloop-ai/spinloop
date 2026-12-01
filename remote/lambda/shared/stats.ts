@@ -128,6 +128,15 @@ export interface StatsResult {
   speed?: number;
   /** Any errors encountered while collecting metrics. */
   errors?: string[];
+  /**
+   * The lifecycle action in flight, when a start or stop is in progress: the
+   * record's action, phase, nominal retry time and seed id. Absent when no
+   * lifecycle action is in flight.
+   */
+  lifecycle_action?: string;
+  lifecycle_state?: string;
+  lifecycle_retry_after_seconds?: number;
+  lifecycle_seed_id?: string;
   /** When the engine last did any work, RFC 3339, as the daemon reports it. */
   lastActiveAt?: string;
   /** Seconds since `lastActiveAt`. Absent when that is, and absent at zero. */

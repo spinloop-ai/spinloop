@@ -357,7 +357,14 @@ func isAlreadyRunning(err error) bool {
 	if errors.As(err, &he) && he.status == http.StatusConflict {
 		return true
 	}
-	return err != nil && strings.Contains(strings.ToLower(err.Error()), "already running")
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	// The daemon's own refusal, and the control plane's: a start refused
+	// because another start is in flight is the same race — the engine is
+	// being started by someone else, and this wake joins that start.
+	return strings.Contains(msg, "already running") || strings.Contains(msg, "another start")
 }
 
 // WouldWake names the node Wake would try first, without starting anything. It

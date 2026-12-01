@@ -391,8 +391,15 @@ function lockOf(owner: string, expiresAt: Date): string {
   return JSON.stringify({ owner, expiresAt: expiresAt.toISOString() });
 }
 
-function recordOf(expiresAt: Date): string {
-  return JSON.stringify({ state: 'starting', at: new Date().toISOString(), expiresAt: expiresAt.toISOString() });
+function recordOf(expiresAt: Date, action = 'start', state = 'starting'): string {
+  return JSON.stringify({
+    action,
+    state,
+    at: new Date().toISOString(),
+    retryAfterSeconds: 120,
+    seedId: null,
+    expiresAt: expiresAt.toISOString(),
+  });
 }
 
 const FUTURE = new Date(Date.now() + 3_600_000);
@@ -443,5 +450,68 @@ describe('a start in progress', () => {
     const result = await handler(statsEvent({ env: 'dev' }));
     const body = bodyOf(result);
     expect(body.state).toBe('starting');
+  });
+});
+
+
+describe('a stop in flight', () => {
+  it('reports stopping and carries the record fields', async () => {
+    store.set(startStateParam('dev'), recordOf(FUTURE, 'stop', 'stopping'));
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+
+    const result = await handler(statsEvent({ env: 'dev' }));
+    const body = bodyOf(result);
+    expect(statusOf(result)).toBe(200);
+    expect(body.state).toBe('stopping');
+    expect(body.lifecycle_action).toBe('stop');
+    expect(body.lifecycle_state).toBe('stopping');
+  });
+
+  it('reports stopping on the not-running branch with the record fields', async () => {
+    store.set(startStateParam('dev'), recordOf(FUTURE, 'stop', 'stopping'));
+    findManagedInstance.mockResolvedValue(null);
+
+    const result = await handler(statsEvent({ env: 'dev' }));
+    const body = bodyOf(result);
+    expect(body.state).toBe('stopping');
+    expect(body.lifecycle_action).toBe('stop');
+    expect(body.lifecycle_state).toBe('stopping');
+  });
+});
+
+describe('a start waiting to retry', () => {
+  it('carries the phase, nominal retry time and seed id', async () => {
+    store.set(
+      startStateParam('dev'),
+      JSON.stringify({
+        action: 'start',
+        state: 'seeding',
+        at: new Date().toISOString(),
+        retryAfterSeconds: 60,
+        seedId: 'vllm--org-model',
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+    findManagedInstance.mockResolvedValue(null);
+
+    const result = await handler(statsEvent({ env: 'dev' }));
+    const body = bodyOf(result);
+    expect(body.state).toBe('starting');
+    expect(body.lifecycle_action).toBe('start');
+    expect(body.lifecycle_state).toBe('seeding');
+    expect(body.lifecycle_retry_after_seconds).toBe(60);
+    expect(body.lifecycle_seed_id).toBe('vllm--org-model');
+  });
+
+  it('carries no lifecycle fields when no lifecycle action is in flight', async () => {
+    findManagedInstance.mockResolvedValue(null);
+
+    const result = await handler(statsEvent({ env: 'dev' }));
+    const body = bodyOf(result);
+    expect(body.state).toBe('undeployed');
+    expect(body).not.toHaveProperty('lifecycle_action');
+    expect(body).not.toHaveProperty('lifecycle_state');
+    expect(body).not.toHaveProperty('lifecycle_retry_after_seconds');
+    expect(body).not.toHaveProperty('lifecycle_seed_id');
   });
 });

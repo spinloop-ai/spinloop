@@ -60,27 +60,33 @@ func TestRegionFromURL(t *testing.T) {
 	}
 }
 
+// The trigger is POSTed once and the control plane carries the start: the
+// retryable reply is a wait the record describes, so the caller polls the
+// status and reports the record's phase until the node is ready.
 func TestStart_RetriesUntilReady(t *testing.T) {
 	stubAWSEnv(t)
-	calls := 0
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
+
+	var posts, gets int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			t.Errorf("start should POST, got %s", r.Method)
-		}
-		if auth := r.Header.Get("Authorization"); !strings.HasPrefix(auth, "AWS4-HMAC-SHA256") {
-			t.Errorf("request is not SigV4-signed: %q", auth)
-		}
-		if r.Header.Get("X-Amz-Content-Sha256") == "" {
-			t.Error("X-Amz-Content-Sha256 header missing")
-		}
-		calls++
-		w.Header().Set("Content-Type", "application/json")
-		if calls == 1 {
+		if r.Method == http.MethodPost {
+			posts++
+			if auth := r.Header.Get("Authorization"); !strings.HasPrefix(auth, "AWS4-HMAC-SHA256") {
+				t.Errorf("request is not SigV4-signed: %q", auth)
+			}
+			if r.Header.Get("X-Amz-Content-Sha256") == "" {
+				t.Error("X-Amz-Content-Sha256 header missing")
+			}
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			w.Write([]byte(`{"state":"starting","retry_after_seconds":0}`))
 			return
 		}
-		w.Write([]byte(`{"state":"ready","base_url":"http://198.51.100.1:8000/v1","api_key":"sk-test"}`))
+		gets++
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"state":"running","healthy":true,"base_url":"http://198.51.100.1:8000/v1","api_key":"sk-test"}`))
 	}))
 	defer server.Close()
 
@@ -93,48 +99,50 @@ func TestStart_RetriesUntilReady(t *testing.T) {
 	if resp.State != "ready" || resp.BaseURL != "http://198.51.100.1:8000/v1" || resp.APIKey != "sk-test" {
 		t.Errorf("unexpected response: %+v", resp)
 	}
-	if calls != 2 {
-		t.Errorf("expected 2 calls, got %d", calls)
+	if posts != 1 {
+		t.Errorf("expected exactly one trigger POST, got %d", posts)
 	}
-	if len(progress) != 1 || !strings.Contains(progress[0], "starting") {
-		t.Errorf("unexpected progress lines: %v", progress)
+	if gets == 0 {
+		t.Error("expected the status to be polled")
 	}
 }
 
-// A 503 seeding reply names the seed on every progress line — there is no
-// instance to speak of yet — and the loop keeps polling until the weights
-// are in and the model is serving.
+// The record's phase is what the caller reports while the control plane
+// carries the start: the seed is named, and a repeated status poll repeats
+// nothing.
 func TestStart_NamesTheSeedWhileSeeding(t *testing.T) {
 	stubAWSEnv(t)
-	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if calls < 3 {
+		if r.Method == http.MethodPost {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			w.Write([]byte(`{"state":"seeding","seedId":"llamacpp--org-model--Q4_K_M","retry_after_seconds":0}`))
 			return
 		}
-		w.Write([]byte(`{"state":"ready","base_url":"http://198.51.100.1:8000/v1","api_key":"sk-test"}`))
+		w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"seeding","lifecycle_seed_id":"llamacpp--org-model--Q4_K_M","lifecycle_retry_after_seconds":60}`))
 	}))
 	defer server.Close()
 
 	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
-	var progress []string
-	resp, err := Start(context.Background(), cfg, func(msg string) { progress = append(progress, msg) }, nil, nil)
-	if err != nil {
-		t.Fatal(err)
+	var phases []Phase
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err := Start(ctx, cfg, func(string) {}, func(p Phase) { phases = append(phases, p) }, nil)
+	if err == nil {
+		t.Fatal("expected an error once the deadline passed")
 	}
-	if resp.State != "ready" {
-		t.Errorf("unexpected response: %+v", resp)
-	}
-	if calls != 3 {
-		t.Errorf("expected 3 calls, got %d", calls)
-	}
-	for _, line := range progress {
-		if !strings.Contains(line, "seeding the weights") || !strings.Contains(line, "llamacpp--org-model--Q4_K_M") {
-			t.Errorf("progress line does not name the seed: %q", line)
+	seeding := 0
+	for _, p := range phases {
+		if p.State == "seeding" && p.SeedID == "llamacpp--org-model--Q4_K_M" {
+			seeding++
 		}
+	}
+	if seeding == 0 {
+		t.Errorf("onPhase never saw the seeding phase with the seed id: %v", phases)
 	}
 }
 
@@ -143,10 +151,18 @@ func TestStart_NamesTheSeedWhileSeeding(t *testing.T) {
 // and the longer-timeout hint.
 func TestStart_GiveUpDuringSeedingNamesTheSeed(t *testing.T) {
 	stubAWSEnv(t)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		w.Write([]byte(`{"state":"seeding","seedId":"llamacpp--org-model--Q4_K_M","retry_after_seconds":30}`))
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"state":"seeding","seedId":"llamacpp--org-model--Q4_K_M","retry_after_seconds":30}`))
+			return
+		}
+		w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"seeding","lifecycle_seed_id":"llamacpp--org-model--Q4_K_M","lifecycle_retry_after_seconds":30}`))
 	}))
 	defer server.Close()
 
@@ -164,24 +180,23 @@ func TestStart_GiveUpDuringSeedingNamesTheSeed(t *testing.T) {
 	}
 }
 
-// The last reply was seeding and then the connection dropped: the give-up
+// The last record was seeding and then the connection dropped: the give-up
 // that follows the drop still names the seed, so the state a reply carried
 // survives a dropped connection.
 func TestStart_GiveUpAfterADroppedConnectionNamesTheSeed(t *testing.T) {
 	stubAWSEnv(t)
-	origWait := startRetryWait
-	startRetryWait = time.Second
-	t.Cleanup(func() { startRetryWait = origWait })
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
 
-	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		if calls == 1 {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			w.Write([]byte(`{"state":"seeding","seedId":"llamacpp--org-model--Q4_K_M","retry_after_seconds":0}`))
 			return
 		}
+		// Every status poll kills the connection mid-response.
 		conn, _, err := w.(http.Hijacker).Hijack()
 		if err != nil {
 			t.Fatal(err)
@@ -191,7 +206,7 @@ func TestStart_GiveUpAfterADroppedConnectionNamesTheSeed(t *testing.T) {
 	defer server.Close()
 
 	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
-	ctx, cancel := context.WithTimeout(context.Background(), 1800*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	_, err := Start(ctx, cfg, func(string) {}, nil, nil)
 	if err == nil {
@@ -204,13 +219,21 @@ func TestStart_GiveUpAfterADroppedConnectionNamesTheSeed(t *testing.T) {
 	}
 }
 
-// A deadline that expires outside seeding keeps today's give-up message.
+// A deadline that expires outside seeding keeps the generic give-up.
 func TestStart_GiveUpOutsideSeedingIsGeneric(t *testing.T) {
 	stubAWSEnv(t)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		w.Write([]byte(`{"state":"starting","retry_after_seconds":30}`))
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"state":"starting","retry_after_seconds":30}`))
+			return
+		}
+		w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"starting","lifecycle_retry_after_seconds":30}`))
 	}))
 	defer server.Close()
 
@@ -226,131 +249,153 @@ func TestStart_GiveUpOutsideSeedingIsGeneric(t *testing.T) {
 	}
 }
 
-// A seeding reply that carries no seed id names nothing: the progress line
-// keeps the plain form, and a deadline that expires on it keeps the generic
-// give-up — a follow command for a seed there is none of would be a lie.
+// A seeding record that carries no seed id names nothing: the phase keeps
+// the plain form, and a deadline that expires on it keeps the generic give-up
+// — a follow command for a seed there is none of would be a lie.
 func TestStart_SeedingWithoutASeedIdStaysGeneric(t *testing.T) {
 	stubAWSEnv(t)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		w.Write([]byte(`{"state":"seeding","retry_after_seconds":30}`))
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"state":"seeding","retry_after_seconds":30}`))
+			return
+		}
+		w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"seeding","lifecycle_retry_after_seconds":30}`))
 	}))
 	defer server.Close()
 
 	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
-	var progress []string
+	var phases []Phase
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	_, err := Start(ctx, cfg, func(msg string) { progress = append(progress, msg) }, nil, nil)
+	_, err := Start(ctx, cfg, func(string) {}, func(p Phase) { phases = append(phases, p) }, nil)
 	if err == nil {
 		t.Fatal("expected an error when the deadline expires")
 	}
 	if want := "gave up waiting for the endpoint: context deadline exceeded"; err.Error() != want {
 		t.Errorf("give-up error = %q, want the generic message with no seed to name", err.Error())
 	}
-	for _, line := range progress {
-		if strings.Contains(line, "seeding the weights (seed") {
-			t.Errorf("progress line names a seed the reply did not carry: %q", line)
+	for _, p := range phases {
+		if p.State == "seeding" && p.SeedID != "" {
+			t.Errorf("phase names a seed the record did not carry: %+v", p)
 		}
 	}
 }
 
-// onState must see both the raw state of every poll and each attempt as it is
-// issued, so a caller can tell a capacity wait apart from a boot rather than
-// assume the instance is starting.
-func TestStart_ReportsEachPollState(t *testing.T) {
+// onPhase must see the in-flight attempt and each record's phase, and must not
+// repeat a phase it has already reported — the transition rule, so a caller's
+// progress lines mark the changes rather than the ticks.
+func TestStart_ReportsEachTransition(t *testing.T) {
 	stubAWSEnv(t)
-	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
+
+	var gets int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if calls == 1 {
+		if r.Method == http.MethodPost {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			w.Write([]byte(`{"state":"no-capacity","retry_after_seconds":0}`))
 			return
 		}
-		w.Write([]byte(`{"state":"ready","base_url":"http://198.51.100.1:8000/v1","api_key":"sk-test"}`))
+		gets++
+		w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_retry_after_seconds":120}`))
 	}))
 	defer server.Close()
 
 	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
 	var states []string
-	if _, err := Start(context.Background(), cfg, func(string) {}, func(s string) { states = append(states, s) }, nil); err != nil {
-		t.Fatal(err)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	_, err := Start(ctx, cfg, func(string) {}, func(p Phase) {
+		if p.InFlight {
+			states = append(states, "in-flight")
+		} else {
+			states = append(states, p.State)
+		}
+	}, nil)
+	if err == nil {
+		t.Fatal("expected a give-up error")
 	}
-	want := StateInFlight + ",no-capacity," + StateInFlight + ",ready"
-	if got := strings.Join(states, ","); got != want {
-		t.Errorf("onState saw %q, want %q", got, want)
+	if len(states) == 0 || states[0] != "in-flight" {
+		t.Fatalf("onPhase did not see the in-flight attempt first: %v", states)
+	}
+	if states[1] != "no-capacity" {
+		t.Errorf("onPhase saw %q, want the record's no-capacity phase: %v", states[1], states)
+	}
+	// The same phase must not be reported twice — the polls repeat it.
+	for i := 2; i < len(states); i++ {
+		if states[i] != states[1] {
+			t.Errorf("onPhase reported a new phase %q mid-wait: %v", states[i], states)
+			break
+		}
 	}
 }
 
 // A boot following a capacity wait must not leave the observer holding the
-// stale no-capacity state: the attempt that finds capacity holds its request
-// open without a reply, so Start must report it as in flight for the boot to
-// be distinguishable from still waiting on capacity.
-func TestStart_ReportsInFlightAfterACapacityWait(t *testing.T) {
+// stale no-capacity phase: the record the status reports moves on, and the
+// phase the observer sees moves with it.
+func TestStart_ReportsTheRecordMovingOnFromACapacityWait(t *testing.T) {
 	stubAWSEnv(t)
-	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
+
+	gets := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if calls == 1 {
+		if r.Method == http.MethodPost {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			w.Write([]byte(`{"state":"no-capacity","retry_after_seconds":0}`))
 			return
 		}
-		// The attempt that finds capacity holds its request open while the
-		// instance boots and answers only when ready.
-		time.Sleep(50 * time.Millisecond)
-		w.Write([]byte(`{"state":"ready","base_url":"http://198.51.100.1:8000/v1","api_key":"sk-test"}`))
+		gets++
+		if gets == 1 {
+			w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_retry_after_seconds":120}`))
+			return
+		}
+		w.Write([]byte(`{"state":"running","healthy":true,"base_url":"http://198.51.100.1:8000/v1","api_key":"sk-test"}`))
 	}))
 	defer server.Close()
 
 	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
 	var states []string
-	if _, err := Start(context.Background(), cfg, func(string) {}, func(s string) { states = append(states, s) }, nil); err != nil {
+	resp, err := Start(context.Background(), cfg, func(string) {}, func(p Phase) {
+		if p.InFlight {
+			states = append(states, "in-flight")
+		} else {
+			states = append(states, p.State)
+		}
+	}, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	lastNoCapacity, inFlightAfter, readyAfter := -1, false, false
-	for i, s := range states {
-		switch s {
-		case "no-capacity":
-			lastNoCapacity = i
-		case StateInFlight:
-			if i > lastNoCapacity {
-				inFlightAfter = true
-			}
-		case "ready":
-			if i > lastNoCapacity {
-				readyAfter = true
-			}
-		}
+	if resp.State != "ready" {
+		t.Errorf("unexpected response: %+v", resp)
 	}
-	if lastNoCapacity == -1 {
-		t.Fatalf("onState never saw the no-capacity reply: %v", states)
-	}
-	if !inFlightAfter {
-		t.Errorf("no in-flight report between the no-capacity reply and ready: %v", states)
-	}
-	if !readyAfter {
-		t.Errorf("no ready report after the no-capacity reply: %v", states)
+	if len(states) != 2 || states[0] != "in-flight" || states[1] != "no-capacity" {
+		t.Errorf("onPhase saw %v, want in-flight then the no-capacity record", states)
 	}
 }
 
-func TestStart_RetriesADroppedConnection(t *testing.T) {
+// A connection dropped mid-attempt is not a reason to re-POST the trigger —
+// the wake continues server-side. The caller observes the record instead.
+func TestStart_DropsToPollingAfterADroppedConnection(t *testing.T) {
 	stubAWSEnv(t)
-	origWait := startRetryWait
-	startRetryWait = 10 * time.Millisecond
-	t.Cleanup(func() { startRetryWait = origWait })
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
 
-	// First call: the server kills the TCP connection mid-request (a network
-	// change mid-boot looks like this). Second call: ready. The wake is
-	// idempotent server-side, so the client must reattach, not give up.
-	calls := 0
+	posts := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 1 {
+		if r.Method == http.MethodPost {
+			posts++
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err != nil {
 				t.Fatal(err)
@@ -359,7 +404,7 @@ func TestStart_RetriesADroppedConnection(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"state":"ready","base_url":"http://198.51.100.1:8000/v1","api_key":"sk-test"}`))
+		w.Write([]byte(`{"state":"running","healthy":true,"base_url":"http://198.51.100.1:8000/v1","api_key":"sk-test"}`))
 	}))
 	defer server.Close()
 
@@ -372,23 +417,27 @@ func TestStart_RetriesADroppedConnection(t *testing.T) {
 	if resp.State != "ready" {
 		t.Errorf("unexpected response: %+v", resp)
 	}
-	if calls != 2 {
-		t.Errorf("expected 2 calls, got %d", calls)
+	if posts != 1 {
+		t.Errorf("expected exactly one trigger POST, got %d", posts)
 	}
 	if len(progress) != 1 || !strings.Contains(progress[0], "connection dropped") {
 		t.Errorf("expected a connection-dropped progress line, got %v", progress)
 	}
 }
 
-func TestStart_DoesNotRetryPastTheDeadline(t *testing.T) {
+func TestStart_DoesNotPollPastTheDeadline(t *testing.T) {
 	stubAWSEnv(t)
-	origWait := startRetryWait
-	startRetryWait = 10 * time.Millisecond
-	t.Cleanup(func() { startRetryWait = origWait })
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
 
-	// Every call drops: the retry loop must still respect the caller's
-	// deadline rather than spinning forever.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"state":"starting","retry_after_seconds":60}`))
+			return
+		}
 		conn, _, err := w.(http.Hijacker).Hijack()
 		if err != nil {
 			t.Fatal(err)
@@ -406,6 +455,8 @@ func TestStart_DoesNotRetryPastTheDeadline(t *testing.T) {
 	}
 }
 
+// A start whose trigger reply is a terminal error (500, not a refusal) is
+// reported as it came.
 func TestStart_Failure(t *testing.T) {
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -423,9 +474,18 @@ func TestStart_Failure(t *testing.T) {
 
 func TestStart_ContextDeadline(t *testing.T) {
 	stubAWSEnv(t)
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		w.Write([]byte(`{"state":"starting","retry_after_seconds":60}`))
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"state":"starting","retry_after_seconds":60}`))
+			return
+		}
+		w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"starting","lifecycle_retry_after_seconds":60}`))
 	}))
 	defer server.Close()
 
@@ -435,6 +495,254 @@ func TestStart_ContextDeadline(t *testing.T) {
 	_, err := Start(ctx, cfg, func(string) {}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "gave up") {
 		t.Errorf("expected a gave-up error, got %v", err)
+	}
+}
+
+// A pre-lock refusal — another start holding the lock — reports the other
+// start's phase once and exits with the refusal's reason, without polling.
+func TestStart_RefusesAnotherStartInFlight(t *testing.T) {
+	stubAWSEnv(t)
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
+
+	posts, gets := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			posts++
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"state":"starting","message":"another start for node \"a\" is in progress","retry_after_seconds":15}`))
+			return
+		}
+		gets++
+		w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_retry_after_seconds":120}`))
+	}))
+	defer server.Close()
+
+	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
+	var phases []Phase
+	_, err := Start(context.Background(), cfg, func(string) {}, func(p Phase) { phases = append(phases, p) }, nil)
+	if err == nil || !strings.Contains(err.Error(), "another start") {
+		t.Errorf("expected the refusal's reason, got %v", err)
+	}
+	if posts != 1 {
+		t.Errorf("expected exactly one trigger POST, got %d", posts)
+	}
+	if gets != 1 {
+		t.Errorf("expected the status to be read once, got %d", gets)
+	}
+	// The phase reported is the record's — the other start's situation.
+	if len(phases) != 2 || !phases[0].InFlight || phases[1].State != "no-capacity" {
+		t.Errorf("phases = %v, want in-flight then the record's phase", phases)
+	}
+}
+
+// A pre-lock refusal for a stop in flight reports no phase — the record
+// names a stop, whose situation this start does not carry — and exits with
+// the refusal's reason.
+func TestStart_RefusesAStopInFlight(t *testing.T) {
+	stubAWSEnv(t)
+	posts, gets := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			posts++
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"state":"starting","message":"a stop for node \"a\" is in progress — wait for it or abort the start","retry_after_seconds":15}`))
+			return
+		}
+		gets++
+		w.Write([]byte(`{"state":"stopping","lifecycle_action":"stop","lifecycle_state":"stopping"}`))
+	}))
+	defer server.Close()
+
+	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
+	var phases []Phase
+	_, err := Start(context.Background(), cfg, func(string) {}, func(p Phase) { phases = append(phases, p) }, nil)
+	if err == nil || !strings.Contains(err.Error(), "a stop") {
+		t.Errorf("expected the refusal's reason, got %v", err)
+	}
+	if posts != 1 || gets != 1 {
+		t.Errorf("expected one POST and one status read, got %d posts and %d gets", posts, gets)
+	}
+	for _, p := range phases {
+		if !p.InFlight {
+			t.Errorf("a stop's phase must not be reported: %+v", p)
+		}
+	}
+}
+
+// An abort delivered by the trigger's own return: the wake was cancelled at
+// the control plane, and the CLI reports the abort.
+func TestStart_AbortedByTheWake(t *testing.T) {
+	stubAWSEnv(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"state":"aborted","environment":"a"}`))
+	}))
+	defer server.Close()
+
+	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
+	_, err := Start(context.Background(), cfg, func(string) {}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "aborted") {
+		t.Errorf("expected an abort error, got %v", err)
+	}
+}
+
+// A record that is gone while the start is being watched — an abort, a
+// scheduled stop, a lost retry — ends the wait: nothing will carry the start
+// to ready, so the caller reports the end rather than watch until the deadline.
+func TestStart_EndsWhenTheRecordIsGone(t *testing.T) {
+	stubAWSEnv(t)
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"state":"starting","retry_after_seconds":30}`))
+			return
+		}
+		w.Write([]byte(`{"state":"stopped"}`))
+	}))
+	defer server.Close()
+
+	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
+	_, err := Start(context.Background(), cfg, func(string) {}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "the start ended") {
+		t.Errorf("expected the start-ended error, got %v", err)
+	}
+}
+
+// A scheduled stop clearing the record while the start is watched is the same
+// ending — the stop's own phase is reported by the status until it lands, and
+// the record's absence ends the wait.
+func TestStart_EndsOnAStopLanding(t *testing.T) {
+	stubAWSEnv(t)
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
+
+	gets := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"state":"starting","retry_after_seconds":30}`))
+			return
+		}
+		gets++
+		if gets == 1 {
+			w.Write([]byte(`{"state":"stopping","lifecycle_action":"stop","lifecycle_state":"stopping"}`))
+			return
+		}
+		w.Write([]byte(`{"state":"stopped"}`))
+	}))
+	defer server.Close()
+
+	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
+	_, err := Start(context.Background(), cfg, func(string) {}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "a stop is in progress") {
+		t.Errorf("expected the stop-in-progress error, got %v", err)
+	}
+}
+
+// The abort is one POST carrying the action — the control plane is asked to
+// cancel a start in progress, and its reply carries the outcome.
+func TestAbort_SendsTheAbortAction(t *testing.T) {
+	stubAWSEnv(t)
+	var gotQuery string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		if r.Method != http.MethodPost {
+			t.Errorf("method = %s, want POST", r.Method)
+		}
+		if auth := r.Header.Get("Authorization"); !strings.HasPrefix(auth, "AWS4-HMAC-SHA256") {
+			t.Errorf("request is not SigV4-signed: %q", auth)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"state":"aborted","environment":"a"}`))
+	}))
+	defer server.Close()
+
+	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
+	resp, err := Abort(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.State != "aborted" {
+		t.Errorf("state = %q, want aborted", resp.State)
+	}
+	if !strings.Contains(gotQuery, "action=abort") {
+		t.Errorf("query = %q, want the abort action", gotQuery)
+	}
+}
+
+// A non-OK abort reply is an error naming the control plane's reason.
+func TestAbort_ErrorOnNon200(t *testing.T) {
+	stubAWSEnv(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"message":"the record is gone"}`))
+	}))
+	defer server.Close()
+
+	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
+	_, err := Abort(context.Background(), cfg)
+	if err == nil || !strings.Contains(err.Error(), "the record is gone") {
+		t.Errorf("expected the control plane's reason, got %v", err)
+	}
+}
+
+// A record's phase renders as one status line: each state has its own wording,
+// and the nominal wait rides on the tail.
+func TestRecordPhaseLine(t *testing.T) {
+	cases := []struct {
+		phase Phase
+		want  string
+	}{
+		{Phase{InFlight: true}, "waking the instance…"},
+		{Phase{State: "no-capacity", RetryAfterSeconds: 120}, "waiting for capacity — retrying in 2m 0s"},
+		{Phase{State: "seeding", SeedID: "s-1", RetryAfterSeconds: 60}, "seeding the weights (seed s-1) — retrying in 1m 0s"},
+		{Phase{State: "seeding", RetryAfterSeconds: 0}, "seeding the weights"},
+		{Phase{State: "quota-exceeded", RetryAfterSeconds: 60}, "quota exceeded — retrying in 1m 0s"},
+		{Phase{State: "no-ami", RetryAfterSeconds: 300}, "no AMI available — retrying in 5m 0s"},
+		{Phase{State: "stopping"}, "stopping"},
+		{Phase{State: "starting", RetryAfterSeconds: 15}, "starting — retrying in 15s"},
+		{Phase{State: ""}, ""},
+	}
+	for _, c := range cases {
+		if got := recordPhaseLine(c.phase); got != c.want {
+			t.Errorf("recordPhaseLine(%+v) = %q, want %q", c.phase, got, c.want)
+		}
+	}
+}
+
+// The retry suffix and the duration rendering, at their own level.
+func TestRetrySuffixAndFormatDuration(t *testing.T) {
+	if got := retrySuffix(0); got != "" {
+		t.Errorf("retrySuffix(0) = %q, want empty", got)
+	}
+	if got := retrySuffix(15); got != " — retrying in 15s" {
+		t.Errorf("retrySuffix(15) = %q", got)
+	}
+	cases := []struct {
+		secs int
+		want string
+	}{
+		{5, "5s"},
+		{75, "1m 15s"},
+		{3600, "1h 0m 0s"},
+		{3661, "1h 1m 1s"},
+	}
+	for _, c := range cases {
+		if got := formatDuration(c.secs); got != c.want {
+			t.Errorf("formatDuration(%d) = %q, want %q", c.secs, got, c.want)
+		}
 	}
 }
 

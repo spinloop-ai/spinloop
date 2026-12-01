@@ -21,6 +21,11 @@ func StatusCall(ctx context.Context, n Node) NodeResult {
 	if i, ok := n.(InstanceReporter); ok {
 		r.Instance = i.Instance()
 	}
+	// A node that reports the control plane's lifecycle record does so from
+	// the reading just taken, the same way Instance answers from it.
+	if l, ok := n.(LifecycleReporter); ok {
+		r.Lifecycle = l.Lifecycle()
+	}
 	return r
 }
 
@@ -33,6 +38,9 @@ func MetricsCall(ctx context.Context, n Node) NodeResult {
 	r.Metrics = stats
 	if i, ok := n.(InstanceReporter); ok {
 		r.Instance = i.Instance()
+	}
+	if l, ok := n.(LifecycleReporter); ok {
+		r.Lifecycle = l.Lifecycle()
 	}
 	return r
 }

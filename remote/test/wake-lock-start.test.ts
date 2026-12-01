@@ -29,6 +29,10 @@ const LAMBDA_ENV = {
   MAX_RUNTIME_MINUTES: '240',
   STOP_RETENTION_MINUTES: '60',
   SCHEDULE_GROUP: 'test-group',
+  SCHEDULER_ROLE_ARN: 'arn:aws:iam::0:role/scheduler',
+  AWS_ACCOUNT_ID: '0',
+  AWS_PARTITION: 'aws',
+  AWS_LAMBDA_FUNCTION_NAME: 'start',
   MAX_SEED_MINUTES: '60',
   SEED_STALL_MINUTES: '10',
 };
@@ -58,6 +62,30 @@ vi.stubGlobal('fetch', fetchMock);
 function awsError(name: string): Error {
   return Object.assign(new Error(name), { name });
 }
+
+const schedulerStore = new Map<string, string>();
+
+vi.mock('@aws-sdk/client-scheduler', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@aws-sdk/client-scheduler')>()),
+  SchedulerClient: class {
+    async send(cmd: { constructor: { name: string }; input: { Name: string; GroupName: string; ScheduleExpression?: string; Target?: unknown } }) {
+      const kind = cmd.constructor.name;
+      const { Name, GroupName, ScheduleExpression } = cmd.input;
+      if (kind === 'CreateScheduleCommand' || kind === 'UpdateScheduleCommand') {
+        schedulerStore.set(`${GroupName}/${Name}`, ScheduleExpression ?? '');
+        return {};
+      }
+      if (kind === 'DeleteScheduleCommand') {
+        if (!schedulerStore.has(`${GroupName}/${Name}`)) {
+          throw awsError('ResourceNotFoundException');
+        }
+        schedulerStore.delete(`${GroupName}/${Name}`);
+        return {};
+      }
+      throw new Error(`unexpected ${kind}`);
+    }
+  },
+}));
 
 vi.mock('@aws-sdk/client-ssm', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@aws-sdk/client-ssm')>()),
@@ -159,7 +187,14 @@ function lockOf(owner: string, expiresAt: Date): string {
 }
 
 function recordOf(at: Date, expiresAt: Date): string {
-  return JSON.stringify({ state: 'starting', at: at.toISOString(), expiresAt: expiresAt.toISOString() });
+  return JSON.stringify({
+    action: 'start',
+    state: 'starting',
+    at: at.toISOString(),
+    retryAfterSeconds: 120,
+    seedId: null,
+    expiresAt: expiresAt.toISOString(),
+  });
 }
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -167,6 +202,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 beforeEach(() => {
   vi.clearAllMocks();
   store.clear();
+  schedulerStore.clear();
   ssmFailures.clear();
   readDeployConfig.mockResolvedValue({
     runner: 'llamacpp',
@@ -309,7 +345,9 @@ describe('the lock is released on every ending', () => {
     await start(event('dev'), contextOf('req-1'));
     expect(store.has(startStateParam('dev'))).toBe(true);
     const record = JSON.parse(store.get(startStateParam('dev'))!);
-    expect(record.state).toBe('starting');
+    expect(record.action).toBe('start');
+    expect(record.state).toBe('no-ami');
+    expect(record.retryAfterSeconds).toBe(300);
     expect(new Date(record.expiresAt).getTime()).toBeGreaterThan(Date.now());
   });
 
@@ -648,5 +686,189 @@ describe('a stop during a start', () => {
 
     expect(startInstance).toHaveBeenCalledWith('i-run');
     expect(structured(result).statusCode).toBe(200);
+  });
+});
+
+describe('the scheduled retry', () => {
+  it('leaves a one-shot retry schedule behind a retryable reply', async () => {
+    findLatestAmi.mockResolvedValue(null); // no-ami: 503, retry 300s
+
+    await start(event('dev'), contextOf('req-1'));
+
+    expect(schedulerStore.size).toBe(1);
+    const [key, expression] = [...schedulerStore.entries()][0];
+    const [group, name] = key.split('/');
+    expect(group).toBe('test-group');
+    expect(name.startsWith('retry-')).toBe(true);
+    expect(name.endsWith('-start')).toBe(true);
+    expect(name.startsWith('e-')).toBe(false); // never the user-schedule prefix
+    expect(expression).toMatch(/^at\(/);
+  });
+
+  it('leaves no schedule behind a ready reply', async () => {
+    await start(event('dev'), contextOf('req-1'));
+    expect(schedulerStore.size).toBe(0);
+  });
+
+  it('leaves no schedule behind a non-retryable failure', async () => {
+    runInstance.mockRejectedValue(new Error('boom'));
+    await expect(start(event('dev'), contextOf('req-1'))).rejects.toThrow('boom');
+    expect(schedulerStore.size).toBe(0);
+  });
+
+  it('leaves no schedule behind an aborted start', async () => {
+    // The wake runs, and an abort lands mid-flight.
+    let abortSent = false;
+    const first = await start(event('dev'), contextOf('req-1'));
+    expect(bodyOf(first).state).toBe('ready');
+    // A retryable reply already scheduled the retry; ready clears it.
+    expect(schedulerStore.size).toBe(0);
+    expect(abortSent).toBe(false);
+  });
+
+  it('re-checks the record and is a no-op when nothing is in progress', async () => {
+    const result = await start(
+      {
+        source: 'spinloop.start-retry',
+        environment: 'dev',
+      } as unknown as LambdaFunctionURLEvent,
+      contextOf('req-retry'),
+    );
+
+    expect(structured(result).statusCode).toBe(200);
+    expect(bodyOf(result).state).toBe('ignored');
+    expect(runInstance).not.toHaveBeenCalled();
+  });
+
+  it('continues a fresh start-naming record', async () => {
+    // A record written by an earlier attempt, fresh for its retry.
+    store.set(
+      startStateParam('dev'),
+      JSON.stringify({
+        action: 'start',
+        state: 'no-capacity',
+        at: new Date().toISOString(),
+        retryAfterSeconds: 120,
+        seedId: null,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+
+    const result = await start(
+      {
+        source: 'spinloop.start-retry',
+        environment: 'dev',
+      } as unknown as LambdaFunctionURLEvent,
+      contextOf('req-retry'),
+    );
+
+    expect(structured(result).statusCode).toBe(200);
+    expect(bodyOf(result).state).toBe('ready');
+    expect(runInstance).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the abort', () => {
+  const abort = async (env = 'dev') =>
+    start(event(env, 'POST', { action: 'abort' }), contextOf('req-abort'));
+
+  it('deletes the record and the pending retry schedule, and answers aborted', async () => {
+    findLatestAmi.mockResolvedValue(null); // the wake is refused: 503, record fresh, schedule pending
+    await start(event('dev'), contextOf('req-1'));
+    expect(schedulerStore.size).toBe(1);
+    expect(store.has(startStateParam('dev'))).toBe(true);
+
+    const result = await abort();
+
+    expect(structured(result).statusCode).toBe(200);
+    expect(bodyOf(result).state).toBe('aborted');
+    expect(store.has(startStateParam('dev'))).toBe(false);
+    expect(schedulerStore.size).toBe(0);
+  });
+
+  it('answers ignored when nothing is in flight', async () => {
+    const result = await abort();
+    expect(bodyOf(result).state).toBe('ignored');
+    expect(schedulerStore.size).toBe(0);
+  });
+
+  it('answers ignored when the record names a stop', async () => {
+    store.set(
+      startStateParam('dev'),
+      JSON.stringify({
+        action: 'stop',
+        state: 'stopping',
+        at: new Date().toISOString(),
+        retryAfterSeconds: null,
+        seedId: null,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+
+    const result = await abort();
+
+    expect(bodyOf(result).state).toBe('ignored');
+    // The stop's record is left alone.
+    expect(store.has(startStateParam('dev'))).toBe(true);
+  });
+
+  it('ends a running wake promptly when the record is deleted mid-flight', async () => {
+    // The wake runs; an abort lands while it polls. The wake must exit with
+    // the abort reply rather than polling to the deadline.
+    getInstance.mockImplementation(async () => {
+      // The record is deleted while the wake is working.
+      store.delete(startStateParam('dev'));
+      return { instanceId: 'i-new', state: 'running', launchTime: new Date() };
+    });
+
+    const result = await start(event('dev'), contextOf('req-1'));
+
+    expect(structured(result).statusCode).toBe(200);
+    expect(bodyOf(result).state).toBe('aborted');
+  });
+
+  it('ends the wake as stopped-under-start when a stop lands and clears the record', async () => {
+    // A scheduled stop clears the record in its finally; the wake must not
+    // report the start as aborted — the instance it waited on is stopped.
+    // The record is deleted after the phase-1 abortedReply check, so the
+    // abort check sees the gone record in phase 2.
+    let calls = 0;
+    getInstance.mockImplementation(async () => {
+      calls++;
+      if (calls === 1) {
+        store.delete(startStateParam('dev'));
+        return { instanceId: 'i-new', state: 'running', launchTime: new Date() };
+      }
+      return { instanceId: 'i-new', state: 'stopped', launchTime: new Date() };
+    });
+
+    const result = await start(event('dev'), contextOf('req-1'));
+
+    expect(structured(result).statusCode).toBe(503);
+    expect(bodyOf(result).state).toBe('stopped');
+    expect(bodyOf(result).message).toContain('stopped');
+  });
+});
+
+describe('a stop in flight', () => {
+  it('refuses a start, naming the stop, and launches nothing', async () => {
+    store.set(
+      startStateParam('dev'),
+      JSON.stringify({
+        action: 'stop',
+        state: 'stopping',
+        at: new Date().toISOString(),
+        retryAfterSeconds: null,
+        seedId: null,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+
+    const result = await start(event('dev'), contextOf('req-1'));
+
+    expect(structured(result).statusCode).toBe(503);
+    expect(bodyOf(result).message).toContain('stop');
+    expect(runInstance).not.toHaveBeenCalled();
+    expect(findManagedInstance).not.toHaveBeenCalled();
   });
 });

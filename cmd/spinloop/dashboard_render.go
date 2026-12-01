@@ -310,12 +310,22 @@ func dashStaleAfter(kind string) time.Duration {
 // current one is.
 func dashNodeView(name string, r fleet.NodeResult, a dashAction, now time.Time, staleAfter time.Duration, gauge bool, lineW int) ([]string, dashHealthTier) {
 	age := dashReadingAge(r, now, staleAfter)
+	// The record's account: a start or stop the control plane carries on the
+	// node — issued by another session, or by this one and gone on the
+	// control plane without the local action being cleared yet. The tile
+	// draws the record's verb and situation whether or not this session
+	// issued the action, so a second session's start is reported as the same
+	// situation the triggering session sees.
+	action := a
+	if action.verb == "" && r.Lifecycle.Action != "" {
+		action = dashAction{verb: r.Lifecycle.Action, phase: fleet.LifecyclePhase(r.Lifecycle, now)}
+	}
 	var b strings.Builder
 	switch {
-	case a.verb != "":
-		fmt.Fprintf(&b, "%s  %s\n", name, dashActionProgress(a, now))
-		if a.phase != nil {
-			fmt.Fprintln(&b, fleet.RenderPhase(*a.phase, now))
+	case action.verb != "":
+		fmt.Fprintf(&b, "%s  %s\n", name, dashActionProgress(action, now))
+		if action.phase != nil {
+			fmt.Fprintln(&b, fleet.RenderPhase(*action.phase, now))
 		}
 		if r.OK() {
 			if s := r.Metrics.State; s != "" {
@@ -343,7 +353,7 @@ func dashNodeView(name string, r fleet.NodeResult, a dashAction, now time.Time, 
 	}
 	lines := strings.Split(b.String(), "\n")
 	lines = lines[:len(lines)-1] // the trailing newline splits an extra empty piece
-	return lines, dashHealthTierFor(r, a, age != "")
+	return lines, dashHealthTierFor(r, action, age != "")
 }
 
 // dashReadingAge is the "· 3m ago" a panel carries once its newest reading has

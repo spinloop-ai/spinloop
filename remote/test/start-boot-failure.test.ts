@@ -23,6 +23,11 @@ const LAMBDA_ENV = {
   BOOT_LOG_GROUP: '/test/boot',
   LLAMACPP_LOG_GROUP: '/test/llamacpp',
   VLLM_LOG_GROUP: '/test/vllm',
+  SCHEDULE_GROUP: 'test-group',
+  SCHEDULER_ROLE_ARN: 'arn:aws:iam::0:role/scheduler',
+  AWS_ACCOUNT_ID: '0',
+  AWS_PARTITION: 'aws',
+  AWS_LAMBDA_FUNCTION_NAME: 'start',
 };
 
 const findManagedInstance = vi.fn();

@@ -35,7 +35,12 @@ import { isScheduledRunEvent, type ScheduledRunEvent } from '../shared/schedules
 import { decideSeedReap } from '../shared/seed/reap';
 import { latestStream, writeTerminalRecord } from '../shared/seed/status';
 import { wakeLockParam } from '../shared/wake-lock';
-import { startStateParam } from '../shared/start-state';
+import {
+  clearLifecycleRecord,
+  readLifecycleRecord,
+  recordLifecycle,
+  startStateParam,
+} from '../shared/start-state';
 
 const TAG_KEY = requireEnv('TAG_KEY');
 const TAG_VALUE = requireEnv('TAG_VALUE');
@@ -48,6 +53,10 @@ const STOP_RETENTION_MINUTES = Number(requireEnv('STOP_RETENTION_MINUTES'));
 // An undeploy clears the node's schedules through the same mirror the
 // schedule Lambda writes.
 const SCHEDULE_GROUP = requireEnv('SCHEDULE_GROUP');
+// The record a stop leaves behind expires at the stop's own time limit plus a
+// grace, so an action that dies before its reply is not reported as in flight
+// for longer than the stop it named — the same shape as the lock's own expiry.
+const STOP_RECORD_SECONDS = 120;
 
 
 type StopEvent = ScheduledEvent | LambdaFunctionURLEvent | ScheduledRunEvent;
@@ -98,38 +107,61 @@ async function manualStop(event: LambdaFunctionURLEvent): Promise<LambdaFunction
   } catch (err) {
     return jsonResponse(400, { error: (err as Error).message });
   }
-  const instance = await findManagedInstance(TAG_KEY, TAG_VALUE, [
-    { Name: `tag:${ENV_TAG_KEY}`, Values: [env] },
-  ]);
   const method = event.requestContext?.http?.method ?? 'POST';
   if (method === 'GET') {
+    const instance = await findManagedInstance(TAG_KEY, TAG_VALUE, [
+      { Name: `tag:${ENV_TAG_KEY}`, Values: [env] },
+    ]);
     return jsonResponse(200, { state: instance?.state ?? 'stopped', environment: env });
   }
   const force = event.queryStringParameters?.force === 'true';
   if (event.queryStringParameters?.action === 'undeploy') {
     return undeployEnvironment(env, event.queryStringParameters?.dryRun === 'true');
   }
-  if (instance) {
-    if (event.queryStringParameters?.action === 'pause') {
-      return pauseInstance(instance, env, force);
-    }
-    if (!force) {
-      await stopEngineDaemon(await daemonClient(env, instance));
-    }
-    await terminateInstance(instance.instanceId);
-    console.log(
-      JSON.stringify({
-        mode: 'manual',
-        action: 'terminate',
-        environment: env,
-        instanceId: instance.instanceId,
-        force,
-      }),
-    );
-    return jsonResponse(200, { state: 'terminating', environment: env });
+  // A start and a stop are never in flight together: a fresh record naming a
+  // start refuses the stop, naming the start. A record that cannot be read is
+  // reported as no start in flight — the stop proceeds and the start's own
+  // loops end it promptly, the backstop.
+  const record = await readLifecycleRecord(env);
+  if (record && record.action === 'start') {
+    console.log(JSON.stringify({ mode: 'manual', action: 'refused', environment: env }));
+    return jsonResponse(503, {
+      state: 'starting',
+      environment: env,
+      message: `a start for node ${JSON.stringify(env)} is in progress — wait for it or abort it`,
+      retry_after_seconds: record.retryAfterSeconds ?? 15,
+    });
   }
-  console.log(JSON.stringify({ mode: 'manual', action: 'noop', environment: env }));
-  return jsonResponse(200, { state: 'stopped', environment: env });
+  await recordLifecycle(env, 'stop', 'stopping', null, null, STOP_RECORD_SECONDS);
+  try {
+    const instance = await findManagedInstance(TAG_KEY, TAG_VALUE, [
+      { Name: `tag:${ENV_TAG_KEY}`, Values: [env] },
+    ]);
+    if (instance) {
+      if (event.queryStringParameters?.action === 'pause') {
+        return await pauseInstance(instance, env, force);
+      }
+      if (!force) {
+        await stopEngineDaemon(await daemonClient(env, instance));
+      }
+      await terminateInstance(instance.instanceId);
+      console.log(
+        JSON.stringify({
+          mode: 'manual',
+          action: 'terminate',
+          environment: env,
+          instanceId: instance.instanceId,
+          force,
+        }),
+      );
+      return jsonResponse(200, { state: 'terminating', environment: env });
+    }
+    console.log(JSON.stringify({ mode: 'manual', action: 'noop', environment: env }));
+    return jsonResponse(200, { state: 'stopped', environment: env });
+  } finally {
+    // The stop is done; the record it left behind is cleared on every ending.
+    await clearLifecycleRecord(env);
+  }
 }
 
 /**
@@ -161,7 +193,15 @@ async function scheduledStop(env: string): Promise<void> {
     );
     return;
   }
-  await pauseInstance(instance, env, false, 'scheduled');
+  // The scheduled stop records the action the way a manual stop does: a stop
+  // in flight is visible to every client. It is not refused — a scheduled
+  // stop lands anyway, and the start's own loops end it promptly.
+  await recordLifecycle(env, 'stop', 'stopping', null, null, STOP_RECORD_SECONDS);
+  try {
+    await pauseInstance(instance, env, false, 'scheduled');
+  } finally {
+    await clearLifecycleRecord(env);
+  }
 }
 
 /**

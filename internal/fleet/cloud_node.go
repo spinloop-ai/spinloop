@@ -45,6 +45,10 @@ type cloudNode struct {
 	// the replies that carried them have already been paid for.
 	instance Instance
 	uptime   int
+	// lifecycle is the control plane's record of a start or stop in flight
+	// for this node, from the last reply that carried one — what Lifecycle
+	// answers from, the same way Instance answers from the replies above.
+	lifecycle Lifecycle
 }
 
 // NewCloudNode builds the live node for a named cloud node. The config
@@ -70,6 +74,12 @@ func (n *cloudNode) Status(ctx context.Context) (daemon.StatusResponse, error) {
 	n.mu.Lock()
 	n.instance.BaseURL = resp.BaseURL
 	n.instance.RetainUntil = resp.RetainUntil
+	n.lifecycle = Lifecycle{
+		Action:            resp.LifecycleAction,
+		State:             resp.LifecycleState,
+		RetryAfterSeconds: resp.LifecycleRetryAfterSeconds,
+		SeedID:            resp.LifecycleSeedID,
+	}
 	n.mu.Unlock()
 	// The release is not in this reply — the stats one carries it, read from
 	// the daemon on the box — so a running node is asked for it, as the
@@ -101,6 +111,12 @@ func (n *cloudNode) Metrics(ctx context.Context) (metrics.Stats, error) {
 	n.instance.ID = resp.InstanceID
 	n.instance.Type = resp.InstanceType
 	n.instance.Version = resp.Version
+	n.lifecycle = Lifecycle{
+		Action:            resp.LifecycleAction,
+		State:             resp.LifecycleState,
+		RetryAfterSeconds: resp.LifecycleRetryAfterSeconds,
+		SeedID:            resp.LifecycleSeedID,
+	}
 	n.mu.Unlock()
 	return statsFromCloud(*resp), nil
 }
@@ -135,6 +151,28 @@ func (n *cloudNode) Instance() Instance {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.instance
+}
+
+// Lifecycle is the control plane's record of a start or stop in flight for
+// this node, from the last reply that carried one. The empty Action means no
+// lifecycle action is in flight.
+func (n *cloudNode) Lifecycle() Lifecycle {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.lifecycle
+}
+
+// Abort asks the control plane to cancel a start in flight for this node: the
+// record is cleared and the pending retry schedule is deleted, and a running
+// start ends on its next poll. It is not a stop — a launched instance is left
+// running for the idle sweep. The return is whether the control plane aborted
+// a start: the record was fresh and named a start.
+func (n *cloudNode) Abort(ctx context.Context) (bool, error) {
+	resp, err := cloud.Abort(ctx, n.cfg)
+	if err != nil {
+		return false, err
+	}
+	return resp.State == "aborted", nil
 }
 
 // LogsMatching reads this node's log store, narrowed by what the caller
@@ -182,8 +220,8 @@ func (n *cloudNode) StartWithProgress(ctx context.Context, report func(StartPhas
 		// given start takes.
 		report = func(StartPhase) {}
 	}
-	progress, onState := StartPhases(report)
-	resp, err := cloud.Start(ctx, n.cfg, progress, onState, nil)
+	progress, onPhase := StartPhases(report)
+	resp, err := cloud.Start(ctx, n.cfg, progress, onPhase, nil)
 	if err != nil {
 		return daemon.StatusResponse{}, err
 	}

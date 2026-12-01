@@ -2,30 +2,39 @@
 
 ## 1. Shared record module
 
-- [x] 1.1 Add `remote/lambda/shared/start-state.ts`: `startStateParam(env)`, `recordStart(env, retryAfterSeconds)` (writes `{state: "starting", at, expiresAt}` via PutParameter, best-effort), `recordFresh(env)` (reads and reports `expiresAt > now`, failing soft), and `clearStartRecord(env)` (best-effort delete). Verify with a new `remote/test/start-state.test.ts` covering the write, the freshness judgement, the read-failure case and the delete.
+- [x] 1.1 Extend `remote/lambda/shared/start-state.ts`: the record becomes `{action, state, at, retryAfterSeconds, seedId, expiresAt}` — `recordStart(env, action, state, retryAfterSeconds, seedId)` writes it (PutParameter, best-effort), `recordFresh(env)` reads it and reports `expiresAt > now` (failing soft), `recordStartInProgress(env)` reports a fresh record naming a start, `clearStartRecord(env)` deletes it. Add the retry-schedule naming and creation helpers: `startRetryScheduleName(env)` → `retry-<hash>-start`, `scheduleStartRetry(env, retryAfterSeconds)` and `deleteStartRetry(env)` — the name deliberately does not match the user-schedule prefix `e-<hash>-`, so the schedule reconciler leaves it alone. Verify with a new `remote/test/start-state.test.ts` covering the write, the freshness judgement, the action/state/seed id carried through, the read-failure case and the delete.
 
-## 2. Start Lambda records the start
+## 2. Start Lambda owns the lifecycle
 
-- [x] 2.1 In `remote/lambda/start/index.ts`, after `wakeLocked()` returns in `wake()`, inspect the reply: a 503 writes the record with the reply's `retry_after_seconds` (plus a grace); anything else clears the record. Verify with tests in `remote/test/wake-lock-start.test.ts` (and the existing start tests) that a retryable reply leaves a fresh record, that ready clears it, and that a non-retryable failure clears it.
-- [x] 2.2 In the status branch, `starting` is `wakeLockHeld(env) || recordFresh(env)`, so a start waiting between attempts reports `starting` + `start_in_progress: true`. Verify with tests that a fresh record reports `starting` (instance absent, stopped, pending), a stale record does not, an unreadable record does not fail the read, and an unreadable lock still does not fail the read.
+- [x] 2.1 In `remote/lambda/start/index.ts`, the trigger (`POST`): reads the deploy config (503 unconfigured), finds the EIP/security group (503 undeployed), refuses a start while a stop is in flight (record fresh naming a stop → 503 naming the stop), writes the record at the start of the work, takes the wake lock, runs `wakeLocked()`, releases the lock in the `finally`, returns the wake's reply. Verify with tests that a start in flight is reported and a stop in flight refuses the start.
+- [x] 2.2 In the wake's retryable paths, the wrapper refreshes the record (phase + nominal retry time + seed id), schedules the one-shot retry at the reply's retry time, and deletes the schedule when the start finishes or is aborted. The ready and non-retryable paths clear the record and delete the schedule. Verify with tests in `remote/test/wake-lock-start.test.ts` that a retryable reply leaves a fresh record and a schedule, ready clears both, and a non-retryable failure clears both.
+- [x] 2.3 In `remote/lambda/start/index.ts`, the polling loops check the record each iteration; a record gone — aborted or cleared — ends the wake promptly with a reply naming the abort. Verify with a test that a running wake sees a deleted record and exits.
+- [x] 2.4 In `remote/lambda/start/index.ts`, the `?action=abort` path: deletes the record and the pending retry schedule, answers `200 {state: 'aborted'}`; a record absent, stale or naming a stop answers `200 {state: 'ignored'}` and drives nothing. Verify with tests.
+- [x] 2.5 In `remote/lambda/start/index.ts`, a scheduled invocation (`source: 'spinloop.start-retry'`) routes to a retry path that re-checks the record first — a fresh start-naming record continues the wake, anything else is a no-op — and calls the same `wake()` the on-demand trigger calls. Verify with tests.
 
-## 3. Stats Lambda reports the recorded start
+## 3. Stop Lambda records and refuses
 
-- [x] 3.1 In `remote/lambda/stats/index.ts`, the not-running branch takes the record as a second source of "a start is in progress" and reports `starting` when a start is in progress and the instance is absent, stopped or pending. Verify with tests in `remote/test/stats.test.ts` (or a sibling) that a fresh record reports `starting`, a stale record does not, and a running instance still reports `running`.
+- [x] 3.1 In `remote/lambda/stop/index.ts`, the stop writes the record at the start of the stop (`stop`, `stopping`, expiry ≈ now + 120 s) and clears it when the stop returns; it refuses a stop while a start is in flight (record fresh naming a start → 503 naming the start). Verify with tests in `remote/test/undeploy.test.ts` and the stop tests.
+- [x] 3.2 Undeploy deletes the record beside the lock as today. Verify with the undeploy test.
 
-## 4. Undeploy clears the record
+## 4. Stats and status carry the record
 
-- [x] 4.1 In `remote/lambda/stop/index.ts`, the undeploy path deletes the start-state record beside the wake-lock (dry run reports it, real run deletes it). Verify with a test in `remote/test/undeploy.test.ts` that the released list includes the record and that nothing is deleted on a dry run.
+- [x] 4.1 In `remote/lambda/stats/index.ts`, the not-running branch reports `starting`/`stopping` and carries the record's phase, nominal retry time and seed id. Verify with tests in `remote/test/stats.test.ts`.
+- [x] 4.2 In `remote/lambda/start/index.ts` (the status branch) and the stats reply, the record's fields are carried alongside the existing `start_in_progress` flag, which stays true while a start is in progress (lock held or record fresh naming a start) and false otherwise. Verify with tests.
 
-## 5. CDK grants and stack
+## 5. CDK grants
 
-- [x] 5.1 In `remote/lib/llm-stack.ts`, grant the start Lambda `ssm:DeleteParameter` on `/cloud-vm-llm/*/start-state` and the stop Lambda the same (undeploy). Verify with the stack tests (`remote/test/stack.test.ts`) and a `pnpm test` run.
+- [x] 5.1 In `remote/lib/llm-stack.ts`, grant the start Lambda `scheduler:CreateSchedule` and `scheduler:DeleteSchedule` on the schedule group, beside the wake-lock grant; the stop Lambda keeps the record grant. Verify with `remote/test/stack.test.ts` and a `pnpm test` run.
 
-## 6. Dashboard health tier
+## 6. CLI and dashboard
 
-- [x] 6.1 In `cmd/spinloop/dashboard_render.go`, `dashHealthTierFor` maps a `starting` state to attention (yellow). Verify with a test in `cmd/spinloop/dashboard_render_test.go` or `fleet_dashboard_test.go` that a `starting` reading reads attention with no action in flight.
+- [x] 6.1 In `internal/cloud/cloud.go`, `Start` triggers the wake once; on a retryable reply it polls the status, rendering the phase the record names ("waiting for capacity — retrying in N"), until ready or the user gives up. A second session's `cloud start` is refused by the trigger (503); it reads the status and reports the phase once and exits. Abort is a real cancellation (`?action=abort`). Verify with Go tests in `internal/cloud/cloud_test.go` (or sibling).
+- [x] 6.2 In `cmd/spinloop/cloud.go`, `cloud start` renders the outcome from the trigger reply, then polls the status; a second session reports the phase once and exits.
+- [x] 6.3 In `internal/fleet/cloud_node.go` and `internal/fleet/start_phase.go`, the cloud node's start uses the trigger+poll model; the dashboard phase renders from the status reply rather than a local phase machine. Verify with Go tests.
+- [x] 6.4 In `cmd/spinloop/dashboard_model.go` and `cmd/spinloop/dashboard_render.go`, the phase renders from the last status reply; the abort key calls the real abort action; `startOffered()` hides start for an already-starting node; the abort key is offered for a recorded start too. Verify with tests in `cmd/spinloop/dashboard_test.go` (or sibling).
+- [x] 6.5 In `internal/fleet/wake.go`, the fleet wake path uses the same trigger+poll model. Verify with tests.
 
 ## 7. Documentation
 
-- [x] 7.1 Update `docs/commands/cloud.md` (the "While a start is under way" paragraph: a start waiting for capacity is now shown, not hidden), `docs/maintainer/internals.md` (the lock paragraph: the record and its expiry) and `docs/troubleshooting.md` if it claims capacity-waiting starts are not shown. Verify by reading the changed sections.
+- [x] 7.1 Update `docs/commands/cloud.md`, `docs/maintainer/internals.md`, `docs/commands/fleet.md` and `docs/troubleshooting.md` to describe the lifecycle record, the scheduled retry, the abort, the symmetric arbitration and the stop record. Verify by reading the changed sections.
 - [x] 7.2 Run the full suites: `pnpm test` (remote) and `go test ./... -cover` (Go), with the docs updated. Verify both pass with coverage >= 80%.

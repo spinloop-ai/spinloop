@@ -164,6 +164,16 @@ type Response struct {
 	// evidence. Undeploy-reply-only.
 	DryRun *bool  `json:"dryRun"`
 	Error  string `json:"error"`
+	// LifecycleAction names the action the lifecycle record carries while a start or stop is in flight — "start" or "stop". Empty when no lifecycle action is in progress.
+	LifecycleAction string `json:"lifecycle_action"`
+	// LifecycleState is the record's phase, carried verbatim — e.g. "starting", "no-capacity", "seeding", "stopping". Empty when no lifecycle action is in progress.
+	LifecycleState string `json:"lifecycle_state"`
+	// LifecycleRetryAfterSeconds is the record's nominal wait in seconds, carried only while the record names one.
+	LifecycleRetryAfterSeconds int `json:"lifecycle_retry_after_seconds,omitempty"`
+	// LifecycleSeedID is the seed id the record names while the weights seed. Empty otherwise.
+	LifecycleSeedID string `json:"lifecycle_seed_id"`
+	// StartInProgress is the control plane's own flag: a start is in progress — the wake lock held or the record fresh and naming a start.
+	StartInProgress bool `json:"start_in_progress"`
 }
 
 // instanceTypePattern is the shape of an EC2 instance type: a lowercase family
@@ -230,19 +240,28 @@ func Deploy(ctx context.Context, cfg Config, dc inference.DeployConfig, allowedC
 	return resp, nil
 }
 
-// startRetryWait is how long Start waits before retrying a dropped
-// connection. A variable so tests can shorten it.
-var startRetryWait = 5 * time.Second
+// startPollEvery is how often the status is re-read while a start waits between attempts. A variable so tests can shorten it.
+var startPollEvery = 2 * time.Second
 
-// StateInFlight is the state Start reports to its onState observer when a new
-// attempt is issued and no response has come back yet. It is a client-side
-// report of the client's own situation — no Lambda reply ever carries it. An
-// in-flight attempt supersedes an earlier no-capacity report: that report
-// described the previous attempt, and a refusal of the new one comes back
-// within seconds of trying each zone, while a successful one holds its request
-// while the instance boots. An observer reading it should describe a start as
-// underway, not a capacity wait.
-const StateInFlight = "in-flight"
+// Phase is a start's current situation as the caller reports it: the local
+// attempt (the trigger blocked on its own request), or the record's account of
+// the environment — its state, nominal retry time and seed id. The control
+// plane carries the record, so a second session's start is reported as the
+// same situation the triggering session sees.
+type Phase struct {
+	// InFlight marks the trigger's own attempt: no reply has come back.
+	InFlight bool
+	// State is the record's phase — e.g. "starting", "no-capacity", "seeding", "stopping".
+	State string
+	// RetryAfterSeconds is the record's nominal wait, in seconds; zero when the record names none.
+	RetryAfterSeconds int
+	// SeedID is the seed id the record names while the weights seed.
+	SeedID string
+}
+
+// StateInFlightPhase is the phase Start reports while the trigger is blocked
+// on its own attempt.
+var StateInFlightPhase = Phase{InFlight: true}
 
 // stateSeeding is the control plane's word for "the weights are still being
 // fetched" — no instance has been launched yet, so there is no boot to wait
@@ -251,7 +270,7 @@ const StateInFlight = "in-flight"
 const stateSeeding = "seeding"
 
 // giveUpWaiting is Start's error when the caller's deadline expires mid-wait.
-// When the last reply was the seeding state, the useful next steps are
+// When the last record was the seeding state, the useful next steps are
 // following the seed and resuming the wait, so the error carries both.
 func giveUpWaiting(ctx context.Context, state, seedID string) error {
 	if state == stateSeeding && seedID != "" {
@@ -261,24 +280,102 @@ func giveUpWaiting(ctx context.Context, state, seedID string) error {
 	return fmt.Errorf("gave up waiting for the endpoint: %w", ctx.Err())
 }
 
-// Start boots the instance and blocks until the model is serving, retrying
-// while the endpoint reports it is still starting. progress is called with a
-// status line before each wait. onState, when non-nil, is called with the raw
-// state of every poll that returns a response, and with StateInFlight when a
-// new attempt is issued and its response has not come back, so a caller can
-// describe what is happening (booting versus waiting for capacity) rather than
-// assume a boot is underway.
+// recordPhaseLine renders a record's phase as one status line — the line a
+// caller prints while the control plane carries a start or stop, and the line
+// the dashboard tile draws.
+func recordPhaseLine(phase Phase) string {
+	if phase.InFlight {
+		return "waking the instance…"
+	}
+	switch phase.State {
+	case "no-capacity":
+		line := "waiting for capacity"
+		return line + retrySuffix(phase.RetryAfterSeconds)
+	case "seeding":
+		line := "seeding the weights"
+		if phase.SeedID != "" {
+			line += " (seed " + phase.SeedID + ")"
+		}
+		return line + retrySuffix(phase.RetryAfterSeconds)
+	case "quota-exceeded":
+		return "quota exceeded" + retrySuffix(phase.RetryAfterSeconds)
+	case "no-ami":
+		return "no AMI available" + retrySuffix(phase.RetryAfterSeconds)
+	case "stopping":
+		return "stopping"
+	default:
+		if phase.State == "" {
+			return ""
+		}
+		return phase.State + retrySuffix(phase.RetryAfterSeconds)
+	}
+}
+
+// retrySuffix renders the nominal wait as " — retrying in N", or "" when the
+// record names no wait.
+func retrySuffix(retryAfterSeconds int) string {
+	if retryAfterSeconds <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" — retrying in %s", formatDuration(retryAfterSeconds))
+}
+
+// formatDuration renders a whole number of seconds in the shape the fleet
+// surfaces already print an uptime in.
+func formatDuration(secs int) string {
+	h, m, s := secs/3600, (secs/60)%60, secs%60
+	switch {
+	case h > 0:
+		return fmt.Sprintf("%dh %dm %ds", h, m, s)
+	case m > 0:
+		return fmt.Sprintf("%dm %ds", m, s)
+	default:
+		return fmt.Sprintf("%ds", s)
+	}
+}
+
+// preLockRefusal reports whether the wake's reply was a refusal made before
+// it took the lock — an unconfigured or undeployed node, a stop in flight,
+// or another start holding the lock. Such a reply carries no record: it is
+// not a wait this start is in, and a caller should report it once and exit.
+func preLockRefusal(resp *Response) bool {
+	if resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		return false
+	}
+	switch resp.State {
+	case "unconfigured", "undeployed":
+		return true
+	case "starting":
+		// The deadline reply carries no message; the pre-lock refusals do.
+		return resp.Message != ""
+	}
+	return false
+}
+
+// Start boots the instance and blocks until the model is serving. The trigger
+// is POSTed once: the control plane owns the retry loop — the record and the
+// one-shot schedule continue the start after this call returns, whatever
+// happens to this process, so a CLI session that dies mid-attempt does not
+// strand the start.
 //
-// A start holds one long-lived request while the instance boots, so a network
-// blip mid-wait (switching networks, a dropped VPN) surfaces as a transport
-// error even though the boot continues server-side. Those are retried within
-// the caller's deadline: the wake is idempotent — a repeated call reattaches
-// to the same booting instance — so retrying never launches a second one.
+// On a ready reply Start returns the response. On a retryable reply — the
+// wake's own wait, carrying a fresh record — Start polls the status, reporting
+// the record's phase each time, until the node is ready or the caller's
+// deadline expires. On a pre-lock refusal — another start in flight, a stop in
+// flight, an unconfigured or undeployed node — Start reads the status once,
+// reports the phase once and exits with the refusal's reason. A connection
+// dropped mid-attempt is handled the same way as a retryable reply: the wake
+// continues server-side, so the caller observes it rather than re-POSTing the
+// trigger.
+//
+// progress is called with the rendered phase line; onPhase is called with the
+// phase behind it — the local attempt, or the record's account of the
+// environment — so a caller can render or discard either. Both may be nil.
 //
 // When retainUntil is non-nil, the instance's Retain-Until tag is set so the
 // idle sweep does not terminate it before the stated deadline; the parameter
-// rides on every retry, since every retry is the same start.
-func Start(ctx context.Context, cfg Config, progress func(string), onState func(string), retainUntil *time.Time) (*Response, error) {
+// rides on the one trigger, since the trigger is the one start.
+func Start(ctx context.Context, cfg Config, progress func(string), onPhase func(Phase), retainUntil *time.Time) (*Response, error) {
 	startURL := cfg.StartURL
 	if retainUntil != nil {
 		u, err := url.Parse(startURL)
@@ -289,66 +386,133 @@ func Start(ctx context.Context, cfg Config, progress func(string), onState func(
 			startURL = u.String()
 		}
 	}
-	// The last reply's state and seed id, for the give-up error: a deadline
+	// The last record's phase and seed id, for the give-up error: a deadline
 	// that expires mid-seed is not the same situation as one that expires
 	// mid-boot, and the operator should be told which.
 	lastState := ""
 	lastSeedID := ""
-	for {
-		// Supersedes whatever the previous attempt reported — including a
-		// no-capacity reply: this attempt has not refused anything yet, and a
-		// refusal arrives long before a boot would, so the observer should not
-		// keep reading the older attempt's verdict while this one is in flight.
-		if onState != nil {
-			onState(StateInFlight)
-		}
-		resp, err := call(ctx, cfg, http.MethodPost, startURL, nil)
-		if err != nil {
-			var urlErr *url.Error
-			if ctx.Err() == nil && errors.As(err, &urlErr) {
-				progress(fmt.Sprintf("connection dropped (%v); retrying in %s", urlErr.Unwrap(), startRetryWait))
-				select {
-				case <-ctx.Done():
-					return nil, giveUpWaiting(ctx, lastState, lastSeedID)
-				case <-time.After(startRetryWait):
-				}
-				continue
-			}
-			return nil, err
-		}
-		if onState != nil {
-			onState(resp.State)
-		}
-		switch {
-		case resp.StatusCode == http.StatusOK && resp.State == "ready":
-			return resp, nil
-		case resp.StatusCode == http.StatusServiceUnavailable:
-			lastState, lastSeedID = resp.State, resp.SeedID
-			wait := resp.RetryAfterSeconds
-			if wait <= 0 {
-				wait = 1
-			}
-			// "instance <state>" would be a lie while the weights seed: there
-			// is no instance yet, and the seed is what the operator follows.
-			if resp.State == stateSeeding && resp.SeedID != "" {
-				progress(fmt.Sprintf("seeding the weights (seed %s); retrying in %ds", resp.SeedID, wait))
-			} else {
-				progress(fmt.Sprintf("instance %s; retrying in %ds", resp.State, wait))
-			}
-			select {
-			case <-ctx.Done():
-				return nil, giveUpWaiting(ctx, lastState, lastSeedID)
-			case <-time.After(time.Duration(wait) * time.Second):
-			}
-		default:
-			hint := ""
-			if resp.StatusCode == http.StatusForbidden {
-				hint = forbiddenHint(cfg.Region, resp.Message)
-			}
-			return nil, fmt.Errorf("start failed (HTTP %d, state %q)%s: %s",
-				resp.StatusCode, resp.State, hint, resp.Message)
+	// The phase this start last reported — the transition rule. The status
+	// polls repeat the same phase; only a move between situations is reported,
+	// so a caller's progress lines mark the changes rather than the ticks.
+	lastReported := Phase{InFlight: true}
+	report := func(phase Phase) {
+		lastState, lastSeedID = phase.State, phase.SeedID
+		lastReported = phase
+		if onPhase != nil {
+			onPhase(phase)
 		}
 	}
+	report(StateInFlightPhase)
+	resp, err := call(ctx, cfg, http.MethodPost, startURL, nil)
+	if err != nil {
+		// The connection dropped mid-attempt. The wake continues server-side,
+		// so observe it rather than re-POSTing the trigger.
+		if progress != nil {
+			progress("connection dropped; the start continues — watching it")
+		}
+		return pollStart(ctx, cfg, report, &lastState, &lastSeedID, &lastReported)
+	}
+	switch {
+	case resp.StatusCode == http.StatusOK && resp.State == "ready":
+		return resp, nil
+	case resp.StatusCode == http.StatusOK && resp.State == "aborted":
+		return nil, errors.New("the start was aborted")
+	case resp.StatusCode == http.StatusServiceUnavailable && preLockRefusal(resp):
+		// Another session's start, a stop in flight, or an unconfigured or
+		// undeployed node: report the phase once and exit. The report carries the
+		// other start's situation — the record names a start — and is skipped
+		// for a stop, whose phase this start does not carry.
+		if status, serr := Status(ctx, cfg); serr == nil && status != nil && status.LifecycleAction == "start" {
+			report(Phase{State: status.LifecycleState, RetryAfterSeconds: status.LifecycleRetryAfterSeconds, SeedID: status.LifecycleSeedID})
+		}
+		if resp.Message != "" {
+			return nil, errors.New(resp.Message)
+		}
+		return nil, errors.New("the start was refused")
+	case resp.StatusCode == http.StatusServiceUnavailable:
+		// The wake's own retryable reply — the record is fresh and the control
+		// plane continues the start. Observe it.
+		lastState, lastSeedID = resp.State, resp.SeedID
+		return pollStart(ctx, cfg, report, &lastState, &lastSeedID, &lastReported)
+	default:
+		hint := ""
+		if resp.StatusCode == http.StatusForbidden {
+			hint = forbiddenHint(cfg.Region, resp.Message)
+		}
+		return nil, fmt.Errorf("start failed (HTTP %d, state %q)%s: %s",
+			resp.StatusCode, resp.State, hint, resp.Message)
+	}
+}
+
+// pollStart watches a start the control plane is carrying: it polls the
+// status, reporting the record's phase each time the situation changes, until
+// the node is ready or the caller's deadline expires. It returns the status as
+// the ready response — the caller treats the node being up as the start's
+// outcome — or the give-up error.
+//
+// The record is gone — deleted by an abort, a scheduled stop or an undeploy —
+// without the node being up: the start ended, and the caller reports the end
+// rather than watch a start nothing will carry. A running node is the one
+// other way out, and it is a success whatever cleared the record.
+func pollStart(ctx context.Context, cfg Config, report func(Phase), lastState, lastSeedID *string, lastReported *Phase) (*Response, error) {
+	for {
+		status, err := Status(ctx, cfg)
+		if err == nil && status != nil {
+			if status.LifecycleAction != "" {
+				phase := Phase{State: status.LifecycleState, RetryAfterSeconds: status.LifecycleRetryAfterSeconds, SeedID: status.LifecycleSeedID}
+				if phase.State != lastReported.State || phase.SeedID != lastReported.SeedID {
+					report(phase)
+				}
+				*lastState, *lastSeedID = status.LifecycleState, status.LifecycleSeedID
+			}
+			switch status.State {
+			case "running":
+				// The node is up — the start finished, whether this session's
+				// wake or a scheduled retry carried it.
+				status.State = "ready"
+				return status, nil
+			case "stopping":
+				return nil, errors.New("a stop is in progress on the node — the start cannot finish until it lands")
+			case "undeployed":
+				return nil, errors.New("the node was undeployed while the start was in flight")
+			}
+			// The record is gone and the node is not up: the start ended — an
+			// abort, a scheduled stop, a lost retry — and nothing will carry it
+			// to ready, so report the end rather than watch until the deadline.
+			if status.LifecycleAction == "" && status.State != "running" {
+				return nil, fmt.Errorf("the start ended — the node is %s", status.State)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, giveUpWaiting(ctx, *lastState, *lastSeedID)
+		case <-time.After(startPollEvery):
+		}
+	}
+}
+
+// Abort asks the control plane to cancel a start in progress: the record is
+// cleared, the pending retry schedule is deleted, and a running start ends on
+// its next poll. It is not a stop — any launched instance is left running for
+// the idle sweep. The abort is start-only: a stop in flight is not aborted.
+// The reply carries the abort's outcome — "aborted" when a start was in
+// flight, "ignored" when none was.
+func Abort(ctx context.Context, cfg Config) (*Response, error) {
+	u, err := url.Parse(cfg.StartURL)
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	q.Set("action", "abort")
+	u.RawQuery = q.Encode()
+	resp, err := call(ctx, cfg, http.MethodPost, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, controlReplyError(cfg.Region, "abort", resp)
+	}
+	return resp, nil
 }
 
 // Status reports the instance state and endpoint health without side effects.
@@ -403,12 +567,12 @@ func Pause(ctx context.Context, cfg Config, force bool) (*Response, error) {
 // the wake fails after the stop takes effect, the error says the instance is
 // stopped and that Start will bring it back — the very state a manual pause
 // leaves behind.
-func Restart(ctx context.Context, cfg Config, force bool, progress func(string), onState func(string)) (*Response, error) {
+func Restart(ctx context.Context, cfg Config, force bool, progress func(string), onPhase func(Phase)) (*Response, error) {
 	if _, err := Pause(ctx, cfg, force); err != nil {
 		return nil, err
 	}
 	progress("stopped; waking it")
-	resp, err := Start(ctx, cfg, progress, onState, nil)
+	resp, err := Start(ctx, cfg, progress, onPhase, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w — the instance is stopped; `spinloop cloud start` will bring it back", err)
 	}
@@ -782,6 +946,14 @@ type StatsResponse struct {
 	// or its deadline has already passed — the reply carries it only while it
 	// still keeps the instance alive — and for control planes that predate keep.
 	RetainUntil string `json:"retainUntil"`
+	// LifecycleAction names the action the lifecycle record carries while a start or stop is in progress — "start" or "stop". Empty when no lifecycle action is in progress.
+	LifecycleAction string `json:"lifecycle_action"`
+	// LifecycleState is the record's phase, carried verbatim — e.g. "starting", "no-capacity", "seeding", "stopping". Empty when no lifecycle action is in progress.
+	LifecycleState string `json:"lifecycle_state"`
+	// LifecycleRetryAfterSeconds is the record's nominal wait in seconds, carried only while the record names one.
+	LifecycleRetryAfterSeconds int `json:"lifecycle_retry_after_seconds,omitempty"`
+	// LifecycleSeedID is the seed id the record names while the weights seed. Empty otherwise.
+	LifecycleSeedID string `json:"lifecycle_seed_id"`
 }
 
 // The stat sub-types are aliases into internal/metrics, their canonical home

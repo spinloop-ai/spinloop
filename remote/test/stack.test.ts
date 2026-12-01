@@ -405,10 +405,10 @@ describe('LlmStack (control plane)', () => {
 
   it('gives the schedule Lambda its group, role and target functions, and scopes its Scheduler writes to the group', () => {
     const fns = template.findResources('AWS::Lambda::Function') as Record<string, any>;
-    // SCHEDULE_GROUP alone does not identify it — the stop Lambda's undeploy
-    // is given the same group — so match on the role and target ARNs it alone has.
+    // The schedule Lambda is told apart by STOP_FN_ARN, which no other Lambda
+    // is given — the start Lambda is given the same group and role.
     const schedule = Object.values(fns).find((f) =>
-      f.Properties.Environment?.Variables?.SCHEDULER_ROLE_ARN !== undefined,
+      f.Properties.Environment?.Variables?.STOP_FN_ARN !== undefined,
     );
     expect(schedule).toBeDefined();
     const vars = Object.keys(schedule.Properties.Environment.Variables).sort();
@@ -418,14 +418,50 @@ describe('LlmStack (control plane)', () => {
 
     const statements = allPolicyStatements(template);
     const writes = statements.filter((s) => [s.Action].flat().includes('scheduler:CreateSchedule'));
-    expect(writes).toHaveLength(1);
-    expect([writes[0].Action].flat().sort()).toEqual([
+    // One statement per Lambda that writes schedules: the schedule Lambda
+    // (create/update/delete) and the start Lambda (create/delete, the
+    // one-shot retry).
+    expect(writes).toHaveLength(2);
+    const scheduleWrite = writes.find((s) => [s.Action].flat().includes('scheduler:UpdateSchedule'));
+    expect([scheduleWrite!.Action].flat().sort()).toEqual([
       'scheduler:CreateSchedule',
       'scheduler:DeleteSchedule',
       'scheduler:UpdateSchedule',
     ]);
-    expect(JSON.stringify(writes[0].Resource)).not.toBe('"*"');
-    expect(JSON.stringify(writes[0].Resource)).toContain(':schedule/');
+    expect(JSON.stringify(scheduleWrite!.Resource)).not.toBe('"*"');
+    expect(JSON.stringify(scheduleWrite!.Resource)).toContain(':schedule/');
+  });
+
+  it('gives the start Lambda the one-shot retry grants and the runtime-derived ARN env', () => {
+    const fns = template.findResources('AWS::Lambda::Function') as Record<string, any>;
+    const start = Object.values(fns).find((f) =>
+      String(f.Properties.Description).includes('Launches an environment instance'),
+    );
+    const env = start!.Properties.Environment.Variables;
+    // The retry schedule lives in the same group and runs as the same role;
+    // the Lambda's own ARN is derived at runtime, so it is not an env var.
+    expect(env.SCHEDULE_GROUP).toBeDefined();
+    expect(env.SCHEDULER_ROLE_ARN).toBeDefined();
+    expect(env.AWS_ACCOUNT_ID).toBeDefined();
+    expect(env.AWS_PARTITION).toBeDefined();
+    expect(env.START_FN_ARN).toBeUndefined();
+
+    const policies = template.findResources('AWS::IAM::Policy');
+    const startPolicy = Object.values(policies).find((p) =>
+      String(p.Properties.PolicyName).startsWith('StartFnServiceRoleDefaultPolicy'),
+    );
+    const statements = startPolicy!.Properties.PolicyDocument.Statement as {
+      Action: string | string[];
+      Resource?: unknown;
+    }[];
+    const retryWrite = statements.find((s) => [s.Action].flat().includes('scheduler:CreateSchedule'));
+    expect([retryWrite!.Action].flat().sort()).toEqual([
+      'scheduler:CreateSchedule',
+      'scheduler:DeleteSchedule',
+      'scheduler:UpdateSchedule',
+    ]);
+    expect(JSON.stringify(retryWrite!.Resource)).toContain(':schedule/');
+    expect(JSON.stringify(retryWrite!.Resource)).not.toBe('"*"');
   });
 
   it('keeps the idle sweep as the only classic rule: user schedules live in Scheduler', () => {

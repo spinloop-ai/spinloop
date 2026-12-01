@@ -383,6 +383,23 @@ export class LlmStack extends cdk.Stack {
       ENGINE_PORT: String(cfg.enginePort),
     };
 
+    // Scheduler group for user-defined start/stop schedules (the schedule
+    // Lambda below fills it in). Created here rather than beside the schedule
+    // Lambda because the stop Lambda's undeploy must clear a node's
+    // schedules too, and the start Lambda's one-shot retry must live in the
+    // same group, so both take the group's name from the same construct.
+    const scheduleGroup = new scheduler.CfnScheduleGroup(this, 'ScheduleGroup');
+    const scheduleArnPattern = `arn:${cdk.Aws.PARTITION}:scheduler:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:schedule/${scheduleGroup.ref}/*`;
+
+    // What a schedule runs as: invoke the start or stop Lambda, nothing else.
+    // The start Lambda's one-shot retry schedule is a target of the same role.
+    const schedulerRole = new iam.Role(this, 'SchedulerRole', {
+      description: 'Assumed by EventBridge Scheduler to run scheduled starts, stops and start retries',
+      assumedBy: new iam.ServicePrincipal('scheduler.amazonaws.com', {
+        conditions: { StringEquals: { 'aws:SourceAccount': cdk.Aws.ACCOUNT_ID } },
+      }),
+    });
+
     const startFn = new nodejs.NodejsFunction(this, 'StartFn', {
       description: 'Launches an environment instance (or re-wakes a stopped one; per-AZ capacity fallback) and waits until it serves',
       entry: path.join(__dirname, '..', 'lambda', 'start', 'index.ts'),
@@ -422,6 +439,13 @@ export class LlmStack extends cdk.Stack {
         BOOT_LOG_GROUP: bootLogGroup.logGroupName,
         // The environment's EIP, security group, API key and deploy-config are
         // all found at wake by the environment name — not baked into the env.
+        // The one-shot retry schedule: the group it lives in and the role
+        // Scheduler assumes. The start Lambda's own ARN is derived at runtime
+        // from its own name — a function cannot name its own ARN in its own props.
+        SCHEDULE_GROUP: scheduleGroup.ref,
+        SCHEDULER_ROLE_ARN: schedulerRole.roleArn,
+        AWS_ACCOUNT_ID: cdk.Aws.ACCOUNT_ID,
+        AWS_PARTITION: cdk.Aws.PARTITION,
       },
     });
     // RunInstances resource-level scoping is impractical (it spans instance,
@@ -501,13 +525,16 @@ export class LlmStack extends cdk.Stack {
         resources: [envSecretArn],
       }),
     );
-
-    // Scheduler group for user-defined start/stop schedules (the schedule
-    // Lambda below fills it in). Created here rather than beside the schedule
-    // Lambda because the stop Lambda's undeploy must clear a node's
-    // schedules too, so both take the group's name from the same construct.
-    const scheduleGroup = new scheduler.CfnScheduleGroup(this, 'ScheduleGroup');
-    const scheduleArnPattern = `arn:${cdk.Aws.PARTITION}:scheduler:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:schedule/${scheduleGroup.ref}/*`;
+    // The one-shot retry schedule: created and deleted by the start Lambda on
+    // every retryable reply, so the start continues after the client that
+    // began it is gone. The name is never the user-schedule prefix, so the
+    // schedule mirror leaves it alone.
+    startFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['scheduler:CreateSchedule', 'scheduler:UpdateSchedule', 'scheduler:DeleteSchedule'],
+        resources: [scheduleArnPattern],
+      }),
+    );
 
     const stopFn = new nodejs.NodejsFunction(this, 'StopFn', {
       description:
@@ -588,6 +615,16 @@ export class LlmStack extends cdk.Stack {
           `arn:${cdk.Aws.PARTITION}:ssm:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:parameter/cloud-vm-llm/*/deploy-config`,
           `arn:${cdk.Aws.PARTITION}:ssm:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:parameter/cloud-vm-llm/*/schedules`,
           `arn:${cdk.Aws.PARTITION}:ssm:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:parameter/cloud-vm-llm/*/wake-lock`,
+          `arn:${cdk.Aws.PARTITION}:ssm:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:parameter/cloud-vm-llm/*/start-state`,
+        ],
+      }),
+    );
+    // The stop records the action it is running — the same parameter the
+    // start Lambda writes — and clears it when the stop returns.
+    stopFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['ssm:PutParameter'],
+        resources: [
           `arn:${cdk.Aws.PARTITION}:ssm:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:parameter/cloud-vm-llm/*/start-state`,
         ],
       }),
@@ -842,16 +879,9 @@ export class LlmStack extends cdk.Stack {
     // Schedules — cron-driven start and stop per environment. The schedule
     // Lambda keeps each environment's list in SSM and mirrors it into
     // EventBridge Scheduler schedules in this group (the group itself, and
-    // its ARN pattern, are created above with the stop Lambda); Scheduler
+    // its ARN pattern, are created above with the start Lambda); Scheduler
     // (not a classic rule) because it takes an IANA time zone and follows
     // daylight saving.
-    // What a schedule runs as: invoke the start or stop Lambda, nothing else.
-    const schedulerRole = new iam.Role(this, 'SchedulerRole', {
-      description: 'Assumed by EventBridge Scheduler to run scheduled starts and stops',
-      assumedBy: new iam.ServicePrincipal('scheduler.amazonaws.com', {
-        conditions: { StringEquals: { 'aws:SourceAccount': cdk.Aws.ACCOUNT_ID } },
-      }),
-    });
     startFn.grantInvoke(schedulerRole);
     stopFn.grantInvoke(schedulerRole);
 

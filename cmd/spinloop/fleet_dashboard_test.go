@@ -38,6 +38,11 @@ type fakeDashNode struct {
 	startReply *daemon.StatusResponse // Start answers with this instead of running
 	log        []byte                 // the engine log Logs reads slices of
 	logErr     error                  // Logs answers this instead
+	// aborts counts the aborts the control plane was asked to perform, and
+	// abortErr makes the next one fail — the abort is what a recorded start
+	// or a local start drives on a node the control plane carries.
+	aborts   int
+	abortErr error
 }
 
 func newFakeDashNode(state string) *fakeDashNode { return &fakeDashNode{state: state} }
@@ -158,6 +163,21 @@ func (f *fakeDashNode) Stop(ctx context.Context) (daemon.StatusResponse, error) 
 	return daemon.StatusResponse{State: "stopped"}, nil
 }
 
+// Abort records the abort the control plane was asked to perform — the
+// recorded-start path drives it, since a recorded start carries no call of
+// its own to report. The return is whether the control plane aborted a
+// start, which the fake always reports as yes unless the test says the
+// abort failed.
+func (f *fakeDashNode) Abort(ctx context.Context) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.aborts++
+	if f.abortErr != nil {
+		return false, f.abortErr
+	}
+	return true, nil
+}
+
 // Logs answers a slice of the fake log, the same shape daemon.ReadLog would:
 // daemon.TailLog reads the last limit bytes (the backlog a fresh tail
 // wants), and a stated offset resumes from there for up to limit bytes (or
@@ -218,10 +238,11 @@ func runAction(t *testing.T, cmd tea.Cmd) tea.Msg {
 	if cmd == nil {
 		t.Fatal("no action command to run")
 	}
-	if batch, ok := cmd().(tea.BatchMsg); ok {
+	out := cmd()
+	if batch, ok := out.(tea.BatchMsg); ok {
 		return batch[0]()
 	}
-	return cmd()
+	return out
 }
 
 // landRounds runs each round the model started to completion and applies its
@@ -628,9 +649,6 @@ func TestDashNodeViewEveryPhaseAgainstEveryReading(t *testing.T) {
 			"waiting for capacity — retrying in 1m 30s"},
 		{"booting", &fleet.StartPhase{Kind: fleet.PhaseBooting, Since: now.Add(-time.Minute),
 			Detail: "starting"}, "booting (1m 0s)"},
-		{"reconnecting", &fleet.StartPhase{Kind: fleet.PhaseReconnecting, Since: now,
-			RetryAt: now.Add(5 * time.Second), Detail: "unexpected EOF"},
-			"connection dropped (unexpected EOF) — retrying in 5s"},
 	}
 	readings := []struct {
 		name    string
@@ -2001,8 +2019,8 @@ func TestDashModelBeginActionRefusesANodeStillWorking(t *testing.T) {
 }
 
 // The abort ends the wait on an in-flight start: the call's own loop comes
-// back on the done context, the tile clears, the line says the wait was
-// abandoned — not the node failed — and the node is free to start again.
+// back on the done context, the tile clears, the line says the start was
+// aborted — not the node failed — and the node is free to start again.
 func TestDashModelAbortsAnInFlightStart(t *testing.T) {
 	hold := make(chan struct{})
 	f := newFakeDashNode("stopped")
@@ -2042,7 +2060,7 @@ func TestDashModelAbortsAnInFlightStart(t *testing.T) {
 	if m.actions[0].verb != "" || m.actions[0].aborted {
 		t.Fatalf("the action was not cleared: %+v", m.actions[0])
 	}
-	if m.statusLine != "a: start abandoned" {
+	if m.statusLine != "a: start aborted" {
 		t.Errorf("status line: %q", m.statusLine)
 	}
 	if v := m.View(); strings.Contains(v, "starting") {
@@ -2065,6 +2083,177 @@ func TestDashModelAbortsAnInFlightStart(t *testing.T) {
 	// line); only the second did.
 	if f.starts != 1 {
 		t.Errorf("starts = %d (want 1)", f.starts)
+	}
+}
+
+// The recorded start is the other half of the abort: the control plane carries the
+// start for a session that is not this one, and this session still offers the abort,
+// drives the control plane to cancel it, and reports the outcome on the line —
+// without a local action of its own, the tile keeps the record's account of the
+// node until the next refresh clears it.
+func TestDashModelAbortsARecordedStart(t *testing.T) {
+	f := newFakeDashNode("stopped")
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindCloud, node: f}},
+		results: []fleet.NodeResult{{
+			Name:      "a",
+			Outcome:   fleet.OutcomeOK,
+			Lifecycle: fleet.Lifecycle{Action: "start", State: "no-capacity", RetryAfterSeconds: 120},
+		}},
+		actions: make([]dashAction, 1),
+		width:   120, height: 40,
+	}
+	next, cmd := m.Update(dashKey("a"))
+	m = next.(*dashModel)
+	if cmd == nil {
+		t.Fatal("the abort sent no command")
+	}
+	// No local action was recorded — the abort is the control plane's alone.
+	if m.actions[0].verb != "" || m.actions[0].aborted {
+		t.Errorf("the recorded abort touched the local action: %+v", m.actions[0])
+	}
+	msg, _ := runAction(t, cmd).(dashAbortMsg)
+	if msg.node != "a" || msg.err != nil {
+		t.Fatalf("abort outcome = %+v, want the node and no error", msg)
+	}
+	if f.aborts != 1 {
+		t.Errorf("aborts = %d (want 1)", f.aborts)
+	}
+	next, _ = m.Update(msg)
+	m = next.(*dashModel)
+	if m.statusLine != "a: start aborted" {
+		t.Errorf("status line: %q", m.statusLine)
+	}
+	// The tile keeps the record until the next refresh clears it — the abort
+	// cancels the start, it does not rewrite the board's read.
+	if v := m.View(); !strings.Contains(v, "waiting for capacity") {
+		t.Errorf("the tile lost the record's phase:\n%s", v)
+	}
+}
+
+// A failed abort is reported as a failed abort — the line carries the error,
+// and no success line is written over it.
+func TestDashModelAbortFailureLandsOnStatusLine(t *testing.T) {
+	f := newFakeDashNode("stopped")
+	f.abortErr = errors.New("cannot cancel")
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindCloud, node: f}},
+		results: []fleet.NodeResult{{
+			Name:      "a",
+			Outcome:   fleet.OutcomeOK,
+			Lifecycle: fleet.Lifecycle{Action: "start", State: "starting"},
+		}},
+		actions: make([]dashAction, 1),
+		width:   120, height: 40,
+	}
+	next, cmd := m.Update(dashKey("a"))
+	m = next.(*dashModel)
+	msg, _ := runAction(t, cmd).(dashAbortMsg)
+	next, _ = m.Update(msg)
+	m = next.(*dashModel)
+	if !strings.Contains(m.statusLine, "abort failed") || !strings.Contains(m.statusLine, "cannot cancel") {
+		t.Errorf("status line: %q", m.statusLine)
+	}
+}
+
+// While a record is in flight the board offers nothing but the abort: the
+// record blocks start, stop, keep and the confirmation, and the footer names
+// abort alone.
+func TestDashModelRecordedStartOffersNothingButAbort(t *testing.T) {
+	f := newFakeDashNode("stopped")
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindCloud, node: f}},
+		results: []fleet.NodeResult{{
+			Name:      "a",
+			Outcome:   fleet.OutcomeOK,
+			Lifecycle: fleet.Lifecycle{Action: "start", State: "no-capacity", RetryAfterSeconds: 120},
+		}},
+		actions: make([]dashAction, 1),
+		width:   120, height: 40,
+	}
+	if m.actionOffered() {
+		t.Error("a recorded start offered an action")
+	}
+	if m.startOffered() || m.stopOffered() {
+		t.Errorf("a recorded start offered start/stop (start=%v stop=%v)", m.startOffered(), m.stopOffered())
+	}
+	if m.keepOffered() {
+		t.Error("a recorded start offered a keep")
+	}
+	if !m.canAbort() {
+		t.Error("a recorded start offers no abort")
+	}
+	keys := m.gridKeys()
+	if !strings.Contains(keys, "a abort") {
+		t.Errorf("the grid footer names no abort: %q", keys)
+	}
+	for _, gone := range []string{"s start", "x stop", "k keep"} {
+		if strings.Contains(keys, gone) {
+			t.Errorf("the grid footer names %q for a recorded start: %q", gone, keys)
+		}
+	}
+	detail := m.detailKeys()
+	if !strings.Contains(detail, "a abort") {
+		t.Errorf("the detail footer names no abort: %q", detail)
+	}
+	// The key handlers answer to the same record: s and x drive nothing.
+	next, cmd := m.Update(dashKey("s"))
+	m = next.(*dashModel)
+	if cmd != nil {
+		t.Errorf("a recorded start took a start: %v", cmd)
+	}
+	next, cmd = m.Update(dashKey("x"))
+	m = next.(*dashModel)
+	if cmd != nil || m.confirm {
+		t.Errorf("a recorded start opened a stop: %v confirm=%v", cmd, m.confirm)
+	}
+}
+
+// A recorded stop is not abortable and is not offered anything either: the
+// abort exists only for a start, and the record blocks every other action.
+func TestDashModelRecordedStopOffersNoAbort(t *testing.T) {
+	f := newFakeDashNode("running")
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindCloud, node: f}},
+		results: []fleet.NodeResult{{
+			Name:      "a",
+			Outcome:   fleet.OutcomeOK,
+			Metrics:   metrics.Stats{State: "running"},
+			Lifecycle: fleet.Lifecycle{Action: "stop", State: "stopping"},
+		}},
+		actions: make([]dashAction, 1),
+		width:   120, height: 40,
+	}
+	if m.canAbort() {
+		t.Error("a recorded stop offered an abort")
+	}
+	if m.startOffered() || m.stopOffered() || m.keepOffered() {
+		t.Errorf("a recorded stop offered an action (start=%v stop=%v keep=%v)", m.startOffered(), m.stopOffered(), m.keepOffered())
+	}
+	keys := m.gridKeys()
+	if strings.Contains(keys, "a abort") {
+		t.Errorf("the grid footer names an abort for a recorded stop: %q", keys)
+	}
+	// The abort key drives nothing on a recorded stop.
+	next, cmd := m.Update(dashKey("a"))
+	m = next.(*dashModel)
+	if cmd != nil {
+		t.Errorf("a recorded stop sent an abort: %v", cmd)
+	}
+	if f.aborts != 0 {
+		t.Errorf("aborts = %d (want 0)", f.aborts)
+	}
+}
+
+// A recorded action keeps the node on the short read interval — a node the
+// control plane is carrying must be re-read as often as one the operator
+// started, or the board would show a stale record for a minute.
+func TestDashModelRecordedActionKeepsShortInterval(t *testing.T) {
+	if got := dashNodeInterval(fleet.KindCloud, dashAction{}, true); got != dashboardRefreshInterval {
+		t.Errorf("recorded interval = %v, want the short interval", got)
+	}
+	if got := dashNodeInterval(fleet.KindCloud, dashAction{}, false); got != dashboardCloudRefreshInterval {
+		t.Errorf("cloud idle interval = %v, want the cloud interval", got)
 	}
 }
 
@@ -2093,7 +2282,7 @@ func TestDashModelAbortOnAnIdleNodeDrivesNothing(t *testing.T) {
 }
 
 // A success that lands with the abort is reported as the success — the node
-// is running, and "abandoned" over a green node would be a lie — so the
+// is running, and "aborted" over a green node would be a lie — so the
 // finished message wins when it carries no error.
 func TestDashModelRacingSuccessIsReportedAsSuccess(t *testing.T) {
 	node := newFakeDashNode("stopped")
@@ -2115,7 +2304,7 @@ func TestDashModelRacingSuccessIsReportedAsSuccess(t *testing.T) {
 }
 
 // The line's own decision, at its level: an aborted failure is the
-// abandonment, an un-aborted one the failure, a success the success whatever
+// abortion, an un-aborted one the failure, a success the success whatever
 // the abort says.
 func TestDashActionLineAbortedWording(t *testing.T) {
 	cases := []struct {
@@ -2125,7 +2314,7 @@ func TestDashActionLineAbortedWording(t *testing.T) {
 		want    string
 	}{
 		{false, errors.New("boot exploded"), "", "a: start failed — boot exploded"},
-		{true, errors.New("context canceled"), "", "a: start abandoned"},
+		{true, errors.New("context canceled"), "", "a: start aborted"},
 		{true, nil, "running", "a: start — running"},
 		{false, nil, "", "a: start — done"},
 	}
