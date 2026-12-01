@@ -145,6 +145,10 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
       // what counts — the window, the cadence, the retention — and the relay
       // does not reshape the readings.
       result.history = daemon.history;
+      // Relayed verbatim, like the history above: the daemon decides what
+      // counts as a figure, and an absent speed means "not reported" rather
+      // than a rate of zero.
+      result.speed = daemon.speed;
       // Relayed verbatim: the daemon decides what counts as activity, and an
       // absent pair means "nothing to report" rather than "idle since boot".
       result.lastActiveAt = daemon.lastActiveAt;

@@ -134,14 +134,23 @@ func TestStatsFromCloud(t *testing.T) {
 	requests := 3
 	tokens := &metrics.TokenStats{Running: 2, PromptTokens: 5, GenerationTokens: 7, Requests: &requests}
 	cpuPct := 30.0
+	speed := 5.29
 	history := []metrics.HistorySample{{Time: 1, CPU: &cpuPct, GPUs: []metrics.HistoryGPU{{Index: 0, Util: 61, Mem: &cpuPct}}}}
 	got := statsFromCloud(cloud.StatsResponse{
 		State: "running", Runner: "llamacpp", ModelID: "org/m", UptimeSeconds: 10,
 		ContextSize: 196608,
 		Tokens:      tokens, LastActiveAt: "2026-01-02T00:00:00Z", IdleSeconds: 5, Version: "1.2.3",
 		History:     history,
+		Speed:       &speed,
 		RetainUntil: "2026-01-02T04:00:00Z",
 	})
+	if got.Speed == nil || *got.Speed != 5.29 {
+		t.Errorf("speed not carried over: %+v", got.Speed)
+	}
+	// An absent figure stays absent: never a zero a formatter would show.
+	if got := statsFromCloud(cloud.StatsResponse{State: "running"}); got.Speed != nil {
+		t.Errorf("an absent speed became present: %+v", got.Speed)
+	}
 	if got.State != "running" || got.Runner != "llamacpp" || got.ModelID != "org/m" || got.UptimeSeconds != 10 || got.ContextSize != 196608 {
 		t.Errorf("statsFromCloud = %+v", got)
 	}

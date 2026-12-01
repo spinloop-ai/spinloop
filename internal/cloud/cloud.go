@@ -752,7 +752,12 @@ type StatsResponse struct {
 	// a daemon that predates the field; the drawing falls back to the gauge
 	// for a series with no readings, per series.
 	History []metrics.HistorySample `json:"history,omitempty"`
-	Errors  []string                `json:"errors"`
+	// Speed is the engine's current generation rate in tokens per second,
+	// relayed verbatim from the daemon's reply. Nil for a daemon that predates
+	// the field, a stopped or quiet engine, or a daemon the control plane
+	// could not reach — every case where the engine has no figure to report.
+	Speed  *float64 `json:"speed,omitempty"`
+	Errors []string `json:"errors"`
 	// LastActiveAt and IdleSeconds relay the on-instance daemon's answer to
 	// "has this engine been working?", verbatim. Empty when the daemon was
 	// unreachable, when no engine has run, or when the control plane predates

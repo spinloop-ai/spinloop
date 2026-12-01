@@ -57,6 +57,14 @@ export interface DaemonMetrics {
    * while the running-engine figures above are not.
    */
   history?: HistorySample[];
+  /**
+   * The engine's current generation rate in tokens per second, parsed by the
+   * daemon from the timing lines its output carried — llama.cpp's print_timing
+   * figure today. Present only while the engine runs and has printed a figure
+   * since the last sampling tick: absent for a stopped or quiet engine, an
+   * engine that prints no rate, and a daemon that predates the field.
+   */
+  speed?: number;
   errors?: string[];
   /**
    * The same activity pair `/v1/status` reports, from the same record on the

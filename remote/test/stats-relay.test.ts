@@ -159,6 +159,53 @@ describe('stats relays the daemon’s retained history', () => {
   });
 });
 
+describe('stats relays the daemon’s generation speed', () => {
+  it('carries it through unchanged', async () => {
+    stubDaemon(JSON.stringify({ state: 'running', cpu: { utilization: 62 }, speed: 5.29 }));
+
+    const body = bodyOf(await handler(statsEvent));
+    expect(body.speed).toBe(5.29);
+    expect(body.cpu).toBeDefined();
+  });
+
+  it('carries the speed points in the history unchanged', async () => {
+    const history = [
+      { t: 1785000000, c: 12.5, s: 5.29, g: [{ i: 0, u: 88, m: 51.3 }] },
+      { t: 1785000015, c: 62, g: [{ i: 0, u: 95 }] },
+    ];
+    stubDaemon(JSON.stringify({ state: 'running', cpu: { utilization: 62 }, speed: 5.29, history }));
+
+    const body = bodyOf(await handler(statsEvent));
+    expect(body.speed).toBe(5.29);
+    expect(body.history).toEqual(history);
+  });
+
+  it('leaves it absent when the daemon reports none', async () => {
+    stubDaemon(JSON.stringify({ state: 'running', cpu: { utilization: 5 } }));
+
+    const body = bodyOf(await handler(statsEvent));
+    expect(body).not.toHaveProperty('speed');
+    expect(body.cpu).toBeDefined();
+  });
+
+  it('leaves it absent when the daemon is unreachable', async () => {
+    runShellCommand.mockResolvedValue({ status: 'Success', stdout: `${DAEMON_UNREACHABLE}\n` });
+
+    const body = bodyOf(await handler(statsEvent));
+    expect(body).not.toHaveProperty('speed');
+    expect(body.errors).toContain('daemon: unreachable or unrecognisable metrics reply');
+  });
+
+  it('leaves it absent for a stopped instance', async () => {
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-abc', state: 'stopped' });
+
+    const body = bodyOf(await handler(statsEvent));
+    expect(body).not.toHaveProperty('speed');
+    // Reaching the daemon needs a running box.
+    expect(runShellCommand).not.toHaveBeenCalled();
+  });
+});
+
 describe('stats relays the daemon’s version', () => {
   it('carries it through unchanged', async () => {
     stubDaemon(
