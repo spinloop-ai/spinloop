@@ -283,7 +283,11 @@ the default colour throughout — a rate has no ceiling for the utilisation
 thresholds to cross. Once the engine stops generating the row stays and the
 figure reads `0.00 t/s`, and the sparkline's right edge empties tick by
 tick as the last burst slides back into the window's past; only an engine
-that never reports a rate draws no row.
+that never reports a rate draws no row. The figure appears once the control
+plane has been redeployed with `pnpm run deploy` (the `run` matters —
+plain `pnpm deploy` is pnpm's own built-in command); an older control
+plane simply omits it, and the commands draw the row's sparkline with a
+lapsed figure.
 
 While a start is under way, `status` shows **`starting`** for the endpoint,
 whichever machine began the start, until the instance is running. Once it is
