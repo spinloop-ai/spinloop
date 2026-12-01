@@ -287,3 +287,51 @@ func TestFailedCloudKeyRefreshPassesThe401Through(t *testing.T) {
 		t.Errorf("engine saw %d attempts, want 2 (one per request, no resend)", got)
 	}
 }
+
+// With the plane's env read failing and no reference named anywhere, the
+// request fails naming the node and the two places a key can be named, and
+// the engine is never sent an ungated request.
+func TestCloudNodeWithNoKeyAnywhereFailsWithoutContactingTheEngine(t *testing.T) {
+	f := newKeyedCloudFleet(t, "dev-1")
+	f.set(func() { f.envFails = true })
+	h := New(loadCloudFleet(t, "", "dev-1"), "", Options{})
+
+	resp, body := post(t, h, "", `{"model":"dev-1"}`)
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("HTTP %d, body %s; want 502", resp.StatusCode, body)
+	}
+	for _, want := range []string{"dev-1", "AccessDeniedException", "engineTokenEnv", "apiKeyEnv"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the failure should mention %q, got: %s", want, body)
+		}
+	}
+	if got := f.count(f.attempts, "dev-1"); got != 0 {
+		t.Errorf("engine saw %d attempts, want 0: a cloud node is never reached ungated", got)
+	}
+}
+
+// Concurrent requests to a node share the in-memory key without a race, and
+// all reach the engine with the plane's key.
+func TestConcurrentRequestsShareTheCloudKey(t *testing.T) {
+	f := newKeyedCloudFleet(t, "dev-1")
+	h := New(loadCloudFleet(t, "", "dev-1"), "", Options{})
+	var wg sync.WaitGroup
+	codes := make([]int, 8)
+	for i := range codes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, _ := post(t, h, "", `{"model":"dev-1"}`)
+			codes[i] = resp.StatusCode
+		}()
+	}
+	wg.Wait()
+	for i, c := range codes {
+		if c != http.StatusOK {
+			t.Errorf("request %d: HTTP %d", i, c)
+		}
+	}
+	if got := f.count(f.attempts, "dev-1"); got != len(codes) {
+		t.Errorf("engine saw %d attempts, want %d", got, len(codes))
+	}
+}

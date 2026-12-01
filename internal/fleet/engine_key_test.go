@@ -245,3 +245,21 @@ func TestChoiceForWokenDaemonNodeKeepsWakeKey(t *testing.T) {
 		t.Errorf("a daemon wake read the plane %d times, want 0", *reads)
 	}
 }
+
+// A cloud node whose key cannot be found anywhere yields no choice, so nothing
+// is launched against an engine it cannot authenticate to.
+func TestChoiceForCloudNodeWithNoKeyFails(t *testing.T) {
+	stubPlaneKeys(t, nil)
+	cfg := cloudCfg(t)
+	cand := candidate{
+		entry:  NodeConfig{Name: "cloud", Kind: KindCloud},
+		result: NodeResult{Name: "cloud", Outcome: OutcomeOK, Status: daemon.StatusResponse{State: "running", Engine: &daemon.EngineEndpoint{Host: "10.0.0.1", Port: 8080, Path: "/v1"}}},
+	}
+	choice, err := cfg.choiceFor(context.Background(), cand, Want{Model: "m"}, false, "")
+	if err == nil || choice != nil {
+		t.Fatalf("choice = %+v, err = %v; want no choice and an error", choice, err)
+	}
+	if !strings.Contains(err.Error(), "apiKeyEnv") {
+		t.Errorf("err = %v; want it to name where a key can be set", err)
+	}
+}
