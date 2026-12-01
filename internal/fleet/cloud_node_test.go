@@ -134,14 +134,23 @@ func TestStatsFromCloud(t *testing.T) {
 	requests := 3
 	tokens := &metrics.TokenStats{Running: 2, PromptTokens: 5, GenerationTokens: 7, Requests: &requests}
 	cpuPct := 30.0
+	speed := 5.29
 	history := []metrics.HistorySample{{Time: 1, CPU: &cpuPct, GPUs: []metrics.HistoryGPU{{Index: 0, Util: 61, Mem: &cpuPct}}}}
 	got := statsFromCloud(cloud.StatsResponse{
 		State: "running", Runner: "llamacpp", ModelID: "org/m", UptimeSeconds: 10,
 		ContextSize: 196608,
 		Tokens:      tokens, LastActiveAt: "2026-01-02T00:00:00Z", IdleSeconds: 5, Version: "1.2.3",
 		History:     history,
+		Speed:       &speed,
 		RetainUntil: "2026-01-02T04:00:00Z",
 	})
+	if got.Speed == nil || *got.Speed != 5.29 {
+		t.Errorf("speed not carried over: %+v", got.Speed)
+	}
+	// An absent figure stays absent: never a zero a formatter would show.
+	if got := statsFromCloud(cloud.StatsResponse{State: "running"}); got.Speed != nil {
+		t.Errorf("an absent speed became present: %+v", got.Speed)
+	}
 	if got.State != "running" || got.Runner != "llamacpp" || got.ModelID != "org/m" || got.UptimeSeconds != 10 || got.ContextSize != 196608 {
 		t.Errorf("statsFromCloud = %+v", got)
 	}
@@ -509,7 +518,7 @@ func TestCloudNodeStartStopMetricsOverTheControlPlane(t *testing.T) {
 	})
 	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"state":"running","runner":"llamacpp","modelId":"org/m","uptimeSeconds":9,"tokens":{"running":1,"requests":2},"version":"1.0.0"}`))
+		w.Write([]byte(`{"state":"running","runner":"llamacpp","modelId":"org/m","uptimeSeconds":9,"tokens":{"running":1,"requests":2},"speed":5.29,"version":"1.0.0"}`))
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -530,6 +539,9 @@ func TestCloudNodeStartStopMetricsOverTheControlPlane(t *testing.T) {
 	}
 	if stats.Tokens == nil || stats.Tokens.Running != 1 || stats.Tokens.Requests == nil || *stats.Tokens.Requests != 2 {
 		t.Errorf("metrics tokens not mapped: %+v", stats.Tokens)
+	}
+	if stats.Speed == nil || *stats.Speed != 5.29 {
+		t.Errorf("metrics speed not mapped: %+v", stats.Speed)
 	}
 	stopped, err := node.Stop(ctx)
 	if err != nil || stopped.State != "stopped" {

@@ -347,6 +347,7 @@ func statsFromCloud(resp cloud.StatsResponse) metrics.Stats {
 		CPU:           resp.CPU,
 		Memory:        resp.Memory,
 		History:       resp.History,
+		Speed:         resp.Speed,
 		Errors:        resp.Errors,
 		LastActiveAt:  resp.LastActiveAt,
 		IdleSeconds:   resp.IdleSeconds,
