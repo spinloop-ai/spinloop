@@ -75,12 +75,53 @@ func TestDashModelForNoGatewayCard(t *testing.T) {
 	}
 }
 
-// A gateway token reference that resolves to nothing fails the board open,
-// the same way a node's does.
+// A narrowed board — the --node flag's one node — still carries the gateway
+// card: the card is a fact of the file, not of the narrowing.
+func TestDashModelForGatewayCardNarrowedBoard(t *testing.T) {
+	t.Setenv("GW_CARD_TEST", "secret-token")
+	writeFleetFile(t, "nodes:\n  - name: a\n    host: 127.0.0.1\n    port: 4242\n  - name: b\n    host: 127.0.0.1\n    port: 4243\ngateway:\n  url: http://127.0.0.1:9999\n  tokenEnv: GW_CARD_TEST\n")
+	m, err := dashModelFor(context.Background(), fleetTarget{nodeName: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.gw == nil {
+		t.Fatal("a narrowed board lost the gateway card")
+	}
+	if len(m.entries) != 1 || m.entries[0].name != "a" {
+		t.Fatalf("the board is not narrowed to one node: %+v", m.entries)
+	}
+	if m.tileCount() != 2 {
+		t.Fatalf("tiles = %d, want 2 (one node + the card)", m.tileCount())
+	}
+}
+
+// A gateway token reference that resolves to nothing is a standing reason on
+// the card — the board still opens, the health poll never starts, and the
+// card shows the reason.
 func TestDashModelForGatewayTokenError(t *testing.T) {
 	writeFleetFile(t, "nodes:\n  - name: a\n    host: 127.0.0.1\n    port: 4242\ngateway:\n  url: http://127.0.0.1:9999\n  tokenEnv: NO_SUCH_SPINLOOP_VAR\n")
-	if _, err := dashModelFor(context.Background(), fleetTarget{}); err == nil {
-		t.Fatal("a gateway with an unresolvable token did not fail")
+	m, err := dashModelFor(context.Background(), fleetTarget{})
+	if err != nil {
+		t.Fatalf("a gateway with an unresolvable token failed the board open: %v", err)
+	}
+	if m.gw == nil {
+		t.Fatal("the board did not carry the gateway card")
+	}
+	if m.gw.healthSkip == false {
+		t.Error("the card does not carry the health-skip flag")
+	}
+	if m.gw.reason == "" {
+		t.Error("the card carries no reason for the unresolvable token")
+	}
+	if !strings.Contains(m.gw.reason, "NO_SUCH_SPINLOOP_VAR") {
+		t.Errorf("reason = %q, want it to name the token variable", m.gw.reason)
+	}
+	if cmd := m.startGatewayHealthRound(); cmd != nil {
+		t.Error("a card whose token never resolved started a health poll")
+	}
+	m.width, m.height = 80, 24
+	if !strings.Contains(m.View(), "NO_SUCH_SPINLOOP_VAR") {
+		t.Errorf("card does not show the reason:\n%s", m.View())
 	}
 }
 
@@ -286,9 +327,39 @@ func TestDashGatewayEnterOpensEscapeReturns(t *testing.T) {
 	}
 }
 
-// The probe runs on open, not on board open, and a stack that is not deployed
-// is reported as not cloud-deployed.
+// The board's refresh continues behind the gateway's details screen: the
+// health poll is due on the board's tick whatever is open.
+func TestDashGatewayRefreshContinuesBehindTheDetailScreen(t *testing.T) {
+	// The health fetch is never run: the tick starts the round and the
+	// test discards the command, so no network call happens.
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		cursor:  0,
+		width:   80, height: 24,
+	}
+	m.openGatewayDetail()
+	if !m.detail {
+		t.Fatal("the details screen did not open")
+	}
+	if m.gwHealthBusy {
+		t.Fatal("the open started a health round")
+	}
+	m2, _ := m.Update(dashTickMsg{})
+	mm := m2.(*dashModel)
+	if !mm.gwHealthBusy {
+		t.Fatal("the board did not refresh the gateway behind the details screen")
+	}
+}
+
+// The probe runs on open, not on board open: building the board and the
+// board's own ticks never probe; only the details screen's open starts the
+// probe.
 func TestDashGatewayProbeRunsOnOpen(t *testing.T) {
+	t.Setenv("GW_PROBE_TEST", "secret-token")
+	writeFleetFile(t, "nodes:\n  - name: a\n    host: 127.0.0.1\n    port: 4242\ngateway:\n  url: http://127.0.0.1:9999\n  tokenEnv: GW_PROBE_TEST\n")
 	probed := 0
 	origProbe := probeGatewayStack
 	probeGatewayStack = func(ctx context.Context) (string, error) {
@@ -302,24 +373,24 @@ func TestDashGatewayProbeRunsOnOpen(t *testing.T) {
 	}
 	defer func() { fetchGatewayLogsFn = origFetch }()
 
-	m := &dashModel{
-		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
-		results: []fleet.NodeResult{{Name: "a"}},
-		actions: make([]dashAction, 1),
-		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
-		cursor:  0,
-		width:   80, height: 24,
+	m, err := dashModelFor(context.Background(), fleetTarget{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Opening the screen starts the round, which probes. The open's own
-	// batch carries the tick and the round; run the round and let the probe
-	// land.
-	_, cmd := m.Update(dashKey("enter"))
+	// The board's own cadence: a tick must not probe — the probe is the
+	// details screen's open, never the board's.
+	m2, _ := m.Update(dashTickMsg{})
+	mm := m2.(*dashModel)
+	if probed != 0 {
+		t.Fatalf("the probe ran on board open or on a board tick: %d probes", probed)
+	}
+	_, cmd := mm.Update(dashKey("enter"))
 	if cmd == nil {
 		t.Fatal("open started no command")
 	}
 	runOpenedLogRound(t, cmd)
-	if probed == 0 {
-		t.Fatal("the probe did not run on open")
+	if probed != 1 {
+		t.Fatalf("the probe ran %d times, want exactly one on open", probed)
 	}
 }
 
@@ -449,6 +520,10 @@ func TestDashGatewayPauseResumesLog(t *testing.T) {
 	if mm.gw.logFollow {
 		t.Fatal("f did not pause the log")
 	}
+	// The header shows the paused state.
+	if !strings.Contains(mm.View(), "log: paused") {
+		t.Errorf("the header does not name the paused state:\n%s", mm.View())
+	}
 	// The tick must not start a round while paused.
 	m4, cmd := mm.Update(detailLogTickMsg{})
 	mm = m4.(*dashModel)
@@ -458,13 +533,79 @@ func TestDashGatewayPauseResumesLog(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("the paused tick started a round: calls = %d", calls)
 	}
-	// Resume — the tick starts a round again.
+	// Resume — the tick starts a round again, and the round fetches the
+	// events the gateway wrote while paused.
 	m5, _ := mm.Update(dashKey("f"))
 	mm = m5.(*dashModel)
-	m6, _ := mm.Update(detailLogTickMsg{})
+	m6, cmd := mm.Update(detailLogTickMsg{})
 	mm = m6.(*dashModel)
 	if !mm.gw.logFollow {
 		t.Fatal("f did not resume the log")
+	}
+	if cmd == nil {
+		t.Fatal("the resumed tick started no round")
+	}
+	msg = runOpenedLogRound(t, cmd)
+	m7, _ := mm.Update(msg)
+	mm = m7.(*dashModel)
+	if calls != 2 {
+		t.Fatalf("the resumed tick did not fetch: calls = %d, want 2", calls)
+	}
+	if !strings.Contains(mm.View(), "line 2") {
+		t.Errorf("the resumed pane does not show the events the gateway wrote while paused:\n%s", mm.View())
+	}
+}
+
+// A stale reply from a closed or reopened view is discarded — and leaves the
+// round the view is waiting for untouched, busy flag and all.
+func TestDashGatewayStaleReplyLeavesTheInFlightRoundAlone(t *testing.T) {
+	origProbe := probeGatewayStack
+	probeGatewayStack = func(ctx context.Context) (string, error) {
+		return "/cloud-vm-llm/lambda/gateway", nil
+	}
+	defer func() { probeGatewayStack = origProbe }()
+	origFetch := fetchGatewayLogsFn
+	fetchGatewayLogsFn = func(ctx context.Context, region, group string, limit int, start time.Time) (cloud.LogResult, error) {
+		return cloud.LogResult{Events: []cloud.LogEvent{
+			{Timestamp: time.Now(), Source: cloud.LogSourceGateway, Message: "fresh line", ID: "id-1"},
+		}}, nil
+	}
+	defer func() { fetchGatewayLogsFn = origFetch }()
+
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		cursor:  0,
+		width:   80, height: 24,
+	}
+	// Open the screen: gen 1, and the open's own round is in flight.
+	cmd := m.openGatewayDetail()
+	if !m.gw.logBusy {
+		t.Fatal("the open started no round")
+	}
+	// A stale reply from the previous open (gen 0) must not clear the flag
+	// the round the view is waiting for owns.
+	m2, _ := m.Update(dashGatewayLogMsg{gen: 0, events: []cloud.LogEvent{
+		{Timestamp: time.Now(), Source: cloud.LogSourceGateway, Message: "stale line", ID: "stale"},
+	}})
+	mm := m2.(*dashModel)
+	if !mm.gw.logBusy {
+		t.Fatal("a stale reply cleared the in-flight round's busy flag")
+	}
+	if strings.Contains(mm.View(), "stale line") {
+		t.Error("a stale reply folded its content into the pane")
+	}
+	// The reply of the round the view is waiting for clears the flag.
+	msg := runOpenedLogRound(t, cmd)
+	m3, _ := mm.Update(msg)
+	mm = m3.(*dashModel)
+	if mm.gw.logBusy {
+		t.Fatal("the current reply did not clear the busy flag")
+	}
+	if !strings.Contains(mm.View(), "fresh line") {
+		t.Errorf("the current reply did not fold into the pane:\n%s", mm.View())
 	}
 }
 

@@ -67,11 +67,9 @@ func dashModelFor(ctx context.Context, target fleetTarget) (dashModel, error) {
 		actions = append(actions, dashAction{})
 	}
 	// The gateway card, when the file names a gateway. A token reference that
-	// resolves to nothing fails the board open, the same way a node's does.
-	gw, err := gatewayCardFor(cfg)
-	if err != nil {
-		return dashModel{}, err
-	}
+	// resolves to nothing is a standing reason on the card — the way a broken
+	// node is drawn — not an open-blocking failure, so the board always opens.
+	gw := gatewayCardFor(cfg)
 	return dashModel{fleetPath: describeTarget(cfg), entries: entries, results: results, actions: actions, gw: gw, gauge: true}, nil
 }
 

@@ -330,10 +330,13 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.gw == nil {
 			return m, nil
 		}
-		m.gw.logBusy = false
+		// A reply from a closed or reopened view is discarded, and its flag
+		// is left alone: the round the view is waiting for owns logBusy, and
+		// a stale reply must not clear it mid-flight.
 		if !m.detail || msg.gen != m.gw.logGen {
 			return m, nil
 		}
+		m.gw.logBusy = false
 		m.applyGatewayLog(msg)
 	case tea.KeyMsg:
 		// The keep prompt stands in front of everything: while it is open,

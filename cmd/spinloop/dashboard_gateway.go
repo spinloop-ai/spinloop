@@ -22,10 +22,6 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 )
 
-// dashGatewayLogTail caps how many log events one poll of a gateway's log
-// group pulls — the same tail the cloud node's engine logs use.
-const dashGatewayLogTail = 1000
-
 // gatewayHealthTimeout bounds one health poll: the card refreshes on the
 // board's tick, and a wedged gateway must not hold the board.
 const gatewayHealthTimeout = 5 * time.Second
@@ -41,9 +37,12 @@ type dashGateway struct {
 
 	// the health poll's answer: up, the reason it is not answering, and the
 	// instant the poll landed. A zero At means the poll has not landed yet.
-	up     bool
-	reason string
-	at     time.Time
+	// healthSkip is set when the token never resolved: the card carries the
+	// reason, the poll never starts, and the card shows it as the answer.
+	up         bool
+	reason     string
+	at         time.Time
+	healthSkip bool
 
 	// the details screen's state: the log follow, the probe of the deployed
 	// stack, and the rendered content. All of it resets on every open.
@@ -55,7 +54,6 @@ type dashGateway struct {
 	logNote       string // why the pane has no content
 	logFresh      bool   // a fresh open — the next round starts the cursor over
 	cursor        *cloud.FollowCursor
-	probePending  bool   // a probe is in flight; false once it has answered
 	probeDone     bool   // the probe has answered, one way or the other
 	cloudDeployed bool   // the stack is deployed and the group is known
 	logGroup      string // the function's log group, when cloud-deployed
@@ -65,23 +63,29 @@ type dashGateway struct {
 // gatewayCardFor builds the card from the resolved fleet file's gateway
 // section, or nil when the file names none. The token is resolved once here,
 // so a health poll never re-reads the .env — and never holds a value in the
-// view's output. A file that names a token variable set nowhere fails the
-// board open, the same way a node's does.
-func gatewayCardFor(cfg *fleet.Config) (*dashGateway, error) {
+// view's output. A token variable that is set nowhere is a standing reason on
+// the card — the way a broken node is drawn — not a board-open failure: the
+// card shows the reason, the health poll never starts, and the view keeps
+// running.
+func gatewayCardFor(cfg *fleet.Config) *dashGateway {
 	gw, ok := cfg.GatewaySection()
 	if !ok {
-		return nil, nil
+		return nil
+	}
+	card := &dashGateway{
+		name:   gw.Label(),
+		url:    strings.TrimSuffix(gw.URL, "/"),
+		cursor: cloud.NewFollowCursor(cloud.FollowOverlap),
 	}
 	token, err := cfg.GatewayToken(gw.TokenEnv)
 	if err != nil {
-		return nil, err
+		card.reason = err.Error()
+		card.at = time.Now()
+		card.healthSkip = true
+		return card
 	}
-	return &dashGateway{
-		name:   gw.Label(),
-		url:    strings.TrimSuffix(gw.URL, "/"),
-		token:  token,
-		cursor: cloud.NewFollowCursor(cloud.FollowOverlap),
-	}, nil
+	card.token = token
+	return card
 }
 
 // dashGatewayHealthMsg is one completed health poll of the gateway.
@@ -120,7 +124,7 @@ var fetchGatewayHealth = func(ctx context.Context, url, token string) (bool, str
 // started over a round still in flight, and it is never started for a board
 // with no gateway.
 func (m *dashModel) startGatewayHealthRound() tea.Cmd {
-	if m.gw == nil || m.gwHealthBusy {
+	if m.gw == nil || m.gwHealthBusy || m.gw.healthSkip {
 		return nil
 	}
 	m.gwHealthBusy = true
@@ -188,7 +192,6 @@ func (m *dashModel) startGatewayLogRound() tea.Cmd {
 	g.logFresh = false
 	cursor := g.cursor
 	doProbe := !g.probeDone
-	g.probePending = true
 	group := g.logGroup
 	return func() tea.Msg {
 		if fresh {
@@ -202,7 +205,7 @@ func (m *dashModel) startGatewayLogRound() tea.Cmd {
 			group = g
 		}
 		start := cursor.Start()
-		res, err := fetchGatewayLogsFn(context.Background(), resolveRegion(""), group, dashGatewayLogTail, start)
+		res, err := fetchGatewayLogsFn(context.Background(), resolveRegion(""), group, cloud.GatewayLogTail, start)
 		if err != nil {
 			return dashGatewayLogMsg{gen: gen, group: group, err: err}
 		}
@@ -223,7 +226,6 @@ func (m *dashModel) openGatewayDetail() tea.Cmd {
 	g.logContent = ""
 	g.logNote = ""
 	g.logFresh = true
-	g.probePending = false
 	g.probeDone = false
 	g.cloudDeployed = false
 	g.logGroup = ""
@@ -256,7 +258,6 @@ func (m *dashModel) updateGatewayDetailKey(msg tea.KeyMsg) tea.Cmd {
 // log, the probe that found no cloud gateway, or why the read failed.
 func (m *dashModel) applyGatewayLog(msg dashGatewayLogMsg) {
 	g := m.gw
-	g.probePending = false
 	g.probeDone = true
 	if msg.probeErr != nil {
 		g.cloudDeployed = false

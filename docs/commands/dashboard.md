@@ -68,7 +68,8 @@ cloud node that the plane does not hold — fails before the view opens.
 A problem
 with any *node* does not: an unreachable node is a tile showing why, and a
 node whose token reference cannot be resolved holds its reason for the life of
-the view.
+the view. A gateway whose token reference cannot be resolved is the same —
+the card shows the reason and the board still opens.
 
 The board needs a terminal. To stream the same readings into a pipe, use
 `spinloop metrics --watch`.

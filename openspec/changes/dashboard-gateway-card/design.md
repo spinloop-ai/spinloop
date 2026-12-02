@@ -52,7 +52,9 @@ gateway stack; the live function config names the group via `GetGatewayFunctionI
   card polls `GET <url>/health` with `Authorization: Bearer <token>` resolved
   from the gateway section's `tokenEnv` (default `OPENAI_API_KEY`), the same
   resolution the gateway itself uses. A poll failure is shown on the card as
-  the reason — never an error that closes the view.
+  the reason — never an error that closes the view. A token reference that
+  resolves to nothing is the same: the card carries the reason and the poll
+  never starts, the way a broken node is drawn — the board always opens.
 
 - **Log streaming reads the gateway's own log group.** A new
   `internal/cloud` reader (sibling to `FetchLogs`) queries one group — the

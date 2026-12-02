@@ -6,10 +6,10 @@
 
 When the resolved target is a fleet file whose gateway section names a gateway,
 the dashboard SHALL show a card for the gateway, drawn before the node panels,
-refreshed continuously on the dashboard's own cadence. The card SHALL show the
-gateway's address and its reachability, polled from the gateway's `/health`
-endpoint, and a failed poll SHALL be shown on the card as the reason it cannot
-be reached, not as an error that closes the view.
+refreshed on the dashboard's own cadence. The card SHALL show the gateway's
+address and its reachability, polled from the gateway's `/health`; a failed
+poll — or a token reference that resolves to nothing — SHALL be shown on the
+card as the reason, never as an error that closes the view.
 
 #### Scenario: The gateway's card shows its health
 
@@ -23,6 +23,13 @@ be reached, not as an error that closes the view.
   that does not answer `/health`
 - **THEN** the gateway's card shows its address and the reason it cannot be
   reached, and the view keeps running
+
+#### Scenario: A token reference that resolves to nothing
+
+- **WHEN** the operator opens the dashboard against a fleet file whose gateway
+  token reference resolves to nothing
+- **THEN** the card shows the address and the reason, the health poll never
+  starts, and the view keeps running
 
 #### Scenario: The gateway card is not shown for a target that names none
 

@@ -41,7 +41,9 @@ log group streamed as it is written — paused with f, wrapped or cut with w.
 A foreground gateway has no log to stream; the details screen says so.
 
 A node that cannot be reached is still a tile, showing why, and a node whose
-token reference is unresolvable holds its reason for the life of the view.
+token reference is unresolvable holds its reason for the life of the view. A
+gateway whose token reference is unresolvable does the same: the card shows
+the reason and the board still opens.
 The board needs a terminal; to stream the metrics into a pipe, use fleet
 metrics --watch instead.`,
 		Args:          cobra.NoArgs,
