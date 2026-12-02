@@ -98,6 +98,7 @@ type dashModel struct {
 
 	fastBusy, slowBusy bool        // a round in flight in that group
 	nextReadAt         []time.Time // parallel to entries; when each node is next due to be read
+	spinRunning        bool        // the repaint chain is running; set by the chain itself
 
 	width, height int
 
@@ -220,11 +221,16 @@ func dashSpinTickCmd() tea.Cmd {
 	return tea.Tick(dashSpinInterval, func(time.Time) tea.Msg { return dashSpinTickMsg{} })
 }
 
-// actionInFlight reports whether any node has a start or stop running, which
-// is what the repaint chain runs for.
+// actionInFlight reports whether any node has a start or stop running —
+// locally or recorded by the control plane — which is what the repaint chain
+// runs for. A recorded action needs the same animation a local one does, or
+// a tile whose start is carried by another session draws a static spinner.
 func (m *dashModel) actionInFlight() bool {
-	for _, a := range m.actions {
+	for i, a := range m.actions {
 		if a.verb != "" {
+			return true
+		}
+		if m.lifecycleInFlight(i) {
 			return true
 		}
 	}
@@ -266,13 +272,24 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.results[idx] = r
 			}
 		}
+		// A recorded action needs the repaint chain the same as a local one —
+		// the chain is started by a local action, never by a reading, so a
+		// record that appears on a refresh starts it here. It is not started
+		// twice: the chain is only ever started when it is not already running.
+		if m.actionInFlight() && !m.spinRunning {
+			m.spinRunning = true
+			return m, dashSpinTickCmd()
+		}
+		return m, nil
 	case dashSpinTickMsg:
 		// The repaint chain runs only while there is something to animate; a
 		// tick that finds nothing in flight stops it, and the next action
 		// starts it again.
 		if !m.actionInFlight() {
+			m.spinRunning = false
 			return m, nil
 		}
+		m.spinRunning = true
 		return m, dashSpinTickCmd()
 	case dashActionProgressMsg:
 		if i := m.indexOf(msg.node); i >= 0 && m.actions[i].verb != "" {
@@ -653,6 +670,7 @@ func (m *dashModel) beginAction(verb string) tea.Cmd {
 		return dashActionMsg{node: e.name, verb: verb, status: status, err: err}
 	}
 	if spin {
+		m.spinRunning = true
 		return tea.Batch(run, dashSpinTickCmd())
 	}
 	return run
@@ -701,6 +719,7 @@ func (m *dashModel) beginKeep(d time.Duration) tea.Cmd {
 		return dashActionMsg{node: e.name, verb: "keep", retainUntil: deadline, err: err}
 	}
 	if spin {
+		m.spinRunning = true
 		return tea.Batch(run, dashSpinTickCmd())
 	}
 	return run

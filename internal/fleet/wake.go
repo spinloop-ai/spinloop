@@ -352,6 +352,17 @@ func engineAnswers(ctx context.Context, baseURL string) bool {
 
 // isAlreadyRunning reports whether a start was refused because an engine is
 // already running — the daemon's conflict, which is a race rather than a fault.
+//
+// The control plane refuses a start in three pre-lock ways, and the distinction
+// matters: a lock held by another start is the same race as the daemon's 409 —
+// the engine is being started by someone else, and this wake joins that start.
+// A stop in flight is not a start — the node is being stopped, and joining it
+// would wait on an engine that is going down. And a lock that cannot be taken
+// (an SSM read that failed) is not a start at all: the node is as stopped as
+// it was, and joining it would wait for an engine that will never come up.
+// The control plane answers the two lock failures identically in shape but not
+// in wording, so the wording is the only signal the reply carries: the
+// held-lock refusal is joined, the failed-read refusal is not.
 func isAlreadyRunning(err error) bool {
 	var he *httpError
 	if errors.As(err, &he) && he.status == http.StatusConflict {
@@ -361,9 +372,7 @@ func isAlreadyRunning(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	// The daemon's own refusal, and the control plane's: a start refused
-	// because another start is in flight is the same race — the engine is
-	// being started by someone else, and this wake joins that start.
+	// The daemon's own refusal, and the control plane's held-lock refusal.
 	return strings.Contains(msg, "already running") || strings.Contains(msg, "another start")
 }
 

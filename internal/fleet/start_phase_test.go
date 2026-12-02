@@ -119,6 +119,30 @@ func TestLifecyclePhase(t *testing.T) {
 	}
 }
 
+// A record that carries its time written anchors the countdown to that time,
+// not to now: the wait counts down from the deadline the record was written
+// against, so it moves as the clock does and does not reset on every render.
+func TestLifecyclePhaseCountsDownFromTheRecordTime(t *testing.T) {
+	now := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
+	written := now.Add(-73 * time.Second)
+
+	wait := LifecyclePhase(Lifecycle{Action: "start", State: "no-capacity", At: written, RetryAfterSeconds: 120}, now)
+	if wait == nil || wait.Kind != PhaseWaitingCapacity {
+		t.Fatalf("LifecyclePhase(no-capacity) = %+v, want a waiting phase", wait)
+	}
+	if wait.RetryAt != written.Add(120*time.Second) {
+		t.Errorf("RetryAt = %s, want the record's time + 120s", wait.RetryAt)
+	}
+	if line := RenderPhase(*wait, now); line != "waiting for capacity — retrying in 47s" {
+		t.Errorf("rendered wait = %q", line)
+	}
+	// The same record rendered later counts further down.
+	later := now.Add(30 * time.Second)
+	if line := RenderPhase(*wait, later); line != "waiting for capacity — retrying in 17s" {
+		t.Errorf("rendered wait = %q", line)
+	}
+}
+
 // StartPhases is the adapter cloud.Start's callback is handed: an in-flight
 // attempt reports the attempt, and the record's account of the environment
 // reports the phase the record carries.

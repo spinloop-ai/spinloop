@@ -193,7 +193,8 @@ export async function handler(
  * time. The retry re-checks the record before waking — a fresh record naming
  * a start is continued, anything else (absent, stale, naming a stop) is a
  * no-op — and calls the same wake the on-demand trigger calls, so a scheduled
- * retry behaves exactly like a client trigger.
+ * retry behaves exactly like a client trigger, carrying the retention deadline
+ * the trigger named (the record is the one durable carrier it has).
  */
 async function retryStart(
   event: StartRetryEvent,
@@ -206,7 +207,7 @@ async function retryStart(
     );
     return jsonResponse(200, { state: 'ignored', environment: event.environment });
   }
-  const result = await wake(event.environment, context, null);
+  const result = await wake(event.environment, context, record.retainUntil);
   console.log(
     JSON.stringify({ mode: 'retry', action: 'start', environment: event.environment, result }),
   );
@@ -288,12 +289,13 @@ async function scheduledStart(
 /** GET — report one environment's state without side effects. */
 /**
  * The lifecycle fields carried in every reply while a start or stop is in
- * progress: the record's phase, nominal retry time and seed id. A reply with
- * no record in flight carries none of them.
+ * progress: the record's phase, time written, nominal retry time and seed id.
+ * A reply with no record in flight carries none of them.
  */
 function lifecycleFields(record: {
   action: string;
   state: string;
+  at: string;
   retryAfterSeconds: number | null;
   seedId: string | null;
 } | null): Record<string, unknown> {
@@ -304,6 +306,9 @@ function lifecycleFields(record: {
     lifecycle_action: record.action,
     lifecycle_state: record.state,
   };
+  if (record.at) {
+    fields.lifecycle_at = record.at;
+  }
   if (record.retryAfterSeconds !== null) {
     fields.lifecycle_retry_after_seconds = record.retryAfterSeconds;
   }
@@ -618,7 +623,11 @@ function lifecycleOf(result: LambdaFunctionURLResult): { state: string; seedId: 
  * undeployed, a lock held by another, a stop in flight) are answered before
  * this wrapper runs and are not recorded — they are not a wait this start is in.
  */
-async function recordOrClearLifecycle(env: string, result: LambdaFunctionURLResult): Promise<void> {
+async function recordOrClearLifecycle(
+  env: string,
+  result: LambdaFunctionURLResult,
+  retainUntil: string | null,
+): Promise<void> {
   // The wake only ever returns the jsonResponse shape.
   const { statusCode } = result as { statusCode: number };
   if (statusCode === 503) {
@@ -630,7 +639,7 @@ async function recordOrClearLifecycle(env: string, result: LambdaFunctionURLResu
     }
     const retry = retryAfterOf(result);
     const { state, seedId } = lifecycleOf(result);
-    await recordLifecycle(env, 'start', state, retry, seedId);
+    await recordLifecycle(env, 'start', state, retry, seedId, undefined, retainUntil);
     await scheduleStartRetry(env, new Date(Date.now() + retry * 1000), retryTarget());
     return;
   }
@@ -728,15 +737,19 @@ async function wake(
     // reply. A write failure is logged and the wake proceeds unchecked: the
     // lock is the in-flight signal, and the record is never load-bearing.
     const remainingSeconds = Math.max(Math.ceil((deadline - Date.now()) / 1000), 0);
-    const recordOk = await recordLifecycle(env, 'start', 'starting', null, null, remainingSeconds + RECORD_GRACE_SECONDS);
+    const recordOk = await recordLifecycle(env, 'start', 'starting', null, null, remainingSeconds + RECORD_GRACE_SECONDS, retainUntil);
     const result = await wakeLocked(env, deadline, retainUntil, deployConfig, eip, securityGroupId, baseUrl, recordOk);
-    await recordOrClearLifecycle(env, result);
+    await recordOrClearLifecycle(env, result, retainUntil);
     return result;
   } catch (err) {
-    // The start is over and will not answer with a retryable reply. The record
-    // is deliberately left alone: a record in the store belongs to an earlier
-    // attempt of another client — this start wrote none — and it describes
-    // that client's wait, which is still in progress.
+    // The start is over and will not answer with a retryable reply. The
+    // record in the store is this start's own — the write above overwrote
+    // whatever it found — so a record naming a start is this start's and is
+    // cleared. A record naming a stop is another client's stop and survives.
+    const record = await readLifecycleRecord(env);
+    if (record && record.action === 'start') {
+      await clearLifecycleRecord(env);
+    }
     throw err;
   } finally {
     try {

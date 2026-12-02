@@ -331,13 +331,32 @@ describe('the lock is released on every ending', () => {
     expect(store.has(startStateParam('dev'))).toBe(false);
   });
 
-  it('leaves the record of an earlier attempt when the start fails unexpectedly', async () => {
-    // Another client's start wrote this record; this start wrote none, and the
-    // record describes that client's wait, so it must survive the error.
+  it('clears its own record when the start fails unexpectedly', async () => {
+    // The start wrote its record at the top of the wake; an unexpected throw
+    // must leave nothing behind to read as in progress.
     store.set(startStateParam('dev'), recordOf(new Date(), FUTURE));
     runInstance.mockRejectedValue(new Error('boom'));
     await expect(start(event('dev'), contextOf('req-1'))).rejects.toThrow('boom');
-    expect(store.has(startStateParam('dev'))).toBe(true);
+    expect(store.has(startStateParam('dev'))).toBe(false);
+  });
+
+  it('leaves a stop record alone when the start fails unexpectedly', async () => {
+    // A scheduled stop records a stop while this start runs — the start's own
+    // record is overwritten by the stop, and the throw must not clear it.
+    getInstance.mockImplementation(async () => {
+      store.set(startStateParam('dev'), JSON.stringify({
+        action: 'stop',
+        state: 'stopping',
+        at: new Date().toISOString(),
+        retryAfterSeconds: null,
+        seedId: null,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }));
+      throw new Error('boom');
+    });
+    await expect(start(event('dev'), contextOf('req-1'))).rejects.toThrow('boom');
+    const record = JSON.parse(store.get(startStateParam('dev'))!);
+    expect(record.action).toBe('stop');
   });
 
   it('leaves a record behind when the wake is refused', async () => {
@@ -765,6 +784,37 @@ describe('the scheduled retry', () => {
     expect(structured(result).statusCode).toBe(200);
     expect(bodyOf(result).state).toBe('ready');
     expect(runInstance).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-applies the retention deadline the record carries', async () => {
+    // The record is the one durable carrier the retry has: the trigger's
+    // retainUntil rides it, and the retry hands it back to the wake.
+    const deadline = '2026-07-24T13:00:00.000Z';
+    store.set(
+      startStateParam('dev'),
+      JSON.stringify({
+        action: 'start',
+        state: 'no-capacity',
+        at: new Date().toISOString(),
+        retryAfterSeconds: 120,
+        seedId: null,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        retainUntil: deadline,
+      }),
+    );
+
+    const result = await start(
+      {
+        source: 'spinloop.start-retry',
+        environment: 'dev',
+      } as unknown as LambdaFunctionURLEvent,
+      contextOf('req-retry'),
+    );
+
+    expect(structured(result).statusCode).toBe(200);
+    expect(bodyOf(result).state).toBe('ready');
+    expect(bodyOf(result).retainUntil).toBe(deadline);
+    expect(tagInstance).toHaveBeenCalledWith('i-new', 'Retain-Until', deadline);
   });
 });
 

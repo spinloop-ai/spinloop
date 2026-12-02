@@ -13,11 +13,14 @@
  *
  * The value records the action (`start` or `stop`), the phase the control
  * plane is in, the time it was written, the nominal retry time (when the
- * action waits), the seed id (when the weights are still seeding), and when
- * the record expires. The expiry is the moment the wait it describes ends,
- * plus a grace, so an action that dies before its reply is not reported as
- * in progress for longer than the wait it named — the same shape as the
- * lock's own expiry.
+ * action waits), the seed id (when the weights are still seeding), the
+ * retention deadline the start was given, and when the record expires. The
+ * expiry is the moment the wait it describes ends, plus a grace, so an action
+ * that dies before its reply is not reported as in progress for longer than
+ * the wait it named — the same shape as the lock's own expiry. The retention
+ * deadline travels with the record because it is the one durable carrier the
+ * scheduled retry reads back: the retry re-applies it to the instance it
+ * wakes, so a `--keep` survives the retry the trigger alone started.
  */
 
 import {
@@ -53,6 +56,8 @@ interface LifecycleRecord {
   retryAfterSeconds: number | null;
   seedId: string | null;
   expiresAt: string;
+  /** The instance retention deadline the start was given, RFC 3339, or null. */
+  retainUntil: string | null;
 }
 
 /** The record a stored value describes, or null when it cannot be read as one. */
@@ -74,6 +79,7 @@ function parseRecord(raw: string | undefined): LifecycleRecord | null {
         retryAfterSeconds: typeof parsed.retryAfterSeconds === 'number' ? parsed.retryAfterSeconds : null,
         seedId: typeof parsed.seedId === 'string' ? parsed.seedId : null,
         expiresAt: parsed.expiresAt,
+        retainUntil: typeof parsed.retainUntil === 'string' ? parsed.retainUntil : null,
       };
     }
   } catch {
@@ -94,6 +100,7 @@ export async function recordLifecycle(
   retryAfterSeconds: number | null,
   seedId?: string | null,
   expiresAtSeconds?: number,
+  retainUntil?: string | null,
 ): Promise<boolean> {
   const at = new Date();
   const expirySeconds = expiresAtSeconds ?? Math.max(retryAfterSeconds ?? 0, 0) + RECORD_GRACE_SECONDS;
@@ -105,6 +112,7 @@ export async function recordLifecycle(
     retryAfterSeconds: retryAfterSeconds ?? null,
     seedId: seedId ?? null,
     expiresAt: expiresAt.toISOString(),
+    retainUntil: retainUntil ?? null,
   };
   try {
     await ssm.send(

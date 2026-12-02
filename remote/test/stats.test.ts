@@ -501,6 +501,9 @@ describe('a start waiting to retry', () => {
     expect(body.lifecycle_state).toBe('seeding');
     expect(body.lifecycle_retry_after_seconds).toBe(60);
     expect(body.lifecycle_seed_id).toBe('vllm--org-model');
+    // The record's time written rides the reply, anchoring the countdown.
+    expect(typeof body.lifecycle_at).toBe('string');
+    expect(body.lifecycle_at).not.toBe('');
   });
 
   it('carries no lifecycle fields when no lifecycle action is in flight', async () => {
@@ -513,5 +516,6 @@ describe('a start waiting to retry', () => {
     expect(body).not.toHaveProperty('lifecycle_state');
     expect(body).not.toHaveProperty('lifecycle_retry_after_seconds');
     expect(body).not.toHaveProperty('lifecycle_seed_id');
+    expect(body).not.toHaveProperty('lifecycle_at');
   });
 });

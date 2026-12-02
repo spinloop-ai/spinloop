@@ -253,12 +253,15 @@ capacity wait beside a refresh reporting the node up and running.
 
 Anything the tile says about time SHALL be computed when the tile is drawn, not
 when the situation it describes arose: a wait counts down towards the attempt it
-is waiting for, and an action counts up from when the operator issued it. A
+is waiting for, and an action counts up from when the operator issued it. For a
+recorded action, the wait counts down towards the deadline the record was
+written against — the record's own time written plus its nominal retry time —
+so the countdown moves as the clock does and does not reset on every render. A
 start's situation can hold unchanged for minutes — the attempt that succeeds
 keeps one request open for the whole boot and reports nothing while it does — so
 these are what distinguish an action that is waiting from one that is wedged.
 
-An action in flight SHALL also carry a spinner beside its verb, whose frame is
+An action in flight — local or recorded by the control plane — SHALL also carry a spinner beside its verb, whose frame is
 likewise chosen when the tile is drawn, and the board SHALL redraw often enough
 for it to turn. It says the same thing as the elapsed time to an operator
 glancing rather than reading, and it says it on a tile whose every other line

@@ -74,6 +74,7 @@ async function startInProgress(env: string): Promise<boolean> {
 function lifecycleFields(record: {
   action: string;
   state: string;
+  at: string;
   retryAfterSeconds: number | null;
   seedId: string | null;
 } | null): Record<string, unknown> {
@@ -84,6 +85,9 @@ function lifecycleFields(record: {
     lifecycle_action: record.action,
     lifecycle_state: record.state,
   };
+  if (record.at) {
+    fields.lifecycle_at = record.at;
+  }
   if (record.retryAfterSeconds !== null) {
     fields.lifecycle_retry_after_seconds = record.retryAfterSeconds;
   }

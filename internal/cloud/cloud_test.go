@@ -384,6 +384,54 @@ func TestStart_ReportsTheRecordMovingOnFromACapacityWait(t *testing.T) {
 	}
 }
 
+// The transition rule also moves when the record's nominal retry time moves:
+// a refreshed record is a new situation, not the same one.
+func TestStart_ReportsARetryTimeChange(t *testing.T) {
+	stubAWSEnv(t)
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
+
+	gets := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"state":"no-capacity","retry_after_seconds":0}`))
+			return
+		}
+		gets++
+		if gets == 1 {
+			w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_retry_after_seconds":120}`))
+			return
+		}
+		if gets == 2 {
+			w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_retry_after_seconds":60}`))
+			return
+		}
+		w.Write([]byte(`{"state":"running","healthy":true,"base_url":"http://198.51.100.1:8000/v1","api_key":"sk-test"}`))
+	}))
+	defer server.Close()
+
+	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
+	var retryAfters []int
+	resp, err := Start(context.Background(), cfg, func(string) {}, func(p Phase) {
+		if p.InFlight {
+			return
+		}
+		retryAfters = append(retryAfters, p.RetryAfterSeconds)
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.State != "ready" {
+		t.Errorf("unexpected response: %+v", resp)
+	}
+	if len(retryAfters) != 2 || retryAfters[0] != 120 || retryAfters[1] != 60 {
+		t.Errorf("onPhase saw retry times %v, want 120 then 60", retryAfters)
+	}
+}
+
 // A connection dropped mid-attempt is not a reason to re-POST the trigger —
 // the wake continues server-side. The caller observes the record instead.
 func TestStart_DropsToPollingAfterADroppedConnection(t *testing.T) {

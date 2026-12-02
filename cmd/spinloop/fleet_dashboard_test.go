@@ -2044,10 +2044,22 @@ func TestDashModelAbortsAnInFlightStart(t *testing.T) {
 		t.Fatalf("a second start was sent: %v", cmdRefused)
 	}
 	// The abort marks the action and cancels the call's context.
-	next, _ = m.Update(dashKey("a"))
+	next, abortCmd := m.Update(dashKey("a"))
 	m = next.(*dashModel)
 	if !m.actions[0].aborted {
 		t.Fatal("the abort did not mark the action")
+	}
+	// The abort also asks the control plane to cancel the start: the returned
+	// command performs it, and its outcome lands on the status line.
+	if abortCmd == nil {
+		t.Fatal("the abort sent no command")
+	}
+	abortMsg, _ := runAction(t, abortCmd).(dashAbortMsg)
+	if f.aborts != 1 {
+		t.Errorf("aborts = %d (want 1)", f.aborts)
+	}
+	if abortMsg.err != nil {
+		t.Errorf("the abort failed: %v", abortMsg.err)
 	}
 	// The call's loop returns on the done context, and its final message lands
 	// as for any finished action.
@@ -2083,6 +2095,66 @@ func TestDashModelAbortsAnInFlightStart(t *testing.T) {
 	// line); only the second did.
 	if f.starts != 1 {
 		t.Errorf("starts = %d (want 1)", f.starts)
+	}
+}
+
+// A recorded action needs the repaint chain the same as a local one — a
+// record that appears on a refresh starts the chain, and a refresh that
+// clears it lets the chain stop.
+func TestDashModelStartsTheRepaintChainForARecordedAction(t *testing.T) {
+	f := newFakeDashNode("stopped")
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindCloud, node: f}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		width:   120, height: 40,
+	}
+	// A refresh lands carrying a record.
+	next, cmd := m.Update(dashRefreshMsg{
+		cloud: true,
+		idx:   []int{0},
+		results: []fleet.NodeResult{{
+			Name:      "a",
+			At:        time.Now(),
+			Outcome:   fleet.OutcomeOK,
+			Lifecycle: fleet.Lifecycle{Action: "start", State: "no-capacity", At: time.Now().Add(-30 * time.Second), RetryAfterSeconds: 120},
+		}},
+	})
+	m = next.(*dashModel)
+	if cmd == nil {
+		t.Fatal("the chain did not start for a recorded action")
+	}
+	if !m.spinRunning {
+		t.Error("the chain did not report itself running")
+	}
+	// The chain keeps ticking while the record is in flight.
+	next, cmd = m.Update(dashSpinTickMsg{})
+	m = next.(*dashModel)
+	if cmd == nil {
+		t.Error("the chain did not reschedule itself")
+	}
+	if !m.spinRunning {
+		t.Error("the chain stopped while a record is in flight")
+	}
+	// A refresh lands without the record — nothing is in flight — and the
+	// chain stops on the next tick.
+	next, _ = m.Update(dashRefreshMsg{
+		cloud: true,
+		idx:   []int{0},
+		results: []fleet.NodeResult{{
+			Name:    "a",
+			At:      time.Now().Add(time.Second),
+			Outcome: fleet.OutcomeOK,
+		}},
+	})
+	m = next.(*dashModel)
+	next, cmd = m.Update(dashSpinTickMsg{})
+	m = next.(*dashModel)
+	if m.spinRunning {
+		t.Error("the chain did not stop when the record cleared")
+	}
+	if cmd != nil {
+		t.Error("the chain rescheduled itself after nothing was in flight")
 	}
 }
 

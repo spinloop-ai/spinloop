@@ -127,17 +127,23 @@ func formatPhaseDuration(d time.Duration) string {
 
 // LifecyclePhase builds the phase a lifecycle record carries — the situation
 // the tile shows while a start is in flight. The record has no start time, so
-// the phase carries no Since: a boot counts no elapsed, and a wait counts down
-// towards the record's nominal retry time. A stop is not a phase — it reports
-// its own verb, as a local stop does — so nil is returned and the tile draws
-// the verb alone.
+// the phase carries no Since: a boot counts no elapsed. A wait counts down
+// towards the record's nominal retry time, which is measured from the time the
+// record was written — the deadline it was written against — rather than from
+// now, so the countdown moves as the clock does and does not reset on every
+// render. A stop is not a phase — it reports its own verb, as a local stop
+// does — so nil is returned and the tile draws the verb alone.
 func LifecyclePhase(l Lifecycle, now time.Time) *StartPhase {
 	if l.Action == "stop" {
 		return nil
 	}
 	p := &StartPhase{Detail: l.State, SeedID: l.SeedID}
 	if l.RetryAfterSeconds > 0 {
-		p.RetryAt = now.Add(time.Duration(l.RetryAfterSeconds) * time.Second)
+		if !l.At.IsZero() {
+			p.RetryAt = l.At.Add(time.Duration(l.RetryAfterSeconds) * time.Second)
+		} else {
+			p.RetryAt = now.Add(time.Duration(l.RetryAfterSeconds) * time.Second)
+		}
 	}
 	switch l.State {
 	case stateNoCapacity:

@@ -38,3 +38,12 @@
 
 - [x] 7.1 Update `docs/commands/cloud.md`, `docs/maintainer/internals.md`, `docs/commands/fleet.md` and `docs/troubleshooting.md` to describe the lifecycle record, the scheduled retry, the abort, the symmetric arbitration and the stop record. Verify by reading the changed sections.
 - [x] 7.2 Run the full suites: `pnpm test` (remote) and `go test ./... -cover` (Go), with the docs updated. Verify both pass with coverage >= 80%.
+
+## 8. Code-review fixes
+
+- [x] 8.1 The wake's catch block clears the record only when it names a start — the wake's own write at the top of the try overwrote whatever was there, so a record naming a start is this start's; a record naming a stop is another client's stop and survives. Verify with tests in `remote/test/wake-lock-start.test.ts`.
+- [x] 8.2 The retention deadline the trigger carries rides the record (the one durable carrier the scheduled retry reads back) and the retry re-applies it, so a `--keep` survives the retry the trigger alone started. Verify with a scheduled-retry test asserting the tag and the reply.
+- [x] 8.3 The record's time written is carried through the status and stats replies and through the Go `Lifecycle`, so a recorded wait counts down from the deadline the record was written against rather than from the moment a client renders it; the dashboard's repaint chain runs while a recorded action is in flight. Verify with tests in `internal/fleet`, `internal/cloud` and `cmd/spinloop`.
+- [x] 8.4 The status-poll transition rule reports a phase change when the nominal retry time moves, not only when the state or seed id moves. Verify with a Go test in `internal/cloud`.
+- [x] 8.5 The local-start abort test asserts the real control-plane abort the returned command drives. Verify by reading the test.
+- [x] 8.6 The fleet wake's already-running classification is deliberate: only the daemon's 409 and the control plane's held-lock refusal are joined — a lock-error refusal is not a start and is refused, not joined. Verify with tests in `internal/fleet`.

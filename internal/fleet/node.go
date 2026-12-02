@@ -156,6 +156,8 @@ type Lifecycle struct {
 	Action string
 	// State is the record's phase, verbatim — e.g. "starting", "no-capacity", "seeding", "stopping".
 	State string
+	// At is when the record was written; the zero time for a record that named none.
+	At time.Time
 	// RetryAfterSeconds is the record's nominal wait, in seconds; zero when the record names no wait.
 	RetryAfterSeconds int
 	// SeedID is the seed id the record names while the weights seed.

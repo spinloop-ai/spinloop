@@ -168,6 +168,8 @@ type Response struct {
 	LifecycleAction string `json:"lifecycle_action"`
 	// LifecycleState is the record's phase, carried verbatim — e.g. "starting", "no-capacity", "seeding", "stopping". Empty when no lifecycle action is in progress.
 	LifecycleState string `json:"lifecycle_state"`
+	// LifecycleAt is the time the record was written, RFC 3339, carried only while a lifecycle action is in flight.
+	LifecycleAt string `json:"lifecycle_at"`
 	// LifecycleRetryAfterSeconds is the record's nominal wait in seconds, carried only while the record names one.
 	LifecycleRetryAfterSeconds int `json:"lifecycle_retry_after_seconds,omitempty"`
 	// LifecycleSeedID is the seed id the record names while the weights seed. Empty otherwise.
@@ -460,7 +462,7 @@ func pollStart(ctx context.Context, cfg Config, report func(Phase), lastState, l
 		if err == nil && status != nil {
 			if status.LifecycleAction != "" {
 				phase := Phase{State: status.LifecycleState, RetryAfterSeconds: status.LifecycleRetryAfterSeconds, SeedID: status.LifecycleSeedID}
-				if phase.State != lastReported.State || phase.SeedID != lastReported.SeedID {
+				if phase.State != lastReported.State || phase.SeedID != lastReported.SeedID || phase.RetryAfterSeconds != lastReported.RetryAfterSeconds {
 					report(phase)
 				}
 				*lastState, *lastSeedID = status.LifecycleState, status.LifecycleSeedID
@@ -950,6 +952,8 @@ type StatsResponse struct {
 	LifecycleAction string `json:"lifecycle_action"`
 	// LifecycleState is the record's phase, carried verbatim — e.g. "starting", "no-capacity", "seeding", "stopping". Empty when no lifecycle action is in progress.
 	LifecycleState string `json:"lifecycle_state"`
+	// LifecycleAt is the time the record was written, RFC 3339, carried only while a lifecycle action is in flight.
+	LifecycleAt string `json:"lifecycle_at"`
 	// LifecycleRetryAfterSeconds is the record's nominal wait in seconds, carried only while the record names one.
 	LifecycleRetryAfterSeconds int `json:"lifecycle_retry_after_seconds,omitempty"`
 	// LifecycleSeedID is the seed id the record names while the weights seed. Empty otherwise.

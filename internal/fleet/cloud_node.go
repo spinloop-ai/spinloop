@@ -77,6 +77,7 @@ func (n *cloudNode) Status(ctx context.Context) (daemon.StatusResponse, error) {
 	n.lifecycle = Lifecycle{
 		Action:            resp.LifecycleAction,
 		State:             resp.LifecycleState,
+		At:                parseLifecycleAt(resp.LifecycleAt),
 		RetryAfterSeconds: resp.LifecycleRetryAfterSeconds,
 		SeedID:            resp.LifecycleSeedID,
 	}
@@ -114,6 +115,7 @@ func (n *cloudNode) Metrics(ctx context.Context) (metrics.Stats, error) {
 	n.lifecycle = Lifecycle{
 		Action:            resp.LifecycleAction,
 		State:             resp.LifecycleState,
+		At:                parseLifecycleAt(resp.LifecycleAt),
 		RetryAfterSeconds: resp.LifecycleRetryAfterSeconds,
 		SeedID:            resp.LifecycleSeedID,
 	}
@@ -151,6 +153,20 @@ func (n *cloudNode) Instance() Instance {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.instance
+}
+
+// parseLifecycleAt parses the record's time written. An absent or unparseable
+// value yields the zero time, so a caller that has no clock on the record
+// falls back to its own now.
+func parseLifecycleAt(raw string) time.Time {
+	if raw == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
 }
 
 // Lifecycle is the control plane's record of a start or stop in flight for
