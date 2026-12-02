@@ -406,6 +406,27 @@ func TestParseLifecycleAt(t *testing.T) {
 	}
 }
 
+func TestCloudNodeLifecycleCarriesTheRecordTimeViaMetrics(t *testing.T) {
+	stubAWSCreds(t)
+	srv := cloudControlServer(t,
+		`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_at":"2026-09-03T11:59:00.000Z","lifecycle_retry_after_seconds":120}`, http.StatusOK)
+	node, err := NewCloudNode("env", cloud.Config{StartURL: srv.URL, StopURL: srv.URL, StatsURL: srv.URL, Region: "us-east-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := MetricsCall(context.Background(), node)
+	if !r.OK() {
+		t.Fatalf("metrics result = %+v", r)
+	}
+	if r.Lifecycle.Action != "start" || r.Lifecycle.State != "no-capacity" || r.Lifecycle.RetryAfterSeconds != 120 {
+		t.Errorf("lifecycle = %+v", r.Lifecycle)
+	}
+	want := time.Date(2026, 9, 3, 11, 59, 0, 0, time.UTC)
+	if !r.Lifecycle.At.Equal(want) {
+		t.Errorf("lifecycle at = %s, want %s", r.Lifecycle.At, want)
+	}
+}
+
 // A cloud node's keep pins the instance over its control plane: the deadline
 // is computed from the duration and sent as an absolute time, and the value
 // returned to a caller is the control plane's own deadline, not the caller's

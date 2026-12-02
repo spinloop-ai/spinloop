@@ -259,6 +259,25 @@ type Phase struct {
 	RetryAfterSeconds int
 	// SeedID is the seed id the record names while the weights seed.
 	SeedID string
+	// At is the time the record was written, so a wait counts down from the
+	// deadline the record was written against rather than from the moment a
+	// client renders it. Zero for the trigger's own attempt and for any
+	// record that carried no time.
+	At time.Time
+}
+
+// parseLifecycleAt parses the record's time written. An absent or unparseable
+// value yields the zero time, so a caller that has no clock on the record
+// falls back to its own now.
+func parseLifecycleAt(raw string) time.Time {
+	if raw == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
 }
 
 // StateInFlightPhase is the phase Start reports while the trigger is blocked
@@ -425,7 +444,7 @@ func Start(ctx context.Context, cfg Config, progress func(string), onPhase func(
 		// other start's situation — the record names a start — and is skipped
 		// for a stop, whose phase this start does not carry.
 		if status, serr := Status(ctx, cfg); serr == nil && status != nil && status.LifecycleAction == "start" {
-			report(Phase{State: status.LifecycleState, RetryAfterSeconds: status.LifecycleRetryAfterSeconds, SeedID: status.LifecycleSeedID})
+			report(Phase{State: status.LifecycleState, RetryAfterSeconds: status.LifecycleRetryAfterSeconds, SeedID: status.LifecycleSeedID, At: parseLifecycleAt(status.LifecycleAt)})
 		}
 		if resp.Message != "" {
 			return nil, errors.New(resp.Message)
@@ -461,7 +480,7 @@ func pollStart(ctx context.Context, cfg Config, report func(Phase), lastState, l
 		status, err := Status(ctx, cfg)
 		if err == nil && status != nil {
 			if status.LifecycleAction != "" {
-				phase := Phase{State: status.LifecycleState, RetryAfterSeconds: status.LifecycleRetryAfterSeconds, SeedID: status.LifecycleSeedID}
+				phase := Phase{State: status.LifecycleState, RetryAfterSeconds: status.LifecycleRetryAfterSeconds, SeedID: status.LifecycleSeedID, At: parseLifecycleAt(status.LifecycleAt)}
 				if phase.State != lastReported.State || phase.SeedID != lastReported.SeedID || phase.RetryAfterSeconds != lastReported.RetryAfterSeconds {
 					report(phase)
 				}

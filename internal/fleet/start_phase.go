@@ -190,6 +190,7 @@ func (t *startPhases) onPhase(p cloud.Phase) {
 	phase := LifecyclePhase(Lifecycle{
 		Action:            "start",
 		State:             p.State,
+		At:                p.At,
 		RetryAfterSeconds: p.RetryAfterSeconds,
 		SeedID:            p.SeedID,
 	}, t.now())

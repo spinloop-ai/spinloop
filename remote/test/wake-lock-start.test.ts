@@ -38,7 +38,10 @@ const LAMBDA_ENV = {
 };
 
 const store = new Map<string, string>();
-const ssmFailures = new Map<string, Error>();
+// A failure can be a plain error (any command of that kind) or a predicate
+// deciding by the command's Name — used to fail one parameter's write while
+// the rest of the store stays writable.
+const ssmFailures = new Map<string, Error | ((cmd: { input: { Name: string } }) => Error | null)>();
 
 const findManagedInstance = vi.fn();
 const getInstance = vi.fn();
@@ -94,7 +97,10 @@ vi.mock('@aws-sdk/client-ssm', async (importOriginal) => ({
       const kind = cmd.constructor.name;
       const failure = ssmFailures.get(kind);
       if (failure) {
-        throw failure;
+        const err = typeof failure === 'function' ? failure(cmd) : failure;
+        if (err) {
+          throw err;
+        }
       }
       const { Name, Value, Overwrite } = cmd.input;
       if (kind === 'PutParameterCommand') {
@@ -340,6 +346,20 @@ describe('the lock is released on every ending', () => {
     expect(store.has(startStateParam('dev'))).toBe(false);
   });
 
+  it('leaves a record alone when the wake cannot write its own', async () => {
+    // The write at the top of the try is best-effort: a transient failure
+    // leaves the store holding a record from an earlier crashed start. The
+    // catch must not read it as this start's own — it is not, and it is not
+    // cleared.
+    const earlier = recordOf(new Date(), FUTURE);
+    store.set(startStateParam('dev'), earlier);
+    ssmFailures.set('PutParameterCommand', (cmd) =>
+      cmd.input.Name === startStateParam('dev') ? awsError('ThrottlingException') : null);
+    runInstance.mockRejectedValue(new Error('boom'));
+    await expect(start(event('dev'), contextOf('req-1'))).rejects.toThrow('boom');
+    expect(store.get(startStateParam('dev'))).toBe(earlier);
+  });
+
   it('leaves a stop record alone when the start fails unexpectedly', async () => {
     // A scheduled stop records a stop while this start runs — the start's own
     // record is overwritten by the stop, and the throw must not clear it.
@@ -452,6 +472,26 @@ describe('status while a start is in progress', () => {
 
     expect(body.state).toBe('starting');
     expect(body.start_in_progress).toBe(true);
+  });
+
+  it('carries the record time written', async () => {
+    const at = new Date('2026-09-03T11:59:00.000Z');
+    store.set(startStateParam('dev'), JSON.stringify({
+      action: 'start',
+      state: 'no-capacity',
+      at: at.toISOString(),
+      retryAfterSeconds: 120,
+      seedId: null,
+      expiresAt: FUTURE.toISOString(),
+    }));
+    findManagedInstance.mockResolvedValue(null);
+
+    const body = await read();
+
+    expect(body.state).toBe('starting');
+    expect(body.lifecycle_action).toBe('start');
+    expect(body.lifecycle_state).toBe('no-capacity');
+    expect(body.lifecycle_at).toBe(at.toISOString());
   });
 
   it('keeps a running instance running, and flags the start while its model loads', async () => {
@@ -784,6 +824,17 @@ describe('the scheduled retry', () => {
     expect(structured(result).statusCode).toBe(200);
     expect(bodyOf(result).state).toBe('ready');
     expect(runInstance).toHaveBeenCalledTimes(1);
+  });
+
+  it('carries the retention deadline the trigger names in the record', async () => {
+    // The trigger's own write and the 503 refresh both carry the deadline: the
+    // record is the one durable carrier a scheduled retry reads back.
+    const deadline = '2026-07-24T13:00:00.000Z';
+    findLatestAmi.mockResolvedValue(null); // the wake is refused: 503, record fresh
+    await start(event('dev', 'POST', { retainUntil: deadline }), contextOf('req-1'));
+    const record = JSON.parse(store.get(startStateParam('dev'))!);
+    expect(record.action).toBe('start');
+    expect(record.retainUntil).toBe(deadline);
   });
 
   it('re-applies the retention deadline the record carries', async () => {

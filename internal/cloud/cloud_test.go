@@ -432,6 +432,44 @@ func TestStart_ReportsARetryTimeChange(t *testing.T) {
 	}
 }
 
+// The record's time written rides the phase the CLI reports, so a wait
+// counts down from the deadline the record was written against, not from the
+// moment a client renders it.
+func TestStart_CarriesTheRecordTimeInThePhase(t *testing.T) {
+	stubAWSEnv(t)
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"state":"no-capacity","retry_after_seconds":0}`))
+			return
+		}
+		w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_at":"2026-09-03T11:59:00.000Z","lifecycle_retry_after_seconds":120}`))
+	}))
+	defer server.Close()
+
+	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
+	var recordedAt time.Time
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	_, err := Start(ctx, cfg, func(string) {}, func(p Phase) {
+		if !p.InFlight && !p.At.IsZero() {
+			recordedAt = p.At
+		}
+	}, nil)
+	if err == nil {
+		t.Fatal("expected a give-up error")
+	}
+	want := time.Date(2026, 9, 3, 11, 59, 0, 0, time.UTC)
+	if !recordedAt.Equal(want) {
+		t.Errorf("phase At = %s, want %s", recordedAt, want)
+	}
+}
+
 // A connection dropped mid-attempt is not a reason to re-POST the trigger —
 // the wake continues server-side. The caller observes the record instead.
 func TestStart_DropsToPollingAfterADroppedConnection(t *testing.T) {

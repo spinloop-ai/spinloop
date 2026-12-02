@@ -729,6 +729,7 @@ async function wake(
     console.log(JSON.stringify({ phase: 'lock-error', environment: env, error: errorName(err) }));
     return startInProgress(env, 'could not take the start lock; retrying');
   }
+  let recordOk = false;
   try {
     // The record is the safety net for the in-flight attempt: a client that
     // died mid-attempt still leaves the environment reporting `starting`
@@ -737,18 +738,27 @@ async function wake(
     // reply. A write failure is logged and the wake proceeds unchecked: the
     // lock is the in-flight signal, and the record is never load-bearing.
     const remainingSeconds = Math.max(Math.ceil((deadline - Date.now()) / 1000), 0);
-    const recordOk = await recordLifecycle(env, 'start', 'starting', null, null, remainingSeconds + RECORD_GRACE_SECONDS, retainUntil);
+    recordOk = await recordLifecycle(env, 'start', 'starting', null, null, remainingSeconds + RECORD_GRACE_SECONDS, retainUntil);
     const result = await wakeLocked(env, deadline, retainUntil, deployConfig, eip, securityGroupId, baseUrl, recordOk);
     await recordOrClearLifecycle(env, result, retainUntil);
     return result;
   } catch (err) {
-    // The start is over and will not answer with a retryable reply. The
-    // record in the store is this start's own — the write above overwrote
+    // The start is over and will not answer with a retryable reply. Only a
+    // record this wake wrote is cleared here — the write above overwrote
     // whatever it found — so a record naming a start is this start's and is
-    // cleared. A record naming a stop is another client's stop and survives.
-    const record = await readLifecycleRecord(env);
-    if (record && record.action === 'start') {
-      await clearLifecycleRecord(env);
+    // cleared. A record naming a stop is another client's stop and survives,
+    // as does anything the store held when the write above failed: a best-
+    // effort record that did not land leaves the store holding a record that
+    // is not this start's to clear. The re-read before the delete narrows a
+    // stop landing in the gap between the two reads.
+    if (recordOk) {
+      const record = await readLifecycleRecord(env);
+      if (record && record.action === 'start') {
+        const fresh = await readLifecycleRecord(env);
+        if (fresh && fresh.action === 'start' && fresh.at === record.at) {
+          await clearLifecycleRecord(env);
+        }
+      }
     }
     throw err;
   } finally {

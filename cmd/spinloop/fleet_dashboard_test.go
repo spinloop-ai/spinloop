@@ -2158,6 +2158,48 @@ func TestDashModelStartsTheRepaintChainForARecordedAction(t *testing.T) {
 	}
 }
 
+// A refresh that lands a record while the chain is already running must not
+// start a second one — the chain is only ever started when it is not running.
+func TestDashModelDoesNotDoubleStartTheChain(t *testing.T) {
+	f := newFakeDashNode("stopped")
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindCloud, node: f}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		width:   120, height: 40,
+	}
+	next, _ := m.Update(dashRefreshMsg{
+		cloud: true,
+		idx:   []int{0},
+		results: []fleet.NodeResult{{
+			Name:      "a",
+			At:        time.Now(),
+			Outcome:   fleet.OutcomeOK,
+			Lifecycle: fleet.Lifecycle{Action: "start", State: "no-capacity", At: time.Now().Add(-30 * time.Second), RetryAfterSeconds: 120},
+		}},
+	})
+	m = next.(*dashModel)
+	// The chain is running; a later refresh carrying another record changes
+	// nothing — no second chain is started.
+	next, cmd := m.Update(dashRefreshMsg{
+		cloud: true,
+		idx:   []int{0},
+		results: []fleet.NodeResult{{
+			Name:      "a",
+			At:        time.Now().Add(time.Second),
+			Outcome:   fleet.OutcomeOK,
+			Lifecycle: fleet.Lifecycle{Action: "start", State: "no-capacity", At: time.Now().Add(-29 * time.Second), RetryAfterSeconds: 120},
+		}},
+	})
+	m = next.(*dashModel)
+	if cmd != nil {
+		t.Errorf("a second chain started while the first runs: %v", cmd)
+	}
+	if !m.spinRunning {
+		t.Error("the running chain was stopped by the refresh")
+	}
+}
+
 // The recorded start is the other half of the abort: the control plane carries the
 // start for a session that is not this one, and this session still offers the abort,
 // drives the control plane to cancel it, and reports the outcome on the line —
