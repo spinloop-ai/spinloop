@@ -638,8 +638,10 @@ func (m *dashModel) beginAction(verb string) tea.Cmd {
 		return nil
 	}
 	// The repaint chain runs for as long as anything is in flight, so it is
-	// started only when this action is the first.
-	spin := !m.actionInFlight()
+	// started only when it is not already running — a recorded action's chain,
+	// or the tick still pending after an action finished, is not a second
+	// chain.
+	spin := !m.spinRunning
 	ctx, cancel := context.WithCancel(context.Background())
 	m.actions[m.cursor] = dashAction{verb: verb, since: dashNow(), cancel: cancel}
 	// The node is read on the short interval for the duration of the action,
@@ -705,7 +707,7 @@ func (m *dashModel) beginKeep(d time.Duration) tea.Cmd {
 		m.statusLine = e.name + ": keep needs a cloud node"
 		return nil
 	}
-	spin := !m.actionInFlight()
+	spin := !m.spinRunning
 	ctx, cancel := context.WithCancel(context.Background())
 	m.actions[m.cursor] = dashAction{verb: "keep", since: dashNow(), cancel: cancel}
 	// The node is read on the short interval for the duration of the action,
