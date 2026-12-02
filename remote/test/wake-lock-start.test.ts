@@ -631,8 +631,9 @@ describe('status while a start is waiting between attempts', () => {
 
   it('keeps a running instance running under a fresh record', async () => {
     store.set(startStateParam('dev'), recordOf(new Date(), FUTURE));
+    // No private IP on the instance: the daemon cannot be reached, so the
+    // probes answer false/empty and the reply is state 'running'.
     findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
-    isSsmAgentOnline.mockResolvedValue(false);
 
     const body = await read();
 
