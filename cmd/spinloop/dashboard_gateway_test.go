@@ -16,11 +16,11 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 )
 
-// A fleet file naming a gateway carries a card after the nodes; a file
-// naming none carries none.
+// A fleet file naming a gateway carries a card first; a file naming none
+// carries none.
 func TestDashModelForGatewayCard(t *testing.T) {
 	t.Setenv("GW_CARD_TEST", "secret-token")
-	writeFleetFile(t, "nodes:\n  - name: a\n    host: 127.0.0.1\n    port: 4242\ngateway:\n  url: http://127.0.0.1:9999\n  tokenEnv: GW_CARD_TEST\n")
+	writeFleetFile(t, "nodes:\n  - name: alpha-node\n    host: 127.0.0.1\n    port: 4242\ngateway:\n  url: http://127.0.0.1:9999\n  tokenEnv: GW_CARD_TEST\n")
 	m, err := dashModelFor(context.Background(), fleetTarget{})
 	if err != nil {
 		t.Fatal(err)
@@ -42,8 +42,17 @@ func TestDashModelForGatewayCard(t *testing.T) {
 	if !strings.Contains(view, "127.0.0.1:9999") {
 		t.Errorf("board does not show the card's address:\n%s", view)
 	}
-	if !strings.Contains(view, "+ gateway") {
+	if !strings.Contains(view, "gateway + 1 node") {
 		t.Errorf("header does not count the gateway card:\n%s", view)
+	}
+	// The card is drawn first: its address comes before the node's tile.
+	cardAt := strings.Index(view, "127.0.0.1:9999")
+	nodeAt := strings.Index(view, "alpha-node")
+	if cardAt < 0 || nodeAt < 0 {
+		t.Fatalf("the grid is missing the card or the node:\n%s", view)
+	}
+	if cardAt > nodeAt {
+		t.Errorf("the card is not drawn first:\n%s", view)
 	}
 }
 
@@ -177,12 +186,13 @@ func TestDashGatewayCardRenders(t *testing.T) {
 	if !strings.Contains(view, "up") {
 		t.Errorf("grid does not show the card's reachability:\n%s", view)
 	}
-	// The selection follows the grid: moving down from the node lands on
+	// The selection follows the grid: moving up from the node lands on
 	// the card.
-	m2, _ := m.Update(dashKey("down"))
+	m.cursor = 1
+	m2, _ := m.Update(dashKey("up"))
 	mm := m2.(*dashModel)
-	if mm.cursor != 1 {
-		t.Fatalf("down did not move the selection onto the card: %d", mm.cursor)
+	if mm.cursor != 0 {
+		t.Fatalf("up did not move the selection onto the card: %d", mm.cursor)
 	}
 	if !mm.isGatewayCursor() {
 		t.Fatal("the cursor is on the card but isGatewayCursor says no")
@@ -197,7 +207,7 @@ func TestDashGatewayCardTakesNoActions(t *testing.T) {
 		results: []fleet.NodeResult{{Name: "a"}},
 		actions: make([]dashAction, 1),
 		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
-		cursor:  1,
+		cursor:  0,
 		width:   80, height: 24,
 	}
 	for _, key := range []string{"s", "x", "k", "a"} {
@@ -212,7 +222,7 @@ func TestDashGatewayCardTakesNoActions(t *testing.T) {
 		if len(mm.actions) > 0 && mm.actions[0].verb != "" {
 			t.Errorf("%q started an action on the node behind the card", key)
 		}
-		if mm.cursor != 1 {
+		if mm.cursor != 0 {
 			t.Errorf("%q moved the selection", key)
 		}
 		m = mm
@@ -233,7 +243,7 @@ func TestDashGatewayCardFormatToggleWorks(t *testing.T) {
 		results: []fleet.NodeResult{{Name: "a"}},
 		actions: make([]dashAction, 1),
 		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
-		cursor:  1,
+		cursor:  0,
 		gauge:   true,
 		width:   80, height: 24,
 	}
@@ -252,7 +262,7 @@ func TestDashGatewayEnterOpensEscapeReturns(t *testing.T) {
 		results: []fleet.NodeResult{{Name: "a"}},
 		actions: make([]dashAction, 1),
 		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
-		cursor:  1,
+		cursor:  0,
 		width:   80, height: 24,
 	}
 	m2, _ := m.Update(dashKey("enter"))
@@ -260,7 +270,7 @@ func TestDashGatewayEnterOpensEscapeReturns(t *testing.T) {
 	if !mm.detail {
 		t.Fatal("enter did not open the gateway's details screen")
 	}
-	if mm.cursor != 1 {
+	if mm.cursor != 0 {
 		t.Fatalf("enter moved the selection: %d", mm.cursor)
 	}
 	if !strings.Contains(mm.View(), "gateway: gw") {
@@ -271,7 +281,7 @@ func TestDashGatewayEnterOpensEscapeReturns(t *testing.T) {
 	if mm2.detail {
 		t.Fatal("escape did not close the details screen")
 	}
-	if mm2.cursor != 1 {
+	if mm2.cursor != 0 {
 		t.Fatalf("escape moved the selection: %d", mm2.cursor)
 	}
 }
@@ -297,7 +307,7 @@ func TestDashGatewayProbeRunsOnOpen(t *testing.T) {
 		results: []fleet.NodeResult{{Name: "a"}},
 		actions: make([]dashAction, 1),
 		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
-		cursor:  1,
+		cursor:  0,
 		width:   80, height: 24,
 	}
 	// Opening the screen starts the round, which probes. The open's own
@@ -327,7 +337,7 @@ func TestDashGatewayNotDeployedStatesTheLimit(t *testing.T) {
 		results: []fleet.NodeResult{{Name: "a"}},
 		actions: make([]dashAction, 1),
 		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
-		cursor:  1,
+		cursor:  0,
 		width:   80, height: 24,
 	}
 	cmd := m.openGatewayDetail()
@@ -387,7 +397,7 @@ func TestDashGatewayLogStreams(t *testing.T) {
 		results: []fleet.NodeResult{{Name: "a"}},
 		actions: make([]dashAction, 1),
 		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
-		cursor:  1,
+		cursor:  0,
 		width:   80, height: 24,
 	}
 	cmd := m.openGatewayDetail()
@@ -426,7 +436,7 @@ func TestDashGatewayPauseResumesLog(t *testing.T) {
 		results: []fleet.NodeResult{{Name: "a"}},
 		actions: make([]dashAction, 1),
 		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
-		cursor:  1,
+		cursor:  0,
 		width:   80, height: 24,
 	}
 	cmd := m.openGatewayDetail()
@@ -466,7 +476,7 @@ func TestDashGatewayDetailStatusSection(t *testing.T) {
 		results: []fleet.NodeResult{{Name: "a"}},
 		actions: make([]dashAction, 1),
 		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", up: true, at: time.Now(), cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
-		cursor:  1,
+		cursor:  0,
 		width:   80, height: 24,
 	}
 	m.openGatewayDetail()
@@ -486,7 +496,7 @@ func TestDashGatewayWrapToggle(t *testing.T) {
 		results: []fleet.NodeResult{{Name: "a"}},
 		actions: make([]dashAction, 1),
 		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
-		cursor:  1,
+		cursor:  0,
 		width:   80, height: 24,
 	}
 	m.openGatewayDetail()
@@ -526,7 +536,7 @@ func TestDashGatewayWaitingForTheLog(t *testing.T) {
 		results: []fleet.NodeResult{{Name: "a"}},
 		actions: make([]dashAction, 1),
 		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
-		cursor:  1,
+		cursor:  0,
 		width:   80, height: 24,
 	}
 	cmd := m.openGatewayDetail()
@@ -564,7 +574,7 @@ func TestDashGatewayLogReadFailureKeepsContent(t *testing.T) {
 		results: []fleet.NodeResult{{Name: "a"}},
 		actions: make([]dashAction, 1),
 		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
-		cursor:  1,
+		cursor:  0,
 		width:   80, height: 24,
 	}
 	cmd := m.openGatewayDetail()
@@ -612,7 +622,7 @@ func TestDashGatewayShortFrame(t *testing.T) {
 		results: []fleet.NodeResult{{Name: "a"}},
 		actions: make([]dashAction, 1),
 		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", up: true, at: time.Now(), cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
-		cursor:  1,
+		cursor:  0,
 		width:   80, height: 5,
 	}
 	m.openGatewayDetail()

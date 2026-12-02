@@ -2,7 +2,7 @@
 
 ## 1. Gateway card — model and rendering
 
-- [x] 1.1 Add a gateway entry to the dashboard model (a parallel slice to the node entries, in file order after the nodes), resolved in `dashModelFor` from the fleet file's gateway section — verify with a unit test that a fleet file naming a gateway carries a card after the nodes and that a file naming none carries none
+- [x] 1.1 Add a gateway entry to the dashboard model (a parallel slice to the node entries, drawn first ahead of them), resolved in `dashModelFor` from the fleet file's gateway section — verify with a unit test that a fleet file naming a gateway carries a card first and that a file naming none carries none
 - [x] 1.2 Add the gateway card's health poll (a `GET /health` against the gateway's URL with the fleet file's gateway token), shown on the card as up or the failure reason — verify with a test against a fake gateway server that an answering gateway reads up, an unreachable one reads with its reason, and a wrong token reads as the reason
 - [x] 1.3 Render the gateway card in the grid (address + reachability, same tile shape and selection treatment as the nodes) — verify with a render test that the card appears in the grid, is selectable, and shows the reachability facts
 - [x] 1.4 Gate the actions and the key help for the gateway card (start/stop/keep/abort drive nothing, and the key help does not name them (the format, refresh and quit keys are board-level and keep working)) — verify with a test that pressing the keys on the card drives nothing and the footer omits the node keys

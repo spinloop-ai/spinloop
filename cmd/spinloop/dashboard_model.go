@@ -117,7 +117,7 @@ type dashModel struct {
 	// gw is the gateway card — the fleet file's gateway section, or nil when
 	// the target names none. It is a read-only entry: no engine, no actions,
 	// and no start/stop/keep. It is carried alongside the node entries and
-	// drawn after them.
+	// drawn first, ahead of them.
 	gw           *dashGateway
 	gwHealthBusy bool // a health poll is in flight
 }
@@ -302,7 +302,7 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Batch(detailLogTickCmd(), cmd)
 		}
-		if m.entries[m.cursor].node == nil {
+		if m.entries[m.nodeIndex()].node == nil {
 			return m, nil
 		}
 		// The chain keeps ticking whether or not follow is on — pausing
@@ -412,7 +412,7 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "s":
 			// The gateway card takes no actions: a selection on it drives
 			// nothing.
-			if !m.isGatewayCursor() && m.tileCount() > 0 && m.actions[m.cursor].verb == "" {
+			if !m.isGatewayCursor() && m.tileCount() > 0 && m.actions[m.nodeIndex()].verb == "" {
 				cmd = m.beginAction("start")
 			}
 		case "k":
@@ -432,7 +432,7 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.abortAction()
 			}
 		case "x":
-			if !m.isGatewayCursor() && m.tileCount() > 0 && m.actions[m.cursor].verb == "" {
+			if !m.isGatewayCursor() && m.tileCount() > 0 && m.actions[m.nodeIndex()].verb == "" {
 				m.confirm = true
 			}
 		case "g":
@@ -629,24 +629,28 @@ func dashActionLine(msg dashActionMsg, aborted bool) string {
 // its own context, held beside it on the board — the operator's abort is
 // that context's cancellation, not a timer.
 func (m *dashModel) beginAction(verb string) tea.Cmd {
-	e := m.entries[m.cursor]
+	i := m.nodeIndex()
+	if i < 0 {
+		return nil
+	}
+	e := m.entries[i]
 	m.confirm = false
 	if e.node == nil {
 		m.statusLine = e.name + ": " + e.standing.Detail()
 		return nil
 	}
-	if m.actions[m.cursor].verb != "" {
-		m.statusLine = e.name + ": still " + dashVerbProgress(m.actions[m.cursor].verb)
+	if m.actions[i].verb != "" {
+		m.statusLine = e.name + ": still " + dashVerbProgress(m.actions[i].verb)
 		return nil
 	}
 	// The repaint chain runs for as long as anything is in flight, so it is
 	// started only when this action is the first.
 	spin := !m.actionInFlight()
 	ctx, cancel := context.WithCancel(context.Background())
-	m.actions[m.cursor] = dashAction{verb: verb, since: dashNow(), cancel: cancel}
+	m.actions[i] = dashAction{verb: verb, since: dashNow(), cancel: cancel}
 	// The node is read on the short interval for the duration of the action,
 	// starting now rather than at its kind's next due time.
-	m.scheduleRead(m.cursor, time.Time{})
+	m.scheduleRead(i, time.Time{})
 	m.statusLine = dashVerbProgress(verb) + " " + e.name + "…"
 	send := m.send
 	report := func(p fleet.StartPhase) {
@@ -685,7 +689,11 @@ func (m *dashModel) beginAction(verb string) tea.Cmd {
 // state. A node that is not a Keeper, or that already has an action in flight,
 // is driven by nothing, and its reason lands on the status line.
 func (m *dashModel) beginKeep(d time.Duration) tea.Cmd {
-	e := m.entries[m.cursor]
+	i := m.nodeIndex()
+	if i < 0 {
+		return nil
+	}
+	e := m.entries[i]
 	m.keepPrompt = false
 	m.keepBuf = ""
 	m.keepErr = ""
@@ -693,8 +701,8 @@ func (m *dashModel) beginKeep(d time.Duration) tea.Cmd {
 		m.statusLine = e.name + ": " + e.standing.Detail()
 		return nil
 	}
-	if m.actions[m.cursor].verb != "" {
-		m.statusLine = e.name + ": still " + dashVerbProgress(m.actions[m.cursor].verb)
+	if m.actions[i].verb != "" {
+		m.statusLine = e.name + ": still " + dashVerbProgress(m.actions[i].verb)
 		return nil
 	}
 	keeper, ok := e.node.(fleet.Keeper)
@@ -704,11 +712,11 @@ func (m *dashModel) beginKeep(d time.Duration) tea.Cmd {
 	}
 	spin := !m.actionInFlight()
 	ctx, cancel := context.WithCancel(context.Background())
-	m.actions[m.cursor] = dashAction{verb: "keep", since: dashNow(), cancel: cancel}
+	m.actions[i] = dashAction{verb: "keep", since: dashNow(), cancel: cancel}
 	// The node is read on the short interval for the duration of the action,
 	// starting now rather than at its kind's next due time: what a keep changed
 	// is its own read's retainUntil.
-	m.scheduleRead(m.cursor, time.Time{})
+	m.scheduleRead(i, time.Time{})
 	m.statusLine = dashVerbProgress("keep") + " " + e.name + "…"
 	run := func() tea.Msg {
 		deadline, err := keeper.Keep(ctx, d)
@@ -780,7 +788,10 @@ func chopLastRune(s string) string {
 // never that a wake the cloud is carrying was cancelled. What the wake goes
 // on to do comes back on the next refresh.
 func (m *dashModel) abortAction() {
-	i := m.cursor
+	i := m.nodeIndex()
+	if i < 0 {
+		return
+	}
 	if m.actions[i].verb != "start" {
 		return
 	}
@@ -796,7 +807,10 @@ func (m *dashModel) abortAction() {
 // this to drop the abort hint rather than advertise a key that changes
 // nothing for the node it describes.
 func (m dashModel) canAbort() bool {
-	return len(m.entries) > 0 && !m.isGatewayCursor() && m.actions[m.cursor].verb == "start"
+	if len(m.entries) == 0 || m.isGatewayCursor() {
+		return false
+	}
+	return m.actions[m.nodeIndex()].verb == "start"
 }
 
 // startOffered and stopOffered report whether the start and stop keys would do
@@ -825,17 +839,22 @@ func (m dashModel) actionOffered() bool {
 	if len(m.entries) == 0 || m.isGatewayCursor() {
 		return false
 	}
-	return m.entries[m.cursor].node != nil && m.actions[m.cursor].verb == ""
+	i := m.nodeIndex()
+	return m.entries[i].node != nil && m.actions[i].verb == ""
 }
 
 // nodeRunning reports whether the board's current read of the node under the
 // cursor answers running: the read answered and carries a running state. A
 // model that has no read of the node cannot say it is running.
 func (m dashModel) nodeRunning() bool {
-	if m.isGatewayCursor() || m.cursor >= len(m.results) {
+	if m.isGatewayCursor() {
 		return false
 	}
-	r := m.results[m.cursor]
+	i := m.nodeIndex()
+	if i >= len(m.results) {
+		return false
+	}
+	r := m.results[i]
 	return r.OK() && r.Metrics.State == "running"
 }
 
@@ -849,10 +868,11 @@ func (m dashModel) keepOffered() bool {
 	if len(m.entries) == 0 || m.isGatewayCursor() {
 		return false
 	}
-	if m.actions[m.cursor].verb != "" {
+	i := m.nodeIndex()
+	if m.actions[i].verb != "" {
 		return false
 	}
-	_, ok := m.entries[m.cursor].node.(fleet.Keeper)
+	_, ok := m.entries[i].node.(fleet.Keeper)
 	return ok
 }
 
@@ -900,8 +920,8 @@ func (m dashModel) detailKeys() string {
 	return strings.Join(append(parts, "f follow", "w wrap"), dashHintGap)
 }
 
-// tileCount is how many tiles the board draws: the nodes, and the gateway
-// card when the target names one.
+// tileCount is how many tiles the board draws: the gateway card first, and
+// the nodes behind it.
 func (m dashModel) tileCount() int {
 	n := len(m.entries)
 	if m.gw != nil {
@@ -910,11 +930,31 @@ func (m dashModel) tileCount() int {
 	return n
 }
 
+// nodeOffset is how far the node tiles sit behind the gateway card: 1 when the
+// board carries one, 0 otherwise.
+func (m dashModel) nodeOffset() int {
+	if m.gw != nil {
+		return 1
+	}
+	return 0
+}
+
 // isGatewayCursor reports whether the selection is the gateway card — the
-// tile past the last node. A gateway cursor is never a node cursor, and the
-// keys that drive a node drive nothing there.
+// tile before the first node. A gateway cursor is never a node cursor, and
+// the keys that drive a node drive nothing there.
 func (m dashModel) isGatewayCursor() bool {
-	return m.gw != nil && m.cursor == len(m.entries)
+	return m.gw != nil && m.cursor == 0
+}
+
+// nodeIndex is the node the cursor selects, or -1 where the cursor is the
+// gateway card. The selection is a tile index — the gateway card is the first
+// tile, the nodes follow in file order — and the node machinery works by
+// node, so every node-index use of the cursor goes through this.
+func (m dashModel) nodeIndex() int {
+	if m.gw != nil && m.cursor == 0 {
+		return -1
+	}
+	return m.cursor - m.nodeOffset()
 }
 
 // indexOf finds an entry by name. Fleet-file names are unique — the fleet
@@ -970,12 +1010,13 @@ func (m dashModel) View() string {
 	w, h := m.effWidth(), m.effHeight()
 	now := dashNow()
 	tiles := make([]string, 0, m.tileCount())
-	for i := range m.entries {
-		tiles = append(tiles, dashTile(m.entries[i].name, m.results[i], i == m.cursor, m.actions[i],
-			now, dashStaleAfter(m.entries[i].kind), m.gauge))
-	}
 	if m.gw != nil {
-		tiles = append(tiles, dashGatewayTile(m.gw, m.cursor == len(m.entries)))
+		// The gateway card comes first: the gateway is the fleet's front door.
+		tiles = append(tiles, dashGatewayTile(m.gw, m.cursor == 0))
+	}
+	for i := range m.entries {
+		tiles = append(tiles, dashTile(m.entries[i].name, m.results[i], i+m.nodeOffset() == m.cursor, m.actions[i],
+			now, dashStaleAfter(m.entries[i].kind), m.gauge))
 	}
 	rows := dashGridRows(tiles, dashCols(w))
 	lo := m.scrollRow
@@ -1001,7 +1042,7 @@ func (m dashModel) headerLine(w int) string {
 	}
 	what := fmt.Sprintf("%d %s", len(m.entries), word)
 	if m.gw != nil {
-		what += " + gateway"
+		what = "gateway + " + what
 	}
 	return dashTitleBar("fleet dashboard",
 		fmt.Sprintf("%s   (%s)", m.fleetPath, what), w)
@@ -1017,17 +1058,18 @@ func (m dashModel) headerLine(w int) string {
 // splitting them on a space would draw their first word as though it were one.
 func (m dashModel) footerLine(w int, keys string) string {
 	line := dashKeyHints(keys)
-	if m.keepPrompt && len(m.entries) > 0 {
+	ni := m.nodeIndex()
+	if m.keepPrompt && ni >= 0 {
 		// The prompt replaces the key help for its life: what is being typed,
 		// and the two keys that resolve it. The parse reason, when a confirmed
 		// entry was not a duration, rides at the foot beside the status line.
-		line = "keep " + m.entries[m.cursor].name + " for: " + m.keepBuf + "_ " + dashHintGap +
+		line = "keep " + m.entries[ni].name + " for: " + m.keepBuf + "_ " + dashHintGap +
 			dashKeyHints("enter keep"+dashHintGap+"esc cancel")
 		if m.keepErr != "" {
 			line += "   " + m.keepErr
 		}
-	} else if m.confirm && len(m.entries) > 0 {
-		line = "stop " + m.entries[m.cursor].name + "?" + dashHintGap +
+	} else if m.confirm && ni >= 0 {
+		line = "stop " + m.entries[ni].name + "?" + dashHintGap +
 			dashKeyHints("y yes"+dashHintGap+"n no")
 	}
 	if m.statusLine != "" {

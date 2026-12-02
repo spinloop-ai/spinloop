@@ -11,7 +11,7 @@ doing and acting on it meet: unlike `fleet metrics --watch`, it takes keyboard
 input and drives the node the operator has selected.
 
 When the resolved target is a fleet file that names a gateway, the view SHALL
-additionally show a card for that gateway, after the node panels, and the
+additionally show a card for that gateway, before the node panels, and the
 gateway SHALL be part of the same selection, refresh and detail-view machinery
 as the nodes — with the exceptions that the gateway takes no actions and has
 no engine to start, stop or keep.
@@ -68,16 +68,15 @@ with any node SHALL NOT.
 
 - **WHEN** the operator opens the dashboard against a fleet file that names a
   gateway
-- **THEN** the view shows the node panels and a card for the gateway, after the
-  nodes, and the card is selected and opened exactly like a node
+- **THEN** the view shows a card for the gateway first, then the node panels, and the card is selected and opened exactly like a node
 
 ## ADDED Requirements
 
 ### Requirement: The dashboard shows a card for the gateway
 
 When the resolved target is a fleet file whose gateway section names a gateway,
-the dashboard SHALL show a card for the gateway: one panel per gateway, after
-the node panels, refreshed continuously on the dashboard's own cadence. The
+the dashboard SHALL show a card for the gateway: one panel per gateway,
+drawn before the node panels, refreshed continuously on the dashboard's own cadence. The
 card SHALL show the gateway's address and its reachability: the dashboard SHALL
 poll the gateway's `/health` endpoint — the readiness the gateway exposes so an
 operator can tell the gateway down from the fleet down — and show the result

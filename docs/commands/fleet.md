@@ -181,7 +181,7 @@ silently missing whatever was down:
 
 `spinloop dashboard` is that same board as a live view: one tile per
 node — and, when the fleet file names a gateway, one card for it, drawn
-after the nodes — repainted in place, each drawing exactly what `metrics`' gauge
+first — repainted in place, each drawing exactly what `metrics`' gauge
 format prints for the node — state and uptime, what it serves, the CPU/GPU/RAM
 gauges, the speed its engine reports, the token counters — so the view and the
 one-shot command never
@@ -270,7 +270,7 @@ spinloop dashboard
 
 ### The gateway card
 
-A fleet file that names a gateway carries a card for it, after the node
+A fleet file that names a gateway carries a card for it, before the node
 tiles: the address and the gateway's reachability, polled from the
 gateway's own `/health`. The card is read-only — there is no engine to
 start, stop or keep — so `s`, `k`, `a` and `x` drive nothing for it and the

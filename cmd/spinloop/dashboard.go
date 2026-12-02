@@ -31,8 +31,8 @@ Ctrl+C leaves. The keep key shows only for a node that can be kept — a cloud
 cloud node — and a kept node's tile and detail view carry its
 deadline beside the last-active line, whatever the engine's state.
 
-A fleet file that names a gateway also carries a card for it, drawn after the
-nodes: the address and the gateway's reachability, polled from its own
+A fleet file that names a gateway also carries a card for it, drawn first:
+the address and the gateway's reachability, polled from its own
 health endpoint. The card offers no actions — there is no engine to start,
 stop or keep — but the arrow keys, the format key, refresh and quit work
 for it like any other tile, and Enter opens its own details screen: the same

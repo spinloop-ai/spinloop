@@ -1,7 +1,8 @@
 // The gateway card: the board's account of the fleet file's gateway section.
 // The gateway is not a node — it has no engine, no control API, and no start,
-// stop or keep — so it is carried alongside the node entries and drawn after
-// them as a card of its own, read-only, with a details screen of its own.
+// stop or keep — so it is carried alongside the node entries and drawn first,
+// ahead of them, as a card of its own, read-only, with a details screen of
+// its own.
 // The card shows the address and the health of the gateway, polled from its
 // own /health; the details screen shows the same facts and, for a
 // cloud-deployed gateway, streams the function's own log group.

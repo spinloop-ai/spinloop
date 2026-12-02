@@ -20,7 +20,7 @@ gateway stack; the live function config names the group via `GetGatewayFunctionI
 ## Goals / Non-Goals
 
 **Goals:**
-- A gateway card on the dashboard whenever the fleet file names a gateway, after the node panels.
+- A gateway card on the dashboard whenever the fleet file names a gateway, drawn before the node panels.
 - The card shows the gateway's address and reachability, polled via `/health`.
 - The card's details screen shows the same status, and streams the gateway's logs for cloud-deployed gateways, following new output with pause/resume — the same shape as the node detail view.
 
@@ -34,7 +34,7 @@ gateway stack; the live function config names the group via `GetGatewayFunctionI
 
 - **The gateway is a new entry kind in the board, not a node.** A `dashGateway`
   is carried alongside the entries (a parallel slice, like `results`/`actions`),
-  and the grid draws it as a card after the nodes. Reusing `dashEntry` for it
+  and the grid draws it as a card before the nodes. Reusing `dashEntry` for it
   would force a node-shaped result into a surface that has no engine; a
   dedicated shape keeps the card honest. The gateway is read-only, so it never
   enters the start/stop/keep machinery.
