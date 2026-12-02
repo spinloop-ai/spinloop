@@ -51,15 +51,45 @@ export function daemonDeployConfig(
  */
 export const DAEMON_CONFIG_DIR = '/var/lib/spinloop';
 
+/** Where the boot writes the daemon's bearer token — root-only, read by the
+ * daemon via --api-token-file and by the crash-nudge script at runtime. */
+export const DAEMON_TOKEN_FILE = `${DAEMON_CONFIG_DIR}/daemon/token`;
+
+/**
+ * The crash-nudge script the boot writes fresh at every launch — never the
+ * AMI-baked copy, which is inert. The script reads the environment's bearer
+ * token from the root-only token file at runtime (never embedded in its own
+ * contents) and asks the daemon's status periodically, starting the engine
+ * when — and only when — status says crashed. A deliberate stop stays stopped.
+ * The timer is enabled by the boot; the script is overwritten on every boot,
+ * so no token ever sits in the baked script or its process list.
+ */
+function nudgeScript(): string {
+  return `cat >/usr/local/bin/spinloop-nudge <<'NUDGE'
+#!/bin/sh
+# Only a crashed engine is nudged; a deliberate stop stays stopped.
+TOKEN=$(cat ${DAEMON_TOKEN_FILE})
+curl -s --max-time 5 -H "Authorization: Bearer \$TOKEN" http://127.0.0.1:4242/v1/status | grep -q '"state":"crashed"' || exit 0
+curl -s --max-time 15 -X POST -H "Authorization: Bearer \$TOKEN" http://127.0.0.1:4242/v1/start
+NUDGE
+chmod 0755 /usr/local/bin/spinloop-nudge
+`;
+}
+
 /**
  * The daemon boot shared by both runners: write the deploy config where the
- * daemon reads it (its pinned SPINLOOP_CONFIG_DIR) and enable
- * spinloop-daemon.service (and the baked crash-nudge timer). The engine is not
- * started here: the daemon never auto-starts, and the control plane's start
- * request issues the start — on every path, a fresh boot and a re-wake alike,
- * the same explicit API start any client performs. The daemon's first answer
- * is therefore the boot's signal that this tail ran, which the start Lambda
- * waits for before issuing the start.
+ * daemon reads it (its pinned SPINLOOP_CONFIG_DIR), write the token file the
+ * daemon authenticates with, enable spinloop-daemon.service (and the baked
+ * crash-nudge timer), and write the crash-nudge script fresh. The engine is
+ * not started here: the daemon never auto-starts, and the control plane's
+ * start request issues the start — on every path, a fresh boot and a re-wake
+ * alike, the same explicit API start any client performs. The daemon's first
+ * answer is therefore the boot's signal that this tail ran, which the start
+ * Lambda waits for before issuing the start.
+ *
+ * The boot script sets DAEMON_TOKEN (the environment's bearer token, fetched
+ * from its secret by the boot's own secrets step) before this tail runs; the
+ * token is written root-only and never appears in the script itself.
  */
 export function daemonBoot(deployConfigJson: string, unitExtra: string): string {
   return `mkdir -p ${DAEMON_CONFIG_DIR}/daemon
@@ -68,6 +98,13 @@ ${deployConfigJson}
 DEPLOYCONFIG
 chmod 600 ${DAEMON_CONFIG_DIR}/daemon/deploy-config.json
 
+# The daemon's bearer token: the boot fetches it from the environment's
+# daemon-token secret (the secrets step above) and writes it root-only, so the
+# daemon authenticates every request with it and no token sits in the unit
+# file or the process list.
+printf '%s' "\$DAEMON_TOKEN" >${DAEMON_TOKEN_FILE}
+chmod 600 ${DAEMON_TOKEN_FILE}
+
 cat >/etc/systemd/system/spinloop-daemon.service <<'UNIT'
 [Unit]
 Description=spinloop daemon (engine host)
@@ -75,13 +112,14 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 Environment=SPINLOOP_CONFIG_DIR=${DAEMON_CONFIG_DIR}
-${unitExtra}ExecStart=/usr/local/bin/spinloop daemon --api-addr 127.0.0.1:4242
+${unitExtra}ExecStart=/usr/local/bin/spinloop daemon --api-addr 0.0.0.0:4242 --api-token-file ${DAEMON_TOKEN_FILE}
 Restart=on-failure
 RestartSec=5
 [Install]
 WantedBy=multi-user.target
 UNIT
 
+${nudgeScript()}
 systemctl daemon-reload
 systemctl enable --now spinloop-daemon.service
 systemctl enable --now spinloop-nudge.timer || echo "NUDGE_TIMER_MISSING"

@@ -101,6 +101,44 @@ func TestGatewayFailsOnAnUnsetTokenVariable(t *testing.T) {
 	}
 }
 
+// A cloud node's key is read from the control plane, so a fleet file whose
+// cloud nodes name no key variable — and that declares no apiKeyEnv — starts.
+func TestGatewayStartsWithCloudNodesNamingNoKey(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("SPINLOOP_API_TOKEN", "")
+	dir := t.TempDir()
+	fleetFileIn(t, dir, "nodes:\n  - name: dev-1\n    kind: cloud\n  - name: dev-4\n    kind: cloud\n")
+	t.Chdir(dir)
+
+	var ln net.Listener
+	captureStdout(t, func() {
+		var err error
+		if _, ln, err = newGatewayServer("", "127.0.0.1:0", "", "", 0); err != nil {
+			t.Fatalf("a cloud fleet naming no key should start, got: %v", err)
+		}
+	})
+	ln.Close()
+}
+
+// A key variable that is named but set nowhere still fails startup, naming
+// the variable, even though the key would normally come from the plane.
+func TestGatewayFailsOnAnUnsetCloudKeyVariable(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("SPINLOOP_API_TOKEN", "")
+	dir := t.TempDir()
+	fleetFileIn(t, dir, "apiKeyEnv: GW_CLOUD_KEY_UNSET\nnodes:\n  - name: dev-1\n    kind: cloud\n")
+	t.Chdir(dir)
+
+	_, ln, err := newGatewayServer("", "127.0.0.1:0", "", "", 0)
+	if err == nil {
+		ln.Close()
+		t.Fatal("an unset apiKeyEnv should fail the gateway at startup")
+	}
+	if !strings.Contains(err.Error(), "GW_CLOUD_KEY_UNSET") {
+		t.Errorf("the failure should name the variable, got: %v", err)
+	}
+}
+
 // Two token sources at once is a conflict, resolved the way the daemon's is.
 func TestGatewayTokenSourcesConflict(t *testing.T) {
 	dir := t.TempDir()

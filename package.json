@@ -1,0 +1,8 @@
+{
+  "name": "spinloop",
+  "private": true,
+  "description": "Development tooling for the spinloop repository. The OpenSpec pin is the single source of truth for the version CI validates the specs with; bump it on purpose, with the spec fixes the new release's rules ask for.",
+  "devDependencies": {
+    "@fission-ai/openspec": "2.2.0"
+  }
+}

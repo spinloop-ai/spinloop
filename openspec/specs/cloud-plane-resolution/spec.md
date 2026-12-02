@@ -13,15 +13,8 @@ the cloud.
 A command that speaks to a cloud control plane SHALL resolve that plane from
 the caller's AWS credentials and region and nothing else: the well-known
 control-plane stack in the resolved region, read from its CloudFormation
-outputs, which name the control endpoints, the region, and the weights bucket.
-No local file SHALL name a plane, and no stored configuration SHALL be
-consulted before the stack is read, so the same command run by two people with
-credentials for the same plane resolves the same plane.
-
-The region searched SHALL be the one the standard AWS region resolution yields
-(an explicit override, then the profile's region). Where no region resolves,
-the command SHALL fail naming the variables that would say which plane to look
-in, and contact nothing.
+outputs, which name the control endpoints, the region, and the weights
+bucket.
 
 #### Scenario: Credentials and region pick the plane
 
@@ -35,6 +28,16 @@ in, and contact nothing.
 - **WHEN** a cloud command runs on a machine that has never deployed a
   node and holds no cloud configuration of its own
 - **THEN** the command resolves the plane and works, writing nothing
+
+### Requirement: No local file SHALL name a plane
+
+No local file SHALL name a plane, and no stored configuration SHALL be
+consulted before the stack is read, so the same command run by two people
+with credentials for the same plane resolves the same plane. The region
+searched SHALL be the one the standard AWS region resolution yields (an
+explicit override, then the profile's region). Where no region resolves, the
+command SHALL fail naming the variables that would say which plane to look
+in, and contact nothing.
 
 #### Scenario: Two people resolve one plane
 
@@ -50,17 +53,11 @@ in, and contact nothing.
 
 ### Requirement: A resolved plane is remembered for the process
 
+
 A process SHALL resolve a plane at most once for the calls it makes, holding the
 answer in memory only. A resolved plane SHALL NOT be written to disk, cached
 between runs, or given an expiry: it is a resolution, not a record.
 
-A request to the plane — control call, status read, or inventory read alike —
-rejected as unauthorised, or failing because its host cannot be reached, SHALL
-cause the plane to be resolved once more and the request retried once against
-the new answer before the failure is reported — so a plane redeployed while a
-long-lived process was running heals at its first failed request rather than
-staying wrong. The repair belongs to every request the process makes, not to
-one verb.
 
 #### Scenario: One resolution serves a whole fan-out
 
@@ -74,6 +71,24 @@ one verb.
 - **THEN** the plane is resolved on the first refresh and not polled again while
   the process runs
 
+#### Scenario: Nothing is written to disk
+
+- **WHEN** any cloud command finishes
+- **THEN** no file beneath spinloop's configuration directory holds a control
+  endpoint, a plane address, or a node name
+
+### Requirement: A failed request re-resolves the plane once
+
+
+A request to the plane — control call, status read, or inventory read alike —
+rejected as unauthorised, or failing because its host cannot be reached, SHALL
+cause the plane to be resolved once more and the request retried once against
+the new answer before the failure is reported — so a plane redeployed while a
+long-lived process was running heals at its first failed request rather than
+staying wrong. The repair belongs to every request the process makes, not to
+one verb.
+
+
 #### Scenario: A rejected call re-resolves once
 
 - **WHEN** a control call is rejected because its endpoint no longer exists
@@ -81,13 +96,8 @@ one verb.
 - **THEN** the plane is resolved again, the call is retried once against the new
   endpoints, and the caller sees either a result or one clear failure
 
-#### Scenario: Nothing is written to disk
-
-- **WHEN** any cloud command finishes
-- **THEN** no file beneath spinloop's configuration directory holds a control
-  endpoint, a plane address, or a node name
-
 ### Requirement: Cloud environment variables configure a plane directly
+
 
 The `SPINLOOP_CLOUD_*` variables SHALL configure a plane outright, taking
 precedence over a discovered one value at a time, so a caller can drive a plane
@@ -95,6 +105,7 @@ that is not bootstrapped at the well-known stack name — or state endpoints for
 a machine with no CloudFormation permission. A set of variables naming a
 complete set of control endpoints SHALL be enough to work with nothing else,
 and an incomplete set SHALL fail naming the missing values.
+
 
 #### Scenario: Overrides supply the endpoints
 
@@ -115,11 +126,13 @@ and an incomplete set SHALL fail naming the missing values.
 
 ### Requirement: An unresolvable plane names where it looked
 
+
 Where no plane resolves, the failure SHALL say what was looked for and where,
 and what would make it resolve: the stack name searched, the account and region
 the credential belongs to, and the fix — bootstrap the plane, choose another
 region, or use credentials for the account that holds it. It SHALL NOT report a
 node as missing when the plane holding it could not be reached.
+
 
 #### Scenario: The account is not bootstrapped
 
@@ -136,10 +149,12 @@ node as missing when the plane holding it could not be reached.
 
 ### Requirement: spinloop keeps no cloud inventory locally
 
+
 spinloop SHALL NOT record locally which cloud nodes exist, which plane
 they belong to, or what address any of them answers on. Anything it owns under
 its configuration directory SHALL be either a secret the caller stored or a
 build cache — never a fact about the cloud.
+
 
 #### Scenario: A fresh machine sees everything
 

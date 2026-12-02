@@ -1687,6 +1687,11 @@ func runDeploy(ctx context.Context, spinloopPath, nodeName string, dc inference.
 	} else if resp.APIKeyAction != "" {
 		buf.WriteString("api key: created\n")
 	}
+	// The daemon token is generated once and never regenerated; "created" is
+	// the only moment it is worth stating.
+	if resp.DaemonTokenAction == "created" {
+		buf.WriteString("daemon token: created\n")
+	}
 	if resp.Seeding {
 		fmt.Fprintf(&buf, "seeding the weights — follow it with `spinloop cloud seed status %s`.\n", resp.SeedID)
 		buf.WriteString("Wait for it to finish before `spinloop cloud start`, or the instance will\n")

@@ -127,10 +127,13 @@ type MemoryStat struct {
 // with no source for one simply omits it — so a partial host yields a history
 // of partial samples rather than an error.
 //
-// The JSON field names are one letter each because the history rides the
-// remote relay over SSM, whose command output truncates at 4KB: forty
-// samples of the window must fit that budget alongside the current reading,
-// and at full names they would not.
+// The JSON field names are one letter each. They were chosen because the
+// history used to ride the cloud relay over SSM, whose command output
+// truncates at 4KB, so forty samples had to fit that budget alongside the
+// current reading. The relay is now direct HTTP with no truncation, but the
+// shape is the relay's wire contract — the stats Lambda serialises it and the
+// cloud client parses it — so it stays as-is rather than churning a contract
+// both ends speak.
 type HistorySample struct {
 	// Time is when the reading was taken, unix seconds.
 	Time int64 `json:"t"`

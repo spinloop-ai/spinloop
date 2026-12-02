@@ -530,7 +530,9 @@ func TestWakeStartsADeployedCloudNode(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(statusBody()))
+		// One URL answers both the status and the env read on this fake, so
+		// the reply carries the node's key the way the env endpoint does.
+		w.Write([]byte(strings.Replace(statusBody(), "{", `{"api_key":"sk-plane",`, 1)))
 	})
 	mux.HandleFunc("POST /", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -577,6 +579,11 @@ func TestWakeStartsADeployedCloudNode(t *testing.T) {
 	if choice.Node.Name != "cloud" {
 		t.Errorf("chose %q, want cloud", choice.Node.Name)
 	}
+	// The woken node is reached with the key the plane holds for it, not
+	// with no key at all.
+	if choice.APIKey != "sk-plane" || !choice.KeyFromPlane {
+		t.Errorf("woken choice key = %q, fromPlane %v; want sk-plane from the plane", choice.APIKey, choice.KeyFromPlane)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if !started {
@@ -614,7 +621,7 @@ func TestWakeWaitsForARemoteEngineToBecomeHealthy(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(statusBody()))
+		w.Write([]byte(strings.Replace(statusBody(), "{", `{"api_key":"sk-plane",`, 1)))
 	})
 	mux.HandleFunc("POST /", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()

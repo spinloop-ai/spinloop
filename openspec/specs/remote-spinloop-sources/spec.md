@@ -38,10 +38,6 @@ base SHALL resolve as a filesystem path joined against the base's own
 directory; a relative reference under a URL base SHALL resolve the way a
 relative link resolves against a base document (the base's own last path
 segment is dropped, exactly as `net/url`'s reference resolution defines).
-A reference that is already absolute — an absolute local path, or a URL —
-SHALL be used unchanged regardless of what named it, so a local Spinloop MAY
-name a `PRESET` that is itself a URL, and a URL-sourced Spinloop MAY
-name one that is an absolute local path.
 
 #### Scenario: Relative reference under a local base
 
@@ -54,6 +50,13 @@ name one that is an absolute local path.
 - **WHEN** a Spinloop fetched from `https://example.com/team/Spinloop` names
   `PRESET ./preset.ini`
 - **THEN** the preset resolves to `https://example.com/team/preset.ini`
+
+### Requirement: Absolute references are used unchanged
+
+A reference that is already absolute — an absolute local path, or a URL —
+SHALL be used unchanged regardless of what named it, so a local Spinloop MAY
+name a `PRESET` that is itself a URL, and a URL-sourced Spinloop MAY
+name one that is an absolute local path.
 
 #### Scenario: Absolute URL reference regardless of base
 

@@ -66,6 +66,8 @@ export interface HistorySample {
   c?: number;
   /** System memory used over total, percent. */
   m?: number;
+  /** The engine's generation rate in tokens per second, for a tick whose interval saw a timing figure. Absent where the engine printed none. */
+  s?: number;
   /** Each GPU's figures, percent. */
   g?: HistoryGPU[];
 }
@@ -115,6 +117,15 @@ export interface StatsResult {
    * back to the gauge for a series with no readings.
    */
   history?: HistorySample[];
+  /**
+   * The engine's current generation rate in tokens per second, relayed
+   * verbatim from the daemon's reply — present only while the engine runs
+   * and has printed a timing figure since the last sampling tick. Absent
+   * when the daemon predates the field, when the engine reports none, and
+   * when the daemon is unreachable: a reader treats its absence as "not
+   * reported", never as zero.
+   */
+  speed?: number;
   /** Any errors encountered while collecting metrics. */
   errors?: string[];
   /** When the engine last did any work, RFC 3339, as the daemon reports it. */

@@ -10,7 +10,12 @@ machine of the operator's switched on; the CLI sets, shows and clears them.
 
 ### Requirement: An environment holds a list of schedules
 
-Each environment SHALL hold zero or more schedules. A schedule SHALL have an action (`start` or `stop`), a cron expression in the five-field form (minute, hour, day of month, month, day of week) and an IANA time zone. When no time zone is given it SHALL be UTC. Setting schedules for an environment SHALL replace its whole list, so the list after the call is exactly the one sent. An invalid cron expression, an unknown time zone, an unknown action or an invalid environment name SHALL be rejected, and a rejected request SHALL leave the existing schedules unchanged. The schedules SHALL be stored in the control plane, not on any user's machine, so they fire whether or not any user machine is on.
+Each environment SHALL hold zero or more schedules. A schedule SHALL have an
+action (`start` or `stop`), a cron expression in the five-field form
+(minute, hour, day of month, month, day of week) and an IANA time zone. When
+no time zone is given it SHALL be UTC. Setting schedules for an environment
+SHALL replace its whole list, so the list after the call is exactly the one
+sent.
 
 #### Scenario: Setting office-hours schedules
 
@@ -21,6 +26,14 @@ Each environment SHALL hold zero or more schedules. A schedule SHALL have an act
 
 - **WHEN** an environment has two schedules and a set request is made with one different schedule
 - **THEN** the environment has only that one schedule afterwards, and the two earlier ones no longer fire
+
+### Requirement: An invalid cron expression, an unknown time
+
+An invalid cron expression, an unknown time zone, an unknown action or an
+invalid environment name SHALL be rejected, and a rejected request SHALL
+leave the existing schedules unchanged. The schedules SHALL be stored in the
+control plane, not on any user's machine, so they fire whether or not any
+user machine is on.
 
 #### Scenario: An invalid expression is rejected
 
@@ -34,7 +47,9 @@ Each environment SHALL hold zero or more schedules. A schedule SHALL have an act
 
 ### Requirement: A schedule fires in its own time zone
 
+
 A schedule SHALL fire when its cron expression matches in its time zone, including across daylight saving changes: a schedule at 08:00 in `Europe/London` fires at 08:00 local time on both sides of a clock change.
+
 
 #### Scenario: A schedule follows local time
 
@@ -43,7 +58,9 @@ A schedule SHALL fire when its cron expression matches in its time zone, includi
 
 ### Requirement: A scheduled start brings the environment up
 
+
 When a `start` schedule fires, the control plane SHALL start the environment's instance with the same behaviour as an on-demand start, including the weights check and the wait until the model is answering. When the instance is already running, the scheduled start SHALL leave it as it is. When the start cannot find capacity or the weights are absent, the run SHALL record why in the start Lambda's log and SHALL NOT retry until the next firing.
+
 
 #### Scenario: A stopped environment is started on schedule
 
@@ -62,7 +79,9 @@ When a `start` schedule fires, the control plane SHALL start the environment's i
 
 ### Requirement: A scheduled stop pauses the environment
 
+
 When a `stop` schedule fires, the control plane SHALL pause the environment's instance: stop it without terminating it, as `spinloop cloud pause` does, so it can be woken again. When the instance carries a `Retain-Until` deadline that has not passed, the scheduled stop SHALL be skipped and the skip recorded in the stop Lambda's log. When there is no running instance, the scheduled stop SHALL do nothing.
+
 
 #### Scenario: A running environment is paused on schedule
 
@@ -81,7 +100,12 @@ When a `stop` schedule fires, the control plane SHALL pause the environment's in
 
 ### Requirement: The schedule command sets, shows and clears schedules
 
-`spinloop cloud schedule set` SHALL accept one or more `--start CRON` and `--stop CRON` flags and an optional `--timezone ZONE`, and SHALL replace the environment's schedules with them. `spinloop cloud schedule show` SHALL print the environment's schedules, one per line, giving the action, expression and time zone, and SHALL print that there are none when the list is empty. `spinloop cloud schedule clear` SHALL remove every schedule. The commands SHALL select the environment as the other `cloud` subcommands do: `--node <name>` or the per-user default. `set` with neither `--start` nor `--stop` SHALL fail and say to use `clear` to remove schedules. When the deployment's control plane has no schedule endpoint, the commands SHALL fail with an error naming the fix (re-run `spinloop cloud bootstrap`).
+`spinloop cloud schedule set` SHALL accept one or more `--start CRON` and
+`--stop CRON` flags and an optional `--timezone ZONE`, and SHALL replace the
+environment's schedules with them. `spinloop cloud schedule show` SHALL
+print the environment's schedules, one per line, giving the action,
+expression and time zone, and SHALL print that there are none when the list
+is empty. `spinloop cloud schedule clear` SHALL remove every schedule.
 
 #### Scenario: Setting two schedules from the command line
 
@@ -98,6 +122,14 @@ When a `stop` schedule fires, the control plane SHALL pause the environment's in
 - **WHEN** the user runs `spinloop cloud schedule clear`
 - **THEN** the environment has no schedules and none fires afterwards
 
+### Requirement: The commands SHALL select the environment as
+
+The commands SHALL select the environment as the other `cloud` subcommands
+do: `--node <name>` or the per-user default. `set` with neither `--start`
+nor `--stop` SHALL fail and say to use `clear` to remove schedules. When the
+deployment's control plane has no schedule endpoint, the commands SHALL fail
+with an error naming the fix (re-run `spinloop cloud bootstrap`).
+
 #### Scenario: Set with nothing to set
 
 - **WHEN** the user runs `spinloop cloud schedule set` with no `--start` or `--stop`
@@ -110,7 +142,9 @@ When a `stop` schedule fires, the control plane SHALL pause the environment's in
 
 ### Requirement: Show reports the next scheduled runs
 
+
 When the environment has schedules, `spinloop cloud schedule show` (and `set`, which prints the same listing) SHALL report the next time a start fires and the next time a stop fires, as absolute UTC times, each on its own "next start" or "next stop" line. An action with no schedule, or whose schedule never fires again, SHALL have no line. When the environment has no schedules, the output SHALL say so and have no "next" line.
+
 
 #### Scenario: A scheduled environment shows its next runs
 

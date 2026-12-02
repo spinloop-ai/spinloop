@@ -10,6 +10,7 @@ import {
 let currentRules: unknown[] = [];
 let existingSg: string | null = 'sg-1';
 let gatewaySgParam: string | null = 'sg-gateway';
+let controlPlaneSgParam: string | null = null;
 const sent: unknown[] = [];
 
 vi.mock('@aws-sdk/client-ec2', () => {
@@ -64,13 +65,17 @@ vi.mock('@aws-sdk/client-ec2', () => {
 
 vi.mock('../lambda/shared/aws', () => ({
   errorName: (err: unknown) => (err instanceof Error ? err.name : String(err)),
-  findParameter: async () => gatewaySgParam,
+  findParameter: async (name: string) =>
+    name === '/cloud-vm-llm/control-plane/security-group-id' ? controlPlaneSgParam : gatewaySgParam,
   listParametersUnder: async () => [],
   sleep: async () => undefined,
 }));
 
 import {
+  CONTROL_PLANE_SG_PARAM,
+  DAEMON_API_PORT,
   ensureEnvSecurityGroup,
+  findControlPlaneSecurityGroupId,
   findGatewaySecurityGroupId,
   GATEWAY_SG_PARAM,
 } from '../lambda/shared/environments';
@@ -87,14 +92,29 @@ const COMBINED_RULE = {
   ...CIDR_RULE,
   UserIdGroupPairs: [{ GroupId: 'sg-gateway' }],
 };
+// With the control plane admitted too, both security groups ride the one
+// engine-port rule.
+const THREE_SOURCE_RULE = {
+  ...CIDR_RULE,
+  UserIdGroupPairs: [{ GroupId: 'sg-gateway' }, { GroupId: 'sg-control-plane' }],
+};
+// The control plane's daemon port: the control plane alone, never the CIDR.
+const CONTROL_API_RULE = {
+  IpProtocol: 'tcp',
+  FromPort: DAEMON_API_PORT,
+  ToPort: DAEMON_API_PORT,
+  UserIdGroupPairs: [{ GroupId: 'sg-control-plane' }],
+};
+
+beforeEach(() => {
+  sent.length = 0;
+  currentRules = [];
+  existingSg = 'sg-1';
+  gatewaySgParam = 'sg-gateway';
+  controlPlaneSgParam = null;
+});
 
 describe('ensureEnvSecurityGroup', () => {
-  beforeEach(() => {
-    sent.length = 0;
-    currentRules = [];
-    existingSg = 'sg-1';
-    gatewaySgParam = 'sg-gateway';
-  });
 
   it('creates the environment security group when absent', async () => {
     existingSg = null;
@@ -157,6 +177,48 @@ describe('ensureEnvSecurityGroup', () => {
   });
 });
 
+describe('ensureEnvSecurityGroup — the control plane', () => {
+  it('admits the control plane on the engine port and the control API port', async () => {
+    const groupId = await ensureEnvSecurityGroup('glimmer', 'vpc-1', 8000, '203.0.113.7/32', 'sg-gateway', 'sg-control-plane');
+    expect(groupId).toBe('sg-1');
+    const authorize = sent.filter((c) => c instanceof AuthorizeSecurityGroupIngressCommand) as AuthorizeSecurityGroupIngressCommand[];
+    const rules = authorize.flatMap((c) => (c.input as { IpPermissions: Array<Record<string, unknown>> }).IpPermissions);
+    expect(rules).toHaveLength(2);
+    expect(rules[0]).toEqual(THREE_SOURCE_RULE);
+    expect(rules[1]).toEqual(CONTROL_API_RULE);
+  });
+
+  it('admits the control plane on the engine port alone when the gateway is not deployed', async () => {
+    const groupId = await ensureEnvSecurityGroup('glimmer', 'vpc-1', 8000, '203.0.113.7/32', null, 'sg-control-plane');
+    expect(groupId).toBe('sg-1');
+    const authorize = sent.filter((c) => c instanceof AuthorizeSecurityGroupIngressCommand) as AuthorizeSecurityGroupIngressCommand[];
+    const rules = authorize.flatMap((c) => (c.input as { IpPermissions: Array<Record<string, unknown>> }).IpPermissions);
+    expect(rules).toHaveLength(2);
+    expect(rules[0]).toEqual({
+      ...CIDR_RULE,
+      UserIdGroupPairs: [{ GroupId: 'sg-control-plane' }],
+    });
+    expect(rules[1]).toEqual(CONTROL_API_RULE);
+  });
+
+  it('is a no-op when the ingress already admits the control plane on both ports', async () => {
+    currentRules = [{ ...THREE_SOURCE_RULE }, { ...CONTROL_API_RULE }];
+    const groupId = await ensureEnvSecurityGroup('glimmer', 'vpc-1', 8000, '203.0.113.7/32', 'sg-gateway', 'sg-control-plane');
+    expect(groupId).toBe('sg-1');
+    expect(sent.some((c) => c instanceof RevokeSecurityGroupIngressCommand)).toBe(false);
+    expect(sent.some((c) => c instanceof AuthorizeSecurityGroupIngressCommand)).toBe(false);
+  });
+
+  it('drops the control-plane rules when no control plane is deployed', async () => {
+    currentRules = [{ ...THREE_SOURCE_RULE }, { ...CONTROL_API_RULE }];
+    await ensureEnvSecurityGroup('glimmer', 'vpc-1', 8000, '203.0.113.7/32', 'sg-gateway', null);
+    const authorize = sent.filter((c) => c instanceof AuthorizeSecurityGroupIngressCommand) as AuthorizeSecurityGroupIngressCommand[];
+    const rules = authorize.flatMap((c) => (c.input as { IpPermissions: Array<Record<string, unknown>> }).IpPermissions);
+    expect(rules).toHaveLength(1);
+    expect(rules[0]).toEqual(COMBINED_RULE);
+  });
+});
+
 describe('findGatewaySecurityGroupId', () => {
   beforeEach(() => {
     sent.length = 0;
@@ -180,5 +242,30 @@ describe('findGatewaySecurityGroupId', () => {
 
   it('reads the parameter the gateway stack writes', () => {
     expect(GATEWAY_SG_PARAM).toBe('/cloud-vm-llm/gateway/security-group-id');
+  });
+});
+
+describe('findControlPlaneSecurityGroupId', () => {
+  beforeEach(() => {
+    controlPlaneSgParam = 'sg-control-plane';
+  });
+
+  it('reads the control plane security group id from the well-known parameter', async () => {
+    const id = await findControlPlaneSecurityGroupId();
+    expect(id).toBe('sg-control-plane');
+  });
+
+  it('reports null when the control plane is not deployed', async () => {
+    controlPlaneSgParam = null;
+    expect(await findControlPlaneSecurityGroupId()).toBeNull();
+  });
+
+  it('reports null when the parameter is empty', async () => {
+    controlPlaneSgParam = '   ';
+    expect(await findControlPlaneSecurityGroupId()).toBeNull();
+  });
+
+  it('reads the parameter the control plane stack writes', () => {
+    expect(CONTROL_PLANE_SG_PARAM).toBe('/cloud-vm-llm/control-plane/security-group-id');
   });
 });

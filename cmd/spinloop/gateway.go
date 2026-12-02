@@ -99,12 +99,17 @@ func buildGatewayHandler(fleetPath, apiToken, apiTokenFile string, maxRequestByt
 	}
 	// The gateway's own startup failures are the fleet file's: a token variable
 	// it names that is set nowhere fails here, naming the node, rather than
-	// surfacing later as a per-request authentication failure.
+	// surfacing later as a per-request authentication failure. A cloud node
+	// naming no key variable is valid — its key is read from the control
+	// plane — so only a variable that is named is checked.
 	for _, entry := range cfg.Nodes {
 		if _, err := cfg.Token(entry); err != nil {
 			return nil, "", nil, err
 		}
 		if entry.Kind == fleet.KindCloud {
+			if cfg.CloudEngineKeyReference(entry) == "" {
+				continue
+			}
 			if _, err := cfg.CloudEngineToken(entry); err != nil {
 				return nil, "", nil, err
 			}

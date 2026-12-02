@@ -140,6 +140,11 @@ type Response struct {
 	// old key). It carries the action, never the value — a deploy never
 	// returns the key itself.
 	APIKeyAction string `json:"apiKeyAction"`
+	// DaemonTokenAction is what the deploy did to the node's daemon-token
+	// secret: "created" (a new secret) or "unchanged" (an existing one —
+	// the daemon token is never regenerated). Present on every deploy. It
+	// carries the action, never the value.
+	DaemonTokenAction string `json:"daemonTokenAction"`
 	// RetainUntil is the instance's retention deadline, returned when the
 	// Retain-Until tag is present (set-keep or start --keep). camelCase to
 	// match the Lambda's JSON.
@@ -470,7 +475,11 @@ func Env(ctx context.Context, cfg Config) (*Response, error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("env failed (HTTP %d): %s", resp.StatusCode, resp.Message)
+		detail := resp.Message
+		if detail == "" {
+			detail = resp.Error
+		}
+		return nil, fmt.Errorf("env failed (HTTP %d): %s", resp.StatusCode, detail)
 	}
 	return resp, nil
 }
@@ -752,7 +761,12 @@ type StatsResponse struct {
 	// a daemon that predates the field; the drawing falls back to the gauge
 	// for a series with no readings, per series.
 	History []metrics.HistorySample `json:"history,omitempty"`
-	Errors  []string                `json:"errors"`
+	// Speed is the engine's current generation rate in tokens per second,
+	// relayed verbatim from the daemon's reply. Nil for a daemon that predates
+	// the field, a stopped or quiet engine, or a daemon the control plane
+	// could not reach — every case where the engine has no figure to report.
+	Speed  *float64 `json:"speed,omitempty"`
+	Errors []string `json:"errors"`
 	// LastActiveAt and IdleSeconds relay the on-instance daemon's answer to
 	// "has this engine been working?", verbatim. Empty when the daemon was
 	// unreachable, when no engine has run, or when the control plane predates

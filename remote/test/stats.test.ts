@@ -1,9 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LambdaFunctionURLEvent } from 'aws-lambda';
 import {
-  DAEMON_METRICS_CMD,
-  DAEMON_STATUS_CMD,
-  DAEMON_UNREACHABLE,
   parseDaemonMetrics,
   parseDaemonStatus,
 } from '../lambda/shared/daemon';
@@ -28,6 +25,7 @@ const daemonReply = JSON.stringify({
   ],
   cpu: { utilization: 30 },
   memory: { total: 33020416512, used: 4294967296 },
+  speed: 5.29,
   lastActiveAt: '2026-08-09T12:00:00Z',
   idleSeconds: 42,
 });
@@ -48,6 +46,7 @@ describe('parseDaemonMetrics', () => {
     expect(parsed!.gpus![0].memoryTotal).toBe(48318382080);
     expect(parsed!.cpu!.utilization).toBe(30);
     expect(parsed!.memory!.used).toBe(4294967296);
+    expect(parsed!.speed).toBe(5.29);
     expect(parsed!.lastActiveAt).toBe('2026-08-09T12:00:00Z');
     expect(parsed!.idleSeconds).toBe(42);
   });
@@ -60,6 +59,32 @@ describe('parseDaemonMetrics', () => {
     expect(parsed!.history).toBeUndefined();
     expect(parsed!.lastActiveAt).toBeUndefined();
     expect(parsed!.idleSeconds).toBeUndefined();
+  });
+
+  it('parses the current speed the daemon reports', () => {
+    const parsed = parseDaemonMetrics(
+      JSON.stringify({ state: 'running', cpu: { utilization: 62 }, speed: 5.29 }),
+    );
+    expect(parsed).not.toBeNull();
+    expect(parsed!.speed).toBe(5.29);
+  });
+
+  it('parses the history points the daemon reports', () => {
+    const parsed = parseDaemonMetrics(
+      JSON.stringify({
+        state: 'running',
+        cpu: { utilization: 62 },
+        history: [{ t: 1785000000, c: 12.5, s: 5.29, g: [{ i: 0, u: 88, m: 51.3 }] }],
+      }),
+    );
+    expect(parsed).not.toBeNull();
+    expect(parsed!.history).toEqual([{ t: 1785000000, c: 12.5, s: 5.29, g: [{ i: 0, u: 88, m: 51.3 }] }]);
+  });
+
+  it('leaves speed absent when the daemon reports none', () => {
+    const parsed = parseDaemonMetrics(JSON.stringify({ state: 'running', cpu: { utilization: 5 } }));
+    expect(parsed).not.toBeNull();
+    expect(parsed!.speed).toBeUndefined();
   });
 
   it('parses the retained history the daemon reports', () => {
@@ -108,10 +133,6 @@ describe('parseDaemonMetrics', () => {
     expect(parsed!.idleSeconds).toBe(600);
   });
 
-  it('returns null for the unreachable marker', () => {
-    expect(parseDaemonMetrics(`${DAEMON_UNREACHABLE}\n`)).toBeNull();
-  });
-
   it('returns null for empty output', () => {
     expect(parseDaemonMetrics('')).toBeNull();
   });
@@ -123,13 +144,6 @@ describe('parseDaemonMetrics', () => {
   it('returns null for JSON that is not a daemon reply', () => {
     expect(parseDaemonMetrics('42')).toBeNull();
     expect(parseDaemonMetrics('{"error":"missing bearer token"}')).toBeNull();
-  });
-});
-
-describe('DAEMON_METRICS_CMD', () => {
-  it('curls the loopback daemon and marks failure', () => {
-    expect(DAEMON_METRICS_CMD).toContain('http://127.0.0.1:4242/v1/metrics');
-    expect(DAEMON_METRICS_CMD).toContain(DAEMON_UNREACHABLE);
   });
 });
 
@@ -164,10 +178,6 @@ describe('parseDaemonStatus', () => {
     expect(parsed!.idleSeconds).toBeUndefined();
   });
 
-  it('returns null for the unreachable marker', () => {
-    expect(parseDaemonStatus(`${DAEMON_UNREACHABLE}\n`)).toBeNull();
-  });
-
   it('returns null for empty output', () => {
     expect(parseDaemonStatus('')).toBeNull();
   });
@@ -179,13 +189,6 @@ describe('parseDaemonStatus', () => {
   it('returns null for JSON that is not a daemon reply', () => {
     expect(parseDaemonStatus('42')).toBeNull();
     expect(parseDaemonStatus('{"error":"missing bearer token"}')).toBeNull();
-  });
-});
-
-describe('DAEMON_STATUS_CMD', () => {
-  it('curls the loopback daemon and marks failure', () => {
-    expect(DAEMON_STATUS_CMD).toContain('http://127.0.0.1:4242/v1/status');
-    expect(DAEMON_STATUS_CMD).toContain(DAEMON_UNREACHABLE);
   });
 });
 
@@ -201,13 +204,11 @@ const LAMBDA_ENV = {
 
 const findManagedInstance = vi.fn();
 const readDeployConfig = vi.fn();
-const runShellCommand = vi.fn();
 
 vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lambda/shared/aws')>()),
   findManagedInstance: (...args: unknown[]) => findManagedInstance(...args),
   readDeployConfig: (...args: unknown[]) => readDeployConfig(...args),
-  runShellCommand: (...args: unknown[]) => runShellCommand(...args),
 }));
 
 let handler: (event: LambdaFunctionURLEvent) => Promise<unknown>;
@@ -237,7 +238,6 @@ function statsEvent(query: Record<string, string>) {
 beforeEach(() => {
   vi.clearAllMocks();
   readDeployConfig.mockResolvedValue({ runner: 'llamacpp', modelId: 'org/m' });
-  runShellCommand.mockResolvedValue({ status: 'Failed', stdout: '' });
 });
 
 const futureTag = '2030-01-02T04:00:00.000Z';

@@ -18,15 +18,9 @@ counters a caller would have to compare for itself.
 ### Requirement: API exposure
 
 `spinloop daemon` SHALL always expose the control API — it is the command's
-purpose. `spinloop serve` SHALL expose it only when `-a`/`--api` is passed, and
-remains a foreground command either way; serve SHALL have no daemon flag. The
-listen address SHALL default to port 4242 on all interfaces and SHALL be
-overridable by flag; `spinloop daemon` SHALL also offer a `--loopback`
-(short `-l`) boolean flag that binds the API to loopback on the default port,
-identical to giving `--api-addr 127.0.0.1:4242`. The shorthand applies to
-`spinloop daemon` only — `spinloop serve`'s API keeps `--api-addr` alone. Giving
-`--loopback` together with an explicit `--api-addr` SHALL fail, naming the
-conflict, rather than letting one win.
+purpose. `spinloop serve` SHALL expose it only when `-a`/`--api` is passed,
+and remains a foreground command either way; serve SHALL have no daemon
+flag.
 
 #### Scenario: The daemon exposes the API
 
@@ -39,6 +33,14 @@ conflict, rather than letting one win.
 - **THEN** the control API listens on `127.0.0.1:4242` and — being loopback —
   needs no bearer token
 
+### Requirement: The
+
+The listen address SHALL default to port 4242 on all interfaces and SHALL be
+overridable by flag; `spinloop daemon` SHALL also offer a `--loopback`
+(short `-l`) boolean flag that binds the API to loopback on the default
+port, identical to giving `--api-addr 127.0.0.1:4242`. The shorthand applies
+to `spinloop daemon` only — `spinloop serve`'s API keeps `--api-addr` alone.
+
 #### Scenario: Loopback with an explicit address is a conflict
 
 - **WHEN** `spinloop daemon` is given both `--loopback` and `--api-addr <addr>`
@@ -49,6 +51,11 @@ conflict, rather than letting one win.
 - **WHEN** `spinloop serve` runs without `--api`
 - **THEN** no control API listens
 
+### Requirement: Giving
+
+Giving `--loopback` together with an explicit `--api-addr` SHALL fail,
+naming the conflict, rather than letting one win.
+
 #### Scenario: Foreground serve can opt in
 
 - **WHEN** `spinloop serve --api` runs
@@ -57,27 +64,11 @@ conflict, rather than letting one win.
 ### Requirement: Bearer-token authentication
 
 The API SHALL authenticate requests with a bearer token compared against the
-token configured for the process. The token MAY be supplied three ways: a file
-naming it (`--api-token-file`), the environment (`SPINLOOP_API_TOKEN`), or
-literally on the command line (`--api-token`). Giving more than one SHALL fail
-naming the conflict rather than picking one. Requests without the correct token
-SHALL be rejected with `401` and no state change. When no token is configured,
-the API SHALL refuse to listen on a non-loopback address and SHALL say why;
-listening on loopback without a token SHALL be allowed.
-
-The three are peers. That this token may be given on a command line while the
-engine's key may not is a distinction rather than an inconsistency: this token
-is configured locally, by whoever runs the daemon, on a machine they have
-already decided to trust with it, whereas the engine's key is set remotely by a
-client and persists on the node afterwards. A single "never on a command line"
-rule covered both and was too broad for the first.
-
-The trade-off SHALL be documented with the command: a command line is readable
-by every local user, so a token given that way is disclosed to anyone with a
-shell on that machine, while the file and environment forms carry no such
-exposure. The documentation SHALL name the file form as the one to use from a
-service manager, where a literal would otherwise sit in a unit file *and* in
-the process list.
+token configured for the process. The token MAY be supplied three ways: a
+file naming it (`--api-token-file`), the environment (`SPINLOOP_API_TOKEN`),
+or literally on the command line (`--api-token`). Giving more than one SHALL
+fail naming the conflict rather than picking one. Requests without the
+correct token SHALL be rejected with `401` and no state change.
 
 #### Scenario: Wrong token is rejected
 
@@ -90,6 +81,12 @@ the process list.
 - **THEN** requests carrying that token are accepted, and the file's
   surrounding whitespace is not part of it
 
+### Requirement: When no token is configured
+
+When no token is configured, the API SHALL refuse to listen on a
+non-loopback address and SHALL say why; listening on loopback without a
+token SHALL be allowed. The three are peers.
+
 #### Scenario: A missing token file fails at startup
 
 - **WHEN** the daemon is given a token file that cannot be read
@@ -101,12 +98,31 @@ the process list.
 - **WHEN** the daemon is given both a literal token and a token file
 - **THEN** it fails naming both, rather than choosing one
 
+### Requirement: The behaviour described here SHALL apply
+
+The behaviour described here SHALL apply. That this token may be given on a
+command line while the engine's key may not is a distinction rather than an
+inconsistency: this token is configured locally, by whoever runs the daemon,
+on a machine they have already decided to trust with it, whereas the
+engine's key is set remotely by a client and persists on the node
+afterwards. A single "never on a command line" rule covered both and was too
+broad for the first.
+
 #### Scenario: Tokenless non-loopback listen refuses to start
 
 - **WHEN** the API would listen on a non-loopback address and no token is
   configured
 - **THEN** startup fails with an error explaining a token is required for
   non-loopback exposure, naming every way one can be supplied
+
+### Requirement: The trade-off SHALL be documented with the
+
+The trade-off SHALL be documented with the command: a command line is
+readable by every local user, so a token given that way is disclosed to
+anyone with a shell on that machine, while the file and environment forms
+carry no such exposure. The documentation SHALL name the file form as the
+one to use from a service manager, where a literal would otherwise sit in a
+unit file *and* in the process list.
 
 #### Scenario: Tokenless loopback is permitted
 
@@ -115,13 +131,11 @@ the process list.
 
 ### Requirement: Control endpoints
 
-The API SHALL provide JSON endpoints to: report status (engine state, what is being served, the context size the engine was started with, the engine log path, when the engine was last active, and the daemon's spinloop version); start the engine; stop the engine; return collected metrics; and accept a deploy config. Start SHALL accept an optional deploy config in its request body — validated and persisted exactly as a config push, then started — so a client can say what to run and run it in one call; without a body, start uses the stored config or the Spinloop. Start SHALL fail when an engine is already running, changing nothing — a body sent with a rejected start SHALL NOT be stored. Stop SHALL succeed when nothing is running (idempotent), and stopping the engine SHALL never terminate `spinloop daemon` — the API keeps answering. Errors SHALL be returned as JSON with a message and a meaningful HTTP status.
-
-Status SHALL report the engine's last-active time as an RFC 3339 timestamp and the idle duration derived from it in seconds, so a caller can judge idleness from a decision the daemon has already made rather than from raw counters it would have to compare itself. Both SHALL be omitted when no engine has ever run, and neither SHALL be inferred by the caller from any other field.
-
-Status SHALL also report the daemon's spinloop version as a string, set from the binary's build-time version variable. This enables remote callers to verify which spinloop release the node is running without SSH access.
-
-The context size SHALL be reported alongside the model and served name — the window the engine was started with — and omitted when the engine was not started from a config that declares one, the same terms the served name is omitted on.
+The API SHALL provide JSON endpoints to: report status (engine state, what
+is being served, the context size the engine was started with, the engine
+log path, when the engine was last active, and the daemon's spinloop
+version); start the engine; stop the engine; return collected metrics; and
+accept a deploy config.
 
 #### Scenario: Status reports the supervised state
 
@@ -138,6 +152,14 @@ The context size SHALL be reported alongside the model and served name — the w
 - **WHEN** a status request is made on a daemon that has never started an engine
 - **THEN** the response carries no last-active timestamp and no idle duration
 
+### Requirement: Start SHALL accept an optional deploy config
+
+Start SHALL accept an optional deploy config in its request body — validated
+and persisted exactly as a config push, then started — so a client can say
+what to run and run it in one call; without a body, start uses the stored
+config or the Spinloop. Start SHALL fail when an engine is already running,
+changing nothing — a body sent with a rejected start SHALL NOT be stored.
+
 #### Scenario: Status reports version from build time
 
 - **WHEN** a status request is made
@@ -153,6 +175,13 @@ The context size SHALL be reported alongside the model and served name — the w
 - **WHEN** a status request is made while an engine is running and was not started from a config that declares a context size
 - **THEN** the response carries no context size
 
+### Requirement: Stop SHALL succeed when nothing is running
+
+Stop SHALL succeed when nothing is running (idempotent), and stopping the
+engine SHALL never terminate `spinloop daemon` — the API keeps answering.
+Errors SHALL be returned as JSON with a message and a meaningful HTTP
+status.
+
 #### Scenario: Start and stop drive the engine
 
 - **WHEN** a start request is made while the engine is `idle`, `stopped`, or `crashed`
@@ -163,6 +192,15 @@ The context size SHALL be reported alongside the model and served name — the w
 - **WHEN** a start request carries a deploy config naming a servable runner and model, and no engine is running
 - **THEN** the config is validated, persisted, and the engine starts serving it
 
+### Requirement: Status SHALL report the engine's last-active time
+
+Status SHALL report the engine's last-active time as an RFC 3339 timestamp
+and the idle duration derived from it in seconds, so a caller can judge
+idleness from a decision the daemon has already made rather than from raw
+counters it would have to compare itself. Both SHALL be omitted when no
+engine has ever run, and neither SHALL be inferred by the caller from any
+other field.
+
 #### Scenario: Start body is rejected while running
 
 - **WHEN** a start request carrying a deploy config arrives while an engine is running
@@ -172,6 +210,16 @@ The context size SHALL be reported alongside the model and served name — the w
 
 - **WHEN** a stop request is made while no engine is running
 - **THEN** the response succeeds, reporting the engine as not running
+
+### Requirement: Status SHALL also report the daemon's spinloop
+
+Status SHALL also report the daemon's spinloop version as a string, set from
+the binary's build-time version variable. This enables remote callers to
+verify which spinloop release the node is running without SSH access. The
+context size SHALL be reported alongside the model and served name — the
+window the engine was started with — and omitted when the engine was not
+started from a config that declares one, the same terms the served name is
+omitted on.
 
 #### Scenario: Stop never ends the daemon
 
@@ -185,12 +233,14 @@ The context size SHALL be reported alongside the model and served name — the w
 
 ### Requirement: Deploy config push
 
+
 The API SHALL accept a deploy config in the same shape `spinloop cloud deploy`
 derives from a Spinloop and its preset (runner, model, context, alias, serve
 args — the preset already resolved by the pusher). The daemon SHALL validate
 that the runner names an engine it can serve, persist the config, and use it
 for subsequent starts. Pushing a config SHALL NOT itself restart a running
 engine.
+
 
 #### Scenario: Pushed config is used on next start
 
@@ -211,23 +261,13 @@ engine.
 
 ### Requirement: Metrics reports engine activity
 
-The metrics endpoint SHALL report the engine's last-active time as an RFC 3339
-timestamp and the idle duration derived from it in seconds, on exactly the
-terms the status endpoint already uses: both present or both absent, and both
-absent until an engine has run.
-
-The two endpoints SHALL draw on the same activity record rather than each
-keeping its own, so a caller cannot see one answer from status and a different
-answer from metrics at the same moment. A metrics request that scrapes the
-engine's counters SHALL feed that reading into the record exactly as the
-background sampler does, so polling metrics refreshes the shared answer rather
-than racing it.
-
-The activity fields SHALL be reported whatever the engine's state. Where the
-metrics endpoint omits the running-engine figures — the token counters and the
-host's GPU, CPU and memory readings — for an engine that is not running, it
-SHALL still report last-active and idle, because the record survives a stop
-precisely so it can answer after one.
+The metrics endpoint SHALL report the engine's last-active time as an RFC
+3339 timestamp and the idle duration derived from it in seconds, on exactly
+the terms the status endpoint already uses: both present or both absent, and
+both absent until an engine has run. The two endpoints SHALL draw on the
+same activity record rather than each keeping its own, so a caller cannot
+see one answer from status and a different answer from metrics at the same
+moment.
 
 #### Scenario: Metrics reports activity for a running engine
 
@@ -242,11 +282,25 @@ precisely so it can answer after one.
   daemon
 - **THEN** both report the same last-active time
 
+### Requirement: A metrics request that scrapes the
+
+A metrics request that scrapes the engine's counters SHALL feed that reading
+into the record exactly as the background sampler does, so polling metrics
+refreshes the shared answer rather than racing it. The activity fields SHALL
+be reported whatever the engine's state.
+
 #### Scenario: Metrics omits activity when there is none
 
 - **WHEN** a metrics request is made on a daemon that has never started an
   engine
 - **THEN** the response carries no last-active timestamp and no idle duration
+
+### Requirement: Where the
+
+Where the metrics endpoint omits the running-engine figures — the token
+counters and the host's GPU, CPU and memory readings — for an engine that is
+not running, it SHALL still report last-active and idle, because the record
+survives a stop precisely so it can answer after one.
 
 #### Scenario: A stopped engine still reports its last activity
 
@@ -256,12 +310,14 @@ precisely so it can answer after one.
 
 ### Requirement: Engine log endpoint
 
+
 The API SHALL provide a read-only JSON endpoint returning the supervised
 engine's captured output — the same output whose path status reports — so a
 caller can read what the engine said without shell access to the machine.
 Reading logs SHALL NOT change the engine's state, and SHALL be reachable
 whether the engine is running, stopped or crashed: the output of a crash is
 wanted precisely when the engine is no longer there to ask.
+
 
 #### Scenario: Reading a running engine's output
 
@@ -278,18 +334,10 @@ wanted precisely when the engine is no longer there to ask.
 ### Requirement: Log reads are bounded and resumable
 
 A logs response SHALL be bounded: the endpoint SHALL never return the whole
-file merely because no bound was asked for, since an engine's log grows without
-limit and the daemon does not rotate it. A caller SHALL be able to state how
-much it wants, and the endpoint SHALL cap that at a limit of its own so a
-client cannot ask a node to read an unbounded amount into memory.
-
-With no position stated, the response SHALL carry the **end** of the log — the
-most recent output — rather than its beginning, because the recent end is what
-diagnosis needs. Every response SHALL carry the position immediately after what
-it returned, and a caller supplying that position SHALL receive only what has
-been appended since. Following a log SHALL therefore be exact: no overlap
-window, no duplicate suppression, no reliance on timestamps the output may not
-carry.
+file merely because no bound was asked for, since an engine's log grows
+without limit and the daemon does not rotate it. A caller SHALL be able to
+state how much it wants, and the endpoint SHALL cap that at a limit of its
+own so a client cannot ask a node to read an unbounded amount into memory.
 
 #### Scenario: An unbounded request is still bounded
 
@@ -297,12 +345,25 @@ carry.
 - **THEN** the response carries at most the endpoint's own maximum
 - **AND** it is taken from the end of the log, not the beginning
 
+### Requirement: With no position stated, the response SHALL
+
+With no position stated, the response SHALL carry the **end** of the log —
+the most recent output — rather than its beginning, because the recent end
+is what diagnosis needs. Every response SHALL carry the position immediately
+after what it returned, and a caller supplying that position SHALL receive
+only what has been appended since.
+
 #### Scenario: A cursor returns only what is new
 
 - **WHEN** a caller repeats a logs request with the position from its previous
   response
 - **THEN** the response carries only the output appended since that position
 - **AND** it carries a new position for the next request
+
+### Requirement: Following a log SHALL therefore be exact
+
+Following a log SHALL therefore be exact: no overlap window, no duplicate
+suppression, no reliance on timestamps the output may not carry.
 
 #### Scenario: Nothing new yields nothing
 
@@ -313,20 +374,24 @@ carry.
 ### Requirement: A log that cannot be read is reported, not faked
 
 The endpoint SHALL distinguish the states a caller can act on rather than
-returning an empty log for all of them. When no log file exists — no engine has
-ever run on this node, or the daemon was configured to forward output to its own
-stdio instead of a file — the response SHALL say so distinctly from a log that
-exists and is empty. When a supplied position no longer makes sense because the
-log is shorter than it — the file was truncated or replaced underneath the
-caller — the response SHALL report that rather than silently returning nothing,
-so the caller can resume from the end instead of waiting forever on a position
-that will never be reached.
+returning an empty log for all of them. When no log file exists — no engine
+has ever run on this node, or the daemon was configured to forward output to
+its own stdio instead of a file — the response SHALL say so distinctly from
+a log that exists and is empty.
 
 #### Scenario: No engine has ever run
 
 - **WHEN** a logs request is made on a node whose engine has never started
 - **THEN** the response reports that there is no log to read
 - **AND** it is distinguishable from an engine that ran and logged nothing
+
+### Requirement: When a supplied position no longer makes
+
+When a supplied position no longer makes sense because the log is shorter
+than it — the file was truncated or replaced underneath the caller — the
+response SHALL report that rather than silently returning nothing, so the
+caller can resume from the end instead of waiting forever on a position that
+will never be reached.
 
 #### Scenario: The log was truncated under the caller
 
@@ -336,20 +401,10 @@ that will never be reached.
 
 ### Requirement: Status reports the engine's endpoint
 
-Status SHALL report where the supervised engine serves: the port it listens on,
-the OpenAI-compatible path prefix under it when that is not the default, whether
-the bind is loopback-only, and whether the engine requires an API key. This is
-the one thing about a node a remote caller cannot work out for itself — the
-engine's port is not the control API's, and nothing in the reply implies it —
-so a router asking "where do I send inference?" gets an answer rather than a
-guess.
-
-The engine endpoint SHALL be omitted when no engine is running: an address for
-a process that does not exist is worse than no address.
-
-The reported key requirement SHALL say only whether a key is needed. The API
-SHALL NOT return the engine's key under any endpoint: a caller authorised to
-drive a node is not thereby authorised to be handed its engine's credential.
+Status SHALL report where the supervised engine serves: the port it listens
+on, the OpenAI-compatible path prefix under it when that is not the default,
+whether the bind is loopback-only, and whether the engine requires an API
+key.
 
 #### Scenario: A running engine reports where it serves
 
@@ -363,11 +418,27 @@ drive a node is not thereby authorised to be handed its engine's credential.
   listen on different ports
 - **THEN** the reported engine port is the engine's, not the API's
 
+### Requirement: This is
+
+This is the one thing about a node a remote caller cannot work out for
+itself — the engine's port is not the control API's, and nothing in the
+reply implies it — so a router asking "where do I send inference?" gets an
+answer rather than a guess. The engine endpoint SHALL be omitted when no
+engine is running: an address for a process that does not exist is worse
+than no address. The reported key requirement SHALL say only whether a key
+is needed.
+
 #### Scenario: A gated engine says so without saying what
 
 - **WHEN** a status request is made while an engine started with an API key is
   running
 - **THEN** the response says a key is required and carries no key value
+
+### Requirement: The API
+
+The API SHALL NOT return the engine's key under any endpoint: a caller
+authorised to drive a node is not thereby authorised to be handed its
+engine's credential.
 
 #### Scenario: No engine, no endpoint
 
@@ -377,6 +448,7 @@ drive a node is not thereby authorised to be handed its engine's credential.
 
 ### Requirement: Start carries the engine's key
 
+
 The start endpoint SHALL accept an engine API key alongside the optional deploy
 config it already takes, so a caller says what to run and how it is gated in the
 one request that runs it. The key SHALL be validated and stored exactly as the
@@ -384,6 +456,7 @@ config is: a start that is refused SHALL store neither.
 
 The key SHALL NOT appear in any reply, any log line, or any error message the
 API returns. It is the one field of a start request that must not come back out.
+
 
 #### Scenario: A start carries a config and a key together
 
@@ -412,21 +485,6 @@ inference requests, distinct from the supervisor's own `running` state,
 which the process reaching a `running` supervisor state does not guarantee —
 the process can be alive while still loading weights.
 
-The check SHALL be a health request against the engine's own endpoint,
-accepting an authenticated response the same as an unauthenticated healthy
-one, so a key-gated engine is not reported unready merely for being gated.
-
-The result SHALL be reported on both `/v1/status` and `/v1/metrics`, on the
-same terms `lastActiveAt`/`idleSeconds` already are: drawn from one shared
-record, so a caller cannot see one answer from status and a different one
-from metrics at the same moment.
-
-The readiness field SHALL be absent — not `false` — when it does not apply:
-the engine is not running, the runner has no known health-check convention,
-or the daemon predates this check. A caller SHALL treat an absent field as
-unknown, not as unready, so an older daemon or an unsupported runner is not
-mistaken for a stuck one.
-
 #### Scenario: A freshly started engine is not yet ready
 
 - **WHEN** a status or metrics request is made while an engine has just
@@ -438,6 +496,12 @@ mistaken for a stuck one.
 - **WHEN** a status or metrics request is made while the engine has answered
   its own health check successfully
 - **THEN** the response reports the engine ready
+
+### Requirement: The check SHALL be a health request
+
+The check SHALL be a health request against the engine's own endpoint,
+accepting an authenticated response the same as an unauthenticated healthy
+one, so a key-gated engine is not reported unready merely for being gated.
 
 #### Scenario: Status and metrics agree
 
@@ -451,12 +515,26 @@ mistaken for a stuck one.
   check answers unauthenticated
 - **THEN** the daemon still reports it ready, not unready
 
+### Requirement: The result SHALL be reported on both
+
+The result SHALL be reported on both `/v1/status` and `/v1/metrics`, on the
+same terms `lastActiveAt`/`idleSeconds` already are: drawn from one shared
+record, so a caller cannot see one answer from status and a different one
+from metrics at the same moment. The readiness field SHALL be absent — not
+`false` — when it does not apply: the engine is not running, the runner has
+no known health-check convention, or the daemon predates this check.
+
 #### Scenario: A runner with no known health check reports no readiness
 
 - **WHEN** the running engine's runner has no established health-check
   convention
 - **THEN** the response carries no readiness field, rather than a false
   "not ready"
+
+### Requirement: A caller SHALL treat an absent field
+
+A caller SHALL treat an absent field as unknown, not as unready, so an older
+daemon or an unsupported runner is not mistaken for a stuck one.
 
 #### Scenario: An idle daemon reports no readiness
 
@@ -469,12 +547,7 @@ The metrics endpoint SHALL include, alongside the current readings, the
 history of system readings the daemon retains: one entry per sampler tick
 while an engine was running, each carrying its time and that tick's CPU,
 memory, and per-GPU utilisation and memory readings. The history SHALL cover
-at most the last 10 minutes at the sampler's cadence. It SHALL persist when
-the engine stops — the readings taken before the stop remain, so a caller can
-see what the engine was doing until it stopped — and SHALL be cleared when
-the next engine starts, so one engine's readings are never reported against
-another. Where no engine has run in this daemon's life, or no reading has been
-taken, the field SHALL be omitted rather than empty.
+at most the last 10 minutes at the sampler's cadence.
 
 #### Scenario: History grows while the engine runs
 
@@ -488,6 +561,15 @@ taken, the field SHALL be omitted rather than empty.
 - **WHEN** a metrics request is made after the engine has been stopped
 - **THEN** the response still includes the readings taken before the stop,
   though the current running-engine figures are omitted
+
+### Requirement: It SHALL persist when
+
+It SHALL persist when the engine stops — the readings taken before the stop
+remain, so a caller can see what the engine was doing until it stopped — and
+SHALL be cleared when the next engine starts, so one engine's readings are
+never reported against another. Where no engine has run in this daemon's
+life, or no reading has been taken, the field SHALL be omitted rather than
+empty.
 
 #### Scenario: A new engine clears the previous history
 
@@ -505,17 +587,21 @@ taken, the field SHALL be omitted rather than empty.
 Status SHALL report, beside the model id it already reports, the name the
 engine serves the model under — the deploy config's served name — when the
 stored config names one. A router that sees only status needs the name a
-request will carry: a client that started the engine under an alias addresses
-it by that alias, and matching a request only against the model id would not
-recognise the node. The served name SHALL be omitted when the stored config
-names none, and the model id SHALL be reported on the same terms it is today
-whatever the served name is.
+request will carry: a client that started the engine under an alias
+addresses it by that alias, and matching a request only against the model id
+would not recognise the node.
 
 #### Scenario: An aliased engine reports both names
 
 - **WHEN** an engine was started from a config that names both a model and a
   served name, and a status request is made
 - **THEN** the response reports the model id and the served name
+
+### Requirement: The served name SHALL be omitted when
+
+The served name SHALL be omitted when the stored config names none, and the
+model id SHALL be reported on the same terms it is today whatever the served
+name is.
 
 #### Scenario: No served name, no field
 
@@ -525,20 +611,12 @@ whatever the served name is.
 
 ### Requirement: Metrics reports the host's last sampled reading
 
-The metrics endpoint's host figures — the GPU, CPU and memory readings — SHALL
-be the background sampler's last reading, not a collection taken on the
-request: one collection per tick serves the retained history and the reported
-reading together, and reading the host's CPU costs a command that takes longer
-the busier the host is, so a request that collected inline would block on
-exactly the machine a caller is watching. A reported figure SHALL be at most
-one sampling interval stale.
-
-Before the first reading has landed, the host figures SHALL be absent rather
-than zero or a fresh collection. A start after a stop SHALL drop the previous
-engine's reading, so a new engine does not report the host's figures as they
-stood for the last one. A reading's collection failures SHALL be reported among
-the response's errors, naming the source: with no collection taken on the
-request, the reading is the only place a broken source is reported from.
+The metrics endpoint's host figures — the GPU, CPU and memory readings —
+SHALL be the background sampler's last reading, not a collection taken on
+the request: one collection per tick serves the retained history and the
+reported reading together, and reading the host's CPU costs a command that
+takes longer the busier the host is, so a request that collected inline
+would block on exactly the machine a caller is watching.
 
 #### Scenario: A running engine's metrics report the sampled reading
 
@@ -553,12 +631,26 @@ request, the reading is the only place a broken source is reported from.
   reading, and a metrics request is made
 - **THEN** the response carries no host figures
 
+### Requirement: A reported figure SHALL be at most
+
+A reported figure SHALL be at most one sampling interval stale. Before the
+first reading has landed, the host figures SHALL be absent rather than zero
+or a fresh collection. A start after a stop SHALL drop the previous engine's
+reading, so a new engine does not report the host's figures as they stood
+for the last one.
+
 #### Scenario: A failed reading reports its errors
 
 - **WHEN** the sampler's last system reading failed, and a metrics request is
   made
 - **THEN** the response reports the failure among its errors, naming the
   source, and carries no figures the reading did not yield
+
+### Requirement: A reading's collection failures SHALL be reported
+
+A reading's collection failures SHALL be reported among the response's
+errors, naming the source: with no collection taken on the request, the
+reading is the only place a broken source is reported from.
 
 #### Scenario: A start after a stop drops the previous reading
 
@@ -568,17 +660,23 @@ request, the reading is the only place a broken source is reported from.
 
 ### Requirement: Metrics reports generation speed
 
-The metrics endpoint SHALL report the engine's last parsed generation speed, in tokens per second, alongside the token counters while the engine is running and its output has carried a timing figure since the last sampling tick. The reading SHALL be absent while the engine is stopped, and absent while a running engine has generated nothing since the last tick, rather than reported as zero or as its last known value: the figure answers "how fast is it generating right now", and a stopped or quiet engine has no answer.
-
-The history entries SHALL additionally carry, per entry, an optional speed point for a tick whose interval saw a timing figure, on the same retention terms as the entry's other figures — surviving a stop and cleared by the next engine's start.
-
-Both the current reading and the history points are optional on the wire: an engine that reports no speed, and a daemon that predates the figure, simply omit them, and a consumer treats their absence as "not reported", never as zero.
+The metrics endpoint SHALL report the engine's last parsed generation speed,
+in tokens per second, alongside the token counters while the engine is
+running and its output has carried a timing figure since the last sampling
+tick.
 
 #### Scenario: A generating engine reports its speed
 
 - **WHEN** a metrics request is made against a running engine that has emitted
   timing figures
 - **THEN** the response carries the latest parsed tokens-per-second figure
+
+### Requirement: The reading SHALL be absent while the
+
+The reading SHALL be absent while the engine is stopped, and absent while a
+running engine has generated nothing since the last tick, rather than
+reported as zero or as its last known value: the figure answers "how fast is
+it generating right now", and a stopped or quiet engine has no answer.
 
 #### Scenario: A stopped engine reports no current speed but keeps the history
 
@@ -587,12 +685,26 @@ Both the current reading and the history points are optional on the wire: an eng
 - **THEN** the response carries no current speed figure, while the history
   entries taken during generation still carry their speed points
 
+### Requirement: The history entries SHALL additionally carry, per
+
+The history entries SHALL additionally carry, per entry, an optional speed
+point for a tick whose interval saw a timing figure, on the same retention
+terms as the entry's other figures — surviving a stop and cleared by the
+next engine's start.
+
 #### Scenario: A quiet engine lets the figure lapse
 
 - **WHEN** a metrics request is made against a running engine whose last
   timing figure predates the last sampling tick
 - **THEN** the response omits the current speed figure, the token counters
   remaining as they are
+
+### Requirement: The behaviour described here SHALL apply. Both the
+
+The behaviour described here SHALL apply. Both the current reading and the
+history points are optional on the wire: an engine that reports no speed,
+and a daemon that predates the figure, simply omit them, and a consumer
+treats their absence as "not reported", never as zero.
 
 #### Scenario: An engine or daemon without the figure omits it
 

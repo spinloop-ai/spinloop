@@ -1063,6 +1063,48 @@ func TestCloudDeploy_APIKeyEnvReachesTheRequest(t *testing.T) {
 	}
 }
 
+// The daemon token is created once and never regenerated; the report says
+// so when it was created and says nothing when it was left alone.
+func TestCloudDeploy_ReportsDaemonTokenAction(t *testing.T) {
+	isolateConfig(t)
+	stubAWSEnv(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"deployed":true,"environment":"testenv","base_url":"http://198.51.100.9:8000/v1","daemonTokenAction":"created"}`))
+	}))
+	defer server.Close()
+	stubDeploySeams(t, server.URL, "undeployed")
+	writeDeploySpinloopCwd(t)
+
+	out := captureStdout(t, func() {
+		if err := cmdCloudDeploy([]string{"--node", "testenv"}); err != nil {
+			t.Fatalf("cmdCloudDeploy: %v", err)
+		}
+	})
+	if !strings.Contains(out, "daemon token: created") {
+		t.Errorf("the report should say the token was created, got:\n%s", out)
+	}
+
+	// An unchanged token is silent.
+	server2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"deployed":true,"environment":"testenv","base_url":"http://198.51.100.9:8000/v1","daemonTokenAction":"unchanged"}`))
+	}))
+	defer server2.Close()
+	stubDeploySeams(t, server2.URL, "undeployed")
+	writeDeploySpinloopCwd(t)
+
+	out = captureStdout(t, func() {
+		if err := cmdCloudDeploy([]string{"--node", "testenv"}); err != nil {
+			t.Fatalf("cmdCloudDeploy: %v", err)
+		}
+	})
+	if strings.Contains(out, "daemon token") {
+		t.Errorf("an unchanged token should not be reported, got:\n%s", out)
+	}
+}
+
 // A named variable that is set nowhere fails before anything is sent.
 func TestCloudDeploy_APIKeyEnvUnsetFailsBeforeSending(t *testing.T) {
 	isolateConfig(t)

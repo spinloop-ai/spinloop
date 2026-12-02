@@ -566,9 +566,11 @@ components:
       description: |
         One retained reading of the host's figures, as the bar format plots
         it: a 0-100% figure per series rather than the raw one. The field
-        names are one letter each because the readings ride the remote relay
-        over SSM, whose command output truncates at 4KB — forty samples of
-        the window must fit that budget alongside the current reading.
+        names are one letter each. They were chosen because the readings
+        used to ride the remote relay over SSM, whose command output
+        truncated at 4KB, so forty samples had to fit that budget alongside
+        the current reading; the relay now speaks direct HTTP with no
+        truncation, but the shape is the relay's wire contract and stays.
       required: [t]
       properties:
         t:

@@ -10,21 +10,12 @@ deployment lives only on the machine that made it.
 
 ### Requirement: The control plane enumerates its nodes
 
-The control plane SHALL answer, for a caller it authorises, the set of
-nodes deployed on that plane, each with its name, what it is deployed to
-serve, its address when it has one, its instance state, and who deployed it and
+The control plane SHALL answer, for a caller it authorises, the set of nodes
+deployed on that plane, each with its name, what it is deployed to serve,
+its address when it has one, its instance state, and who deployed it and
 when. Enumeration SHALL be answered through the control API with the same
 credential a control call already uses, so a caller who can start and stop a
 node can list them without any further permission.
-
-A node on the plane SHALL be identifiable from that answer alone: a name
-the inventory does not carry is a node that does not exist on that
-plane, whatever any machine remembers about it. Where the plane could not
-read part of its own record it SHALL report those failures beside the nodes it
-did read, and such a partial answer SHALL NOT settle that a name is absent:
-the unread part may be exactly the node asked for. A caller deciding
-existence from an incomplete answer SHALL treat it as an error, not as a
-listing.
 
 #### Scenario: Every deployed node is listed
 
@@ -38,6 +29,15 @@ listing.
 - **THEN** that node is named, with the first machine's operator
   recorded as its deployer
 
+### Requirement: A node on the plane SHALL be
+
+A node on the plane SHALL be identifiable from that answer alone: a name the
+inventory does not carry is a node that does not exist on that plane,
+whatever any machine remembers about it. Where the plane could not read part
+of its own record it SHALL report those failures beside the nodes it did
+read, and such a partial answer SHALL NOT settle that a name is absent: the
+unread part may be exactly the node asked for.
+
 #### Scenario: An empty plane lists nothing
 
 - **WHEN** the inventory of a bootstrapped plane with no nodes is read
@@ -49,6 +49,11 @@ listing.
   permission requests the inventory
 - **THEN** it is answered, and no additional AWS permission is needed
 
+### Requirement: A caller deciding
+
+A caller deciding existence from an incomplete answer SHALL treat it as an
+error, not as a listing.
+
 #### Scenario: A half-read inventory cannot say "not deployed"
 
 - **WHEN** the inventory answers with nodes and with its own read failures,
@@ -58,11 +63,13 @@ listing.
 
 ### Requirement: A deploy records who deployed it and when
 
+
 Each deploy SHALL record with the node the identity of the caller that
 deployed it and the time of that deploy, and SHALL report both back to that
 caller. A redeploy SHALL record the new deployer and time beside the config it
 replaces. Both values SHALL appear in the inventory, so a name that is already
 taken can be explained by who took it and what they deployed.
+
 
 #### Scenario: The deployer is recorded
 
@@ -85,11 +92,9 @@ taken can be explained by who took it and what they deployed.
 `spinloop cloud ls` SHALL list the nodes of the resolved plane — name,
 owner, what each serves, address, and state — rather than what this machine
 remembers. Where the plane holds no nodes it SHALL say so plainly rather
-than printing nothing. Where the plane cannot be resolved or reached it SHALL
-fail naming where it looked, and SHALL NOT print a remembered list in its
-place. Where the plane answers but admits it could not read part of its
-record, the listing SHALL still print the nodes it was given and say the
-failures beside it, so a short list is never mistaken for the whole plane.
+than printing nothing. Where the plane cannot be resolved or reached it
+SHALL fail naming where it looked, and SHALL NOT print a remembered list in
+its place.
 
 #### Scenario: Listing shows each node with its owner
 
@@ -103,6 +108,12 @@ failures beside it, so a short list is never mistaken for the whole plane.
 - **WHEN** `spinloop cloud ls` runs against a bootstrapped plane with no
   nodes
 - **THEN** the command says there are none, and succeeds
+
+### Requirement: Where the plane answers but admits it
+
+Where the plane answers but admits it could not read part of its record, the
+listing SHALL still print the nodes it was given and say the failures beside
+it, so a short list is never mistaken for the whole plane.
 
 #### Scenario: An unreachable plane is not silently empty
 
@@ -120,21 +131,20 @@ failures beside it, so a short list is never mistaken for the whole plane.
 
 ### Requirement: A node is taken apart on request
 
-`spinloop cloud undeploy` SHALL end a node by destroying the resources
-that belong to it alone — its instance, Elastic IP address, security group,
-API-key secret, schedules, and stored deploy configuration — so no allocated
-address, open port, secret, or schedule survives a node nobody means to
-use again. It SHALL leave the plane's shared resources and every other
-node untouched, and it SHALL report what it released. An undeployed
-node SHALL deploy again as one, with no residue of the earlier one
-holding its name or address.
+`spinloop cloud undeploy` SHALL end a node by destroying the resources that
+belong to it alone — its instance, Elastic IP address, security group,
+API-key secret, daemon-token secret, schedules, and stored deploy
+configuration — so no allocated address, open port, secret, or schedule
+survives a node nobody means to use again. It SHALL leave the plane's shared
+resources and every other node untouched, and it SHALL report what it
+released.
 
 #### Scenario: Everything node-owned is released
 
 - **WHEN** a node with an instance, an address, a key, a schedule and a
   deploy config is undeployed
 - **THEN** the instance is terminated, the address released, the security group
-  deleted, the secret deleted, the schedules removed, and the deploy config
+  deleted, the secrets deleted, the schedules removed, and the deploy config
   deleted
 
 #### Scenario: Other nodes are untouched
@@ -142,6 +152,11 @@ holding its name or address.
 - **WHEN** one node on a plane holding three is undeployed
 - **THEN** the other two keep their addresses, keys and schedules, and the
   plane's shared resources remain
+
+### Requirement: An undeployed
+
+An undeployed node SHALL deploy again as one, with no residue of the earlier
+one holding its name or address.
 
 #### Scenario: An unknown node is reported as unknown
 
@@ -158,12 +173,14 @@ holding its name or address.
 
 ### Requirement: Undeploy requires explicit consent
 
+
 Because a node is shared, `spinloop cloud undeploy` SHALL act on exactly
 one explicitly named node and SHALL never act on a set: no name SHALL
 destroy nothing, and a name given by nothing SHALL be refused rather than
 defaulted. Destroying SHALL require explicit consent — a `--yes` flag or an
 interactive confirmation — and `--dry-run` SHALL report what would be released
 while releasing nothing.
+
 
 #### Scenario: No name destroys nothing
 

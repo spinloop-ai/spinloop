@@ -14,23 +14,9 @@ A Spinloop SHALL be a flat, line-oriented text file of `KEYWORD value`
 instructions. The keywords are `PROVIDER`, `MODEL`, `ALIAS`, `CONTEXT`,
 `OUTPUT`, `PARALLEL`, `BASEURL` (also accepted as `BASE-URL`, `BASE_URL`, or
 `URL`), `PRESET`, `PARAM`, and `ENV`. Keywords SHALL match
-case-insensitively, with UPPERCASE as the canonical form. Blank lines, full-line
-`#` comments, and trailing comments introduced by whitespace-then-`#` SHALL be
-ignored. Each instruction SHALL take exactly one value; every instruction SHALL
-appear at most once, except `ENV` and `PARAM`, which MAY be repeated. An `ENV`
-instruction's value SHALL be a single `KEY=VALUE` token with a non-empty key and
-no whitespace. A `PARAM` instruction SHALL be a key — a single token with no
-whitespace — optionally followed by ` = value`, split at the first `=`: the
-value MAY be empty or contain whitespace, and a key with no value names a bare
-flag. A PARAM names one engine flag in the
-engine's own vocabulary — what it does to the served engine's command is
-defined by the `local-serving` capability — and where the same key is set by
-several PARAM lines the later line's value SHALL stand. `PARALLEL`'s value SHALL
-name a count of concurrent request slots; like `CONTEXT`, its numeric validity
-(a positive integer) is enforced by the commands that consume it rather than by
-parsing itself, and what it does to the served engine's command is defined by
-the `local-serving` capability. `PROVIDER` is required. Parse errors SHALL name
-the offending line.
+case-insensitively, with UPPERCASE as the canonical form. Blank lines,
+full-line `#` comments, and trailing comments introduced by
+whitespace-then-`#` SHALL be ignored.
 
 #### Scenario: A minimal Spinloop
 
@@ -53,6 +39,16 @@ the offending line.
 - **WHEN** a Spinloop contains `FLEET ./fleet.yaml`
 - **THEN** parsing fails as an unknown keyword, listing the accepted keywords,
   and no special migration message is printed
+
+### Requirement: Each instruction SHALL take exactly one value
+
+Each instruction SHALL take exactly one value; every instruction SHALL
+appear at most once, except `ENV` and `PARAM`, which MAY be repeated. An
+`ENV` instruction's value SHALL be a single `KEY=VALUE` token with a
+non-empty key and no whitespace. A `PARAM` instruction SHALL be a key — a
+single token with no whitespace — optionally followed by ` = value`, split
+at the first `=`: the value MAY be empty or contain whitespace, and a key
+with no value names a bare flag.
 
 #### Scenario: Missing provider
 
@@ -78,6 +74,13 @@ the offending line.
   empty key
 - **THEN** parsing fails, naming the offending line
 
+### Requirement: A PARAM names one engine flag in
+
+A PARAM names one engine flag in the engine's own vocabulary — what it does
+to the served engine's command is defined by the `local-serving` capability
+— and where the same key is set by several PARAM lines the later line's
+value SHALL stand.
+
 #### Scenario: Setting the number of parallel slots
 
 - **WHEN** a Spinloop contains `PARALLEL 2`
@@ -97,6 +100,14 @@ the offending line.
   lines
 - **THEN** it parses, yielding both entries in the selection, and the repetition
   is not treated as a duplicate-instruction error
+
+### Requirement: `PARALLEL`'s value SHALL
+
+`PARALLEL`'s value SHALL name a count of concurrent request slots; like
+`CONTEXT`, its numeric validity (a positive integer) is enforced by the
+commands that consume it rather than by parsing itself, and what it does to
+the served engine's command is defined by the `local-serving` capability.
+`PROVIDER` is required. Parse errors SHALL name the offending line.
 
 #### Scenario: A PARAM may repeat a key
 
@@ -122,47 +133,9 @@ The value of every Spinloop instruction SHALL support environment
 references: `$NAME` and `${NAME}` expand to the variable's value,
 `${NAME:-default}` expands to the variable's value unless it is unset or
 empty, in which case it expands to `default`, and `$$` renders a literal
-`$`. An unset or empty
-variable with no default expands to the empty string. `NAME` is a
-shell-style identifier: a letter or underscore followed by letters, digits
-or underscores. A `$` that does not begin one of these forms — and is not
-`$$` — SHALL stay literal, and an empty default, `${NAME:-}`, SHALL be
-valid. The values that carry references are the values of every keyword
-instruction — `PROVIDER`, `MODEL`, `ALIAS`, `CONTEXT`, `OUTPUT`, `PARALLEL`,
-`BASEURL` and `PRESET` — the value half of each `ENV` instruction's
-`KEY=VALUE`, each `PARAM` instruction's value, and the value of an entry in
-the file named by a `PRESET` instruction.
-
-Parsing a Spinloop SHALL NOT resolve references: `Parse`, `show` and
-`export` carry and render the raw text, so re-rendering a file never writes
-a resolved value anywhere. Resolution belongs to the command that consumes
-the value — a serve, an apply or unapply, a harness launch, an alias
-registration, `spinloop cloud deploy`, a node wake, and any other command
-that acts on the file's values — against the process environment as that
-command holds it at the moment it builds its configuration. Resolving
-preset values SHALL happen when the preset is read by such a command, never
-when the Spinloop naming it is merely parsed, shown or exported. Where such
-a command first layers the Spinloop's `.env` and `ENV` instructions onto
-its environment, every reference resolves against that layered environment,
-so any value may reference what the Spinloop's own `ENV` contributes; an
-`ENV` value carrying a reference SHALL itself resolve — against the
-environment as layered so far — before its variable is set.
-
-Where a value is interpreted by another grammar, the resolved text is what
-is interpreted: a `CONTEXT`, `OUTPUT` or `PARALLEL` is validated as a size
-or count only after resolution, a `PROVIDER` value resolves before the
-catalogue lookup it drives, and a `PRESET` value resolves before its path
-is resolved against the Spinloop's own source.
-
-Instruction keywords, `PARAM` keys, `ENV` keys and preset entry keys are
-names and SHALL NOT be resolved.
-
-A reference the syntax does not define — an unterminated `${`, an invalid
-or empty name inside `${}`, or any other `${...}` form such as
-`${NAME:+x}` — SHALL fail the consuming command with an error naming the
-offending instruction: by its keyword, by its `PARAM` key, or by the
-offending preset line. A value with no references SHALL be unaffected,
-exactly as before this requirement existed.
+`$`. An unset or empty variable with no default expands to the empty string.
+`NAME` is a shell-style identifier: a letter or underscore followed by
+letters, digits or underscores.
 
 #### Scenario: A parameter value takes its machine's path
 
@@ -183,6 +156,16 @@ exactly as before this requirement existed.
   writes the provider block
 - **THEN** the written block carries `http://gpu.internal:8080/v1`, and the
   Spinloop file still reads `http://${HOST:-localhost}:8080/v1`
+
+### Requirement: A `$` that does not begin one
+
+A `$` that does not begin one of these forms — and is not `$$` — SHALL stay
+literal, and an empty default, `${NAME:-}`, SHALL be valid. The values that
+carry references are the values of every keyword instruction — `PROVIDER`,
+`MODEL`, `ALIAS`, `CONTEXT`, `OUTPUT`, `PARALLEL`, `BASEURL` and `PRESET` —
+the value half of each `ENV` instruction's `KEY=VALUE`, each `PARAM`
+instruction's value, and the value of an entry in the file named by a
+`PRESET` instruction.
 
 #### Scenario: A size takes its value from a default
 
@@ -205,6 +188,12 @@ exactly as before this requirement existed.
 - **THEN** the file at the resolved path is read, and the narration names
   that path
 
+### Requirement: Parsing a Spinloop SHALL NOT resolve references
+
+Parsing a Spinloop SHALL NOT resolve references: `Parse`, `show` and
+`export` carry and render the raw text, so re-rendering a file never writes
+a resolved value anywhere.
+
 #### Scenario: An alias registers the resolved name
 
 - **WHEN** `NICK` is set to `qwen` and a Spinloop's only name is
@@ -217,6 +206,14 @@ exactly as before this requirement existed.
   `TAG` holds `v1` and unapplied while `TAG` still holds `v1`
 - **THEN** the block apply wrote — keyed on the resolved `org/model:v1` — is
   the block unapply removes
+
+### Requirement: The behaviour described here SHALL apply
+
+The behaviour described here SHALL apply. Resolution belongs to the command
+that consumes the value — a serve, an apply or unapply, a harness launch, an
+alias registration, `spinloop cloud deploy`, a node wake, and any other
+command that acts on the file's values — against the process environment as
+that command holds it at the moment it builds its configuration.
 
 #### Scenario: An ENV value resolves before it is set
 
@@ -232,6 +229,12 @@ exactly as before this requirement existed.
   command
 - **THEN** the command carries `org/model:Q4_K_M`
 
+### Requirement: Resolving
+
+Resolving preset values SHALL happen when the preset is read by such a
+command, never when the Spinloop naming it is merely parsed, shown or
+exported.
+
 #### Scenario: An unset variable with no default expands to nothing
 
 - **WHEN** `HF_TAG` is unset and a preset entry states `hf = org/model:$HF_TAG`
@@ -242,6 +245,14 @@ exactly as before this requirement existed.
 - **WHEN** a Spinloop states `PARAM price = $$5` and `spinloop serve` builds
   its command
 - **THEN** the command carries the value `$5`
+
+### Requirement: Where such
+
+Where such a command first layers the Spinloop's `.env` and `ENV`
+instructions onto its environment, every reference resolves against that
+layered environment, so any value may reference what the Spinloop's own
+`ENV` contributes; an `ENV` value carrying a reference SHALL itself resolve
+— against the environment as layered so far — before its variable is set.
 
 #### Scenario: A stray dollar stays literal
 
@@ -257,6 +268,15 @@ exactly as before this requirement existed.
 - **THEN** the selection and the rendered file carry the raw
   `org/model:$HF_TAG` and `http://$HOST/v1`, with nothing resolved
 
+### Requirement: Where a value is interpreted by another
+
+Where a value is interpreted by another grammar, the resolved text is what
+is interpreted: a `CONTEXT`, `OUTPUT` or `PARALLEL` is validated as a size
+or count only after resolution, a `PROVIDER` value resolves before the
+catalogue lookup it drives, and a `PRESET` value resolves before its path is
+resolved against the Spinloop's own source. Instruction keywords, `PARAM`
+keys, `ENV` keys and preset entry keys are names and SHALL NOT be resolved.
+
 #### Scenario: A malformed reference names its preset line
 
 - **WHEN** a preset read by `spinloop serve` contains `temp = ${1FOO}` on line
@@ -270,6 +290,15 @@ exactly as before this requirement existed.
   `spinloop serve` builds its command
 - **THEN** the command fails naming the PARAM's key `hf`, rather than passing
   the raw text to the engine
+
+### Requirement: A reference the syntax does not define
+
+A reference the syntax does not define — an unterminated `${`, an invalid or
+empty name inside `${}`, or any other `${...}` form such as `${NAME:+x}` —
+SHALL fail the consuming command with an error naming the offending
+instruction: by its keyword, by its `PARAM` key, or by the offending preset
+line. A value with no references SHALL be unaffected, exactly as before this
+requirement existed.
 
 #### Scenario: A malformed reference names its keyword
 
@@ -288,9 +317,11 @@ exactly as before this requirement existed.
 
 ### Requirement: Harness neutrality
 
+
 A Spinloop SHALL NOT name a harness, and SHALL NOT name an alias-registry entry:
 both are machine-local, runtime choices. The same Spinloop file SHALL be
 applicable to any supported harness.
+
 
 #### Scenario: One Spinloop, two harnesses
 
@@ -302,21 +333,11 @@ applicable to any supported harness.
 ### Requirement: Spinloop path resolution
 
 Commands that take a Spinloop path (`apply`, `unapply`, `serve`, `alias`,
-`harness --spinloop`, and the `cloud` subcommands) SHALL default to `./Spinloop`
-when no path is given, SHALL accept a directory and use the `Spinloop` file
-inside it, SHALL accept a registered alias name in place of a path, and SHALL
-accept an `http://` or `https://` URL in place of a path, fetched over HTTP
-instead of read from local disk. A URL ending in `/` SHALL be treated as a
-directory-style reference and have `Spinloop` appended, mirroring the local
-directory case. When the default `./Spinloop` is missing, the error SHALL
-suggest passing a path or an alias.
-
-When no path is given, the `SPINLOOP_ALIAS` environment variable SHALL be
-consulted before falling back to `./Spinloop`, so the resolution order is the
-argument, then `SPINLOOP_ALIAS`, then `./Spinloop`. `spinloop alias` SHALL be the one
-exception and always use its argument or `./Spinloop`. Where the default
-`./Spinloop` is missing and no `SPINLOOP_ALIAS` is set, the error SHALL name the
-variable alongside the path and alias it already suggests.
+`harness --spinloop`, and the `cloud` subcommands) SHALL default to
+`./Spinloop` when no path is given, SHALL accept a directory and use the
+`Spinloop` file inside it, SHALL accept a registered alias name in place of
+a path, and SHALL accept an `http://` or `https://` URL in place of a path,
+fetched over HTTP instead of read from local disk.
 
 #### Scenario: Bare command in a project directory
 
@@ -334,6 +355,15 @@ variable alongside the path and alias it already suggests.
 - **WHEN** the user runs `spinloop cloud status` in a directory holding an
   `Spinloop`
 - **THEN** that Spinloop is read to find the endpoint's configuration
+
+### Requirement: A URL ending in `/` SHALL be
+
+A URL ending in `/` SHALL be treated as a directory-style reference and have
+`Spinloop` appended, mirroring the local directory case. When the default
+`./Spinloop` is missing, the error SHALL suggest passing a path or an alias.
+When no path is given, the `SPINLOOP_ALIAS` environment variable SHALL be
+consulted before falling back to `./Spinloop`, so the resolution order is
+the argument, then `SPINLOOP_ALIAS`, then `./Spinloop`.
 
 #### Scenario: The environment names the default Spinloop
 
@@ -354,6 +384,13 @@ variable alongside the path and alias it already suggests.
 - **THEN** the Spinloop is fetched from that URL and applied, with no local
   file read
 
+### Requirement: `spinloop alias` SHALL be the one
+
+`spinloop alias` SHALL be the one exception and always use its argument or
+`./Spinloop`. Where the default `./Spinloop` is missing and no
+`SPINLOOP_ALIAS` is set, the error SHALL name the variable alongside the
+path and alias it already suggests.
+
 #### Scenario: A directory-style URL argument
 
 - **WHEN** the user runs `spinloop harness apply https://example.com/team/` (a
@@ -369,14 +406,13 @@ variable alongside the path and alias it already suggests.
 
 ### Requirement: Applying and unapplying a Spinloop
 
-`spinloop harness apply` SHALL apply the Spinloop's selection exactly as the equivalent
-`spinloop harness add` would, and `spinloop harness unapply` SHALL remove what the Spinloop selects
-exactly as the equivalent `spinloop harness remove` would. A command-line `--output`/`-o`
-on `apply` SHALL override the Spinloop's `OUTPUT` instruction, and `--providers`
-SHALL override the catalogue it resolves against (a Spinloop never names a
-catalogue). `apply` SHALL ignore a `PRESET` instruction — it is consumed only
-by `spinloop serve` — and SHALL ignore `PARAM` instructions the same way: they
-name engine flags that only a serve or a deploy consumes.
+`spinloop harness apply` SHALL apply the Spinloop's selection exactly as the
+equivalent `spinloop harness add` would, and `spinloop harness unapply`
+SHALL remove what the Spinloop selects exactly as the equivalent `spinloop
+harness remove` would. A command-line `--output`/`-o` on `apply` SHALL
+override the Spinloop's `OUTPUT` instruction, and `--providers` SHALL
+override the catalogue it resolves against (a Spinloop never names a
+catalogue).
 
 #### Scenario: Apply equals add
 
@@ -390,6 +426,12 @@ name engine flags that only a serve or a deploy consumes.
   `spinloop harness apply --output 16k`
 - **THEN** the applied output limit is 16000 tokens
 
+### Requirement: `apply` SHALL ignore a `PRESET` instruction —
+
+`apply` SHALL ignore a `PRESET` instruction — it is consumed only by
+`spinloop serve` — and SHALL ignore `PARAM` instructions the same way: they
+name engine flags that only a serve or a deploy consumes.
+
 #### Scenario: Preset is not apply's business
 
 - **WHEN** a Spinloop with a `PRESET` instruction is applied
@@ -402,15 +444,11 @@ name engine flags that only a serve or a deploy consumes.
 
 ### Requirement: Exporting the current config
 
-`spinloop harness export` SHALL reconstruct a canonical Spinloop from the active harness's
-config and print it to stdout. The provider exported is chosen by the
-`--provider`/`-p` flag, else the default model's provider, else the sole
-configured provider; with several providers and no way to choose, the command
-SHALL fail listing them. The output SHALL name the configured model with a
-`MODEL` instruction, SHALL omit a `BASEURL` that only restates the catalogue's
-default, and SHALL record `CONTEXT`/`OUTPUT` only when the exported models agree
-on a single value — never inventing one. Rendered output SHALL use canonical
-UPPERCASE keywords with aligned values, so `spinloop harness export > Spinloop` round-trips.
+`spinloop harness export` SHALL reconstruct a canonical Spinloop from the
+active harness's config and print it to stdout. The provider exported is
+chosen by the `--provider`/`-p` flag, else the default model's provider,
+else the sole configured provider; with several providers and no way to
+choose, the command SHALL fail listing them.
 
 #### Scenario: Round-trip through export
 
@@ -422,6 +460,15 @@ UPPERCASE keywords with aligned values, so `spinloop harness export > Spinloop` 
 - **WHEN** several providers are configured, none is the default model's, and
   no `-p` is given
 - **THEN** the command fails listing the configured providers to choose from
+
+### Requirement: The output SHALL name the configured model
+
+The output SHALL name the configured model with a `MODEL` instruction, SHALL
+omit a `BASEURL` that only restates the catalogue's default, and SHALL
+record `CONTEXT`/`OUTPUT` only when the exported models agree on a single
+value — never inventing one. Rendered output SHALL use canonical UPPERCASE
+keywords with aligned values, so `spinloop harness export > Spinloop`
+round-trips.
 
 #### Scenario: Nothing configured
 

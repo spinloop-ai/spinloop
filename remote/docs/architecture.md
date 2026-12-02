@@ -48,7 +48,7 @@ flowchart TB
     dcfg[("SSM: deploy-config")]
     eip["Elastic IP"]
     s3[("S3: weights")]
-    sg["Security group<br/>:port from your /32 + gateway SG"]
+    sg["Security group<br/>:port CIDR + gateway SG + control-plane SG;<br/>daemon port: control-plane SG"]
     sched["EventBridge<br/>rate(5 min)"]
   end
 
@@ -71,24 +71,28 @@ flowchart TB
    eip --- inst
    agent -->|http + api key| inst
    sched --> stop
-   stop -->|SSM status scrape;<br/>stop, then terminate| inst
+   stop -->|HTTP status scrape;<br/>stop, then terminate| inst
    start -->|StartInstances (re-wake)| inst
-   start -->|SSM health| inst
+   start -->|HTTP health| inst
   gfn -->|invoke| start
   gfn -->|invoke| stats
   gfn -->|http + api key<br/>private IP| inst
   gurl -->|serve| agent
 ```
 
-The lifecycle Lambdas live **outside the VPC** — their SSM traffic adds no NAT
-cost — and reach the instance over **SSM Run Command** — a `curl` to the on-instance **spinloop
-daemon**'s loopback control API (`127.0.0.1:4242`), which supervises the engine
-and collects its metrics — so nothing is exposed beyond the vLLM port, and
-that only to your `/32`. A stable **Elastic IP** is re-associated on each
-launch so the base URL never changes. The **gateway** is the one Lambda that
-lives inside the VPC: it runs VPC-attached to the private subnets (routed
-through the NAT gateway, one per AZ) so it can reach deployed cloud nodes at
-their VPC-private IP.
+The lifecycle Lambdas live **inside the VPC**, in the private subnets routed
+through the NAT gateway — a Lambda in a public subnet gets no internet access,
+and these functions' whole job is AWS API calls plus a call to the daemon.
+They reach the instance over **direct HTTP** to the on-instance **spinloop
+daemon**'s control API (`0.0.0.0:4242`, bearer-token authenticated) at the
+instance's VPC-private IP, which supervises the engine and collects its
+metrics — the daemon binds every interface, so the environment's security
+group admits the control plane's own security group on that port (plus the
+engine port alongside the deploying CIDR and the gateway's SG), and nothing
+beyond the vLLM port is exposed. A stable **Elastic IP** is re-associated on
+each launch so the base URL never changes. The **gateway** is the other Lambda
+that lives inside the VPC: it runs VPC-attached to the same private subnets,
+so it can reach deployed cloud nodes at their VPC-private IP.
 
 ## The deploy-config control plane
 
@@ -139,6 +143,16 @@ invalidates the old value) when it exists — and the reply carries only the
 action (`apiKeyAction: "created" | "rotated"`), never the value. A deploy that
 sends no key leaves the secret alone: first creation generates one, and an
 existing value is never regenerated.
+
+The environment's daemon token is the same pattern, minus the rotation: the
+deploy Lambda creates `cloud-vm-llm/<env>/daemon-token` on first deploy
+(generated once, never regenerated) and reports only the
+action (`daemonTokenAction: "created" | "unchanged"`), never the value. The
+boot fetches it and writes a root-only token file the daemon reads; the
+control-plane Lambdas fetch it at call time. It is a separate secret from the
+engine API key — the token gates the daemon's control API, the key gates the
+engine's OpenAI-compatible API — and it is deleted on undeploy alongside the
+key.
 
 ## Seeding
 
@@ -224,17 +238,18 @@ sequenceDiagram
   S->>E: RunInstances (try each g6e AZ until capacity)
   S->>E: associate Elastic IP
   loop until healthy or deadline
-    S->>I: SSM curl localhost/health
+    S->>I: HTTP GET /health (private IP)
   end
   Note over I: boot → swap → S3 sync weights → serve
   S-->>O: 200 ready {base_url, api_key}
 ```
 
 Boot user-data (built by the start Lambda from the deploy-config): log
-`nvidia-smi`, add a swapfile, `aws s3 sync` the weights, fetch the API key, then
-write the daemon's deploy config, start `spinloop daemon` (loopback `:4242`), and
-request the engine's first start over its control API. The health check hits
-`/health` on the port — portable across runners.
+`nvidia-smi`, add a swapfile, `aws s3 sync` the weights, fetch the API key and
+the daemon token, then write the daemon's deploy config, start `spinloop daemon`
+(bound to `0.0.0.0:4242`, authenticated by the token file), and request the
+engine's first start over its control API. The health check hits `/health` on
+the engine port — portable across runners.
 
 ## Idle / stop
 
@@ -264,7 +279,7 @@ flowchart TB
   cap -->|yes| stopit["StopInstances<br/>+ Stopped-At tag"]
   cap -->|no| grace{"within grace<br/>of session start?"}
   grace -->|yes| wait2["wait"]
-  grace -->|no| scrape["SSM: scrape /v1/status"]
+  grace -->|no| scrape["HTTP: scrape /v1/status"]
   scrape --> idle{"daemon idleSeconds<br/>> threshold?"}
   idle -->|yes| stopit
   idle -->|no| wait3["wait"]
@@ -325,20 +340,25 @@ no environments, no EIP:
 - **The function is VPC-attached to the control plane's own VPC, in the
   private subnets routed through a NAT gateway** (one per AZ, beside the
   engines' public subnets) — with the gateway's own security group (outbound
-  only, no ingress). A Lambda has no address of its own, so the engines'
+  only, no ingress). The lifecycle Lambdas run in the same private subnets,
+  with their own control-plane security group. A Lambda has no address of its own, so the engines'
   per-environment ingress cannot admit it by IP, so the environment's security
-  group admits the gateway's security group instead — an SG-to-SG rule,
-  alongside the deploying machine's CIDR. The gateway stack records the
-  security group id in the SSM parameter `/cloud-vm-llm/gateway/security-group-id`
-  (destroyed with the stack); the deploy Lambda reconciles the environment's
-  ingress — whenever the deploy supplies an allowed CIDR — to admit both,
-  so the gateway reaches every deployed cloud node regardless of the
-  deploying machine's address. The engines'
+  group admits the gateway's security group and the control plane's instead —
+  an SG-to-SG rule, alongside the deploying machine's CIDR. The stacks record
+  the security group ids in the SSM parameters
+  `/cloud-vm-llm/gateway/security-group-id` and
+  `/cloud-vm-llm/control-plane/security-group-id` (each destroyed with its
+  stack); the deploy Lambda reconciles the environment's ingress — whenever
+  the deploy supplies an allowed CIDR — to admit all three sources on the
+  engine port, and to admit the control plane's group alone on the daemon
+  port, so the gateway and the control plane reach every deployed cloud node
+  regardless of the deploying machine's address. The engines'
   ingress is never widened to `0.0.0.0/0`. The gateway reaches the
   control-plane functions over the internet through the NAT gateway and a
   deployed cloud node at that node's VPC-private IP — the instance's private
   address, carried in the start Lambda's status reply as `private_ip` — not
-  at the public EIP.
+  at the public EIP. The control plane's lifecycle Lambdas reach the same
+  nodes at the same private IP, over the same SG-to-SG admission.
 
 `spinloop gateway deploy --fleet <path>` stages the ZIP and drives the
 deploy through the same version-matched-sources machinery as bootstrap;
@@ -366,11 +386,11 @@ config's pin, or the latest release), so the AMI never carries a release of it.
 | Image Builder pipeline | `lib/image-stack.ts` |
 | Deploy-config contract | `lambda/shared/deploy-config.ts` |
 | Runner registry (one spec per runner: boot, file selection) | `lambda/runners/` |
-| The on-instance daemon's API (SSM curl targets, status + metrics types) | `lambda/shared/daemon.ts` |
+| The on-instance daemon's API (direct HTTP client, status + metrics types) | `lambda/shared/daemon.ts` |
 | Wake / launch / user-data (`buildInferenceUserData`) | `lambda/start/index.ts` |
 | Idle / manual stop | `lambda/stop/index.ts`, `lambda/shared/idle.ts` |
 | Set the deploy-config | `lambda/deploy/index.ts` |
-| Shared AWS + SSM helpers | `lambda/shared/aws.ts` |
+| Shared AWS helpers (SSM for the boot-failure marker only) | `lambda/shared/aws.ts` |
 | Seed control surface (start/status/list/stop) | `lambda/seed/index.ts` |
 | Seed contract shared with the seeder (job, records, manifest) | `lambda/shared/seed/contract.ts` |
 | Seed identity + idempotency token | `lambda/shared/seed/identity.ts` |

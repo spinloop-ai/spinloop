@@ -13,7 +13,7 @@ written in the file.
 # fleet.yaml — the machines, and how to reach each
 prefer: idle               # optional; idle (default) or active
 wake: on                   # optional; on (default) or off
-apiKeyEnv: REMOTE_KEY      # optional; the default engine key for kind: cloud nodes
+apiKeyEnv: REMOTE_KEY      # optional; a fallback engine key for kind: cloud nodes
 
 nodes:
   - name: studio           # required, unique; what you type at `fleet start <node>`
@@ -53,7 +53,7 @@ and how to create one.
 | `prefer`    | no        | `idle` (default) or `active` — how routing ranks several nodes that could all serve; see [Spreading or consolidating](#spreading-or-consolidating) |
 | `wake`      | no        | `on` (default) or `off` — whether routing may start an engine on a node that is not running one; see [Waking](#waking) |
 | `concurrency` | no      | The most work the fleet may have in flight at once, for the [`spinloop orchestrator`](commands/orchestrator.md); see [Concurrency](#concurrency) |
-| `apiKeyEnv` | no        | The variable holding the key the fleet's `kind: cloud` nodes share; see [Tokens](#tokens)                 |
+| `apiKeyEnv` | no        | The variable holding a fallback key for the fleet's `kind: cloud` nodes; see [Tokens](#tokens)            |
 | `gateway`   | no        | The address a [`spinloop gateway`](commands/gateway.md) serves the fleet under; see [Gateway](#gateway)    |
 
 ### A node
@@ -365,12 +365,12 @@ There are three references, all resolved the same way:
   authorises using its engine — and a node may need either, both, or neither.
   The daemon never hands its engine's key out: it says only that one is
   required.
-- **`apiKeyEnv`** (top level) — the default key for every `kind: cloud` node.
-  A cloud node is always keyed, so a node that names no
-  `engineTokenEnv` of its own takes the fleet-wide reference. A node's own
-  `engineTokenEnv` overrides it, so one cloud node may carry a distinct key while
-  the rest of the fleet shares one. A `kind: daemon` node never takes the
-  fleet-wide reference: it is gated only by its own `engineTokenEnv`.
+- **`apiKeyEnv`** (top level) — the fallback key for every `kind: cloud` node,
+  used only when the control plane cannot supply that node's key (see below). A
+  cloud node that names no `engineTokenEnv` of its own falls back to the
+  fleet-wide reference; a node's own `engineTokenEnv` overrides it. A
+  `kind: daemon` node never takes the fleet-wide reference: it is gated only by
+  its own `engineTokenEnv`.
 
 ```yaml
   - name: gated
@@ -379,12 +379,21 @@ There are three references, all resolved the same way:
     engineTokenEnv: GATED_ENGINE_KEY  # to talk to its engine
 ```
 
-A `kind: cloud` node is always keyed, so it needs an engine key too —
-its `engineTokenEnv` works as above, and a fleet-wide `apiKeyEnv` is the
-default for every cloud node that does not name one of its own:
+A `kind: cloud` node is always keyed, but it usually needs no reference at all.
+Its engine is started by the control plane with the key the plane stores for
+that node (generated at deploy, or the one `--api-key-env` supplied), so the
+fleet commands, `spinloop code --fleet` and the gateway read each node's key from
+the plane — the same read `spinloop code --node` makes. Each node keeps its own
+key, and the order in which nodes and a gateway are deployed does not matter: a
+gateway that is refused a key it read earlier reads it again and resends the
+request once.
+
+The references are the fallback for when the plane cannot be read — an older
+control plane without the env endpoint, or credentials that may read a node's
+state but not its key:
 
 ```yaml
-apiKeyEnv: REMOTE_ENGINE_KEY   # the default for every kind: cloud node
+apiKeyEnv: REMOTE_ENGINE_KEY   # the fallback for every kind: cloud node
 nodes:
   - name: qwen
     kind: cloud

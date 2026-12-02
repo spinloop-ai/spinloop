@@ -1,11 +1,11 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LambdaFunctionURLEvent, LambdaFunctionURLResult } from 'aws-lambda';
-import { DAEMON_STATUS_CMD, DAEMON_UNREACHABLE } from '../lambda/shared/daemon';
 
 // The stats Lambda is a relay: everything measured comes from the instance's
 // daemon, and the control plane adds only what it alone knows. These tests
 // cover the activity pair making that hop intact, and staying absent when the
-// daemon has nothing to say.
+// daemon has nothing to say. The daemon is reached by direct fetch, so the
+// stub answers the metrics and status paths over the stubbed global fetch.
 
 const LAMBDA_ENV = {
   TAG_KEY: 'cloud-vm-llm:managed',
@@ -15,14 +15,20 @@ const LAMBDA_ENV = {
 };
 
 const findManagedInstance = vi.fn();
-const runShellCommand = vi.fn();
 const readDeployConfig = vi.fn();
+const readEnvDaemonToken = vi.fn();
+const fetchMock = vi.fn();
+vi.stubGlobal('fetch', fetchMock);
 
 vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lambda/shared/aws')>()),
   findManagedInstance: (...args: unknown[]) => findManagedInstance(...args),
-  runShellCommand: (...args: unknown[]) => runShellCommand(...args),
   readDeployConfig: (...args: unknown[]) => readDeployConfig(...args),
+}));
+
+vi.mock('../lambda/shared/environments', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lambda/shared/environments')>()),
+  readEnvDaemonToken: (...args: unknown[]) => readEnvDaemonToken(...args),
 }));
 
 let handler: (event: LambdaFunctionURLEvent) => Promise<LambdaFunctionURLResult>;
@@ -43,30 +49,35 @@ function bodyOf(result: LambdaFunctionURLResult): Record<string, unknown> {
   return JSON.parse(structured(result).body);
 }
 
-// The handler reaches the daemon twice — metrics and status — so the stub
-// answers each command separately, the way the start-status tests do.
+/** Answer the metrics and status paths separately, the way the relay calls them. */
 function stubDaemon(metrics: string, status = JSON.stringify({ state: 'running' })) {
-  runShellCommand.mockImplementation((_instanceId, command) =>
-    Promise.resolve({
-      status: 'Success',
-      stdout: command === DAEMON_STATUS_CMD ? status : metrics,
-    }),
-  );
+  fetchMock.mockImplementation(async (url: string | URL) => {
+    const u = String(url);
+    if (u.endsWith('/v1/status')) {
+      return new Response(status, { status: 200 });
+    }
+    if (u.endsWith('/v1/metrics')) {
+      return new Response(metrics, { status: 200 });
+    }
+    return new Response('', { status: 404 });
+  });
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   readDeployConfig.mockResolvedValue({ runner: 'llamacpp', modelId: 'org/model' });
+  readEnvDaemonToken.mockResolvedValue('daemon-token-test');
   findManagedInstance.mockResolvedValue({
     instanceId: 'i-abc',
     state: 'running',
     instanceType: 'g6e.xlarge',
+    privateIp: '10.0.0.5',
     launchTime: new Date(),
   });
 });
 
 describe('stats relays the daemon’s activity record', () => {
-  it('carries lastActiveAt and idleSeconds through unchanged', () => {
+  it('carries lastActiveAt and idleSeconds through unchanged', async () => {
     stubDaemon(
       JSON.stringify({
         state: 'running',
@@ -76,12 +87,10 @@ describe('stats relays the daemon’s activity record', () => {
       }),
     );
 
-    return handler(statsEvent).then((result) => {
-      const body = bodyOf(result);
-      expect(body.lastActiveAt).toBe('2026-08-09T12:00:00Z');
-      expect(body.idleSeconds).toBe(42);
-      expect(body.tokens).toBeDefined();
-    });
+    const body = bodyOf(await handler(statsEvent));
+    expect(body.lastActiveAt).toBe('2026-08-09T12:00:00Z');
+    expect(body.idleSeconds).toBe(42);
+    expect(body.tokens).toBeDefined();
   });
 
   it('leaves them absent when the engine has done no work', async () => {
@@ -94,7 +103,7 @@ describe('stats relays the daemon’s activity record', () => {
   });
 
   it('leaves them absent when the daemon is unreachable', async () => {
-    runShellCommand.mockResolvedValue({ status: 'Success', stdout: `${DAEMON_UNREACHABLE}\n` });
+    fetchMock.mockRejectedValue(new Error('connection refused'));
 
     const result = await handler(statsEvent);
     expect(structured(result).statusCode).toBe(200);
@@ -104,27 +113,31 @@ describe('stats relays the daemon’s activity record', () => {
   });
 
   it('reports nothing measured for a stopped instance', async () => {
-    findManagedInstance.mockResolvedValue({ instanceId: 'i-abc', state: 'stopped' });
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-abc', state: 'stopped', privateIp: '10.0.0.5' });
 
     const body = bodyOf(await handler(statsEvent));
     expect(body.state).toBe('stopped');
     expect(body).not.toHaveProperty('lastActiveAt');
     expect(body).not.toHaveProperty('version');
     // Reaching the daemon needs a running box.
-    expect(runShellCommand).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('reports the error when the metrics scrape throws', async () => {
-    runShellCommand.mockImplementation((_instanceId, command) =>
-      command === DAEMON_STATUS_CMD
-        ? Promise.resolve({ status: 'Success', stdout: JSON.stringify({ state: 'idle' }) })
-        : Promise.reject(new Error('ssm: access denied')),
-    );
+  it('reports the unreachable message when the metrics scrape fails', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const u = String(url);
+      if (u.endsWith('/v1/status')) {
+        return new Response(JSON.stringify({ state: 'idle' }), { status: 200 });
+      }
+      throw new Error('ssm: access denied');
+    });
 
     const result = await handler(statsEvent);
     expect(structured(result).statusCode).toBe(200);
     const body = bodyOf(result);
-    expect(body.errors).toContain('daemon: Error');
+    // A fetch failure is the same "nothing observed" gate the unreachable
+    // case takes — the reply names the daemon as the failure.
+    expect(body.errors).toContain('daemon: unreachable or unrecognisable metrics reply');
     expect(body).not.toHaveProperty('version');
   });
 });
@@ -151,11 +164,58 @@ describe('stats relays the daemon’s retained history', () => {
   });
 
   it('leaves it absent when the daemon is unreachable', async () => {
-    runShellCommand.mockResolvedValue({ status: 'Success', stdout: `${DAEMON_UNREACHABLE}\n` });
+    fetchMock.mockRejectedValue(new Error('connection refused'));
 
     const body = bodyOf(await handler(statsEvent));
     expect(body).not.toHaveProperty('history');
     expect(body.errors).toContain('daemon: unreachable or unrecognisable metrics reply');
+  });
+});
+
+describe('stats relays the daemon’s generation speed', () => {
+  it('carries it through unchanged', async () => {
+    stubDaemon(JSON.stringify({ state: 'running', cpu: { utilization: 62 }, speed: 5.29 }));
+
+    const body = bodyOf(await handler(statsEvent));
+    expect(body.speed).toBe(5.29);
+    expect(body.cpu).toBeDefined();
+  });
+
+  it('carries the speed points in the history unchanged', async () => {
+    const history = [
+      { t: 1785000000, c: 12.5, s: 5.29, g: [{ i: 0, u: 88, m: 51.3 }] },
+      { t: 1785000015, c: 62, g: [{ i: 0, u: 95 }] },
+    ];
+    stubDaemon(JSON.stringify({ state: 'running', cpu: { utilization: 62 }, speed: 5.29, history }));
+
+    const body = bodyOf(await handler(statsEvent));
+    expect(body.speed).toBe(5.29);
+    expect(body.history).toEqual(history);
+  });
+
+  it('leaves it absent when the daemon reports none', async () => {
+    stubDaemon(JSON.stringify({ state: 'running', cpu: { utilization: 5 } }));
+
+    const body = bodyOf(await handler(statsEvent));
+    expect(body).not.toHaveProperty('speed');
+    expect(body.cpu).toBeDefined();
+  });
+
+  it('leaves it absent when the daemon is unreachable', async () => {
+    fetchMock.mockRejectedValue(new Error('connection refused'));
+
+    const body = bodyOf(await handler(statsEvent));
+    expect(body).not.toHaveProperty('speed');
+    expect(body.errors).toContain('daemon: unreachable or unrecognisable metrics reply');
+  });
+
+  it('leaves it absent for a stopped instance', async () => {
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-abc', state: 'stopped' });
+
+    const body = bodyOf(await handler(statsEvent));
+    expect(body).not.toHaveProperty('speed');
+    // Reaching the daemon needs a running box.
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
@@ -180,15 +240,13 @@ describe('stats relays the daemon’s version', () => {
   });
 
   it('leaves it absent without an error when only the status scrape fails', async () => {
-    runShellCommand.mockImplementation((_instanceId, command) =>
-      Promise.resolve({
-        status: 'Success',
-        stdout:
-          command === DAEMON_STATUS_CMD
-            ? `${DAEMON_UNREACHABLE}\n`
-            : JSON.stringify({ state: 'running', cpu: { utilization: 5 } }),
-      }),
-    );
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const u = String(url);
+      if (u.endsWith('/v1/status')) {
+        throw new Error('connection refused');
+      }
+      return new Response(JSON.stringify({ state: 'running', cpu: { utilization: 5 } }), { status: 200 });
+    });
 
     const result = await handler(statsEvent);
     expect(structured(result).statusCode).toBe(200);
@@ -201,7 +259,7 @@ describe('stats relays the daemon’s version', () => {
   });
 
   it('leaves it absent when the daemon is unreachable', async () => {
-    runShellCommand.mockResolvedValue({ status: 'Success', stdout: `${DAEMON_UNREACHABLE}\n` });
+    fetchMock.mockRejectedValue(new Error('connection refused'));
 
     const body = bodyOf(await handler(statsEvent));
     expect(body).not.toHaveProperty('version');
@@ -210,12 +268,13 @@ describe('stats relays the daemon’s version', () => {
   });
 
   it('leaves it absent when the status scrape ends in failure', async () => {
-    runShellCommand.mockImplementation((_instanceId, command) =>
-      Promise.resolve({
-        status: command === DAEMON_STATUS_CMD ? 'Failed' : 'Success',
-        stdout: command === DAEMON_STATUS_CMD ? '' : JSON.stringify({ state: 'running', cpu: { utilization: 5 } }),
-      }),
-    );
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const u = String(url);
+      if (u.endsWith('/v1/status')) {
+        return new Response('', { status: 500 });
+      }
+      return new Response(JSON.stringify({ state: 'running', cpu: { utilization: 5 } }), { status: 200 });
+    });
 
     const result = await handler(statsEvent);
     expect(structured(result).statusCode).toBe(200);
@@ -226,27 +285,20 @@ describe('stats relays the daemon’s version', () => {
   });
 
   it('leaves it absent without an error when the status scrape throws', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    runShellCommand.mockImplementation((_instanceId, command) =>
-      command === DAEMON_STATUS_CMD
-        ? Promise.reject(new Error('ssm timeout'))
-        : Promise.resolve({ status: 'Success', stdout: JSON.stringify({ state: 'running', cpu: { utilization: 5 } }) }),
-    );
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const u = String(url);
+      if (u.endsWith('/v1/status')) {
+        throw new Error('connection refused');
+      }
+      return new Response(JSON.stringify({ state: 'running', cpu: { utilization: 5 } }), { status: 200 });
+    });
 
-    try {
-      const result = await handler(statsEvent);
-      expect(structured(result).statusCode).toBe(200);
-      const body = bodyOf(result);
-      expect(body).not.toHaveProperty('version');
-      expect(body.cpu).toBeDefined();
-      expect(body.errors).toBeUndefined();
-      // The throw is logged for the operator, never turned into a reply error.
-      expect(log).toHaveBeenCalledWith(
-        expect.stringContaining('"phase":"daemon-version"'),
-      );
-    } finally {
-      log.mockRestore();
-    }
+    const result = await handler(statsEvent);
+    expect(structured(result).statusCode).toBe(200);
+    const body = bodyOf(result);
+    expect(body).not.toHaveProperty('version');
+    expect(body.cpu).toBeDefined();
+    expect(body.errors).toBeUndefined();
   });
 
   it('leaves it absent when the daemon reports an empty version', async () => {

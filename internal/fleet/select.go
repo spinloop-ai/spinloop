@@ -134,6 +134,11 @@ type Choice struct {
 	BaseURL string
 	// APIKey is the engine's key, empty when it needs none.
 	APIKey string
+	// KeyFromPlane records that APIKey was read from the control plane for a
+	// cloud node, so a caller whose request the engine refuses can read it
+	// again with RefreshCloudEngineKey. False for a daemon node's key and for
+	// a cloud node's fallback reference.
+	KeyFromPlane bool
 	// Reason explains the choice in one line, naming the preference that
 	// ranked it so a surprising selection is traceable to its setting.
 	Reason string
@@ -275,15 +280,15 @@ func (c *Config) Select(ctx context.Context, w Want) (*Choice, error) {
 		}
 	}
 	results := scope.FanOut(ctx, StatusCall)
-	return scope.Choose(results, w)
+	return scope.Choose(ctx, results, w)
 }
 
 // Choose applies the ranking to a fan-out's results the caller already holds,
 // and resolves the winner's endpoint. It is Select without the query, for a
 // caller that keeps its own reading of the fleet and reuses it across calls —
 // the gateway does, because a burst of requests must not pay a fan-out each.
-func (c *Config) Choose(results []NodeResult, w Want) (*Choice, error) {
-	return c.choose(results, w)
+func (c *Config) Choose(ctx context.Context, results []NodeResult, w Want) (*Choice, error) {
+	return c.choose(ctx, results, w)
 }
 
 // ErrNoneServing reports that no node is serving what was wanted. It carries
@@ -330,7 +335,7 @@ func describe(r NodeResult) string {
 // choose applies the ranking to a fan-out's results and resolves the winner's
 // endpoint. A pinned node that is running something else fails saying so
 // rather than being restarted: another person may be using it.
-func (c *Config) choose(results []NodeResult, w Want) (*Choice, error) {
+func (c *Config) choose(ctx context.Context, results []NodeResult, w Want) (*Choice, error) {
 	cands := c.candidates(results)
 	if w.Node != "" && len(cands) == 1 {
 		only := cands[0]
@@ -358,29 +363,32 @@ func (c *Config) choose(results []NodeResult, w Want) (*Choice, error) {
 	}
 	rank(matching, w.prefer())
 	best := matching[0]
-	return c.choiceFor(best, w, false, "")
+	return c.choiceFor(ctx, best, w, false, "")
 }
 
 // choiceFor turns a chosen candidate into the address and key a launch needs.
-// A woken node carries the key the client just gated it with; a node that was
-// already running was gated by whoever started it, so its key is looked up.
-func (c *Config) choiceFor(best candidate, w Want, woken bool, setKey string) (*Choice, error) {
+// A woken daemon node carries the key the client just gated it with. A node
+// that was already running was gated by whoever started it, so its key is
+// looked up; so is a cloud node's, woken or not, because the plane — not the
+// client — gates its engine.
+func (c *Config) choiceFor(ctx context.Context, best candidate, w Want, woken bool, setKey string) (*Choice, error) {
 	baseURL, err := c.EngineBaseURL(best.entry, best.result.Status)
 	if err != nil {
 		return nil, err
 	}
-	key := setKey
-	if !woken {
-		if key, err = c.engineKeyFor(best.entry, best.result.Status); err != nil {
+	key, fromPlane := setKey, false
+	if !woken || best.entry.Kind == KindCloud {
+		if key, fromPlane, err = c.engineKeyFor(ctx, best.entry, best.result.Status); err != nil {
 			return nil, err
 		}
 	}
 	return &Choice{
-		Node:    best.entry,
-		BaseURL: baseURL,
-		APIKey:  key,
-		Reason:  reasonFor(best, w, woken),
-		Woken:   woken,
+		Node:         best.entry,
+		BaseURL:      baseURL,
+		APIKey:       key,
+		KeyFromPlane: fromPlane,
+		Reason:       reasonFor(best, w, woken),
+		Woken:        woken,
 	}, nil
 }
 
@@ -496,22 +504,25 @@ func hostIsLoopback(host string) bool {
 // node names no variable fails here, before anything is launched: an agent that
 // cannot authenticate is worse than a message saying so.
 //
-// A remote is the constant case: its engine is always gated by its key, and
-// the control plane reports the instance, never the gate, so its key is looked
-// up whatever the status says — from the node's own reference or the fleet's.
-func (c *Config) engineKeyFor(n NodeConfig, status daemon.StatusResponse) (string, error) {
+// A cloud node is the constant case: its engine is always gated by the key
+// the control plane stores for it, and the plane's status reports the
+// instance, never the gate, so its key is looked up whatever the status says
+// — from the plane, falling back to the node's own reference or the fleet's.
+// The bool reports whether the key came from the plane.
+func (c *Config) engineKeyFor(ctx context.Context, n NodeConfig, status daemon.StatusResponse) (string, bool, error) {
 	if n.Kind == KindCloud {
-		return c.CloudEngineToken(n)
+		return c.cloudEngineKey(ctx, n, false)
 	}
 	if status.Engine == nil || !status.Engine.RequiresKey {
-		return "", nil
+		return "", false, nil
 	}
 	if n.EngineTokenEnv == "" {
-		return "", fmt.Errorf(
+		return "", false, fmt.Errorf(
 			"node %q has a gated engine but names no engine key: add `engineTokenEnv: <VAR>` to it in %s",
 			n.Name, c.Path)
 	}
-	return c.EngineToken(n)
+	key, err := c.EngineToken(n)
+	return key, false, err
 }
 
 // hostPortOf reduces a base URL to the address a dialler needs, filling in the

@@ -23,6 +23,8 @@ vi.mock('../lambda/shared/environments', () => ({
   ensureEnvSecurityGroup: async () => undefined,
   findEnvSecurityGroup: async () => 'sg-1',
   findGatewaySecurityGroupId: async () => 'sg-gateway',
+  findControlPlaneSecurityGroupId: async () => 'sg-control-plane',
+  ensureEnvDaemonToken: async () => 'unchanged',
   ensureEnvApiKey: async () => 'key',
 }));
 

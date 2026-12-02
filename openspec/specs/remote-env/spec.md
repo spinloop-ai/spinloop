@@ -14,19 +14,12 @@ opts `spinloop cloud start` into printing the same exports.
 ### Requirement: cloud env subcommand
 
 The CLI SHALL provide `spinloop cloud env` as a subcommand that returns the
-cloud endpoint's environment variables without booting the instance.
-
-It SHALL select which node it reads using the same rule as the other
-`cloud` subcommands: the `--node <name>` flag naming a node on the
-resolved plane, with no fallback when the flag is absent. A Spinloop given as an
-argument SHALL be read only for its `ENV` instructions and adjacent `.env`,
-never to select a node.
-
-Its stdout SHALL carry nothing but the `export` lines, so
-`eval "$(spinloop cloud env)"` is safe in a shell. Anything the command has to
-say for itself — notably the note reporting which alias resolved the Spinloop —
-SHALL go to stderr, where it is still visible in a terminal but outside what the
-shell evaluates.
+cloud endpoint's environment variables without booting the instance. It
+SHALL select which node it reads using the same rule as the other `cloud`
+subcommands: the `--node <name>` flag naming a node on the resolved plane,
+with no fallback when the flag is absent. A Spinloop given as an argument
+SHALL be read only for its `ENV` instructions and adjacent `.env`, never to
+select a node.
 
 #### Scenario: env returns exports for a running endpoint
 
@@ -47,6 +40,14 @@ shell evaluates.
 - **WHEN** the user runs `spinloop cloud env --node dev-2`
 - **THEN** the command resolves the plane from its credentials and region, reads
   the node `dev-2` there, and reports on that node's endpoint
+
+### Requirement: Its stdout SHALL carry nothing but the
+
+Its stdout SHALL carry nothing but the `export` lines, so `eval "$(spinloop
+cloud env)"` is safe in a shell. Anything the command has to say for itself
+— notably the note reporting which alias resolved the Spinloop — SHALL go to
+stderr, where it is still visible in a terminal but outside what the shell
+evaluates.
 
 #### Scenario: env does not fall back to a default node
 
@@ -69,20 +70,33 @@ shell evaluates.
   to stderr, and the shell evaluates it without error
 
 ### Requirement: env Lambda is fast (no boot)
+
 The `spinloop cloud env` command SHALL NOT trigger an instance boot. It reads the API key from Secrets Manager, the base URL from the environment's Elastic IP, and — best-effort — the environment's deploy-config from SSM; none of these require the instance to be running or booting.
+
 
 #### Scenario: env does not start a stopped instance
 - **WHEN** the user runs `spinloop cloud env` and the instance is stopped
 - **THEN** the command returns quickly with an error (not after minutes of booting)
 
 ### Requirement: env Lambda reports what is deployed
-The `env` Lambda SHALL read the named environment's deploy-config from SSM (the same state `deploy` writes and `start`/`stats` already relay) and, when one is present and parses, include it in its reply alongside `base_url` and `api_key`: a `deployed` flag, the `runner`, the `modelId`, the `servedName` (the name the engine answers to — an `ALIAS` at deploy time, falling back to the model id), and the `contextSize`.
 
-When no deploy-config is registered for the environment, or the stored value fails to parse, the reply SHALL omit these fields rather than fail the request: `base_url` and `api_key` remain valid and useful without them, exactly as they were before this requirement existed.
+The `env` Lambda SHALL read the named environment's deploy-config from SSM
+(the same state `deploy` writes and `start`/`stats` already relay) and, when
+one is present and parses, include it in its reply alongside `base_url` and
+`api_key`: a `deployed` flag, the `runner`, the `modelId`, the `servedName`
+(the name the engine answers to — an `ALIAS` at deploy time, falling back to
+the model id), and the `contextSize`.
 
 #### Scenario: env reports the deployed model
 - **WHEN** the user runs `spinloop cloud env --node dev-3` and a model has been deployed to `dev-3`
 - **THEN** the reply includes `deployed: true`, the `runner`, `modelId`, `servedName` and `contextSize` the deploy recorded, alongside `base_url` and `api_key`
+
+### Requirement: When no deploy-config is registered for the
+
+When no deploy-config is registered for the environment, or the stored value
+fails to parse, the reply SHALL omit these fields rather than fail the
+request: `base_url` and `api_key` remain valid and useful without them,
+exactly as they were before this requirement existed.
 
 #### Scenario: env degrades gracefully with nothing deployed
 - **WHEN** the user runs `spinloop cloud env --node dev-3` and `dev-3` is registered but nothing has been deployed to it
@@ -90,12 +104,14 @@ When no deploy-config is registered for the environment, or the stored value fai
 
 ### Requirement: start --print-env flag prints exports
 
+
 The `spinloop cloud start` command SHALL accept a `--print-env` flag, with no
 short form, that when present prints the export lines to stdout after a
 successful start. The flag's former `-e`/`--env` spelling is removed, since
 `--node` on `start` now selects the node like on every other `cloud`
 subcommand; the eval-safe export lines remain available from
 `spinloop cloud env`.
+
 
 #### Scenario: start with --print-env prints exports
 
@@ -110,7 +126,9 @@ subcommand; the eval-safe export lines remain available from
 - **THEN** stdout does not contain export lines (only stderr progress)
 
 ### Requirement: start default behaviour changed
+
 By default (no flags), `spinloop cloud start` SHALL NOT print export lines to stdout.
+
 
 #### Scenario: bare start produces no stdout exports
 - **WHEN** the user runs `spinloop cloud start` and the instance starts successfully

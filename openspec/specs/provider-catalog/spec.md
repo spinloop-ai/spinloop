@@ -10,16 +10,14 @@ with their own (`spinloop provider init`, `--providers`, `SPINLOOP_PROVIDERS`).
 
 ### Requirement: Provider command group
 
+
 A `spinloop provider` group SHALL hold the catalogue commands: `list` and
 `init`, each carrying the flags, arguments, and output its former top-level
 spelling had (the old `init-providers` is renamed `init`, since the parent
-already says provider). A bare `spinloop provider` SHALL show the group's help,
-as the `fleet` and `cloud` groups do.
+already says provider). A bare `spinloop provider` SHALL show the group's
+help, as the `fleet` and `cloud` groups do. The former top-level spellings
+of the two catalogue commands SHALL NOT exist.
 
-The former top-level spellings of the two catalogue commands SHALL
-NOT exist. Invoking one SHALL fail with an error that names the command's new
-home — giving `spinloop provider list` for `list` and `spinloop provider init`
-for `init-providers` — rather than the generic unknown-command message.
 
 #### Scenario: A subcommand runs under provider
 
@@ -33,6 +31,14 @@ for `init-providers` — rather than the generic unknown-command message.
 - **THEN** the command fails, saying list has moved under provider and giving
   `spinloop provider list`
 
+### Requirement: Invoking one SHALL fail with an error
+
+
+Invoking one SHALL fail with an error that names the command's new home —
+giving `spinloop provider list` for `list` and `spinloop provider init` for
+`init-providers` — rather than the generic unknown-command message.
+
+
 #### Scenario: Bare provider shows its help
 
 - **WHEN** the user runs `spinloop provider` with no argument
@@ -40,11 +46,15 @@ for `init-providers` — rather than the generic unknown-command message.
 
 ### Requirement: Catalogue listing
 
+
+
 `spinloop provider list` SHALL print every provider in the catalogue in stable
 (alphabetical) order, showing for each: its id and description, its API key
 environment variable (marked `(required)` when the key is mandatory), and the
 harnesses that support it (`opencode`, plus `pi` when the provider has a `pi`
 block).
+
+
 
 #### Scenario: Listing the built-in catalogue
 
@@ -54,9 +64,13 @@ block).
 
 ### Requirement: Runtime catalogue override
 
+
+
 The system SHALL let the user substitute their own catalogue file at runtime,
 resolved with the precedence: `--providers` flag, then the `SPINLOOP_PROVIDERS`
 environment variable, then the embedded catalogue.
+
+
 
 #### Scenario: Flag wins over environment variable
 
@@ -71,11 +85,15 @@ environment variable, then the embedded catalogue.
 
 ### Requirement: Catalogue scaffolding
 
+
+
 `spinloop provider init [path]` SHALL write a copy of the embedded
 catalogue to `./providers.yaml` (or the given path) as a starting point for
 customisation, and SHALL refuse to overwrite an existing file unless
 `--force`/`-F` is given. On success it SHALL print how to point `spinloop` at
 the written file.
+
+
 
 #### Scenario: Refuses to clobber an existing file
 
@@ -92,60 +110,10 @@ the written file.
 
 ### Requirement: Embedded provider definitions
 
-The system SHALL ship with a built-in catalogue of providers, defined in a YAML
-file (`providers.yaml`) embedded into the binary at build time. Each provider
-entry declares a description and MAY declare a display name, an npm package, an
-API key environment variable (with optional required flag, optional flag,
-expected key prefix, and key file), static options (such as `baseURL`), options
-resolved from environment variables, a list of option keys that are required, a
-`pi` block marking the provider as usable by the Pi harness, and a `lucinate`
-marker identifying the provider as usable by the lucinate harness. The
-`lucinate` marker SHALL be present only on providers that expose an
-OpenAI-compatible endpoint; a provider without it SHALL be reported as
-unsupported by the lucinate harness. The catalogue SHALL NOT enumerate models:
-the model a provider serves is named by the user's selection, not stored in the
-catalogue.
 
-A provider whose API key is declared optional is one that also works
-unauthenticated — the same engine run as a local server and as an
-authenticated cloud endpoint — so an unset key variable SHALL mean "no key",
-not "a key that is missing".
+The system SHALL ship with a built-in catalogue of providers, defined in a
+YAML file (`providers.yaml`) embedded into the binary at build time.
 
-A provider MAY declare `apiKeyFile`: a path pattern naming a file in which a
-local server stores the key it generated. The pattern MAY contain environment
-references such as `$HOME`, which SHALL be expanded, and glob wildcards. When
-the provider's key variable is set nowhere spinloop looks (an `ENV`
-instruction, the process environment, or the `.env` beside the Spinloop), and
-the provider's endpoint is local, the key SHALL be read from the file the
-pattern matches, with surrounding whitespace removed; when several files
-match, the most recently modified one SHALL be used. A key read this way SHALL
-count as set, and SHALL be supplied to a launched harness under the key
-variable's name. In the opencode config, the provider's key SHALL reference
-the matched file by its path, in opencode's file-reference form, so that any
-opencode process that loads the config reads the key itself, whatever its own
-environment. The other harnesses SHALL reference the key variable, as they do
-for a set variable. The key file SHALL NOT be read for a remote endpoint, and
-its contents SHALL NOT be written to any harness config. No matching file, or
-an empty one, SHALL mean the key is unset.
-
-Whether a launch looks up a stored key SHALL depend on the provider the
-launched harness will use, not on whether the launch applies a Spinloop. That
-provider SHALL be the applied Spinloop's when the launch applies one; otherwise
-the provider of the harness's default model; and, for a harness whose config
-names no default model, every provider its config holds. A provider whose id is
-not in the catalogue SHALL get no stored key. The endpoint checked for being
-local SHALL be the one the apply writes for an applied Spinloop; otherwise the
-base URL the harness's config holds for the provider, or the catalogue's
-endpoint when the config holds none. The provider of a launch through a cloud
-endpoint or a fleet SHALL take its key from that endpoint, as before.
-
-A provider MAY declare `optionsRequired`: a list of option keys that MUST resolve
-to a non-empty value (whether from static options or from an environment-variable
-mapping) when the provider is applied. When any listed key is missing or empty,
-applying the provider SHALL fail with an error naming the option and the
-environment variable that supplies it. This guards cloud providers that
-authenticate via ambient credentials and so inject no API key, but still require
-a caller-supplied value (such as a GCP project) that has no usable default.
 
 #### Scenario: Catalogue loads without external files
 
@@ -158,6 +126,10 @@ a caller-supplied value (such as a GCP project) that has no usable default.
 - **WHEN** a provider whose API key is optional is applied, with its key
   variable set
 - **THEN** the key is injected into the harness config
+
+### Requirement: The behaviour described here SHALL apply
+
+The behaviour described here SHALL apply.
 
 #### Scenario: An optional key that is unset is not an error
 
@@ -173,6 +145,24 @@ a caller-supplied value (such as a GCP project) that has no usable default.
   Pi config references the key variable, and a harness launched by spinloop
   has the variable set to the file's contents with surrounding whitespace
   removed
+  Each provider entry declares a
+description and MAY declare a display name, an npm package, an API key
+environment variable (with optional required flag, optional flag, expected
+key prefix, and key file), static options (such as `baseURL`), options
+resolved from environment variables, a list of option keys that are
+required, a `pi` block marking the provider as usable by the Pi harness, and
+a `lucinate` marker identifying the provider as usable by the lucinate
+harness.
+
+### Requirement: The
+
+
+The `lucinate` marker SHALL be present only on providers that expose an
+OpenAI-compatible endpoint; a provider without it SHALL be reported as
+unsupported by the lucinate harness. The catalogue SHALL NOT enumerate
+models: the model a provider serves is named by the user's selection, not
+stored in the catalogue.
+
 
 #### Scenario: opencode reads the key file whatever its environment
 
@@ -188,6 +178,18 @@ a caller-supplied value (such as a GCP project) that has no usable default.
 - **THEN** the config references the key variable, and the key file is not
   named in it
 
+### Requirement: A provider whose API key is declared
+
+
+A provider whose API key is declared optional is one that also works
+unauthenticated — the same engine run as a local server and as an
+authenticated cloud endpoint — so an unset key variable SHALL mean "no key",
+not "a key that is missing". A provider MAY declare `apiKeyFile`: a path
+pattern naming a file in which a local server stores the key it generated.
+The pattern MAY contain environment references such as `$HOME`, which SHALL
+be expanded, and glob wildcards.
+
+
 #### Scenario: A set key variable takes precedence over the key file
 
 - **WHEN** the key variable is set in an `ENV` instruction, the process
@@ -202,6 +204,18 @@ a caller-supplied value (such as a GCP project) that has no usable default.
   a stored key exists
 - **THEN** the launched harness has the key variable set to the stored key
 
+### Requirement: When
+
+
+When the provider's key variable is set nowhere spinloop looks (an `ENV`
+instruction, the process environment, or the `.env` beside the Spinloop),
+and the provider's endpoint is local, the key SHALL be read from the file
+the pattern matches, with surrounding whitespace removed; when several files
+match, the most recently modified one SHALL be used. A key read this way
+SHALL count as set, and SHALL be supplied to a launched harness under the
+key variable's name.
+
+
 #### Scenario: A launch with no Spinloop skips a provider configured remotely
 
 - **WHEN** the harness's config holds that provider at a base URL that is not
@@ -215,6 +229,17 @@ a caller-supplied value (such as a GCP project) that has no usable default.
   `apiKeyFile` at a local base URL
 - **THEN** the launched harness gets that provider's stored key
 
+### Requirement: In the opencode config, the provider's key
+
+
+In the opencode config, the provider's key SHALL reference the matched file
+by its path, in opencode's file-reference form, so that any opencode process
+that loads the config reads the key itself, whatever its own environment.
+The other harnesses SHALL reference the key variable, as they do for a set
+variable. The key file SHALL NOT be read for a remote endpoint, and its
+contents SHALL NOT be written to any harness config.
+
+
 #### Scenario: A provider the harness will not use gets no stored key
 
 - **WHEN** a provider declares `apiKeyFile`, but the launch applies a
@@ -227,6 +252,17 @@ a caller-supplied value (such as a GCP project) that has no usable default.
 - **WHEN** the pattern matches several files
 - **THEN** the key is read from the most recently modified one
 
+### Requirement: No matching file, or
+
+
+No matching file, or an empty one, SHALL mean the key is unset. Whether a
+launch looks up a stored key SHALL depend on the provider the launched
+harness will use, not on whether the launch applies a Spinloop. That
+provider SHALL be the applied Spinloop's when the launch applies one;
+otherwise the provider of the harness's default model; and, for a harness
+whose config names no default model, every provider its config holds.
+
+
 #### Scenario: A key file is not used for a remote endpoint
 
 - **WHEN** a provider that declares `apiKeyFile` is applied against an endpoint
@@ -238,6 +274,17 @@ a caller-supplied value (such as a GCP project) that has no usable default.
 - **WHEN** no file matches the pattern, or the matching file is empty
 - **THEN** the key is treated as unset, and the command behaves as it does for
   a provider with no `apiKeyFile`
+
+### Requirement: A provider whose id is
+
+
+A provider whose id is not in the catalogue SHALL get no stored key. The
+endpoint checked for being local SHALL be the one the apply writes for an
+applied Spinloop; otherwise the base URL the harness's config holds for the
+provider, or the catalogue's endpoint when the config holds none. The
+provider of a launch through a cloud endpoint or a fleet SHALL take its key
+from that endpoint, as before.
+
 
 #### Scenario: A required option that is unset is an error
 
@@ -254,11 +301,30 @@ a caller-supplied value (such as a GCP project) that has no usable default.
 - **THEN** the option is injected into the harness config and the command
   succeeds
 
+### Requirement: A provider MAY declare `optionsRequired`: a list
+
+
+A provider MAY declare `optionsRequired`: a list of option keys that MUST
+resolve to a non-empty value (whether from static options or from an
+environment-variable mapping) when the provider is applied. When any listed
+key is missing or empty, applying the provider SHALL fail with an error
+naming the option and the environment variable that supplies it.
+
+
 #### Scenario: An OpenAI-compatible provider is lucinate-capable
 
 - **WHEN** a provider that declares the `lucinate` marker is applied under the
   lucinate harness
 - **THEN** the provider is accepted and its connection is written
+
+### Requirement: The behaviour described here SHALL apply. This guards
+
+
+The behaviour described here SHALL apply. This guards cloud providers that
+authenticate via ambient credentials and so inject no API key, but still
+require a caller-supplied value (such as a GCP project) that has no usable
+default.
+
 
 #### Scenario: A provider without the marker is unsupported by lucinate
 
@@ -268,19 +334,14 @@ a caller-supplied value (such as a GCP project) that has no usable default.
 
 ### Requirement: Vertex AI providers
 
+
 The built-in catalogue SHALL include two Google Cloud Vertex AI providers,
-keyed by the provider ids opencode resolves natively (so neither declares an npm
-package):
+keyed by the provider ids opencode resolves natively (so neither declares an
+npm package): - `google-vertex` — Gemini models on Vertex AI. -
+`google-vertex-anthropic` — Anthropic Claude models on Vertex AI. Both SHALL
+authenticate via ambient Google credentials (Application Default
+Credentials) and SHALL NOT inject an API key, mirroring `amazon-bedrock`.
 
-- `google-vertex` — Gemini models on Vertex AI.
-- `google-vertex-anthropic` — Anthropic Claude models on Vertex AI.
-
-Both SHALL authenticate via ambient Google credentials (Application Default
-Credentials) and SHALL NOT inject an API key, mirroring `amazon-bedrock`. Both
-SHALL declare a `project` option (required, resolved from `GOOGLE_VERTEX_PROJECT`)
-and a `location` option (resolved from `GOOGLE_VERTEX_LOCATION`, defaulting to
-`global`). Neither SHALL declare a `pi` block: Vertex is not supported by the Pi
-harness.
 
 #### Scenario: Applying a Vertex provider with a project set
 
@@ -296,6 +357,15 @@ harness.
 - **THEN** the command fails with an error naming the `project` option and
   `GOOGLE_VERTEX_PROJECT`
 
+### Requirement: Both
+
+
+Both SHALL declare a `project` option (required, resolved from
+`GOOGLE_VERTEX_PROJECT`) and a `location` option (resolved from
+`GOOGLE_VERTEX_LOCATION`, defaulting to `global`). Neither SHALL declare a
+`pi` block: Vertex is not supported by the Pi harness.
+
+
 #### Scenario: Vertex is not offered to the Pi harness
 
 - **WHEN** the user targets the Pi harness with a Vertex provider
@@ -303,20 +373,17 @@ harness.
 
 ### Requirement: Apple Silicon local provider
 
+
+
 The catalogue SHALL include an `omlx` provider describing a local
 [oMLX](https://omlx.ai) server: an OpenAI-compatible endpoint defaulting to
-`http://localhost:8000/v1`, overridable per-provider with `OMLX_BASE_URL`, and
-Pi-capable through the `openai-completions` API.
+`http://localhost:8000/v1`, overridable per-provider with `OMLX_BASE_URL`,
+and Pi-capable through the `openai-completions` API. Like the llama.cpp
+provider it SHALL be optionally authenticated: a local server needs no key,
+while the same provider may name an oMLX server started with `--api-key` on
+another machine.
 
-Like the llama.cpp provider it SHALL be optionally authenticated: a local server
-needs no key, while the same provider may name an oMLX server started with
-`--api-key` on another machine. An unset key at a local endpoint therefore
-yields no `apiKey` option for opencode and the keyless placeholder for Pi, while
-a set key — or any non-local endpoint — yields the environment reference the
-harness resolves at run time.
 
-Its default port coinciding with another provider's is not a conflict: the
-catalogue places no uniqueness requirement on base URLs.
 
 #### Scenario: Local server needs no key
 
@@ -324,6 +391,20 @@ catalogue places no uniqueness requirement on base URLs.
   API key set
 - **THEN** the opencode provider block carries no `apiKey` option, and the Pi
   entry carries the keyless placeholder so its models stay selectable
+
+### Requirement: How a key is rendered for local and remote endpoints
+
+
+
+The key rendering SHALL follow that rule.
+
+An unset key at a local endpoint therefore yields no `apiKey` option for
+opencode and the keyless placeholder for Pi, while a set key — or any
+non-local endpoint — yields the environment reference the harness resolves
+at run time. Its default port coinciding with another provider's is not a
+conflict: the catalogue places no uniqueness requirement on base URLs.
+
+
 
 #### Scenario: Remote server keeps the key reference
 
@@ -333,20 +414,17 @@ catalogue places no uniqueness requirement on base URLs.
 
 ### Requirement: MTPLX local provider
 
+
+
 The catalogue SHALL include an `mtplx` provider describing a local
-[MTPLX](https://mtplx.com) server: an OpenAI-compatible endpoint defaulting to
-`http://localhost:8000/v1`, overridable per-provider with `MTPLX_BASE_URL`, and
-Pi-capable through the `openai-completions` API.
-
-Like the llama.cpp and oMLX providers it SHALL be optionally authenticated: a
+[MTPLX](https://mtplx.com) server: an OpenAI-compatible endpoint defaulting
+to `http://localhost:8000/v1`, overridable per-provider with
+`MTPLX_BASE_URL`, and Pi-capable through the `openai-completions` API. Like
+the llama.cpp and oMLX providers it SHALL be optionally authenticated: a
 local server needs no key, while the same provider may name an MTPLX server
-started with `--api-key` on another machine. An unset key at a local endpoint
-therefore yields no `apiKey` option for opencode and the keyless placeholder
-for Pi, while a set key — or any non-local endpoint — yields the environment
-reference the harness resolves at run time.
+started with `--api-key` on another machine.
 
-Its default port coinciding with another provider's is not a conflict: the
-catalogue places no uniqueness requirement on base URLs.
+
 
 #### Scenario: Local server needs no key
 
@@ -354,6 +432,20 @@ catalogue places no uniqueness requirement on base URLs.
   API key set
 - **THEN** the opencode provider block carries no `apiKey` option, and the Pi
   entry carries the keyless placeholder so its models stay selectable
+
+### Requirement: How the MTPLX key is rendered
+
+
+
+The key rendering SHALL follow that rule.
+
+An unset key at a local endpoint therefore yields no `apiKey` option for
+opencode and the keyless placeholder for Pi, while a set key — or any
+non-local endpoint — yields the environment reference the harness resolves
+at run time. Its default port coinciding with another provider's is not a
+conflict: the catalogue places no uniqueness requirement on base URLs.
+
+
 
 #### Scenario: Remote server keeps the key reference
 
@@ -363,19 +455,15 @@ catalogue places no uniqueness requirement on base URLs.
 
 ### Requirement: Unsloth Studio local provider
 
+
 The catalogue SHALL include an `unsloth` provider describing a local
 [Unsloth Studio](https://unsloth.ai) server: an OpenAI-compatible endpoint
 defaulting to `http://localhost:8888/v1`, overridable per-provider with
-`UNSLOTH_BASE_URL`, and Pi-capable through the `openai-completions` API.
-
-Its key SHALL be read from `UNSLOTH_API_KEY` and SHALL be optional: a local
+`UNSLOTH_BASE_URL`, and Pi-capable through the `openai-completions` API. Its
+key SHALL be read from `UNSLOTH_API_KEY` and SHALL be optional: a local
 endpoint with the key unset yields no `apiKey` option for opencode and the
 keyless placeholder for Pi.
 
-Studio generates its key itself and stores it for reuse, so the provider SHALL
-declare as its key file the file `unsloth run` stores its key in under the
-default key name (`$HOME/.unsloth/studio/auth/.cli_api_key_cli_*`). A local
-Studio's key SHALL then be found without the user exporting it.
 
 #### Scenario: Local server with keyless access needs no key
 
@@ -391,6 +479,15 @@ Studio's key SHALL then be found without the user exporting it.
 - **THEN** the opencode config references Studio's key file by its path, the
   Pi config references `UNSLOTH_API_KEY`, and a harness launched by spinloop
   has `UNSLOTH_API_KEY` set to the stored key
+
+### Requirement: Studio generates its key itself and stores
+
+
+Studio generates its key itself and stores it for reuse, so the provider
+SHALL declare as its key file the file `unsloth run` stores its key in under
+the default key name (`$HOME/.unsloth/studio/auth/.cli_api_key_cli_*`). A
+local Studio's key SHALL then be found without the user exporting it.
+
 
 #### Scenario: The Studio key is referenced, never written
 

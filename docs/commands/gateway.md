@@ -16,9 +16,10 @@ spinloop gateway --api-token-file /run/secrets/gateway
 It runs in the foreground, the way [`spinloop serve`](serve.md) does: it holds
 the fleet file it serves, and a signal shuts it down cleanly. On startup it
 resolves the fleet file and its own token, and checks the token references the
-file names — a `tokenEnv` or `engineTokenEnv` variable set nowhere fails here,
-naming the node, rather than surfacing later as a per-request authentication
-failure. It prints the address to name in the fleet file's `gateway` section:
+file names — a `tokenEnv`, `engineTokenEnv` or `apiKeyEnv` variable that is
+named but set nowhere fails here, naming the node, rather than surfacing later
+as a per-request authentication failure. A `kind: cloud` node needs no key
+reference: its key is read from the control plane. It prints the address to name in the fleet file's `gateway` section:
 
 ```
 Gateway for fleet.yaml is listening on [::]:4000
@@ -53,13 +54,20 @@ whose source the ZIP cannot provide — an alias, which the machine-local
 registry cannot carry — fails the deploy naming the node and the fix.
 
 The deploy sets `SPINLOOP_API_TOKEN`, `SPINLOOP_CLOUD_START_URL`,
-`SPINLOOP_CLOUD_STOP_URL` and `SPINLOOP_CLOUD_STATS_URL` on the function —
-the control plane's endpoints, stated outright rather than read from a
-CloudFormation stack at runtime. If the fleet file names node tokens (a
-node's `tokenEnv`, `engineTokenEnv`, or the file's fleet-wide `apiKeyEnv`),
-those variables must be set on the function itself — or the gateway fails
-at cold start naming the variable, the same as any hosting. An ungated fleet
-(no token-requiring nodes) needs nothing further.
+`SPINLOOP_CLOUD_STOP_URL`, `SPINLOOP_CLOUD_STATS_URL` and
+`SPINLOOP_CLOUD_ENV_URL` on the function — the control plane's endpoints,
+stated outright rather than read from a CloudFormation stack at runtime. A
+`kind: cloud` node's engine key is read from the plane's env endpoint, so a
+fleet of cloud nodes needs no key on the function at all; drop `apiKeyEnv`
+from the fleet file unless you want a fallback. If the fleet file does name
+token variables (a node's `tokenEnv`, `engineTokenEnv`, or the file's
+fleet-wide `apiKeyEnv`), those variables must be set on the function itself —
+or the gateway fails at cold start naming the variable, the same as any
+hosting.
+
+A control plane deployed before the gateway read keys from it has no
+`EnvFnArn` output, and the deploy refuses naming it: run `spinloop cloud
+bootstrap` to update the plane, then deploy the gateway again.
 
 The function's name is the stack's `GatewayFn` (find it with
 `aws lambda list-functions --query "Functions[?starts_with(FunctionName,
@@ -70,7 +78,7 @@ set — so the new variables are added to, never instead of, them:
 
 ```sh
 aws lambda update-function-configuration --function-name <the gateway function> \
-  --environment "Variables={SPINLOOP_LAMBDA=1,SPINLOOP_API_TOKEN=<the caller token>,SPINLOOP_CLOUD_START_URL=<the start URL>,SPINLOOP_CLOUD_STOP_URL=<the stop URL>,SPINLOOP_CLOUD_STATS_URL=<the stats URL>,OPENAI_API_KEY=<the engine key>}"
+  --environment "Variables={SPINLOOP_LAMBDA=1,SPINLOOP_API_TOKEN=<the caller token>,SPINLOOP_CLOUD_START_URL=<the start URL>,SPINLOOP_CLOUD_STOP_URL=<the stop URL>,SPINLOOP_CLOUD_STATS_URL=<the stats URL>,SPINLOOP_CLOUD_ENV_URL=<the env URL>,<a variable the fleet file names>=<its value>}"
 ```
 
 The caller token in that command is the one the deploy set; it is visible in
@@ -81,8 +89,9 @@ The stack creates one custom-runtime Lambda (ARM_64, 900 s, bounded-retention
 log group) behind a Lambda Function URL configured for `RESPONSE_STREAM` — the
 same streamed replies as the foreground gateway — with the URL's own auth off:
 the gateway's own bearer token is the only caller gate. The function's role is
-scoped to what the gateway needs: invoking the start and stats control-plane
-functions. The control plane's endpoints are stated outright in the function's
+scoped to what the gateway needs: invoking the start, stats and env
+control-plane functions (the env function reads each node's key from its
+secret, so the gateway's role needs no Secrets Manager permission). The control plane's endpoints are stated outright in the function's
 environment, so the role carries no CloudFormation permission. No instance,
 no EIP, no always-on machine of its own — the control plane's one fixed cost
 for the gateway is the NAT gateway per AZ.
@@ -92,14 +101,18 @@ for the gateway is the NAT gateway per AZ.
 The gateway's function runs **VPC-attached to the control plane's own VPC, in
 the private subnets routed through a NAT gateway** (one per AZ, beside the
 engines' public subnets), with its own security group (outbound only, no
-ingress). A Lambda has no address of its own, so the engines' per-environment
+ingress). The control plane's lifecycle Lambdas (start, stop, stats) run in
+the same private subnets with their own outbound-only control-plane security
+group. A Lambda has no address of its own, so the engines' per-environment
 ingress cannot admit it by IP — instead the environment's security group
-admits the gateway's security group, alongside the deploying machine's CIDR:
-an SG-to-SG rule. The stack records the gateway's security group id in the
-well-known SSM parameter `/cloud-vm-llm/gateway/security-group-id` (destroyed
-with the stack), and the environment deploy — the durable owner of the
-ingress reconciliation — reads that parameter and admits the gateway alongside
-the deploying machine's CIDR. That is how the gateway reaches every deployed
+admits the gateway's and the control plane's security groups alongside the
+deploying machine's CIDR, on the engine port — the control plane's group
+alone on the daemon's port: SG-to-SG rules. The stacks record the security
+group ids in well-known SSM parameters (`/cloud-vm-llm/gateway/security-group-id`
+and `/cloud-vm-llm/control-plane/security-group-id`, each destroyed with its
+stack), and the environment deploy — the durable owner of the ingress
+reconciliation — reads both parameters and admits both groups alongside the
+deploying machine's CIDR. That is how the gateway reaches every deployed
 cloud node **regardless of whether the node has an SG entry for the deploying
 machine**: the rule is the gateway's security group, not an address.
 
@@ -238,12 +251,17 @@ request until the wake timeout.
 
 The request's body goes out unmodified and streamed replies are flushed as
 they are produced, so a `stream: true` request streams through. The caller's
-authorisation never travels past the gateway: the engine is reached with the
-key its fleet entry names (`engineTokenEnv`, or the fleet-wide `apiKeyEnv` for
-a `kind: cloud` node), and an ungated engine is reached with none. The reply
-the engine gives is the reply the caller gets — the gateway never retries
-another node, and an upstream failure reaches the caller as an error naming
-the node.
+authorisation never travels past the gateway: a `kind: daemon` node's engine
+is reached with the key its fleet entry names (`engineTokenEnv`), and an
+ungated engine with none. A `kind: cloud` node's engine is reached with the key
+the control plane holds for that node, read on first use and kept in memory
+(never on disk); `engineTokenEnv`, else the fleet-wide `apiKeyEnv`, is used only
+when the plane cannot be read. If a cloud node's engine answers `401` to a key
+read from the plane — the node was redeployed with a new key since — the
+gateway reads the key again and, if it has changed, sends the same request once
+more to the same node. Otherwise the reply the engine gives is the reply the
+caller gets: the gateway never retries another node, and an upstream failure
+reaches the caller as an error naming the node.
 
 ### The fleet's topology
 

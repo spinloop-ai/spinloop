@@ -11,11 +11,13 @@ has, default-model handling, secret handling, and the state read back for
 
 ### Requirement: Config file resolution
 
+
 The opencode adapter SHALL target the config under
 `${XDG_CONFIG_HOME:-~/.config}/opencode`, preferring an existing
 `opencode.json` or `opencode.jsonc` (in that order) so a competing file is
 never left alongside one the user already has, and falling back to creating
 `opencode.json`.
+
 
 #### Scenario: Existing JSONC file is reused
 
@@ -25,12 +27,11 @@ never left alongside one the user already has, and falling back to creating
 ### Requirement: In-place JSONC merge
 
 Writes SHALL parse the existing config as JSONC — tolerating comments and
-trailing commas — and apply edits so that comments and formatting outside the
-managed provider block are preserved. The parent `provider` object SHALL only
-be created when absent, so sibling providers are never clobbered. The managed
-provider block SHALL be deep-merged over any existing block of the same id, so
-user-added extras inside it survive. A `$schema` reference SHALL be added when
-none exists. Applying the same selection twice SHALL be idempotent.
+trailing commas — and apply edits so that comments and formatting outside
+the managed provider block are preserved. The parent `provider` object SHALL
+only be created when absent, so sibling providers are never clobbered. The
+managed provider block SHALL be deep-merged over any existing block of the
+same id, so user-added extras inside it survive.
 
 #### Scenario: Comments survive
 
@@ -44,6 +45,11 @@ none exists. Applying the same selection twice SHALL be idempotent.
   block and re-runs the same `spinloop harness add`
 - **THEN** the setting is still there afterwards
 
+### Requirement: A `$schema` reference SHALL be added when
+
+A `$schema` reference SHALL be added when none exists. Applying the same
+selection twice SHALL be idempotent.
+
 #### Scenario: Idempotent apply
 
 - **WHEN** the same selection is applied twice
@@ -51,10 +57,12 @@ none exists. Applying the same selection twice SHALL be idempotent.
 
 ### Requirement: Default model handling
 
+
 Applying a selection with a chosen model SHALL set opencode's top-level `model`
 to `<providerId>/<modelKey>`. Removing SHALL clear the top-level `model` when
 it pointed at a removed model or a removed provider's models, and SHALL leave
 it alone otherwise.
+
 
 #### Scenario: Default cleared on removal
 
@@ -70,17 +78,10 @@ it alone otherwise.
 
 The API key SHALL be written to the provider block's options as an
 environment-variable reference in opencode's `{env:VAR}` form, naming the
-provider's key variable — never the resolved secret, so no secret is written to
-disk. The reference SHALL be written even when the variable is currently unset,
-because opencode substitutes it when it reads the config, so the key may be set
-after the Spinloop is applied. The option SHALL be omitted entirely when the
-provider declares no key variable, or when its key variable is declared
-optional and the provider's endpoint is a local address — a local server needs
-no key, and naming a variable nobody will set would only mislead.
-
-The config SHALL still be written with owner-only (`0600`) permissions —
-enforced even when the file already existed with looser ones — since it names
-the user's providers and endpoints.
+provider's key variable — never the resolved secret, so no secret is written
+to disk. The reference SHALL be written even when the variable is currently
+unset, because opencode substitutes it when it reads the config, so the key
+may be set after the Spinloop is applied.
 
 #### Scenario: The key is referenced, not embedded
 
@@ -93,6 +94,16 @@ the user's providers and endpoints.
 - **WHEN** a Spinloop is applied with the key variable unset, and the variable is
   set before opencode runs
 - **THEN** opencode resolves the reference to that value
+
+### Requirement: The option SHALL be omitted entirely when
+
+The option SHALL be omitted entirely when the provider declares no key
+variable, or when its key variable is declared optional and the provider's
+endpoint is a local address — a local server needs no key, and naming a
+variable nobody will set would only mislead. The config SHALL still be
+written with owner-only (`0600`) permissions — enforced even when the file
+already existed with looser ones — since it names the user's providers and
+endpoints.
 
 #### Scenario: A local keyless server gets no key option
 
@@ -108,11 +119,13 @@ the user's providers and endpoints.
 
 ### Requirement: State read-back
 
+
 The adapter SHALL read back each configured provider — its model keys
 (sorted), `options.baseURL`, and each model's `limit.context`/`limit.output`
 when set — plus the top-level default model. This state SHALL be sufficient
 for `spinloop harness show` and `spinloop harness export` to reconstruct what is
 configured.
+
 
 #### Scenario: Export sees what add wrote
 

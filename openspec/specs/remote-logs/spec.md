@@ -181,17 +181,21 @@ SHALL NOT be repeated on a later poll — and SHALL stop cleanly on interrupt.
 
 When no output can be produced, the command SHALL distinguish the causes an
 operator can act on and say what to do, rather than printing nothing or a raw
-service error. It SHALL cover at least: an environment whose stored
-configuration does not name the environment, so its streams cannot be
-identified; a shared layer deployed before log shipping existed, so the log
-group is absent; credentials that lack permission to read the logs; and an
-environment that simply has not logged anything in the window asked for.
+service error.
 
 #### Scenario: The environment is not named in its config
 
 - **WHEN** the resolved configuration carries no environment name
 - **THEN** the command fails with a message saying the environment cannot be
   identified and how to re-register it
+
+### Requirement: The causes the command covers
+
+It SHALL cover at least: an environment whose stored configuration does not
+name the environment, so its streams cannot be identified; a shared layer
+deployed before log shipping existed, so the log group is absent;
+credentials that lack permission to read the logs; and an environment that
+simply has not logged anything in the window asked for.
 
 #### Scenario: The log group does not exist
 

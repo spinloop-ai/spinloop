@@ -10,20 +10,14 @@ no extra infrastructure beyond the control plane the fleet already runs on.
 
 ### Requirement: Deploying the gateway to Lambda
 
-The CLI SHALL provide `spinloop gateway deploy --fleet <path>`, which
-SHALL build the gateway for the Lambda runtime, stage the function ZIP with
-the fleet file and every Spinloop source it names baked in, deploy the
-gateway stack through the existing `remote/` CDK project, and print the
-Function URL to name in the fleet file's gateway section. The deploy SHALL
-NOT create any Elastic IP, EC2 instance or environment, and SHALL NOT start
-an AMI bake. Before anything is built or deployed, the deploy SHALL print a
-plan naming the target AWS account and region, the resources the gateway
-stack creates, and a qualitative cost caveat, and SHALL require explicit
-confirmation; `--dry-run` SHALL print the plan and make no changes, and
-`--yes` SHALL satisfy the confirmation non-interactively. Absent `--yes` and
-`--dry-run`, the deploy SHALL prompt and SHALL treat any answer other than an
-explicit yes as a decline that makes no changes. A development build SHALL
-fall back to the same documented default CDK reference as `cloud bootstrap`.
+
+The CLI SHALL provide `spinloop gateway deploy --fleet <path>`, which SHALL
+build the gateway for the Lambda runtime, stage the function ZIP with the
+fleet file and every Spinloop source it names baked in, deploy the gateway
+stack through the existing `remote/` CDK project, and print the Function URL
+to name in the fleet file's gateway section. The deploy SHALL NOT create any
+Elastic IP, EC2 instance or environment, and SHALL NOT start an AMI bake.
+
 
 #### Scenario: A successful deploy yields the gateway
 
@@ -40,11 +34,30 @@ fall back to the same documented default CDK reference as `cloud bootstrap`.
   commands are printed before the build, the CDK deploy or any AWS-mutating
   command runs
 
+### Requirement: Before anything is built or deployed, the
+
+
+Before anything is built or deployed, the deploy SHALL print a plan naming
+the target AWS account and region, the resources the gateway stack creates,
+and a qualitative cost caveat, and SHALL require explicit confirmation;
+`--dry-run` SHALL print the plan and make no changes, and `--yes` SHALL
+satisfy the confirmation non-interactively.
+
+
 #### Scenario: Dry run changes nothing
 
 - **WHEN** the user runs `spinloop gateway deploy --dry-run`
 - **THEN** the plan is printed and no build, package-manager, `cdk` or
   AWS-mutating command runs
+
+### Requirement: Absent `--yes` and
+
+
+Absent `--yes` and `--dry-run`, the deploy SHALL prompt and SHALL treat any
+answer other than an explicit yes as a decline that makes no changes. A
+development build SHALL fall back to the same documented default CDK
+reference as `cloud bootstrap`.
+
 
 #### Scenario: Declining stops the deploy
 
@@ -53,22 +66,30 @@ fall back to the same documented default CDK reference as `cloud bootstrap`.
 
 ### Requirement: The function ZIP carries the fleet, never secrets
 
+
 The function ZIP SHALL contain the gateway binary and the fleet file, baked
 under `/var/task/config/`, together with every Spinloop source the fleet
 file names — a node's `file` field, or a same-named subdirectory beside the
 fleet file — so the gateway resolves the fleet exactly the way the
-foreground gateway does, with paths relative to `/var/task/config/`. The
-ZIP SHALL NOT contain any secret: the fleet file baked in names environment
-variables, and the caller token and every node and engine token resolve from
-the function's environment variables at invocation time, never from the
-ZIP. A node whose source the ZIP cannot provide SHALL fail the startup the
-way the foreground gateway reports it, naming the node and the fix.
+foreground gateway does, with paths relative to `/var/task/config/`.
+
 
 #### Scenario: The ZIP carries the fleet file and its sources
 
 - **WHEN** the user deploys a fleet file naming a node with `file: Spinloop`
 - **THEN** the ZIP contains `/var/task/config/fleet.yaml` and
   `/var/task/config/Spinloop`, and the gateway serves the fleet from them
+
+### Requirement: The
+
+
+The ZIP SHALL NOT contain any secret: the fleet file baked in names
+environment variables, and the caller token and every node and engine token
+resolve from the function's environment variables at invocation time, never
+from the ZIP. A node whose source the ZIP cannot provide SHALL fail the
+startup the way the foreground gateway reports it, naming the node and the
+fix.
+
 
 #### Scenario: The ZIP carries no token value
 
@@ -79,14 +100,13 @@ way the foreground gateway reports it, naming the node and the fix.
 
 ### Requirement: The caller token is set from the deploy, not the ZIP
 
+
 The deploy SHALL set the gateway's bearer token as the function's
 `SPINLOOP_API_TOKEN` environment variable, from `--api-token <value>` or the
 `SPINLOOP_API_TOKEN` environment variable, whichever is given. The deploy
 SHALL NOT read the token from the fleet file, and SHALL NOT accept a token
-from the ZIP. The gateway SHALL refuse to serve without a token — the same
-startup refusal the foreground gateway makes — and SHALL NOT listen on an
-address where a missing token would be unenforced, which for a Function URL
-means the token SHALL be required.
+from the ZIP.
+
 
 #### Scenario: The token is set at deploy time
 
@@ -94,6 +114,15 @@ means the token SHALL be required.
   environment
 - **THEN** the deployed function carries that value as `SPINLOOP_API_TOKEN`,
   and requests without it are refused
+
+### Requirement: The gateway SHALL refuse to serve without
+
+
+The gateway SHALL refuse to serve without a token — the same startup refusal
+the foreground gateway makes — and SHALL NOT listen on an address where a
+missing token would be unenforced, which for a Function URL means the token
+SHALL be required.
+
 
 #### Scenario: No token at deploy time refuses to deploy
 
@@ -103,29 +132,19 @@ means the token SHALL be required.
 
 ### Requirement: The gateway stack serves the gateway
 
+
 The gateway stack SHALL create a custom-runtime Lambda function (the Go
 gateway binary) with a Lambda Function URL, and SHALL grant the function's
 role only what the gateway needs: invoking the control-plane functions it
-calls — start for a wake, stats for status and metrics. The control plane's
-endpoints are stated outright in the function's environment (`SPINLOOP_CLOUD_START_URL`,
-`SPINLOOP_CLOUD_STOP_URL`, `SPINLOOP_CLOUD_STATS_URL`), which is a complete
-set of endpoint variables — a plane in its own right, resolved without a
-CloudFormation read — so the role SHALL NOT carry any CloudFormation
-permission. The stack SHALL create a log group with a bounded retention.
-The Function URL SHALL NOT be configured with any authorisation of its own
-beyond `NONE` — the gateway's own bearer token is the only caller gate,
-exactly as in the foreground hosting. The Function URL SHALL be configured
-to stream its response (`RESPONSE_STREAM`), so a streamed engine reply
-passes through to the caller as it is produced, as the gateway's contract
-requires. The function's timeout SHALL be long enough for a cold wake — the
-gateway's wake timeout plus margin — so a request held for a wake is not cut
-off by the function's own limit.
+calls — start for a wake, stats for status and metrics, and env for each
+cloud node's engine key.
+
 
 #### Scenario: The stack grants only what the gateway needs
 
 - **WHEN** the gateway stack is deployed
-- **THEN** the function's role can invoke the start and stats control-plane
-  functions and nothing else
+- **THEN** the function's role can invoke the start, stats and env
+  control-plane functions and nothing else
 
 #### Scenario: The URL serves the gateway with its own token
 
@@ -134,29 +153,61 @@ off by the function's own limit.
   `/health`, `/v1/models`, `/v1/fleet` and `POST /v1/chat/completions` /
   `/v1/completions` — and a request without the token is refused `401`
 
+### Requirement: The control plane's endpoints are stated outright
+
+
+The control plane's endpoints are stated outright in the function's
+environment (`SPINLOOP_CLOUD_START_URL`, `SPINLOOP_CLOUD_STOP_URL`,
+`SPINLOOP_CLOUD_STATS_URL`, `SPINLOOP_CLOUD_ENV_URL`), which is a complete
+set of endpoint variables — a plane in its own right, resolved without a
+CloudFormation read — so the role SHALL NOT carry any CloudFormation
+permission. The stack SHALL create a log group with a bounded retention.
+
+
 #### Scenario: A streamed reply passes through
 
 - **WHEN** a caller requests a streamed completion and the chosen engine
   streams its reply
 - **THEN** the caller receives the stream as the engine sent it
 
+### Requirement: The Function URL SHALL NOT be configured
+
+
+The Function URL SHALL NOT be configured with any authorisation of its own
+beyond `NONE` — the gateway's own bearer token is the only caller gate,
+exactly as in the foreground hosting. The Function URL SHALL be configured
+to stream its response (`RESPONSE_STREAM`), so a streamed engine reply
+passes through to the caller as it is produced, as the gateway's contract
+requires.
+
+
 #### Scenario: The URL streams rather than buffers
 
 - **WHEN** the Function URL is configured
 - **THEN** it is configured for `RESPONSE_STREAM`, not buffered
 
+### Requirement: The function's timeout SHALL be long enough
+
+
+The function's timeout SHALL be long enough for a cold wake — the gateway's
+wake timeout plus margin — so a request held for a wake is not cut off by
+the function's own limit.
+
+
+#### Scenario: The hosted gateway reads each cloud node's key from the plane
+
+- **WHEN** the hosted gateway routes a request to a cloud node
+- **THEN** it reaches the node's engine with the key the plane's env function
+  returns for that node, and the function's environment holds no engine key
+
 ### Requirement: The gateway behaves as the foreground gateway
+
 
 The Lambda-hosted gateway SHALL answer the same surface, with the same
 semantics, as the foreground gateway: the same paths, the same caller
-authentication, the same body limit, the same routing and wake, the same
-404 that names the served paths, and the same health path that touches no
-node. A cold start SHALL resolve the fleet file and every token reference the
-way the foreground gateway does, and SHALL fail at cold start naming the
-problem — a missing fleet file, a token variable set nowhere, or a node
-whose source cannot resolve — rather than listening and failing per request.
-The gateway SHALL NOT write the fleet file, its sources, or the tokens it
-resolves to any output or log line.
+authentication, the same body limit, the same routing and wake, the same 404
+that names the served paths, and the same health path that touches no node.
+
 
 #### Scenario: A missing token variable fails at cold start
 
@@ -169,6 +220,17 @@ resolves to any output or log line.
 - **WHEN** a request is made to a path the gateway does not serve
 - **THEN** the response is `404` naming the paths the gateway serves
 
+### Requirement: A cold start SHALL resolve the fleet
+
+
+A cold start SHALL resolve the fleet file and every token reference the way
+the foreground gateway does, and SHALL fail at cold start naming the problem
+— a missing fleet file, a token variable set nowhere, or a node whose source
+cannot resolve — rather than listening and failing per request. The gateway
+SHALL NOT write the fleet file, its sources, or the tokens it resolves to
+any output or log line.
+
+
 #### Scenario: Health touches no node
 
 - **WHEN** the health path is requested and every node is unreachable
@@ -179,29 +241,7 @@ resolves to any output or log line.
 The gateway stack SHALL place the gateway's function VPC-attached to the
 control plane's own VPC, in the private subnets routed through the NAT
 gateway — the same network the engines live in — with the gateway's own
-security group (outbound only, no ingress). The control plane's VPC SHALL
-carry a private subnet per AZ beside its public subnets, each routed through
-a NAT gateway (one per AZ), so the gateway reaches the control-plane
-functions over the internet and the engines over the VPC network. The
-gateway SHALL reach a deployed cloud node at that node's VPC-private IP —
-the instance's private address, carried in the start Lambda's status reply
-as `private_ip` — not at the public EIP, and the gateway SHALL NOT reach
-the engine over the public EIP. The stack SHALL record the gateway's
-security group id in the well-known SSM parameter
-`/cloud-vm-llm/gateway/security-group-id`, destroyed with the stack, so the
-control plane can admit the gateway on every environment's ingress without
-knowing where the gateway lives. The control plane's environment deploy
-SHALL reconcile the environment's ingress to admit the deploying machine's
-CIDR **and** the gateway's security group — an SG-to-SG rule — so the
-gateway reaches every deployed cloud node whether or not the node has an
-SG entry for the deploying machine. The gateway stack SHALL NOT widen the
-engines' ingress to `0.0.0.0/0` or otherwise weaken the per-environment
-scoped ingress, and the gateway stack SHALL NOT write the engine security
-groups itself: the deploy Lambda remains the durable owner of the ingress
-reconciliation. A torn-down gateway (destroyed stack, parameter destroyed
-with it) SHALL stop being admitted: the deploy Lambda SHALL read the
-parameter best-effort and reconcile to just the deploying CIDR when the
-gateway is not deployed.
+security group (outbound only, no ingress).
 
 #### Scenario: A deployed gateway reaches an engine with no entry for the deploying machine
 - **WHEN** the gateway stack is deployed and an environment is deployed with
@@ -213,13 +253,13 @@ gateway is not deployed.
 - **WHEN** the environment deploy runs and supplies an allowed CIDR while
   the gateway is deployed
 - **THEN** the environment's security group admits the deploying machine's
-  CIDR and the gateway's security group, and the gateway reaches the
-  engine
+  CIDR, the gateway's security group and the control plane's security group,
+  and the gateway reaches the engine
 
 #### Scenario: A torn-down gateway is no longer admitted
 - **WHEN** the gateway stack is destroyed and the environment is deployed
 - **THEN** the environment's security group admits only the deploying
-  machine's CIDR
+  machine's CIDR and the control plane's security group
 
 #### Scenario: The gateway never widened the engines' ingress
 - **WHEN** the gateway stack is deployed or destroyed
@@ -228,23 +268,51 @@ gateway is not deployed.
 
 #### Scenario: The gateway states the plane outright
 - **WHEN** the gateway stack is deployed
-- **THEN** the function carries the control plane's start, stop and stats
-  URLs as `SPINLOOP_CLOUD_START_URL`, `SPINLOOP_CLOUD_STOP_URL` and
-  `SPINLOOP_CLOUD_STATS_URL`, so the gateway resolves the plane without a
-  CloudFormation read at runtime
+- **THEN** the function carries the control plane's start, stop, stats and
+  env URLs as `SPINLOOP_CLOUD_START_URL`, `SPINLOOP_CLOUD_STOP_URL`,
+  `SPINLOOP_CLOUD_STATS_URL` and `SPINLOOP_CLOUD_ENV_URL`, so the gateway
+  resolves the plane without a CloudFormation read at runtime
+  The control plane's VPC SHALL
+carry a private subnet per AZ beside its public subnets, each routed through
+a NAT gateway (one per AZ), so the gateway reaches the control-plane
+functions over the internet and the engines over the VPC network.
+  The
+gateway SHALL reach a deployed cloud node at that node's VPC-private IP —
+the instance's private address, carried in the start Lambda's status reply
+as `private_ip` — not at the public EIP, and the gateway SHALL NOT reach
+the engine over the public EIP.
+  The stack SHALL record the gateway's
+security group id in the well-known SSM parameter
+`/cloud-vm-llm/gateway/security-group-id`, destroyed with the stack, so the
+control plane can admit the gateway on every environment's ingress without
+knowing where the gateway lives.
+  The control plane's environment deploy
+SHALL reconcile the environment's ingress to admit the deploying machine's
+CIDR, the gateway's security group and the control plane's security group —
+an SG-to-SG rule alongside the CIDR — on the engine port, and to admit the
+control plane's security group alone on the control API's port, so the
+gateway and the control plane reach every deployed cloud node whether or not
+the node has an SG entry for the deploying machine.
+  The gateway stack SHALL NOT widen the
+engines' ingress to `0.0.0.0/0` or otherwise weaken the per-environment
+scoped ingress, and the gateway stack SHALL NOT write the engine security
+groups itself: the deploy Lambda remains the durable owner of the ingress
+reconciliation.
+  A torn-down gateway (destroyed stack, parameter destroyed
+with it) SHALL stop being admitted: the deploy Lambda SHALL read the
+parameter best-effort and reconcile to just the deploying CIDR and the
+control plane's security group on the engine port when the gateway is not
+deployed.
 
 ### Requirement: Showing the deployed gateway
+
 
 The CLI SHALL provide `spinloop gateway show`, which SHALL print the
 deployed gateway's Function URL and the state of the gateway stack — the
 address the fleet is served under, and whether the deploy is healthy. The
 command SHALL read the live state of the gateway stack — its outputs and
-status — without mutating anything. With `--verbose`, the command SHALL also
-print the diagnostics: the function's name, runtime, memory, timeout and log
-group, and the VPC it runs in with its subnets and security groups, read live
-from the function's own configuration. The command SHALL require AWS
-credentials, and SHALL fail naming the stack when the gateway is not
-deployed.
+status — without mutating anything.
+
 
 #### Scenario: Show prints the URL and the stack state
 
@@ -256,6 +324,16 @@ deployed.
 - **WHEN** the user runs `spinloop gateway show --verbose`
 - **THEN** the output also names the function's name, runtime, memory, timeout and log group, and the VPC with its subnets and security groups
 
+### Requirement: With `--verbose`, the command SHALL also
+
+
+With `--verbose`, the command SHALL also print the diagnostics: the
+function's name, runtime, memory, timeout and log group, and the VPC it runs
+in with its subnets and security groups, read live from the function's own
+configuration. The command SHALL require AWS credentials, and SHALL fail
+naming the stack when the gateway is not deployed.
+
+
 #### Scenario: An undeployed gateway fails naming the stack
 
 - **WHEN** the user runs `spinloop gateway show` and the gateway stack is not deployed
@@ -263,10 +341,14 @@ deployed.
 
 ### Requirement: Destroying the gateway
 
+
+
 The CLI SHALL provide `spinloop gateway destroy`, which SHALL remove
 the gateway stack, with the same explicit-consent and `--dry-run`/`--yes`
 semantics as the deploy. It SHALL NOT remove any other stack or resource,
 and SHALL NOT touch any environment, instance or control-plane function.
+
+
 
 #### Scenario: A successful destroy removes the gateway stack
 

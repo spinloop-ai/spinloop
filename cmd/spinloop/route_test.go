@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spinloop-ai/spinloop/internal/cloud"
 	"github.com/spinloop-ai/spinloop/internal/daemon"
 	"github.com/spinloop-ai/spinloop/internal/harness"
 	"github.com/spinloop-ai/spinloop/internal/spinloop"
@@ -988,5 +990,61 @@ func TestBareHarnessWearsNothingAndRoutesNothing(t *testing.T) {
 	}
 	if strings.Contains(stderr, "Routing through") {
 		t.Errorf("a bare harness wears nothing and routes nowhere, got:\n%s", stderr)
+	}
+}
+
+// A fleet-routed launch to a cloud node is given the key the control plane
+// holds for that node, not the value of the fleet-wide apiKeyEnv — and a key
+// exported in the user's environment still wins when the agent's environment
+// is built.
+func TestRouteToACloudNodeUsesThePlaneKey(t *testing.T) {
+	mux := http.NewServeMux()
+	var engineURL string
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"state":"running","healthy":true,"runner":"llamacpp","modelId":"qwen3-27b","servedName":"qwen3-27b","base_url":"%s/v1"}`, engineURL)
+	})
+	mux.HandleFunc("GET /env", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"base_url":"%s/v1","api_key":"sk-plane"}`, engineURL)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	engineURL = srv.URL
+	registerNode(t, "dev-1", cloud.Config{StartURL: srv.URL, EnvURL: srv.URL + "/env"})
+
+	t.Setenv("FLEET_KEY", "foo")
+	dir := t.TempDir()
+	fleetPath := fleetFileIn(t, dir, "apiKeyEnv: FLEET_KEY\nnodes:\n  - name: dev-1\n    kind: cloud\n")
+	sel, path, err := readSpinloop("test", routedSpinloop(t, "qwen3-27b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var key string
+	captureStderr(t, func() {
+		c, err := routeThroughFleet(sel, path, routeOptions{fleetPath: fleetPath})
+		if err != nil {
+			t.Fatalf("routing failed: %v", err)
+		}
+		key = c.APIKey
+	})
+	if key != "sk-plane" {
+		t.Errorf("routed key = %q, want the plane's sk-plane", key)
+	}
+
+	// The agent's environment takes the plane key unless OPENAI_API_KEY is
+	// already exported.
+	t.Setenv("OPENAI_API_KEY", "")
+	if got := fleetLaunchResolver(func(string) string { return "" }, key)("OPENAI_API_KEY"); got != "sk-plane" {
+		t.Errorf("OPENAI_API_KEY = %q, want sk-plane", got)
+	}
+	exported := func(name string) string {
+		if name == "OPENAI_API_KEY" {
+			return "sk-exported"
+		}
+		return ""
+	}
+	if got := fleetLaunchResolver(exported, key)("OPENAI_API_KEY"); got != "sk-exported" {
+		t.Errorf("OPENAI_API_KEY = %q, want the exported sk-exported", got)
 	}
 }

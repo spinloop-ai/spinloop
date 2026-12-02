@@ -12,17 +12,12 @@ changing what an already-working command does.
 
 ### Requirement: Registering an alias
 
-`spinloop alias [path]` SHALL register the Spinloop at `path` (default `./Spinloop`)
-under a name: the Spinloop's own `ALIAS` instruction by default, or the
-`--name`/`-n` flag's value. `path` MAY be an `http://` or `https://` URL in
-place of a local path or directory. When the file has no `ALIAS` and no name
-is given, the command SHALL fail rather than invent a name. The Spinloop SHALL
-be parsed at registration time (fetched, for a URL) so a broken file is
-caught immediately. The registry SHALL store the absolute path of the Spinloop
-file itself (never its directory) for a local target, or the URL verbatim for
-a remote one, so a relative `PRESET` still resolves against the Spinloop's own
-source later. Re-registering a name SHALL fail unless `--force`/`-F` is given
-or the target is unchanged.
+`spinloop alias [path]` SHALL register the Spinloop at `path` (default
+`./Spinloop`) under a name: the Spinloop's own `ALIAS` instruction by
+default, or the `--name`/`-n` flag's value. `path` MAY be an `http://` or
+`https://` URL in place of a local path or directory. When the file has no
+`ALIAS` and no name is given, the command SHALL fail rather than invent a
+name.
 
 #### Scenario: Name borrowed from the Spinloop
 
@@ -35,6 +30,15 @@ or the target is unchanged.
 
 - **WHEN** the Spinloop has no `ALIAS` and no `--name` is given
 - **THEN** the command fails asking for `--name/-n`
+
+### Requirement: The Spinloop SHALL
+
+The Spinloop SHALL be parsed at registration time (fetched, for a URL) so a
+broken file is caught immediately. The registry SHALL store the absolute
+path of the Spinloop file itself (never its directory) for a local target,
+or the URL verbatim for a remote one, so a relative `PRESET` still resolves
+against the Spinloop's own source later. Re-registering a name SHALL fail
+unless `--force`/`-F` is given or the target is unchanged.
 
 #### Scenario: Re-pointing needs force
 
@@ -51,8 +55,10 @@ or the target is unchanged.
 
 ### Requirement: Alias name validity
 
+
 An alias name SHALL be a plain name usable wherever a path goes: non-empty, no
 path separators, not `.` or `..`, no leading `-`, and no whitespace.
+
 
 #### Scenario: Path-shaped name rejected
 
@@ -62,20 +68,13 @@ path separators, not `.` or `..`, no leading `-`, and no whitespace.
 
 ### Requirement: Alias resolution
 
-Wherever a Spinloop path is accepted, an argument SHALL be looked up in the
-registry only when it is name-shaped — a path-shaped or URL-shaped argument
-never causes a registry read at all, so commands keep working when spinloop's
-own config is absent or unreadable. A path on disk SHALL beat a registered
-name of the same spelling, and the shadowing SHALL be reported, not silent. A
-registered name whose target is a local file that no longer exists SHALL fail
-with instructions to re-point or drop the alias; a registered name whose
-target is a URL SHALL NOT be probed for liveness during resolution — a
-network failure surfaces normally, at the point the target is actually
-fetched. When an alias decides the path, the command SHALL say so.
+
+Wherever a Spinloop path is accepted, an argument SHALL be looked up in the registry only when it is name-shaped — a path-shaped or URL-shaped argument never causes a registry read at all, so commands keep working when spinloop's own config is absent or unreadable.
 
 That report SHALL go to stderr. It is prose about how the command was resolved
 rather than the command's result, and the same resolution serves
 `spinloop cloud env`, whose stdout is meant to be evaluated by a shell.
+
 
 #### Scenario: Alias used from anywhere
 
@@ -89,6 +88,14 @@ rather than the command's result, and the same resolution serves
   by a shell, such as `spinloop cloud env`
 - **THEN** the note naming the alias is written to stderr and stdout carries
   only the command's own output
+
+### Requirement: Path, dangling and URL alias targets
+
+
+A path on disk SHALL beat a registered name of the same spelling, and the shadowing SHALL be reported, not silent.
+A registered name whose target is a local file that no longer exists SHALL fail with instructions to re-point or drop the alias; a registered name whose target is a URL SHALL NOT be probed for liveness during resolution — a network failure surfaces normally, at the point the target is actually fetched.
+When an alias decides the path, the command SHALL say so.
+
 
 #### Scenario: Path beats alias
 
@@ -111,29 +118,11 @@ rather than the command's result, and the same resolution serves
 
 ### Requirement: Naming an alias in the environment
 
-The `SPINLOOP_ALIAS` environment variable SHALL name a registered alias, and that
-alias SHALL be used by any command that takes a Spinloop path but was given
-none. It SHALL rank below an explicit argument and above the `./Spinloop`
-default, so a command that names a path or an alias is unaffected.
-
-The value SHALL be treated as a registry name only, never as a path: it SHALL
-be looked up in the registry directly, and a file of the same name in the
-working directory SHALL NOT shadow it. This is the opposite of the rule for an
-argument, and deliberate — an argument is usually a path, whereas the variable
-can only have been set to name an alias.
-
-An empty or unset `SPINLOOP_ALIAS` SHALL have no effect. A value that is not
-name-shaped, is not registered, or points at a file that no longer exists SHALL
-fail naming `SPINLOOP_ALIAS` as the source, so the variable is never mistaken for
-a missing file in the current directory.
-
-When `SPINLOOP_ALIAS` decides the Spinloop, the command SHALL say so on stderr,
-naming the variable, the alias and the resolved path.
-
-A command that consults a Spinloop only when there is one to consult — the
-`cloud` subcommands, which otherwise act on the `default` environment, and
-`daemon`, which otherwise starts idle — SHALL count `SPINLOOP_ALIAS` as naming
-one. A set variable SHALL NOT be passed over in favour of that fallback.
+The `SPINLOOP_ALIAS` environment variable SHALL name a registered alias, and
+that alias SHALL be used by any command that takes a Spinloop path but was
+given none. It SHALL rank below an explicit argument and above the
+`./Spinloop` default, so a command that names a path or an alias is
+unaffected.
 
 #### Scenario: The variable counts as having a Spinloop
 
@@ -151,6 +140,15 @@ one. A set variable SHALL NOT be passed over in favour of that fallback.
 - **THEN** the registered Spinloop is applied and a note on stderr names the
   variable, the alias and the resolved path
 
+### Requirement: The value SHALL be treated as a
+
+The value SHALL be treated as a registry name only, never as a path: it
+SHALL be looked up in the registry directly, and a file of the same name in
+the working directory SHALL NOT shadow it. This is the opposite of the rule
+for an argument, and deliberate — an argument is usually a path, whereas the
+variable can only have been set to name an alias. An empty or unset
+`SPINLOOP_ALIAS` SHALL have no effect.
+
 #### Scenario: An argument wins
 
 - **WHEN** `SPINLOOP_ALIAS=qwen3.6-27b` is set and the user runs
@@ -163,11 +161,27 @@ one. A set variable SHALL NOT be passed over in favour of that fallback.
   exists in the working directory
 - **THEN** the registered Spinloop is used and no shadowing note is printed
 
+### Requirement: A value that is not
+
+A value that is not name-shaped, is not registered, or points at a file that
+no longer exists SHALL fail naming `SPINLOOP_ALIAS` as the source, so the
+variable is never mistaken for a missing file in the current directory. When
+`SPINLOOP_ALIAS` decides the Spinloop, the command SHALL say so on stderr,
+naming the variable, the alias and the resolved path.
+
 #### Scenario: Unregistered value
 
 - **WHEN** `SPINLOOP_ALIAS` names something that is not in the registry
 - **THEN** the command fails saying `SPINLOOP_ALIAS` names an unregistered alias
   and pointing at `spinloop alias --list`
+
+### Requirement: A command that consults a Spinloop only
+
+A command that consults a Spinloop only when there is one to consult — the
+`cloud` subcommands, which otherwise act on the `default` environment, and
+`daemon`, which otherwise starts idle — SHALL count `SPINLOOP_ALIAS` as
+naming one. A set variable SHALL NOT be passed over in favour of that
+fallback.
 
 #### Scenario: Dangling value
 
@@ -178,6 +192,7 @@ one. A set variable SHALL NOT be passed over in favour of that fallback.
 
 ### Requirement: Commands the environment alias does not reach
 
+
 `SPINLOOP_ALIAS` SHALL change which Spinloop is the default, never whether a
 command acts on one. A command that applies no Spinloop when given no argument
 SHALL keep applying none.
@@ -185,6 +200,7 @@ SHALL keep applying none.
 `spinloop alias [path]` SHALL ignore `SPINLOOP_ALIAS` entirely: its bare form means
 "register the Spinloop in this directory", so honouring the variable there could
 only re-register what is already registered.
+
 
 #### Scenario: A bare harness launch stays bare
 
@@ -207,6 +223,7 @@ only re-register what is already registered.
 
 ### Requirement: Listing and removing aliases
 
+
 `spinloop alias --list`/`-l` SHALL print every registered name with the Spinloop
 it points at, marking entries whose local-path target is missing; a
 URL-valued entry SHALL be printed as-is, with no liveness check performed
@@ -214,6 +231,7 @@ URL-valued entry SHALL be printed as-is, with no liveness check performed
 `spinloop harness show`. `spinloop unalias <name>` SHALL take exactly one registered
 name and drop it, leaving the aliased Spinloop untouched, and SHALL fail on an
 unknown name.
+
 
 #### Scenario: Listing with a missing target
 
@@ -236,12 +254,14 @@ unknown name.
 
 ### Requirement: Registry storage
 
+
 The registry SHALL live in spinloop's own config file
 (`${XDG_CONFIG_HOME:-~/.config}/spinloop/config.json`), never in a Spinloop, so
 Spinloop files stay portable and committable. Every write SHALL be a
 read-modify-write of the whole document, so registering an alias cannot clobber
 the stored harness preference (or any key a newer version wrote), and the file
 SHALL be written with owner-only permissions.
+
 
 #### Scenario: Alias write preserves the harness preference
 

@@ -66,7 +66,12 @@ vi.mock('@aws-sdk/client-secrets-manager', () => {
   };
 });
 
-import { apiKeySecretName, ensureEnvApiKey } from '../lambda/shared/environments';
+import {
+  apiKeySecretName,
+  daemonTokenSecretName,
+  ensureEnvApiKey,
+  ensureEnvDaemonToken,
+} from '../lambda/shared/environments';
 
 describe('ensureEnvApiKey', () => {
   beforeEach(() => {
@@ -113,5 +118,35 @@ describe('ensureEnvApiKey', () => {
     const create = sent.find((c) => c instanceof CreateSecretCommand) as CreateSecretCommand;
     const input = create.input as { SecretString: string };
     expect(input.SecretString.length).toBeGreaterThan(0);
+  });
+});
+
+describe('ensureEnvDaemonToken', () => {
+  beforeEach(() => {
+    sent.length = 0;
+    outcome = 'missing';
+  });
+
+  it('generates a value on first creation', async () => {
+    const action = await ensureEnvDaemonToken('glimmer');
+    expect(action).toBe('created');
+    const create = sent.find((c) => c instanceof CreateSecretCommand) as CreateSecretCommand;
+    const input = create.input as { Name: string; SecretString: string };
+    expect(input.Name).toBe(daemonTokenSecretName('glimmer'));
+    expect(input.SecretString.length).toBeGreaterThan(0);
+  });
+
+  it('leaves an existing token alone — a redeploy never regenerates it', async () => {
+    outcome = 'exists';
+    const action = await ensureEnvDaemonToken('glimmer');
+    expect(action).toBe('unchanged');
+    // Only the describe — no create, no rotation.
+    expect(sent).toHaveLength(1);
+    expect(sent[0] instanceof DescribeSecretCommand).toBe(true);
+  });
+
+  it('names its secret under the environment, never the api-key', () => {
+    expect(daemonTokenSecretName('glimmer')).toBe('cloud-vm-llm/glimmer/daemon-token');
+    expect(daemonTokenSecretName('glimmer')).not.toBe(apiKeySecretName('glimmer'));
   });
 });
