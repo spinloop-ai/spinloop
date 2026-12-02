@@ -474,7 +474,8 @@ func Start(ctx context.Context, cfg Config, progress func(string), onPhase func(
 // The record is gone — deleted by an abort, a scheduled stop or an undeploy —
 // without the node being up: the start ended, and the caller reports the end
 // rather than watch a start nothing will carry. A running node is the one
-// other way out, and it is a success whatever cleared the record.
+// other way out, and it is a success only once the engine is answering — the
+// same gate the wake's own ready reply carries.
 func pollStart(ctx context.Context, cfg Config, report func(Phase), lastState, lastSeedID *string, lastReported *Phase) (*Response, error) {
 	for {
 		status, err := Status(ctx, cfg)
@@ -488,10 +489,19 @@ func pollStart(ctx context.Context, cfg Config, report func(Phase), lastState, l
 			}
 			switch status.State {
 			case "running":
-				// The node is up — the start finished, whether this session's
-				// wake or a scheduled retry carried it.
-				status.State = "ready"
-				return status, nil
+				// The node is up, but the start is not done until the engine is
+				// answering: the wake gates its own ready reply on the same health
+				// check, and the status reply carries the reading. An absent
+				// reading (an older plane that carries none) falls back to the TCP
+				// probe, the rule the fleet's wake path uses for the same case.
+				ready := status.Healthy != nil && *status.Healthy
+				if status.Healthy == nil {
+					ready = ProbeReachability(status.BaseURL) == nil
+				}
+				if ready {
+					status.State = "ready"
+					return status, nil
+				}
 			case "stopping":
 				return nil, errors.New("a stop is in progress on the node — the start cannot finish until it lands")
 			case "undeployed":
@@ -500,7 +510,10 @@ func pollStart(ctx context.Context, cfg Config, report func(Phase), lastState, l
 			// The record is gone and the node is not up: the start ended — an
 			// abort, a scheduled stop, a lost retry — and nothing will carry it
 			// to ready, so report the end rather than watch until the deadline.
-			if status.LifecycleAction == "" && status.State != "running" {
+			// A start in flight with no fresh record is still the start's own:
+			// the record write is best-effort, so the lock can hold with the
+			// record gone — the reply's own flag says so and is the way out.
+			if status.LifecycleAction == "" && !status.StartInProgress && status.State != "running" {
 				return nil, fmt.Errorf("the start ended — the node is %s", status.State)
 			}
 		}

@@ -703,6 +703,133 @@ func TestStart_EndsWhenTheRecordIsGone(t *testing.T) {
 	}
 }
 
+// A running node whose engine is not yet answering is not ready: the start
+// is not done until the engine is serving — the same gate the wake's own ready
+// reply carries — so a running-but-unhealthy reply is polled past, and only a
+// healthy one ends the start.
+func TestStart_WaitsForARunningNodeToAnswer(t *testing.T) {
+	stubAWSEnv(t)
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
+
+	gets := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"state":"starting","retry_after_seconds":30}`))
+			return
+		}
+		gets++
+		if gets < 3 {
+			w.Write([]byte(`{"state":"running","healthy":false,"base_url":"http://198.51.100.1:8000/v1"}`))
+			return
+		}
+		w.Write([]byte(`{"state":"running","healthy":true,"base_url":"http://198.51.100.1:8000/v1"}`))
+	}))
+	defer server.Close()
+
+	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
+	resp, err := Start(context.Background(), cfg, func(string) {}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.State != "ready" {
+		t.Errorf("unexpected state: %q", resp.State)
+	}
+	if gets < 3 {
+		t.Errorf("expected the status to be polled past the unhealthy running reply, got %d reads", gets)
+	}
+}
+
+// An older plane that carries no healthy reading at all falls back to the TCP
+// probe on the base URL — the rule the fleet's wake path uses for the same
+// case — so a running node with no reading still ends the start when it
+// answers.
+func TestStart_FallsBackToTheProbeWhenThePlaneCarriesNoReading(t *testing.T) {
+	stubAWSEnv(t)
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
+
+	// A real listening port, so the probe succeeds.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	defer l.Close()
+	go func() {
+		c, err := l.Accept()
+		if err == nil {
+			c.Close()
+		}
+	}()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"state":"starting","retry_after_seconds":30}`))
+			return
+		}
+		// No healthy reading at all — an older plane.
+		w.Write([]byte(`{"state":"running","base_url":"http://127.0.0.1:` + fmt.Sprintf("%d", port) + `/v1"}`))
+	}))
+	defer server.Close()
+
+	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
+	resp, err := Start(context.Background(), cfg, func(string) {}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.State != "ready" {
+		t.Errorf("unexpected state: %q", resp.State)
+	}
+}
+
+// A start whose record write failed is still the start's own: the reply's own
+// start_in_progress flag says a start is in progress, and the poll watches it
+// rather than reporting the start ended.
+func TestStart_WatchesAStartWhoseRecordIsMissing(t *testing.T) {
+	stubAWSEnv(t)
+	origPoll := startPollEvery
+	startPollEvery = time.Millisecond
+	t.Cleanup(func() { startPollEvery = origPoll })
+
+	gets := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"state":"starting","retry_after_seconds":30}`))
+			return
+		}
+		gets++
+		if gets < 3 {
+			// The lock holds but the record write failed: no lifecycle fields,
+			// the reply's own flag saying a start is in progress.
+			w.Write([]byte(`{"state":"starting","start_in_progress":true}`))
+			return
+		}
+		w.Write([]byte(`{"state":"running","healthy":true,"base_url":"http://198.51.100.1:8000/v1"}`))
+	}))
+	defer server.Close()
+
+	cfg := Config{StartURL: server.URL, StopURL: server.URL, Region: "eu-west-1"}
+	resp, err := Start(context.Background(), cfg, func(string) {}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.State != "ready" {
+		t.Errorf("unexpected state: %q", resp.State)
+	}
+	if gets < 3 {
+		t.Errorf("expected the status to be polled past the record-less reply, got %d reads", gets)
+	}
+}
+
 // A scheduled stop clearing the record while the start is watched is the same
 // ending — the stop's own phase is reported by the status until it lands, and
 // the record's absence ends the wait.

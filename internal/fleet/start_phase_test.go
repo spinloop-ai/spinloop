@@ -74,6 +74,29 @@ func TestRenderPhaseSeeding(t *testing.T) {
 	}
 }
 
+// The refused states that mean the instance is not coming up — a vCPU quota
+// exhausted, an AMI missing — are waits like a capacity refusal, and render
+// their own message rather than "booting" or "waiting for capacity".
+func TestLifecyclePhase_QuotaAndAmi(t *testing.T) {
+	now := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
+
+	quota := LifecyclePhase(Lifecycle{Action: "start", State: "quota-exceeded", RetryAfterSeconds: 60}, now)
+	if quota == nil || quota.Kind != PhaseWaitingCapacity {
+		t.Fatalf("LifecyclePhase(quota-exceeded) = %+v, want a waiting phase", quota)
+	}
+	if line := RenderPhase(*quota, now.Add(10*time.Second)); line != "quota exceeded — retrying in 50s" {
+		t.Errorf("rendered quota wait = %q", line)
+	}
+
+	noAmi := LifecyclePhase(Lifecycle{Action: "start", State: "no-ami", RetryAfterSeconds: 300}, now)
+	if noAmi == nil || noAmi.Kind != PhaseWaitingCapacity {
+		t.Fatalf("LifecyclePhase(no-ami) = %+v, want a waiting phase", noAmi)
+	}
+	if line := RenderPhase(*noAmi, now); line != "no AMI available — retrying in 5m 0s" {
+		t.Errorf("rendered no-ami wait = %q", line)
+	}
+}
+
 // LifecyclePhase is the one place a lifecycle record becomes a phase: the
 // record names no start time, so a boot counts no elapsed and a wait counts
 // down towards the record's nominal retry time. A stop is not a phase — it

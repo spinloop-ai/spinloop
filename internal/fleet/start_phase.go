@@ -54,14 +54,16 @@ type StartPhase struct {
 	SeedID string
 }
 
-// The two control-plane states the mapping reads by name. stateNoCapacity is
-// an attempt refused because no zone had a GPU to give it — the one state that
-// means the instance is not coming up at all. stateReady ends the start, and
+// The control-plane states the mapping reads by name. stateNoCapacity,
+// stateQuotaExceeded and stateNoAmi are refused attempts — the states that
+// mean the instance is not coming up at all. stateReady ends the start, and
 // the caller reports its outcome rather than a phase.
 const (
-	stateNoCapacity = "no-capacity"
-	stateReady      = "ready"
-	stateSeeding    = "seeding"
+	stateNoCapacity    = "no-capacity"
+	stateQuotaExceeded = "quota-exceeded"
+	stateNoAmi         = "no-ami"
+	stateReady         = "ready"
+	stateSeeding       = "seeding"
 )
 
 // RenderPhase is the phase's line at time now. A wait counts down towards
@@ -71,7 +73,14 @@ const (
 func RenderPhase(p StartPhase, now time.Time) string {
 	switch p.Kind {
 	case PhaseWaitingCapacity:
-		return "waiting for capacity" + retryIn(p.RetryAt, now)
+		line := "waiting for capacity"
+		switch p.Detail {
+		case stateQuotaExceeded:
+			line = "quota exceeded"
+		case stateNoAmi:
+			line = "no AMI available"
+		}
+		return line + retryIn(p.RetryAt, now)
 	case PhaseBooting:
 		if p.Since.IsZero() {
 			return "booting"
@@ -127,12 +136,13 @@ func formatPhaseDuration(d time.Duration) string {
 
 // LifecyclePhase builds the phase a lifecycle record carries — the situation
 // the tile shows while a start is in flight. The record has no start time, so
-// the phase carries no Since: a boot counts no elapsed. A wait counts down
-// towards the record's nominal retry time, which is measured from the time the
-// record was written — the deadline it was written against — rather than from
-// now, so the countdown moves as the clock does and does not reset on every
-// render. A stop is not a phase — it reports its own verb, as a local stop
-// does — so nil is returned and the tile draws the verb alone.
+// the phase carries no Since: a boot counts no elapsed. A wait — capacity,
+// quota, AMI or a seed — counts down towards the record's nominal retry time,
+// which is measured from the time the record was written — the deadline it
+// was written against — rather than from now, so the countdown moves as the
+// clock does and does not reset on every render. A stop is not a phase — it
+// reports its own verb, as a local stop does — so nil is returned and the
+// tile draws the verb alone.
 func LifecyclePhase(l Lifecycle, now time.Time) *StartPhase {
 	if l.Action == "stop" {
 		return nil
@@ -146,7 +156,7 @@ func LifecyclePhase(l Lifecycle, now time.Time) *StartPhase {
 		}
 	}
 	switch l.State {
-	case stateNoCapacity:
+	case stateNoCapacity, stateQuotaExceeded, stateNoAmi:
 		p.Kind = PhaseWaitingCapacity
 	case stateSeeding:
 		p.Kind = PhaseSeeding
