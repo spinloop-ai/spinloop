@@ -180,7 +180,8 @@ silently missing whatever was down:
 ## The dashboard
 
 `spinloop dashboard` is that same board as a live view: one tile per
-node, repainted in place, each drawing exactly what `metrics`' gauge
+node — and, when the fleet file names a gateway, one card for it, drawn
+first — repainted in place, each drawing exactly what `metrics`' gauge
 format prints for the node — state and uptime, what it serves, the CPU/GPU/RAM
 gauges, the speed its engine reports, the token counters — so the view and the
 one-shot command never
@@ -199,7 +200,7 @@ spinloop dashboard --fleet f.yaml # another fleet file
 | --- | ---- |
 | `j`/`k` or the arrows | Move the selection, in file order (no wrap) |
 | `PgUp`/`PgDn` | Page the grid when there are more nodes than fit |
-| `Enter` | Open a full-screen view of the selected node |
+| `Enter` | Open a full-screen view of the selected tile |
 | `r` | Force a refresh of every node, now |
 | `g` | Toggle every tile's resource series between bar (sparklines of the retained history) and gauge (the current reading) |
 | `s` | Start the selected node — without confirmation — shown only for a node that is not running, and only while it has no action in flight |
@@ -274,6 +275,21 @@ same node still selected.
 spinloop dashboard
 # select a node, press Enter for its full metrics and log, Esc to go back
 ```
+
+### The gateway card
+
+A fleet file that names a gateway carries a card for it, before the node
+tiles: the address and the gateway's reachability, polled from the
+gateway's own `/health`. The card is read-only — there is no engine to
+start, stop or keep — so `s`, `k`, `a` and `x` drive nothing for it and the
+footer does not name them. The arrow keys, `g`, `r` and `q` work for the card
+exactly as they do for the nodes, and `Enter` opens the gateway's own detail
+view: the same address and reachability, and, for a gateway deployed on the
+cloud plane, the log the deployed function writes — streamed live, paused
+with `f`, wrapped or cut with `w`, the same two keys the node detail view
+offers. A gateway running in the foreground has no log group to stream; its
+detail view says log streaming is only available for cloud-deployed gateways,
+and shows the address and reachability either way.
 
 `s`, `k`, `x` and `a` drive the node shown exactly as they drive the selected
 node on the grid — the same no-confirmation start, the same keep prompt, the

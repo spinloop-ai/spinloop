@@ -114,6 +114,13 @@ type dashModel struct {
 	detailLogOffset  int64  // where the next log round resumes from
 	detailLogContent string // the tailed content, trimmed to what the pane can show
 	detailLogNote    string // why the pane has no content — empty once it does
+
+	// gw is the gateway card — the fleet file's gateway section, or nil when
+	// the target names none. It is a read-only entry: no engine, no actions,
+	// and no start/stop/keep. It is carried alongside the node entries and
+	// drawn first, ahead of them.
+	gw           *dashGateway
+	gwHealthBusy bool // a health poll is in flight
 }
 
 // dashTickMsg fires on the fast interval.
@@ -312,11 +319,27 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// answer — the tile returns to the node's report on the next refresh.
 		m.statusLine = dashAbortLine(msg)
 	case detailLogTickMsg:
-		// The tick reschedules itself only while the view is open on a node
-		// that could ever answer; closing it, or a switch to a standing node
-		// that opened without ever scheduling this chain, is the shutdown
-		// path — the next tick simply stops rather than resurrecting it.
-		if !m.detail || m.entries[m.cursor].node == nil {
+		// The tick reschedules itself only while the view is open; closing
+		// it, or a switch to a node that opened without ever scheduling this
+		// chain, is the shutdown path — the next tick simply stops rather
+		// than resurrecting it.
+		if !m.detail {
+			return m, nil
+		}
+		if m.isGatewayCursor() {
+			if m.gw == nil {
+				return m, nil
+			}
+			// Once the probe has answered and the stack is not deployed, the
+			// pane is static: the log can never stream, so the chain ticks but
+			// starts no round — f toggles the flag either way.
+			var cmd tea.Cmd
+			if m.gw.logFollow && !(m.gw.probeDone && !m.gw.cloudDeployed) {
+				cmd = m.startGatewayLogRound()
+			}
+			return m, tea.Batch(detailLogTickCmd(), cmd)
+		}
+		if m.entries[m.nodeIndex()].node == nil {
 			return m, nil
 		}
 		// The chain keeps ticking whether or not follow is on — pausing
@@ -333,6 +356,25 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.applyDetailLog(msg.result)
+	case dashGatewayHealthMsg:
+		m.gwHealthBusy = false
+		if m.gw != nil {
+			m.gw.up = msg.up
+			m.gw.reason = msg.reason
+			m.gw.at = msg.at
+		}
+	case dashGatewayLogMsg:
+		if m.gw == nil {
+			return m, nil
+		}
+		// A reply from a closed or reopened view is discarded, and its flag
+		// is left alone: the round the view is waiting for owns logBusy, and
+		// a stale reply must not clear it mid-flight.
+		if !m.detail || msg.gen != m.gw.logGen {
+			return m, nil
+		}
+		m.gw.logBusy = false
+		m.applyGatewayLog(msg)
 	case tea.KeyMsg:
 		// The keep prompt stands in front of everything: while it is open,
 		// every key goes to it — navigation, selection, refresh, even the stop
@@ -355,6 +397,9 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.detail {
+			if m.isGatewayCursor() {
+				return m, m.updateGatewayDetailKey(msg)
+			}
 			return m, m.updateDetailKey(msg)
 		}
 		var cmd tea.Cmd
@@ -362,20 +407,20 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "q", "ctrl+c":
 			return m, tea.Quit
 		case "enter":
-			if len(m.entries) > 0 {
+			if m.tileCount() > 0 {
 				cmd = m.openDetail()
 			}
 		case "down":
 			cols := dashCols(m.effWidth())
-			if len(m.entries) > 0 {
-				if next := m.cursor + cols; next < len(m.entries) {
+			if m.tileCount() > 0 {
+				if next := m.cursor + cols; next < m.tileCount() {
 					m.cursor = next
-				} else if curRow, lastRow := m.cursor/cols, (len(m.entries)-1)/cols; curRow < lastRow {
+				} else if curRow, lastRow := m.cursor/cols, (m.tileCount()-1)/cols; curRow < lastRow {
 					// The row below exists but is shorter than the grid's
 					// width and does not reach this column: land on the
 					// last tile that row has, rather than the row itself
 					// having nothing to move onto.
-					m.cursor = len(m.entries) - 1
+					m.cursor = m.tileCount() - 1
 				}
 				// Otherwise the current row is already the last one: no
 				// row below to move onto, so the selection stays put
@@ -394,7 +439,7 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.keepVisible()
 		case "right":
 			cols := dashCols(m.effWidth())
-			if next := m.cursor + 1; m.cursor%cols+1 < cols && next < len(m.entries) {
+			if next := m.cursor + 1; m.cursor%cols+1 < cols && next < m.tileCount() {
 				m.cursor = next
 			}
 			m.keepVisible()
@@ -405,7 +450,10 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.keepVisible()
 		case "s":
-			if len(m.entries) > 0 && m.actions[m.cursor].verb == "" && !m.lifecycleInFlight(m.cursor) {
+			// The gateway card takes no actions: a selection on it drives
+			// nothing. A node with a lifecycle in flight — locally or recorded
+			// by the control plane — takes no second start.
+			if !m.isGatewayCursor() && m.tileCount() > 0 && m.actions[m.nodeIndex()].verb == "" && !m.lifecycleInFlight(m.nodeIndex()) {
 				cmd = m.beginAction("start")
 			}
 		case "k":
@@ -420,11 +468,11 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "a":
 			// Cancel the start in flight — locally or recorded by the
 			// control plane. A node with no start in flight is driven by nothing.
-			if len(m.entries) > 0 {
+			if !m.isGatewayCursor() && m.tileCount() > 0 {
 				cmd = m.abortAction()
 			}
 		case "x":
-			if len(m.entries) > 0 && m.actions[m.cursor].verb == "" && !m.lifecycleInFlight(m.cursor) {
+			if !m.isGatewayCursor() && m.tileCount() > 0 && m.actions[m.nodeIndex()].verb == "" && !m.lifecycleInFlight(m.nodeIndex()) {
 				m.confirm = true
 			}
 		case "g":
@@ -440,13 +488,22 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmd = tea.Batch(cmds...)
 			}
 		case "pgup":
-			m.scrollRow = dashClampScroll(m.scrollRow-dashVisibleRows(m.effHeight()), len(m.entries), m.effWidth(), m.effHeight())
+			m.scrollRow = dashClampScroll(m.scrollRow-dashVisibleRows(m.effHeight()), m.tileCount(), m.effWidth(), m.effHeight())
 		case "pgdown":
-			m.scrollRow = dashClampScroll(m.scrollRow+dashVisibleRows(m.effHeight()), len(m.entries), m.effWidth(), m.effHeight())
+			m.scrollRow = dashClampScroll(m.scrollRow+dashVisibleRows(m.effHeight()), m.tileCount(), m.effWidth(), m.effHeight())
 		}
 		return m, cmd
 	}
 	return m, nil
+}
+
+// openDetail opens the full-screen view of the tile under the cursor — a
+// node, or the gateway card. The cursor never moves while the view is open.
+func (m *dashModel) openDetail() tea.Cmd {
+	if m.isGatewayCursor() {
+		return m.openGatewayDetail()
+	}
+	return m.openNodeDetail()
 }
 
 // startRounds starts the rounds the board is due for, one per group, over
@@ -459,6 +516,9 @@ func (m *dashModel) startRounds() []tea.Cmd {
 		if cmd := m.refreshCloudGroup(cloud); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	}
+	if cmd := m.startGatewayHealthRound(); cmd != nil {
+		cmds = append(cmds, cmd)
 	}
 	return cmds
 }
@@ -621,32 +681,36 @@ func dashActionLine(msg dashActionMsg, aborted bool) string {
 // its own context, held beside it on the board — the operator's abort is
 // that context's cancellation, not a timer.
 func (m *dashModel) beginAction(verb string) tea.Cmd {
-	e := m.entries[m.cursor]
+	i := m.nodeIndex()
+	if i < 0 {
+		return nil
+	}
+	e := m.entries[i]
 	m.confirm = false
 	if e.node == nil {
 		m.statusLine = e.name + ": " + e.standing.Detail()
 		return nil
 	}
-	if m.actions[m.cursor].verb != "" {
-		m.statusLine = e.name + ": still " + dashVerbProgress(m.actions[m.cursor].verb)
+	if m.actions[i].verb != "" {
+		m.statusLine = e.name + ": still " + dashVerbProgress(m.actions[i].verb)
 		return nil
 	}
 	// The control plane carries a start or stop for this node — the record in
 	// the board's current read names one — and the node takes no second action.
-	if m.lifecycleInFlight(m.cursor) {
-		m.statusLine = e.name + ": still " + dashVerbProgress(m.results[m.cursor].Lifecycle.Action)
+	if m.lifecycleInFlight(i) {
+		m.statusLine = e.name + ": still " + dashVerbProgress(m.results[i].Lifecycle.Action)
 		return nil
 	}
 	// The repaint chain runs for as long as anything is in flight, so it is
-	// started only when it is not already running — a recorded action's chain,
-	// or the tick still pending after an action finished, is not a second
-	// chain.
+	// started only when it is not already running — a recorded action's
+	// chain, or the tick still pending after an action finished, is not a
+	// second chain.
 	spin := !m.spinRunning
 	ctx, cancel := context.WithCancel(context.Background())
-	m.actions[m.cursor] = dashAction{verb: verb, since: dashNow(), cancel: cancel}
+	m.actions[i] = dashAction{verb: verb, since: dashNow(), cancel: cancel}
 	// The node is read on the short interval for the duration of the action,
 	// starting now rather than at its kind's next due time.
-	m.scheduleRead(m.cursor, time.Time{})
+	m.scheduleRead(i, time.Time{})
 	m.statusLine = dashVerbProgress(verb) + " " + e.name + "…"
 	send := m.send
 	report := func(p fleet.StartPhase) {
@@ -686,7 +750,11 @@ func (m *dashModel) beginAction(verb string) tea.Cmd {
 // state. A node that is not a Keeper, or that already has an action in flight,
 // is driven by nothing, and its reason lands on the status line.
 func (m *dashModel) beginKeep(d time.Duration) tea.Cmd {
-	e := m.entries[m.cursor]
+	i := m.nodeIndex()
+	if i < 0 {
+		return nil
+	}
+	e := m.entries[i]
 	m.keepPrompt = false
 	m.keepBuf = ""
 	m.keepErr = ""
@@ -694,12 +762,12 @@ func (m *dashModel) beginKeep(d time.Duration) tea.Cmd {
 		m.statusLine = e.name + ": " + e.standing.Detail()
 		return nil
 	}
-	if m.actions[m.cursor].verb != "" {
-		m.statusLine = e.name + ": still " + dashVerbProgress(m.actions[m.cursor].verb)
+	if m.actions[i].verb != "" {
+		m.statusLine = e.name + ": still " + dashVerbProgress(m.actions[i].verb)
 		return nil
 	}
-	if m.lifecycleInFlight(m.cursor) {
-		m.statusLine = e.name + ": still " + dashVerbProgress(m.results[m.cursor].Lifecycle.Action)
+	if m.lifecycleInFlight(i) {
+		m.statusLine = e.name + ": still " + dashVerbProgress(m.results[i].Lifecycle.Action)
 		return nil
 	}
 	keeper, ok := e.node.(fleet.Keeper)
@@ -709,11 +777,11 @@ func (m *dashModel) beginKeep(d time.Duration) tea.Cmd {
 	}
 	spin := !m.spinRunning
 	ctx, cancel := context.WithCancel(context.Background())
-	m.actions[m.cursor] = dashAction{verb: "keep", since: dashNow(), cancel: cancel}
+	m.actions[i] = dashAction{verb: "keep", since: dashNow(), cancel: cancel}
 	// The node is read on the short interval for the duration of the action,
 	// starting now rather than at its kind's next due time: what a keep changed
 	// is its own read's retainUntil.
-	m.scheduleRead(m.cursor, time.Time{})
+	m.scheduleRead(i, time.Time{})
 	m.statusLine = dashVerbProgress("keep") + " " + e.name + "…"
 	run := func() tea.Msg {
 		deadline, err := keeper.Keep(ctx, d)
@@ -786,10 +854,10 @@ func chopLastRune(s string) string {
 // recorded start, issued by another session, is cancelled at the control
 // plane only. The abort's own outcome lands on the status line either way.
 func (m *dashModel) abortAction() tea.Cmd {
-	if len(m.entries) == 0 {
+	i := m.nodeIndex()
+	if i < 0 {
 		return nil
 	}
-	i := m.cursor
 	localStart := m.actions[i].verb == "start"
 	recordedStart := false
 	if i < len(m.results) {
@@ -825,16 +893,17 @@ func (m *dashModel) abortAction() tea.Cmd {
 // nothing to abort. The footer uses this to drop the abort hint rather than
 // advertise a key that changes nothing for the node it describes.
 func (m dashModel) canAbort() bool {
-	if len(m.entries) == 0 {
+	if len(m.entries) == 0 || m.isGatewayCursor() {
 		return false
 	}
-	if m.actions[m.cursor].verb == "start" {
+	i := m.nodeIndex()
+	if m.actions[i].verb == "start" {
 		return true
 	}
-	if m.cursor >= len(m.results) {
+	if i >= len(m.results) {
 		return false
 	}
-	return m.results[m.cursor].Lifecycle.Action == "start"
+	return m.results[i].Lifecycle.Action == "start"
 }
 
 // startOffered and stopOffered report whether the start and stop keys would do
@@ -861,20 +930,25 @@ func (m dashModel) stopOffered() bool {
 // at all: its entry has a node, and nothing is in flight on it — neither a
 // local action nor a record the control plane carries.
 func (m dashModel) actionOffered() bool {
-	if len(m.entries) == 0 {
+	if len(m.entries) == 0 || m.isGatewayCursor() {
 		return false
 	}
-	return m.entries[m.cursor].node != nil && m.actions[m.cursor].verb == "" && !m.lifecycleInFlight(m.cursor)
+	i := m.nodeIndex()
+	return m.entries[i].node != nil && m.actions[i].verb == "" && !m.lifecycleInFlight(i)
 }
 
 // nodeRunning reports whether the board's current read of the node under the
 // cursor answers running: the read answered and carries a running state. A
 // model that has no read of the node cannot say it is running.
 func (m dashModel) nodeRunning() bool {
-	if m.cursor >= len(m.results) {
+	if m.isGatewayCursor() {
 		return false
 	}
-	r := m.results[m.cursor]
+	i := m.nodeIndex()
+	if i >= len(m.results) {
+		return false
+	}
+	r := m.results[i]
 	return r.OK() && r.Metrics.State == "running"
 }
 
@@ -885,13 +959,14 @@ func (m dashModel) nodeRunning() bool {
 // the keep hint only where it would drive something, the same way canAbort
 // gates the abort hint.
 func (m dashModel) keepOffered() bool {
-	if len(m.entries) == 0 {
+	if len(m.entries) == 0 || m.isGatewayCursor() {
 		return false
 	}
-	if m.actions[m.cursor].verb != "" || m.lifecycleInFlight(m.cursor) {
+	i := m.nodeIndex()
+	if m.actions[i].verb != "" || m.lifecycleInFlight(i) {
 		return false
 	}
-	_, ok := m.entries[m.cursor].node.(fleet.Keeper)
+	_, ok := m.entries[i].node.(fleet.Keeper)
 	return ok
 }
 
@@ -902,6 +977,11 @@ func (m dashModel) keepOffered() bool {
 // shown for a key that would drive nothing on the node the line describes.
 func (m dashModel) gridKeys() string {
 	parts := []string{"↑↓←→ move"}
+	if m.isGatewayCursor() {
+		// The gateway card offers no actions: the node keys are omitted
+		// rather than named for a key that drives nothing.
+		return strings.Join(append(parts, "g format", "r refresh", "q quit"), dashHintGap)
+	}
 	if m.startOffered() {
 		parts = append(parts, "s start")
 	}
@@ -934,6 +1014,43 @@ func (m dashModel) detailKeys() string {
 	return strings.Join(append(parts, "f follow", "w wrap"), dashHintGap)
 }
 
+// tileCount is how many tiles the board draws: the gateway card first, and
+// the nodes behind it.
+func (m dashModel) tileCount() int {
+	n := len(m.entries)
+	if m.gw != nil {
+		n++
+	}
+	return n
+}
+
+// nodeOffset is how far the node tiles sit behind the gateway card: 1 when the
+// board carries one, 0 otherwise.
+func (m dashModel) nodeOffset() int {
+	if m.gw != nil {
+		return 1
+	}
+	return 0
+}
+
+// isGatewayCursor reports whether the selection is the gateway card — the
+// tile before the first node. A gateway cursor is never a node cursor, and
+// the keys that drive a node drive nothing there.
+func (m dashModel) isGatewayCursor() bool {
+	return m.gw != nil && m.cursor == 0
+}
+
+// nodeIndex is the node the cursor selects, or -1 where the cursor is the
+// gateway card. The selection is a tile index — the gateway card is the first
+// tile, the nodes follow in file order — and the node machinery works by
+// node, so every node-index use of the cursor goes through this.
+func (m dashModel) nodeIndex() int {
+	if m.gw != nil && m.cursor == 0 {
+		return -1
+	}
+	return m.cursor - m.nodeOffset()
+}
+
 // indexOf finds an entry by name. Fleet-file names are unique — the fleet
 // file itself refuses a repeat — so a find is a position, not a set.
 func (m *dashModel) indexOf(name string) int {
@@ -947,7 +1064,7 @@ func (m *dashModel) indexOf(name string) int {
 
 // keepVisible scrolls so the selected tile lies in the visible rows.
 func (m *dashModel) keepVisible() {
-	if len(m.entries) == 0 {
+	if m.tileCount() == 0 {
 		m.scrollRow = 0
 		return
 	}
@@ -956,7 +1073,7 @@ func (m *dashModel) keepVisible() {
 	if row < m.scrollRow || row >= m.scrollRow+avail {
 		m.scrollRow = row
 	}
-	m.scrollRow = dashClampScroll(m.scrollRow, len(m.entries), m.effWidth(), m.effHeight())
+	m.scrollRow = dashClampScroll(m.scrollRow, m.tileCount(), m.effWidth(), m.effHeight())
 }
 
 // effWidth and effHeight report the window, defaulting where none was ever
@@ -979,14 +1096,21 @@ func (m dashModel) effHeight() int {
 // View draws the frame: the header, the visible grid rows, the footer.
 func (m dashModel) View() string {
 	if m.detail {
+		if m.isGatewayCursor() {
+			return m.gatewayDetailView()
+		}
 		return m.detailView()
 	}
 	w, h := m.effWidth(), m.effHeight()
 	now := dashNow()
-	tiles := make([]string, len(m.entries))
+	tiles := make([]string, 0, m.tileCount())
+	if m.gw != nil {
+		// The gateway card comes first: the gateway is the fleet's front door.
+		tiles = append(tiles, dashGatewayTile(m.gw, m.cursor == 0))
+	}
 	for i := range m.entries {
-		tiles[i] = dashTile(m.entries[i].name, m.results[i], i == m.cursor, m.actions[i],
-			now, dashStaleAfter(m.entries[i].kind), m.gauge)
+		tiles = append(tiles, dashTile(m.entries[i].name, m.results[i], i+m.nodeOffset() == m.cursor, m.actions[i],
+			now, dashStaleAfter(m.entries[i].kind), m.gauge))
 	}
 	rows := dashGridRows(tiles, dashCols(w))
 	lo := m.scrollRow
@@ -1010,8 +1134,12 @@ func (m dashModel) headerLine(w int) string {
 	if len(m.entries) == 1 {
 		word = "node"
 	}
+	what := fmt.Sprintf("%d %s", len(m.entries), word)
+	if m.gw != nil {
+		what = "gateway + " + what
+	}
 	return dashTitleBar("fleet dashboard",
-		fmt.Sprintf("%s   (%d %s)", m.fleetPath, len(m.entries), word), w)
+		fmt.Sprintf("%s   (%s)", m.fleetPath, what), w)
 }
 
 // footerLine is the frame's bottom line: the given key help, replaced by the
@@ -1024,17 +1152,18 @@ func (m dashModel) headerLine(w int) string {
 // splitting them on a space would draw their first word as though it were one.
 func (m dashModel) footerLine(w int, keys string) string {
 	line := dashKeyHints(keys)
-	if m.keepPrompt && len(m.entries) > 0 {
+	ni := m.nodeIndex()
+	if m.keepPrompt && ni >= 0 {
 		// The prompt replaces the key help for its life: what is being typed,
 		// and the two keys that resolve it. The parse reason, when a confirmed
 		// entry was not a duration, rides at the foot beside the status line.
-		line = "keep " + m.entries[m.cursor].name + " for: " + m.keepBuf + "_ " + dashHintGap +
+		line = "keep " + m.entries[ni].name + " for: " + m.keepBuf + "_ " + dashHintGap +
 			dashKeyHints("enter keep"+dashHintGap+"esc cancel")
 		if m.keepErr != "" {
 			line += "   " + m.keepErr
 		}
-	} else if m.confirm && len(m.entries) > 0 {
-		line = "stop " + m.entries[m.cursor].name + "?" + dashHintGap +
+	} else if m.confirm && ni >= 0 {
+		line = "stop " + m.entries[ni].name + "?" + dashHintGap +
 			dashKeyHints("y yes"+dashHintGap+"n no")
 	}
 	if m.statusLine != "" {
