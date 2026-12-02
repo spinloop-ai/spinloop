@@ -19,13 +19,16 @@ metrics view cannot word the same reading differently.
 | key | what it does |
 | --- | --- |
 | `↑ ↓ ← →` | move the selection |
-| `enter` | open the selected node's detail view |
+| `enter` | open the selected tile's detail view |
 | `s` | start the selected node's engine |
 | `k` | keep a cloud node for a duration you type (asks how long, pre-filled `4h`) |
 | `a` | abandon a start still in flight — the wait ends, the node is free; a wake the cloud is already carrying goes on |
 | `x` | stop the selected node, after a confirmation |
 | `r` | force a refresh |
 | `q` / `ctrl-c` | leave |
+
+`s`, `k`, `a` and `x` apply to nodes only. The gateway card — when the fleet
+file names one — offers none of them: the card is read-only.
 
 `k` shows only for a node that can be kept — a cloud node — and a kept
 node carries its deadline beside the last-active line on both the tile
@@ -34,6 +37,22 @@ and the detail view, whatever the engine's state.
 In the detail view the engine's log wraps long lines to the pane's width by
 default, so none of a line is cut; `w` turns that off and back on, and the
 title bar names the state beside the log's follow state.
+
+## The gateway card
+
+A fleet file that names a gateway carries a card for it, drawn first: the address and the gateway's reachability, polled from the gateway's
+own `/health` on the board's own cadence. The card is read-only — there is no
+engine to start, stop or keep — but the arrow keys, the format key, refresh
+and quit work for it like any other tile, and `enter` opens its own detail
+view.
+
+The gateway's detail view shows the same facts, and streams the gateway's log
+when it is deployed on the cloud plane — the same log group the deployed
+function writes, read through the control plane. New lines appear on the
+detail view's own tick; `f` pauses and resumes the follow, `w` turns wrapping
+off and back on. A gateway running in the foreground has no log group to
+stream: the view says log streaming is only available for cloud-deployed
+gateways, and leaves the address and reachability on screen.
 
 ## Which target
 
@@ -49,7 +68,8 @@ cloud node that the plane does not hold — fails before the view opens.
 A problem
 with any *node* does not: an unreachable node is a tile showing why, and a
 node whose token reference cannot be resolved holds its reason for the life of
-the view.
+the view. A gateway whose token reference cannot be resolved is the same —
+the card shows the reason and the board still opens.
 
 The board needs a terminal. To stream the same readings into a pipe, use
 `spinloop metrics --watch`.

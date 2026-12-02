@@ -526,3 +526,39 @@ func dashGridRows(tiles []string, cols int) []string {
 	}
 	return rows
 }
+
+// dashGatewayTile frames one gateway card: the address and the reachability,
+// the same facts the details screen shows, drawn in the same tile shape and
+// selection treatment as a node. The card is read-only — the health glyph
+// and the status line are the only things that change on a poll.
+func dashGatewayTile(g *dashGateway, selected bool) string {
+	tier := dashUnknown
+	if !g.at.IsZero() {
+		if g.up {
+			tier = dashHealthy
+		} else {
+			tier = dashUnhealthy
+		}
+	}
+	lines := []string{
+		dashTileHeader(g.name, tier),
+		dashClip(g.url, dashTileW),
+		dashClip(gatewayStatusLine(g), dashTileW),
+	}
+	for len(lines) < dashTileH {
+		lines = append(lines, "")
+	}
+	if len(lines) > dashTileH {
+		lines = lines[:dashTileH]
+	}
+	body := strings.Join(lines, "\n")
+	style := lipgloss.NewStyle().
+		Width(dashTileW).Height(dashTileH).
+		Border(lipgloss.RoundedBorder())
+	if selected {
+		style = style.BorderForeground(lipgloss.Color(brandAccent))
+	} else {
+		style = style.BorderForeground(lipgloss.Color("240"))
+	}
+	return style.Render(body)
+}

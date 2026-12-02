@@ -44,10 +44,10 @@ type dashDetailLogMsg struct {
 	result fleet.NodeResult
 }
 
-// openDetail opens the full-screen view on the node under the cursor and
+// openNodeDetail opens the full-screen view on the node under the cursor and
 // starts its log tail. The cursor does not move, so the node in view is
 // entries[cursor] for as long as the view stays open.
-func (m *dashModel) openDetail() tea.Cmd {
+func (m *dashModel) openNodeDetail() tea.Cmd {
 	m.detail = true
 	m.detailLogGen++
 	m.detailLogBusy = false
@@ -57,7 +57,7 @@ func (m *dashModel) openDetail() tea.Cmd {
 	m.detailLogContent = ""
 	m.detailLogNote = ""
 
-	e := m.entries[m.cursor]
+	e := m.entries[m.nodeIndex()]
 	if e.node == nil {
 		// The entry never became a node — there is no log call to make, and
 		// the standing outcome is the whole story for the life of the view.
@@ -87,7 +87,7 @@ func (m *dashModel) updateDetailKey(msg tea.KeyMsg) tea.Cmd {
 	case "w":
 		m.detailLogClip = !m.detailLogClip
 	case "s":
-		if len(m.entries) > 0 && m.actions[m.cursor].verb == "" {
+		if len(m.entries) > 0 && m.actions[m.nodeIndex()].verb == "" {
 			return m.beginAction("start")
 		}
 	case "k":
@@ -104,7 +104,7 @@ func (m *dashModel) updateDetailKey(msg tea.KeyMsg) tea.Cmd {
 			m.abortAction()
 		}
 	case "x":
-		if len(m.entries) > 0 && m.actions[m.cursor].verb == "" {
+		if len(m.entries) > 0 && m.actions[m.nodeIndex()].verb == "" {
 			m.confirm = true
 		}
 	}
@@ -119,7 +119,7 @@ func (m *dashModel) startDetailLogRound() tea.Cmd {
 	if m.detailLogBusy {
 		return nil
 	}
-	e := m.entries[m.cursor]
+	e := m.entries[m.nodeIndex()]
 	if e.node == nil {
 		return nil
 	}
@@ -193,8 +193,9 @@ func (m *dashModel) detailSectionHeights() (metrics, log int) {
 // for the node the view is open on, in the board's current format at the full
 // view's width.
 func (m *dashModel) detailNodeLines() []string {
-	e := m.entries[m.cursor]
-	lines, _ := dashNodeView(e.name, m.results[m.cursor], m.actions[m.cursor],
+	i := m.nodeIndex()
+	e := m.entries[i]
+	lines, _ := dashNodeView(e.name, m.results[i], m.actions[i],
 		dashNow(), dashStaleAfter(e.kind), m.gauge, barLineW)
 	return lines
 }
@@ -217,7 +218,7 @@ func detailLogLines(content, note string) []string {
 // output — a divider, and the footer naming the view's keys.
 func (m dashModel) detailView() string {
 	w := m.effWidth()
-	e := m.entries[m.cursor]
+	e := m.entries[m.nodeIndex()]
 	metricsLines, avail := m.detailSectionHeights()
 
 	detail := m.fleetPath
