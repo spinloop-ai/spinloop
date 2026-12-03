@@ -148,19 +148,53 @@ as the plane reports it — not on whether this machine has a record of it. A
 - **WHEN** two nodes are deployed with different CIDRs
 - **THEN** each instance admits only its own CIDR
 
-### Requirement: An **existing** node SHALL NOT be
+### Requirement: A new node with no CIDR is reached through the gateway
 
-An **existing** node SHALL NOT be defaulted: widening a shared node's
+When a new node's caller address cannot be detected, deploy SHALL send no
+CIDR. The plane SHALL then create the node's group admitting the gateway and
+the control plane only when a gateway is deployed, and SHALL refuse with a
+400 naming `allowedCidr`, creating nothing, when none is.
+
+#### Scenario: A new node with no CIDR is reached through the gateway
+
+- **WHEN** deploy creates a node, the caller's address cannot be detected,
+  and a gateway is deployed
+- **THEN** the node's group admits the gateway's and the control plane's
+  security groups and no CIDR
+
+#### Scenario: A new node with no CIDR and no gateway is refused
+
+- **WHEN** deploy creates a node with no CIDR and no gateway is deployed
+- **THEN** the plane refuses naming `allowedCidr` and creates nothing
+
+### Requirement: Every deploy re-admits the gateway and the control plane
+
+Every deploy SHALL bring the node's gateway and control-plane rules up to
+date with the security groups the gateway and the control plane hold now,
+whether or not a CIDR is stated, so a redeploy re-admits a control plane or
+gateway whose security group has changed since the node was first deployed.
+
+#### Scenario: A redeploy re-admits a replaced control plane
+
+- **WHEN** a node's group admits a control-plane security group that no
+  longer exists, and the node is redeployed
+- **THEN** the group admits the control plane's current security group on
+  the engine and daemon ports, and the old one on neither
+
+### Requirement: An existing node's CIDR is never defaulted
+
+An **existing** node's CIDR SHALL NOT be defaulted: widening a shared node's
 ingress to whichever colleague is deploying this minute is not a safe
-default, so deploy SHALL refuse, naming `--allowed-cidr` as the fix and
-leaving the node's existing ingress alone.
+default. A redeploy without a stated CIDR SHALL keep the CIDRs the node's
+group already admits on the engine port, and SHALL say that the ingress is
+unchanged.
 
-#### Scenario: An existing node without a stated CIDR is refused
+#### Scenario: An existing node without a stated CIDR keeps its CIDR
 
-- **WHEN** deploy targets a node the plane already holds and states no
-  CIDR
-- **THEN** it refuses naming `--allowed-cidr`, leaves the node's existing
-  ingress unchanged, and deploys nothing
+- **WHEN** deploy targets a node the plane already holds, with `--overwrite`
+  and no CIDR
+- **THEN** it deploys, sends no CIDR and detects no address from the caller,
+  and the node's group keeps the CIDRs it admitted
 
 #### Scenario: A stated CIDR is applied to the existing node
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,11 +29,15 @@ func stubBootstrapSeams(t *testing.T, alreadyDeployed bool) *[]recordedStep {
 	origRun, origDl := runStep, downloadFn
 	origAcct, origStack := accountFn, stackDeployedFn
 	origPre := preflightFn
+	origNodes, origSG := nodeIngressFn, controlPlaneSGFn
 	t.Cleanup(func() {
 		runStep, downloadFn = origRun, origDl
 		accountFn, stackDeployedFn = origAcct, origStack
 		preflightFn = origPre
+		nodeIngressFn, controlPlaneSGFn = origNodes, origSG
 	})
+	nodeIngressFn = func(context.Context, aws.Config) ([]cloud.NodeIngress, error) { return nil, nil }
+	controlPlaneSGFn = func(context.Context, aws.Config, string) (string, error) { return "sg-plane", nil }
 
 	runStep = func(_ context.Context, _ string, argv []string, workDir string, env []string) error {
 		steps = append(steps, recordedStep{argv: argv, dir: workDir, env: env})
@@ -447,5 +452,98 @@ func TestResolveRegion_MatchesPlaneSearch(t *testing.T) {
 	}
 	if got := resolveRegion("us-west-2"); got != "us-west-2" {
 		t.Errorf("the flag should win: got %q", got)
+	}
+}
+
+// A bootstrap leaves every node whose group does not admit the control
+// plane's current security group unable to start, so it names each one with
+// the redeploy that fixes it, and says nothing about a node that is fine.
+func TestBootstrap_WarnsOfNodesTheControlPlaneCannotReach(t *testing.T) {
+	isolateConfig(t)
+	stubAWSEnv(t)
+	stubBootstrapSeams(t, true)
+	nodeIngressFn = func(context.Context, aws.Config) ([]cloud.NodeIngress, error) {
+		return []cloud.NodeIngress{
+			{Node: "dev-1", DaemonSources: []string{"sg-old"}},
+			{Node: "dev-2", DaemonSources: []string{"sg-plane"}},
+		}, nil
+	}
+	out := captureStderr(t, func() {
+		if err := cmdCloudBootstrap([]string{"--region", "us-east-1", "--yes"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, want := range []string{
+		"WARNING: 1 existing cloud node will not start until redeployed",
+		"spinloop cloud deploy --node dev-1 --overwrite\n",
+		"spinloop fleet deploy --all --overwrite",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "--node dev-2") {
+		t.Errorf("a node admitting the control plane should not be named:\n%s", out)
+	}
+	if strings.Contains(out, "\033[") {
+		t.Errorf("a redirected stderr should carry no escape codes:\n%q", out)
+	}
+}
+
+func TestBootstrap_NoWarningWhenEveryNodeAdmitsThePlane(t *testing.T) {
+	isolateConfig(t)
+	stubAWSEnv(t)
+	stubBootstrapSeams(t, true)
+	nodeIngressFn = func(context.Context, aws.Config) ([]cloud.NodeIngress, error) {
+		return []cloud.NodeIngress{{Node: "dev-1", DaemonSources: []string{"sg-plane"}}}, nil
+	}
+	out := captureStderr(t, func() {
+		if err := cmdCloudBootstrap([]string{"--region", "us-east-1", "--yes"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if strings.Contains(out, "will not start until redeployed") || strings.Contains(out, "could not check") {
+		t.Errorf("no node is cut off, so nothing should be warned of:\n%s", out)
+	}
+}
+
+// Creating the stack from nothing always gives it a new control-plane
+// security group, so existing nodes are named before the operator confirms.
+func TestBootstrap_PlanWarnsBeforeRecreatingThePlane(t *testing.T) {
+	isolateConfig(t)
+	stubAWSEnv(t)
+	steps := stubBootstrapSeams(t, false)
+	nodeIngressFn = func(context.Context, aws.Config) ([]cloud.NodeIngress, error) {
+		return []cloud.NodeIngress{{Node: "dev-4", DaemonSources: []string{"sg-old"}}}, nil
+	}
+	out := captureStderr(t, func() {
+		if err := cmdCloudBootstrap([]string{"--region", "us-east-1", "--dry-run"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if len(*steps) != 0 {
+		t.Fatalf("--dry-run ran %v", *steps)
+	}
+	for _, want := range []string{"WARNING: 1 existing cloud node", "deployed against an earlier one", "--node dev-4 --overwrite"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("plan missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestBootstrap_FailedNodeCheckStillWarns(t *testing.T) {
+	isolateConfig(t)
+	stubAWSEnv(t)
+	stubBootstrapSeams(t, true)
+	nodeIngressFn = func(context.Context, aws.Config) ([]cloud.NodeIngress, error) {
+		return nil, errors.New("access denied")
+	}
+	out := captureStderr(t, func() {
+		if err := cmdCloudBootstrap([]string{"--region", "us-east-1", "--yes"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "could not check") || !strings.Contains(out, "access denied") {
+		t.Errorf("a failed check should say so:\n%s", out)
 	}
 }

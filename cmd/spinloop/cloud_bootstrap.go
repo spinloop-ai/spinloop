@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/spf13/cobra"
 	"github.com/spinloop-ai/spinloop/internal/cloud"
+	"golang.org/x/term"
 )
 
 // controlPlaneStackName is the CloudFormation stack holding the account-level
@@ -31,12 +32,14 @@ const controlPlaneStackName = cloud.ControlPlaneStackName
 type stepRunner func(ctx context.Context, name string, argv []string, workDir string, env []string) error
 
 var (
-	runStep         stepRunner = execStep
-	downloadFn                 = cloud.DownloadRemote
-	accountFn                  = cloud.CallerIdentity
-	stackDeployedFn            = cloud.ControlPlaneStackDeployed
-	bakedFn                    = cloud.BakedRunners
-	preflightFn                = checkNodeAndPackageManager
+	runStep          stepRunner = execStep
+	downloadFn                  = cloud.DownloadRemote
+	accountFn                   = cloud.CallerIdentity
+	stackDeployedFn             = cloud.ControlPlaneStackDeployed
+	bakedFn                     = cloud.BakedRunners
+	preflightFn                 = checkNodeAndPackageManager
+	nodeIngressFn               = cloud.NodeIngresses
+	controlPlaneSGFn            = cloud.ControlPlaneSecurityGroup
 )
 
 // controlPlaneVersionEnv is read by the CDK app (remote/lib/config.ts) to stamp
@@ -208,6 +211,7 @@ func runCloudBootstrap(hfToken, ref, dir, region string, dryRun, assumeYes bool,
 	// AWS is best-effort for the plan; it is hard-required for a real run.
 	account := "unknown"
 	alreadyBootstrapped := false
+	var existingNodes []cloud.NodeIngress
 	cfg, credsErr := loadCreds(ctx, resolvedRegion)
 	if credsErr == nil {
 		if acct, err := accountFn(ctx, cfg); err == nil {
@@ -215,6 +219,9 @@ func runCloudBootstrap(hfToken, ref, dir, region string, dryRun, assumeYes bool,
 		}
 		if dep, err := stackDeployedFn(ctx, cfg, controlPlaneStackName); err == nil {
 			alreadyBootstrapped = dep
+		}
+		if nodes, err := nodeIngressFn(ctx, cfg); err == nil {
+			existingNodes = nodes
 		}
 	}
 
@@ -234,6 +241,13 @@ func runCloudBootstrap(hfToken, ref, dir, region string, dryRun, assumeYes bool,
 	}
 
 	renderBootstrapPlan(account, resolvedRegion, loc.ref, loc.dir, alreadyBootstrapped, pm)
+	// A stack created from nothing always gets a new control-plane security
+	// group, while the nodes' own groups (made by the deploy Lambda, outside
+	// the stack) still admit the one an earlier stack had.
+	if !alreadyBootstrapped && len(existingNodes) > 0 {
+		renderNodeAccessWarning(os.Stderr, existingNodes,
+			"this creates a new control plane, and these nodes were deployed against an earlier one.")
+	}
 
 	if dryRun {
 		return nil
@@ -261,7 +275,69 @@ func runCloudBootstrap(hfToken, ref, dir, region string, dryRun, assumeYes bool,
 	fmt.Println("  spinloop cloud bake <runner>         # bakes the AMI(s) a node runs from; waits until available")
 	fmt.Println("  spinloop cloud deploy --node <name> # names a cloud node; discovers this control plane")
 
+	warnUnreachableNodes(ctx, cfg)
+
 	return pruneSourceCaches(loc)
+}
+
+// warnUnreachableNodes reads, after a bootstrap, every cloud node's security
+// group and the control plane's current one, and prints the node-access
+// warning for each node whose group does not admit the control plane on the
+// daemon port. When either read fails it prints a shorter warning with the
+// same fix.
+func warnUnreachableNodes(ctx context.Context, cfg aws.Config) {
+	nodes, err := nodeIngressFn(ctx, cfg)
+	if err == nil && len(nodes) == 0 {
+		return
+	}
+	var sg string
+	if err == nil {
+		sg, err = controlPlaneSGFn(ctx, cfg, controlPlaneStackName)
+		if err == nil && sg == "" {
+			err = errors.New("the stack has no control-plane security group")
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "\nWarning: could not check whether existing cloud nodes admit the control plane (%v).\n"+
+			"If a node deployed before this bootstrap does not start, redeploy it: spinloop cloud deploy --node <name> --overwrite\n", err)
+		return
+	}
+	var cut []cloud.NodeIngress
+	for _, n := range nodes {
+		if !n.AdmitsDaemonFrom(sg) {
+			cut = append(cut, n)
+		}
+	}
+	if len(cut) > 0 {
+		renderNodeAccessWarning(os.Stderr, cut,
+			"these nodes' groups do not admit the control plane's current security group.")
+	}
+}
+
+// renderNodeAccessWarning writes the warning that the control plane cannot
+// reach the given nodes' daemons until each is redeployed, followed by the
+// redeploy command for each. why completes the sentence that explains the
+// cause. The heading is bold red when w is a terminal.
+func renderNodeAccessWarning(w *os.File, nodes []cloud.NodeIngress, why string) {
+	noun := "nodes"
+	if len(nodes) == 1 {
+		noun = "node"
+	}
+	heading := fmt.Sprintf("WARNING: %d existing cloud %s will not start until redeployed", len(nodes), noun)
+	if term.IsTerminal(int(w.Fd())) {
+		heading = "\033[1m" + ansiRed + heading + ansiReset
+	}
+	fmt.Fprintf(w, "\n%s\n\n", heading)
+	fmt.Fprintln(w, "  The control plane reaches each node's daemon through the node's own security")
+	fmt.Fprintf(w, "  group, but %s\n", why)
+	fmt.Fprintln(w, "  Until a node is redeployed, a start launches its instance but never starts")
+	fmt.Fprintln(w, "  the engine, and times out.")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "  Redeploy each one from its Spinloop:")
+	for _, n := range nodes {
+		fmt.Fprintf(w, "    spinloop cloud deploy --node %s --overwrite\n", n.Node)
+	}
+	fmt.Fprintln(w, "  or, for a fleet's cloud nodes: spinloop fleet deploy --all --overwrite")
 }
 
 // runBootstrapSequence runs the package-manager/cdk steps in the sources

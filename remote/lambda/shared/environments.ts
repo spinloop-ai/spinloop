@@ -212,7 +212,7 @@ interface IngressRule {
  */
 function desiredIngress(
   port: number,
-  allowedCidr: string,
+  allowedCidrs: string[],
   gatewaySgId: string | null,
   controlPlaneSgId: string | null,
 ): IngressRule[] {
@@ -220,13 +220,18 @@ function desiredIngress(
     IpProtocol: 'tcp',
     FromPort: port,
     ToPort: port,
-    IpRanges: [{ CidrIp: allowedCidr, Description: 'OpenAI-compatible API' }],
   };
+  if (allowedCidrs.length > 0) {
+    engineRule.IpRanges = allowedCidrs.map((cidr) => ({ CidrIp: cidr, Description: 'OpenAI-compatible API' }));
+  }
   const engineSgs = [gatewaySgId, controlPlaneSgId].filter((id): id is string => !!id);
   if (engineSgs.length > 0) {
     engineRule.UserIdGroupPairs = engineSgs.map((id) => ({ GroupId: id }));
   }
-  const wanted = [engineRule];
+  const wanted: IngressRule[] = [];
+  if (engineRule.IpRanges || engineRule.UserIdGroupPairs) {
+    wanted.push(engineRule);
+  }
   if (controlPlaneSgId) {
     wanted.push({
       IpProtocol: 'tcp',
@@ -240,7 +245,7 @@ function desiredIngress(
 
 /** A rule's identity, so two lists of rules compare without port-ordering. */
 function ingressIdentity(rule: { FromPort?: number; IpRanges?: Array<{ CidrIp?: string }>; UserIdGroupPairs?: Array<{ GroupId?: string }> }): string {
-  const cidr = rule.IpRanges?.[0]?.CidrIp;
+  const cidr = (rule.IpRanges ?? []).map((r) => r.CidrIp).filter(Boolean).sort().join(',');
   const sgs = (rule.UserIdGroupPairs ?? []).map((p) => p.GroupId).filter(Boolean).sort().join(',');
   if (cidr && sgs) {
     return `cidr+sg:${rule.FromPort}:${cidr}:${sgs}`;
@@ -252,6 +257,38 @@ function ingressIdentity(rule: { FromPort?: number; IpRanges?: Array<{ CidrIp?: 
     return `sg:${rule.FromPort}:${sgs}`;
   }
   return `other:${rule.FromPort}:${JSON.stringify(rule)}`;
+}
+
+/**
+ * Thrown by ensureEnvSecurityGroup for a node with no security group yet, no
+ * allowed CIDR and no gateway: the group would admit no client at all.
+ */
+export class MissingIngressError extends Error {
+  constructor(env: string) {
+    super(
+      `node ${JSON.stringify(env)} has no security group yet and no gateway is deployed to reach it — provide allowedCidr`,
+    );
+    this.name = 'MissingIngressError';
+  }
+}
+
+/** The CIDRs a group's current rules admit on the serving port, in order, without repeats. */
+function currentCidrs(
+  current: Array<{ FromPort?: number; ToPort?: number; IpRanges?: Array<{ CidrIp?: string }> }>,
+  port: number,
+): string[] {
+  const cidrs: string[] = [];
+  for (const rule of current) {
+    if (rule.FromPort === undefined || rule.ToPort === undefined || rule.FromPort > port || port > rule.ToPort) {
+      continue;
+    }
+    for (const range of rule.IpRanges ?? []) {
+      if (range.CidrIp && !cidrs.includes(range.CidrIp)) {
+        cidrs.push(range.CidrIp);
+      }
+    }
+  }
+  return cidrs;
 }
 
 /** Whether the current ingress is exactly the wanted one. */
@@ -269,6 +306,13 @@ function ingressMatches(current: Array<{ FromPort?: number; IpRanges?: Array<{ C
  * environment — each environment scopes who can reach its own instance — so on
  * a CIDR or source change the old rules are revoked before the new ones are
  * authorised.
+ *
+ * An empty `allowedCidr` keeps the CIDRs the group already admits on the
+ * serving port, while the gateway and control-plane rules are still brought up
+ * to date — so a redeploy with no CIDR re-admits a control plane or gateway
+ * whose security group has changed. A group that does not exist yet may be
+ * created with no CIDR only when a gateway is deployed to reach it; otherwise
+ * it throws MissingIngressError.
  */
 export async function ensureEnvSecurityGroup(
   env: string,
@@ -279,6 +323,9 @@ export async function ensureEnvSecurityGroup(
   controlPlaneSgId?: string | null,
 ): Promise<string> {
   let groupId = await findEnvSecurityGroup(env);
+  if (!groupId && !allowedCidr && !gatewaySgId) {
+    throw new MissingIngressError(env);
+  }
   if (!groupId) {
     const created = await ec2.send(
       new CreateSecurityGroupCommand({
@@ -307,7 +354,8 @@ export async function ensureEnvSecurityGroup(
     new DescribeSecurityGroupsCommand({ GroupIds: [groupId] }),
   );
   const current = described.SecurityGroups?.[0]?.IpPermissions ?? [];
-  const wanted = desiredIngress(port, allowedCidr, gatewaySgId ?? null, controlPlaneSgId ?? null);
+  const cidrs = allowedCidr ? [allowedCidr] : currentCidrs(current, port);
+  const wanted = desiredIngress(port, cidrs, gatewaySgId ?? null, controlPlaneSgId ?? null);
   if (ingressMatches(current, wanted)) {
     return groupId;
   }
