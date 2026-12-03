@@ -1,29 +1,13 @@
 # Spec Delta
 
-## MODIFIED Requirements
+## ADDED Requirements
 
-### Requirement: Showing the deployed gateway
+### Requirement: Show prints the version the gateway reported
 
-The CLI SHALL provide `spinloop gateway show`, which SHALL print the
-deployed gateway's Function URL and the state of the gateway stack — the
-address the fleet is served under, and whether the deploy is healthy — and
-SHALL print the version the deployed gateway reported, probed from the
-gateway's own `/health`. The probe SHALL be made with the caller token,
-supplied the way the deploy supplies it (`--api-token` or the
-`SPINLOOP_API_TOKEN` environment variable), and SHALL be a read-only request
-to the gateway it reports, never a mutation. The command SHALL read the live
-state of the gateway stack — its outputs and status — without mutating
-anything.
-
-#### Scenario: Show prints the URL and the stack state
-
-- **WHEN** the user runs `spinloop gateway show`
-- **THEN** the output names the Function URL, the gateway stack and its state, and the region
-
-#### Scenario: Verbose adds the diagnostics
-
-- **WHEN** the user runs `spinloop gateway show --verbose`
-- **THEN** the output also names the function's name, runtime, memory, timeout and log group, and the VPC with its subnets and security groups
+The command SHALL also print the version the gateway reported, probed from the
+gateway's own `/health` — a read-only request to the Function URL the stack
+publishes, made with the caller token (`--api-token` or the
+`SPINLOOP_API_TOKEN` environment variable). The probe is never a mutation.
 
 #### Scenario: Show prints the version the gateway reported
 

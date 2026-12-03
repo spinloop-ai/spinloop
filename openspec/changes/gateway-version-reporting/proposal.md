@@ -21,8 +21,8 @@ The gateway is the fleet's front door — agents, the orchestrator and the dashb
 
 ### Modified Capabilities
 
-- `fleet-gateway`: the health path's response carries the gateway's build-time version string.
-- `lambda-gateway-hosting`: `spinloop gateway show` prints the gateway's version, probed from the gateway's own `/health`, in both the cloud-hosted and the non-cloud-hosted scenarios.
+- `fleet-gateway`: the health path's response carries the gateway's build-time version string; and `spinloop gateway show` gains the non-cloud-hosted path — reading the fleet file's gateway section and probing it, with no AWS at all.
+- `lambda-gateway-hosting`: `spinloop gateway show` prints the version the gateway reported, probed from the gateway's own `/health`.
 
 ## Impact
 
