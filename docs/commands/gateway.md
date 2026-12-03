@@ -127,11 +127,10 @@ gateway adds no instance, no EIP and no always-on machine of its own — the
 price of the gateway living inside the VPC is the NAT gateways (one per AZ)
 the control plane gains for it.
 
-The environment deploy reconciles the ingress whenever it supplies an
-allowed CIDR — so after a gateway deploy, re-run the environment deploy
-(`spinloop cloud deploy --node <env> --overwrite --allowed-cidr <your
-address>`) to admit the gateway, and a destroyed gateway stops being admitted
-on the next such deploy. The
+Every environment deploy brings the ingress up to date — so after a gateway
+deploy, re-run the environment deploy (`spinloop cloud deploy --node <env>
+--overwrite`) to admit the gateway, and a destroyed gateway stops being
+admitted on the next deploy. The
 engines' ingress is never widened to `0.0.0.0/0`; the per-environment scoped
 ingress is preserved.
 

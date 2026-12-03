@@ -726,18 +726,76 @@ func TestCloudDeploy_OverwriteGuard(t *testing.T) {
 		}
 	})
 
-	t.Run("--overwrite widens ingress only when told to", func(t *testing.T) {
-		// The node already exists, so defaulting its ingress to whichever
-		// IP is deploying this minute would quietly rewrite a colleague's
-		// security group. Nothing changes without the CIDR being named.
+	// The node already exists, so defaulting its ingress to whichever IP is
+	// deploying this minute would quietly rewrite a colleague's security
+	// group. Without --allowed-cidr the redeploy goes ahead with no CIDR, which
+	// the plane takes as "keep the one the node admits".
+	redeployKeepsIngress := func(t *testing.T, state string, nodes ...cloud.Node) {
+		t.Helper()
 		isolateConfig(t)
 		stubAWSEnv(t)
-		stubDeploySeams(t, "https://unused", "undeployed", colleagues)
+		gotCidr := "unset"
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				AllowedCidr string `json:"allowedCidr"`
+			}
+			bodyBytes, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(bodyBytes, &body)
+			gotCidr = body.AllowedCidr
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(deployBody))
+		}))
+		defer server.Close()
+		stubDeploySeams(t, server.URL, state, nodes...)
 		writeDeploySpinloopCwd(t)
-		err := cmdCloudDeploy([]string{"--node", "testenv", "--overwrite"})
-		if err == nil || !strings.Contains(err.Error(), "--allowed-cidr") {
-			t.Errorf("want a refusal naming --allowed-cidr, got %v", err)
+		out := captureStdout(t, func() {
+			if err := cmdCloudDeploy([]string{"--node", "testenv", "--overwrite"}); err != nil {
+				t.Errorf("cmdCloudDeploy --overwrite: %v", err)
+			}
+		})
+		if !strings.Contains(out, "ingress: unchanged") {
+			t.Errorf("expected the deploy to say the ingress is unchanged, got:\n%s", out)
 		}
+		if gotCidr != "" {
+			t.Errorf("allowedCidr = %q, want none sent, not the detected address", gotCidr)
+		}
+	}
+
+	t.Run("a first deploy with no detectable IP is sent with no CIDR", func(t *testing.T) {
+		// The plane accepts it when a gateway is deployed to reach the node,
+		// and refuses it otherwise; the CLI does not refuse it first.
+		isolateConfig(t)
+		stubAWSEnv(t)
+		gotCidr := "unset"
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				AllowedCidr string `json:"allowedCidr"`
+			}
+			bodyBytes, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(bodyBytes, &body)
+			gotCidr = body.AllowedCidr
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(deployBody))
+		}))
+		defer server.Close()
+		stubDeploySeams(t, server.URL, "undeployed")
+		detectPublicCIDRFn = func(context.Context) (string, error) { return "", fmt.Errorf("network error") }
+		writeDeploySpinloopCwd(t)
+		out := captureStdout(t, func() {
+			if err := cmdCloudDeploy([]string{"--node", "testenv"}); err != nil {
+				t.Errorf("cmdCloudDeploy: %v", err)
+			}
+		})
+		if !strings.Contains(out, "ingress: the gateway only") {
+			t.Errorf("expected the deploy to say the node is reachable through the gateway only, got:\n%s", out)
+		}
+		if gotCidr != "" {
+			t.Errorf("allowedCidr = %q, want none", gotCidr)
+		}
+	})
+
+	t.Run("--overwrite without a CIDR keeps the node's ingress", func(t *testing.T) {
+		redeployKeepsIngress(t, "undeployed", colleagues)
 	})
 
 	t.Run("--overwrite with a CIDR proceeds", func(t *testing.T) {
@@ -772,15 +830,8 @@ func TestCloudDeploy_OverwriteGuard(t *testing.T) {
 		}
 	})
 
-	t.Run("a live node's ingress needs naming too", func(t *testing.T) {
-		isolateConfig(t)
-		stubAWSEnv(t)
-		stubDeploySeams(t, "https://unused", "running")
-		writeDeploySpinloopCwd(t)
-		err := cmdCloudDeploy([]string{"--node", "testenv", "--overwrite"})
-		if err == nil || !strings.Contains(err.Error(), "--allowed-cidr") {
-			t.Errorf("want a refusal naming --allowed-cidr, got %v", err)
-		}
+	t.Run("a live node's ingress is kept too", func(t *testing.T) {
+		redeployKeepsIngress(t, "running")
 	})
 
 	t.Run("--overwrite with a CIDR over a live instance proceeds", func(t *testing.T) {

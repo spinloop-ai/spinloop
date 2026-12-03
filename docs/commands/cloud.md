@@ -501,12 +501,16 @@ resolved text; a malformed reference fails the deploy naming the offending
 keyword, PARAM key or preset line, and nothing is sent.
 
 Who may reach the instance is **per node**: `--allowed-cidr` sets it,
-defaulting to your public IP as a `/32` on first deploy. Deploying over a
-node the plane already holds, or whose instance is live, requires
-`--overwrite` **and** a stated `--allowed-cidr`: a redeploy never silently
-clobbers a running instance, and never silently widens a shared node's
-ingress. Re-stating a name the plane shows as somebody else's is exactly the
-moment to look at the address.
+defaulting to your public IP as a `/32` on first deploy. When your public IP
+cannot be detected and a [gateway](gateway.md) is deployed, the node is
+created reachable through the gateway alone. Deploying over a node the plane
+already holds, or whose instance is live, requires `--overwrite`: a redeploy
+never silently clobbers a running instance. A redeploy without
+`--allowed-cidr` keeps the address the node already admits — it never
+widens a shared node's ingress to whoever is deploying — and only brings the
+gateway's and the control plane's access up to date. That is also the fix
+for a node deployed before the control plane was torn down and bootstrapped
+again: `spinloop cloud deploy --node <name> --overwrite`.
 
 The node's instances install spinloop — the daemon that hosts the
 engine — at boot, and `--spinloop-version` pins the release a fresh boot

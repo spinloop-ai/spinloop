@@ -78,6 +78,7 @@ import {
   findControlPlaneSecurityGroupId,
   findGatewaySecurityGroupId,
   GATEWAY_SG_PARAM,
+  MissingIngressError,
 } from '../lambda/shared/environments';
 
 const CIDR_RULE = {
@@ -216,6 +217,50 @@ describe('ensureEnvSecurityGroup — the control plane', () => {
     const rules = authorize.flatMap((c) => (c.input as { IpPermissions: Array<Record<string, unknown>> }).IpPermissions);
     expect(rules).toHaveLength(1);
     expect(rules[0]).toEqual(COMBINED_RULE);
+  });
+});
+
+describe('ensureEnvSecurityGroup — no allowed CIDR', () => {
+  const authorised = () =>
+    (sent.filter((c) => c instanceof AuthorizeSecurityGroupIngressCommand) as AuthorizeSecurityGroupIngressCommand[]).flatMap(
+      (c) => (c.input as { IpPermissions: Array<Record<string, unknown>> }).IpPermissions,
+    );
+
+  it('keeps the CIDR an existing group admits and re-admits a replaced control plane', async () => {
+    // The group still admits the control plane's old security group: the
+    // control-plane stack was torn down and created again.
+    currentRules = [
+      { ...CIDR_RULE, UserIdGroupPairs: [{ GroupId: 'sg-gateway' }, { GroupId: 'sg-old-plane' }] },
+      { ...CONTROL_API_RULE, UserIdGroupPairs: [{ GroupId: 'sg-old-plane' }] },
+    ];
+    await ensureEnvSecurityGroup('glimmer', 'vpc-1', 8000, '', 'sg-gateway', 'sg-control-plane');
+    expect(sent.some((c) => c instanceof RevokeSecurityGroupIngressCommand)).toBe(true);
+    expect(authorised()).toEqual([THREE_SOURCE_RULE, CONTROL_API_RULE]);
+  });
+
+  it('is a no-op when an existing group is already up to date', async () => {
+    currentRules = [{ ...THREE_SOURCE_RULE }, { ...CONTROL_API_RULE }];
+    await ensureEnvSecurityGroup('glimmer', 'vpc-1', 8000, '', 'sg-gateway', 'sg-control-plane');
+    expect(sent.some((c) => c instanceof RevokeSecurityGroupIngressCommand)).toBe(false);
+    expect(sent.some((c) => c instanceof AuthorizeSecurityGroupIngressCommand)).toBe(false);
+  });
+
+  it('creates a new group admitting only the gateway and the control plane when a gateway is deployed', async () => {
+    existingSg = null;
+    const groupId = await ensureEnvSecurityGroup('glimmer', 'vpc-1', 8000, '', 'sg-gateway', 'sg-control-plane');
+    expect(groupId).toBe('sg-new');
+    expect(authorised()).toEqual([
+      { IpProtocol: 'tcp', FromPort: 8000, ToPort: 8000, UserIdGroupPairs: [{ GroupId: 'sg-gateway' }, { GroupId: 'sg-control-plane' }] },
+      CONTROL_API_RULE,
+    ]);
+  });
+
+  it('refuses a new group when no gateway is deployed, creating nothing', async () => {
+    existingSg = null;
+    await expect(ensureEnvSecurityGroup('glimmer', 'vpc-1', 8000, '', null, 'sg-control-plane')).rejects.toBeInstanceOf(
+      MissingIngressError,
+    );
+    expect(sent.some((c) => c instanceof CreateSecurityGroupCommand)).toBe(false);
   });
 });
 

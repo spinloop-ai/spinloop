@@ -12,6 +12,7 @@ import {
   findControlPlaneSecurityGroupId,
   findEnvSecurityGroup,
   findGatewaySecurityGroupId,
+  MissingIngressError,
 } from '../shared/environments';
 import { callerPrincipal, jsonResponse } from '../shared/http';
 import { weightsPresent } from '../shared/seed';
@@ -134,26 +135,25 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
   }
 
   // Create (or update) the environment's own resources. The CIDR is required
-  // the first time — a security group that admits nobody is useless — and
-  // optional afterwards, when an absent value means "leave ingress alone".
+  // the first time unless a gateway is deployed to reach the node — a
+  // security group that admits no client is useless. Afterwards an absent
+  // CIDR keeps the one the group admits. The gateway and control-plane rules
+  // are brought up to date on every deploy, so a redeploy re-admits a control
+  // plane or gateway whose security group has changed since the node was
+  // first deployed.
   let baseUrl: string;
   let apiKeyAction: string;
   let daemonTokenAction: string;
   try {
+    // Checked before the EIP is allocated, so a refused deploy creates nothing.
+    const gatewaySgId = await findGatewaySecurityGroupId();
+    if (!allowedCidr && !gatewaySgId && !(await findEnvSecurityGroup(env))) {
+      return jsonResponse(400, { error: new MissingIngressError(env).message });
+    }
     const eip = await ensureEnvEip(env);
     baseUrl = baseUrlFor(eip.publicIp, PORT);
-    if (allowedCidr) {
-      // The gateway and the control plane, when deployed, are admitted
-      // alongside the deploying machine — both reach this instance regardless
-      // of the deploying machine's address.
-      const gatewaySgId = await findGatewaySecurityGroupId();
-      const controlPlaneSgId = await findControlPlaneSecurityGroupId();
-      await ensureEnvSecurityGroup(env, VPC_ID, PORT, allowedCidr, gatewaySgId, controlPlaneSgId);
-    } else if (!(await findEnvSecurityGroup(env))) {
-      return jsonResponse(400, {
-        error: `node ${JSON.stringify(env)} has no security group yet — provide allowedCidr`,
-      });
-    }
+    const controlPlaneSgId = await findControlPlaneSecurityGroupId();
+    await ensureEnvSecurityGroup(env, VPC_ID, PORT, allowedCidr, gatewaySgId, controlPlaneSgId);
     // A supplied key is a rotation (created or replaced, per the secret's
     // state); without one the secret is generated only if absent and never
     // regenerated. The reply carries the action, never the value.

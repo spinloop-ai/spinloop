@@ -1506,7 +1506,7 @@ type errDeployGuarded struct {
 }
 
 func (e *errDeployGuarded) Error() string {
-	return fmt.Sprintf("the control plane already holds a cloud node named %q%s — pass --overwrite with --allowed-cidr to redeploy over it", e.node, e.what)
+	return fmt.Sprintf("the control plane already holds a cloud node named %q%s — pass --overwrite to redeploy over it", e.node, e.what)
 }
 
 // runDeploy is everything a deploy does once its target is known: validate
@@ -1651,23 +1651,24 @@ func runDeploy(ctx context.Context, spinloopPath, nodeName string, dc inference.
 		return deployOutcome{}, &errDeployGuarded{node: nodeName, what: what}
 	}
 
-	// Ingress is per node. A fresh node needs a CIDR, defaulted to
-	// the caller's own public address. An existing node is never
-	// defaulted: on a shared plane, widening a colleague's ingress to whichever
-	// IP is deploying this minute is not a safe default, so the deploy refuses
-	// and leaves the node's ingress exactly as it stands.
+	// Ingress is per node. A fresh node's CIDR defaults to the caller's own
+	// public address; when that cannot be detected the deploy is sent with
+	// none, which the plane accepts only when a gateway is deployed to reach
+	// the node. An existing node's CIDR is never defaulted: on a shared plane,
+	// widening a colleague's ingress to whichever IP is deploying this minute
+	// is not a safe default. With no --allowed-cidr the plane keeps the CIDR
+	// the node already admits and brings only its gateway and control-plane
+	// rules up to date.
 	allowedCidr := opts.allowedCidr
 	if allowedCidr == "" {
 		if deploymentFound || live {
-			return deployOutcome{}, fmt.Errorf(
-				"cloud node %q already has its own allowed ingress: pass --allowed-cidr to set it "+
-					"(e.g. --allowed-cidr 203.0.113.7/32) — nothing is changed without it", nodeName)
+			fmt.Fprintf(&buf, "  ingress: unchanged (set it with --allowed-cidr)\n")
+		} else if allowedCidr, err = detectPublicCIDRFn(ctx); err != nil {
+			allowedCidr = ""
+			fmt.Fprintf(&buf, "  ingress: the gateway only (could not detect your public IP: %v; set it with --allowed-cidr)\n", err)
+		} else {
+			fmt.Fprintf(&buf, "  ingress: %s (your public IP; override with --allowed-cidr)\n", allowedCidr)
 		}
-		allowedCidr, err = detectPublicCIDRFn(ctx)
-		if err != nil {
-			return deployOutcome{}, fmt.Errorf("detecting your public IP for the allowed CIDR: %w (pass --allowed-cidr)", err)
-		}
-		fmt.Fprintf(&buf, "  ingress: %s (your public IP; override with --allowed-cidr)\n", allowedCidr)
 	}
 
 	resp, err := cloudDeployFn(ctx, cfg, dc, allowedCidr, opts.reseed, apiKey)
