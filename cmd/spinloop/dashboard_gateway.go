@@ -44,20 +44,17 @@ type dashGateway struct {
 	at         time.Time
 	healthSkip bool
 
-	// the details screen's state: the log follow, the probe of the deployed
-	// stack, and the rendered content. All of it resets on every open.
-	logGen        int    // bumped on every open, so a reply from a closed view is discarded
-	logBusy       bool   // a log round is in flight
-	logFollow     bool   // whether the tick is allowed to start a round; f toggles it
-	logClip       bool   // whether long log lines are cut; w toggles it
-	logContent    string // the tailed lines, trimmed to what the pane can show
-	logNote       string // why the pane has no content
-	logFresh      bool   // a fresh open — the next round starts the cursor over
+	// the details screen's state: the probe of the deployed stack, the log
+	// group, the reason the log cannot be streamed, and the toggle for the
+	// lambda lifecycle lines. All of it resets on every open, except the
+	// follow cursor, which the log rounds resume through.
+	logFresh      bool // a fresh open — the next round starts the cursor over
 	cursor        *cloud.FollowCursor
 	probeDone     bool   // the probe has answered, one way or the other
 	cloudDeployed bool   // the stack is deployed and the group is known
 	logGroup      string // the function's log group, when cloud-deployed
 	note          string // the reason the log cannot be streamed
+	showEvents    bool   // whether the lambda START/END/REPORT lines are shown; e toggles it
 }
 
 // gatewayCardFor builds the card from the resolved fleet file's gateway
@@ -182,12 +179,12 @@ var fetchGatewayLogsFn = cloud.FetchGatewayLogs
 // behind the newest event. It never starts a second round over one still in
 // flight, and it never probes the stack twice for one open.
 func (m *dashModel) startGatewayLogRound() tea.Cmd {
-	if m.gw == nil || m.gw.logBusy {
+	if m.gw == nil || m.detailLog.busy {
 		return nil
 	}
 	g := m.gw
-	g.logBusy = true
-	gen := g.logGen
+	m.detailLog.busy = true
+	gen := m.detailLog.gen
 	fresh := g.logFresh
 	g.logFresh = false
 	cursor := g.cursor
@@ -219,24 +216,21 @@ func (m *dashModel) startGatewayLogRound() tea.Cmd {
 // always the gateway.
 func (m *dashModel) openGatewayDetail() tea.Cmd {
 	g := m.gw
-	g.logGen++
-	g.logBusy = false
-	g.logFollow = true
-	g.logClip = false
-	g.logContent = ""
-	g.logNote = ""
+	m.detail = true
+	m.detailLog.reset()
 	g.logFresh = true
 	g.probeDone = false
 	g.cloudDeployed = false
 	g.logGroup = ""
 	g.note = ""
-	m.detail = true
+	g.showEvents = false
 	return tea.Batch(detailLogTickCmd(), m.startGatewayLogRound())
 }
 
 // updateGatewayDetailKey answers the keys the gateway's details screen reads:
 // escape to close, f to pause or resume the log follow, w to turn wrapping
-// on and off. The start, stop, keep and abort keys drive nothing — the card
+// on and off, and e to show or hide the lambda START/END/REPORT lifecycle
+// lines. The start, stop, keep and abort keys drive nothing — the card
 // offers no actions — and the quit key is the grid's only.
 func (m *dashModel) updateGatewayDetailKey(msg tea.KeyMsg) tea.Cmd {
 	g := m.gw
@@ -244,9 +238,11 @@ func (m *dashModel) updateGatewayDetailKey(msg tea.KeyMsg) tea.Cmd {
 	case "esc":
 		m.detail = false
 	case "f":
-		g.logFollow = !g.logFollow
+		m.detailLog.follow = !m.detailLog.follow
 	case "w":
-		g.logClip = !g.logClip
+		m.detailLog.clip = !m.detailLog.clip
+	case "e":
+		g.showEvents = !g.showEvents
 	}
 	return nil
 }
@@ -263,8 +259,8 @@ func (m *dashModel) applyGatewayLog(msg dashGatewayLogMsg) {
 		g.cloudDeployed = false
 		g.logGroup = ""
 		g.note = msg.probeErr.Error()
-		if g.logContent == "" {
-			g.logNote = g.note
+		if m.detailLog.content == "" {
+			m.detailLog.note = g.note
 		}
 		return
 	}
@@ -272,14 +268,14 @@ func (m *dashModel) applyGatewayLog(msg dashGatewayLogMsg) {
 	g.logGroup = msg.group
 	g.note = ""
 	if msg.err != nil {
-		if g.logContent == "" {
-			g.logNote = msg.err.Error()
+		if m.detailLog.content == "" {
+			m.detailLog.note = msg.err.Error()
 		}
 		return
 	}
 	if len(msg.events) == 0 {
-		if g.logContent == "" {
-			g.logNote = "waiting for the log…"
+		if m.detailLog.content == "" {
+			m.detailLog.note = "waiting for the log…"
 		}
 		return
 	}
@@ -288,8 +284,8 @@ func (m *dashModel) applyGatewayLog(msg dashGatewayLogMsg) {
 		b.WriteString(e.Message)
 		b.WriteByte('\n')
 	}
-	g.logContent = lastLines(g.logContent+b.String(), m.gatewayLogCapacity())
-	g.logNote = ""
+	m.detailLog.add(b.String(), m.gatewayLogCapacity())
+	m.detailLog.note = ""
 }
 
 // gatewayLogCapacity is how many lines of log the pane has room for, given
@@ -297,25 +293,39 @@ func (m *dashModel) applyGatewayLog(msg dashGatewayLogMsg) {
 // the accumulated content, so the buffer never holds more than the view can
 // ever show.
 func (m *dashModel) gatewayLogCapacity() int {
-	_, avail := m.gatewaySectionHeights()
+	_, avail := m.detailSectionHeights(len(m.gatewayStatusLines()))
 	return avail
 }
 
-// gatewaySectionHeights splits the frame's rows between the status section
-// (the address and status lines) and the log section (whatever remains after
-// the header, footer, and the three dividers around the three sections),
-// floored at one row each.
-func (m *dashModel) gatewaySectionHeights() (status, log int) {
-	status = len(m.gatewayStatusLines())
-	if status < 1 {
-		status = 1
+// lambdaLifecycleLine reports whether a log line is a Lambda lifecycle line —
+// the START, END or REPORT line the runtime writes for each invocation —
+// noise for a gateway whose pane is meant for the gateway's own output. The
+// RequestId requirement keeps an app line that happens to start with one of
+// those words (a request's own "START processing" log) from being mistaken
+// for one.
+func lambdaLifecycleLine(line string) bool {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return false
 	}
-	const fixedRows = 5 // header + divider + divider + divider + footer
-	log = m.effHeight() - fixedRows - status
-	if log < 1 {
-		log = 1
+	if fields[0] != "START" && fields[0] != "END" && fields[0] != "REPORT" {
+		return false
 	}
-	return status, log
+	return strings.Contains(line, "RequestId")
+}
+
+// dropLambdaLifecycleLines filters a pane's lines down to the gateway's own
+// output, dropping the lambda lifecycle lines. The filter is a rendering
+// fact, not a retention one: the buffer keeps everything, so toggling the
+// toggle back on shows the lines that were already fetched.
+func dropLambdaLifecycleLines(lines []string) []string {
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if !lambdaLifecycleLine(line) {
+			kept = append(kept, line)
+		}
+	}
+	return kept
 }
 
 // gatewayStatusLines is the status section: the gateway's address and its
@@ -346,9 +356,8 @@ func gatewayStatusLine(g *dashGateway) string {
 // remaining rows — wrapped, by default, the way a terminal wraps its own
 // output — a divider, and the footer naming the view's keys.
 func (m dashModel) gatewayDetailView() string {
-	w := m.effWidth()
 	g := m.gw
-	metricsLines, avail := m.gatewaySectionHeights()
+	metrics := m.gatewayStatusLines()
 
 	detail := m.fleetPath
 	// The log state is shown only for a gateway whose stack was probed and
@@ -360,24 +369,19 @@ func (m dashModel) gatewayDetailView() string {
 		logState := "following"
 		if !g.cloudDeployed {
 			logState = "unavailable"
-		} else if !g.logFollow {
+		} else if !m.detailLog.follow {
 			logState = "paused"
 		}
 		detail += "   log: " + logState
 	}
+	// Wrapping is a rendering fact, not a polling one: it holds the pane
+	// together for a static pane as much as a live tail.
 	wrapState := "on"
-	if g.logClip {
+	if m.detailLog.clip {
 		wrapState = "off"
 	}
 	detail += "   wrap: " + wrapState
-	header := dashTitleBar("fleet dashboard  ·  gateway: "+g.name, detail, w)
-	divider := strings.Repeat("─", w)
-
-	content := m.gatewayStatusLines()
-	for len(content) < metricsLines {
-		content = append(content, "")
-	}
-	logLines := detailLogLines(g.logContent, g.logNote)
+	logLines := m.detailLog.lines()
 	// For a gateway whose stack is not deployed, the pane says so in place of
 	// the log — the limit line the spec requires, plus the probe's reason.
 	if g.probeDone && !g.cloudDeployed {
@@ -385,28 +389,26 @@ func (m dashModel) gatewayDetailView() string {
 		if g.note != "" {
 			logLines = append(logLines, g.note)
 		}
+	} else if !g.showEvents {
+		// The lambda lifecycle lines are noise for a gateway whose pane is
+		// meant for the gateway's own output — hidden by default, toggled
+		// with e. The buffer keeps everything, so showing them again shows
+		// the lines already fetched.
+		logLines = dropLambdaLifecycleLines(logLines)
 	}
-	// The pane counts rows, not lines: a wrapped line contributes as many
-	// rows as it needs, and the tail's newest rows sit at the bottom.
-	logRows := dashLogRows(logLines, w, !g.logClip)
-	if len(logRows) > avail {
-		logRows = logRows[len(logRows)-avail:]
-	}
-
-	parts := make([]string, 0, len(content)+len(logRows)+4)
-	parts = append(parts, header, divider)
-	for _, line := range content {
-		parts = append(parts, dashClip(line, w))
-	}
-	parts = append(parts, divider)
-	parts = append(parts, logRows...)
-	parts = append(parts, divider)
-	parts = append(parts, m.footerLine(w, m.gatewayDetailKeys()))
-	return strings.Join(parts, "\n")
+	return m.detailFrame("fleet dashboard  ·  gateway: "+g.name, detail, metrics, logLines, m.gatewayDetailKeys(), m.detailLog.clip)
 }
 
 // gatewayDetailKeys is the gateway details screen's key help: the keys the
 // screen answers to, and none of the node keys — the card offers no actions.
+// The events key names its state, the way the wrap state is named in the
+// title bar — the events toggle is the screen's own addition, so the hint
+// carries it rather than the header, which the log and wrap states already
+// fill.
 func (m dashModel) gatewayDetailKeys() string {
-	return strings.Join([]string{"esc back", "f follow", "w wrap"}, dashHintGap)
+	events := "off"
+	if m.gw.showEvents {
+		events = "on"
+	}
+	return strings.Join([]string{"esc back", "f follow", "w wrap", "e events " + events}, dashHintGap)
 }

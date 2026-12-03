@@ -517,7 +517,7 @@ func TestDashGatewayPauseResumesLog(t *testing.T) {
 	// Pause the log.
 	m3, _ := mm.Update(dashKey("f"))
 	mm = m3.(*dashModel)
-	if mm.gw.logFollow {
+	if mm.detailLog.follow {
 		t.Fatal("f did not pause the log")
 	}
 	// The header shows the paused state.
@@ -539,7 +539,7 @@ func TestDashGatewayPauseResumesLog(t *testing.T) {
 	mm = m5.(*dashModel)
 	m6, cmd := mm.Update(detailLogTickMsg{})
 	mm = m6.(*dashModel)
-	if !mm.gw.logFollow {
+	if !mm.detailLog.follow {
 		t.Fatal("f did not resume the log")
 	}
 	if cmd == nil {
@@ -582,7 +582,7 @@ func TestDashGatewayStaleReplyLeavesTheInFlightRoundAlone(t *testing.T) {
 	}
 	// Open the screen: gen 1, and the open's own round is in flight.
 	cmd := m.openGatewayDetail()
-	if !m.gw.logBusy {
+	if !m.detailLog.busy {
 		t.Fatal("the open started no round")
 	}
 	// A stale reply from the previous open (gen 0) must not clear the flag
@@ -591,7 +591,7 @@ func TestDashGatewayStaleReplyLeavesTheInFlightRoundAlone(t *testing.T) {
 		{Timestamp: time.Now(), Source: cloud.LogSourceGateway, Message: "stale line", ID: "stale"},
 	}})
 	mm := m2.(*dashModel)
-	if !mm.gw.logBusy {
+	if !mm.detailLog.busy {
 		t.Fatal("a stale reply cleared the in-flight round's busy flag")
 	}
 	if strings.Contains(mm.View(), "stale line") {
@@ -601,7 +601,7 @@ func TestDashGatewayStaleReplyLeavesTheInFlightRoundAlone(t *testing.T) {
 	msg := runOpenedLogRound(t, cmd)
 	m3, _ := mm.Update(msg)
 	mm = m3.(*dashModel)
-	if mm.gw.logBusy {
+	if mm.detailLog.busy {
 		t.Fatal("the current reply did not clear the busy flag")
 	}
 	if !strings.Contains(mm.View(), "fresh line") {
@@ -641,12 +641,12 @@ func TestDashGatewayWrapToggle(t *testing.T) {
 		width:   80, height: 24,
 	}
 	m.openGatewayDetail()
-	if m.gw.logClip {
+	if m.detailLog.clip {
 		t.Fatal("the log does not open wrapped")
 	}
 	m2, _ := m.Update(dashKey("w"))
 	mm := m2.(*dashModel)
-	if !mm.gw.logClip {
+	if !mm.detailLog.clip {
 		t.Fatal("w did not turn wrapping off")
 	}
 	if !strings.Contains(mm.View(), "wrap: off") {
@@ -654,7 +654,7 @@ func TestDashGatewayWrapToggle(t *testing.T) {
 	}
 	m3, _ := mm.Update(dashKey("w"))
 	mm = m3.(*dashModel)
-	if mm.gw.logClip {
+	if mm.detailLog.clip {
 		t.Fatal("w did not turn wrapping back on")
 	}
 }
@@ -723,7 +723,7 @@ func TestDashGatewayLogReadFailureKeepsContent(t *testing.T) {
 	m2, _ := m.Update(msg)
 	mm := m2.(*dashModel)
 	// The next round fails; it must not blank the content that landed first.
-	mm.gw.logBusy = false
+	mm.detailLog.busy = false
 	cmd2 := mm.startGatewayLogRound()
 	msg2, ok := cmd2().(dashGatewayLogMsg)
 	if !ok {
@@ -809,5 +809,164 @@ func TestProbeGatewayStack(t *testing.T) {
 	}
 	if _, err := probeGatewayStack(context.Background()); err == nil {
 		t.Fatal("a stack that is not deployed should be an error")
+	}
+}
+
+// The lambda lifecycle lines are hidden by default: the pane shows the
+// gateway's own output, and the footer names the toggle and its state.
+func TestDashGatewayLifecycleEventsHiddenByDefault(t *testing.T) {
+	origProbe := probeGatewayStack
+	probeGatewayStack = func(ctx context.Context) (string, error) {
+		return "/cloud-vm-llm/lambda/gateway", nil
+	}
+	defer func() { probeGatewayStack = origProbe }()
+	origFetch := fetchGatewayLogsFn
+	fetchGatewayLogsFn = func(ctx context.Context, region, group string, limit int, start time.Time) (cloud.LogResult, error) {
+		return cloud.LogResult{Events: []cloud.LogEvent{
+			{Timestamp: time.Now(), Source: cloud.LogSourceGateway, Message: "START RequestId: abc Version: $LATEST", ID: "1"},
+			{Timestamp: time.Now().Add(time.Millisecond), Source: cloud.LogSourceGateway, Message: "gateway serving request", ID: "2"},
+			{Timestamp: time.Now().Add(time.Millisecond), Source: cloud.LogSourceGateway, Message: "REPORT RequestId: abc\tDuration: 1.46 ms\tMemory Size: 512 MB", ID: "3"},
+		}}, nil
+	}
+	defer func() { fetchGatewayLogsFn = origFetch }()
+
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		cursor:  0,
+		width:   80, height: 24,
+	}
+	cmd := m.openGatewayDetail()
+	msg := runOpenedLogRound(t, cmd)
+	m2, _ := m.Update(msg)
+	mm := m2.(*dashModel)
+	view := mm.View()
+	if !strings.Contains(view, "gateway serving request") {
+		t.Errorf("the pane does not show the gateway's own line:\n%s", view)
+	}
+	if strings.Contains(view, "START RequestId") || strings.Contains(view, "REPORT RequestId") {
+		t.Errorf("the lifecycle lines are shown by default:\n%s", view)
+	}
+	if !strings.Contains(view, "e events off") {
+		t.Errorf("the footer does not name the events toggle:\n%s", view)
+	}
+}
+
+// Pressing e shows the lifecycle lines — the ones already fetched — and the
+// footer names the state; pressing it again hides them. The toggle resets
+// on every open.
+func TestDashGatewayLifecycleEventsToggle(t *testing.T) {
+	origProbe := probeGatewayStack
+	probeGatewayStack = func(ctx context.Context) (string, error) {
+		return "/cloud-vm-llm/lambda/gateway", nil
+	}
+	defer func() { probeGatewayStack = origProbe }()
+	origFetch := fetchGatewayLogsFn
+	fetchGatewayLogsFn = func(ctx context.Context, region, group string, limit int, start time.Time) (cloud.LogResult, error) {
+		return cloud.LogResult{Events: []cloud.LogEvent{
+			{Timestamp: time.Now(), Source: cloud.LogSourceGateway, Message: "START RequestId: abc Version: $LATEST", ID: "1"},
+			{Timestamp: time.Now().Add(time.Millisecond), Source: cloud.LogSourceGateway, Message: "gateway serving request", ID: "2"},
+			{Timestamp: time.Now().Add(time.Millisecond), Source: cloud.LogSourceGateway, Message: "END RequestId: abc", ID: "3"},
+		}}, nil
+	}
+	defer func() { fetchGatewayLogsFn = origFetch }()
+
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		cursor:  0,
+		width:   80, height: 24,
+	}
+	cmd := m.openGatewayDetail()
+	msg := runOpenedLogRound(t, cmd)
+	m2, _ := m.Update(msg)
+	mm := m2.(*dashModel)
+	// Show the lifecycle lines.
+	m3, _ := mm.Update(dashKey("e"))
+	mm = m3.(*dashModel)
+	view := mm.View()
+	if !strings.Contains(view, "START RequestId") || !strings.Contains(view, "END RequestId") {
+		t.Errorf("e did not show the lifecycle lines:\n%s", view)
+	}
+	if !strings.Contains(view, "e events on") {
+		t.Errorf("the footer does not name the toggled state:\n%s", view)
+	}
+	// Hide them again.
+	m4, _ := mm.Update(dashKey("e"))
+	mm = m4.(*dashModel)
+	view = mm.View()
+	if strings.Contains(view, "START RequestId") {
+		t.Errorf("e did not hide the lifecycle lines:\n%s", view)
+	}
+	if !strings.Contains(view, "e events off") {
+		t.Errorf("the footer does not name the hidden state:\n%s", view)
+	}
+	// A fresh open hides them again — the toggle resets like the wrap state.
+	mm.detail = false
+	cmd = mm.openGatewayDetail()
+	msg = runOpenedLogRound(t, cmd)
+	m5, _ := mm.Update(msg)
+	mm = m5.(*dashModel)
+	if strings.Contains(mm.View(), "START RequestId") {
+		t.Errorf("a fresh open did not hide the lifecycle lines:\n%s", mm.View())
+	}
+}
+
+// The filter keeps an app line that happens to start with a lifecycle word:
+// the RequestId requirement is what tells the two apart.
+func TestLambdaLifecycleLine(t *testing.T) {
+	cases := []struct {
+		line string
+		want bool
+	}{
+		{"START RequestId: abc Version: $LATEST", true},
+		{"END RequestId: abc", true},
+		{"REPORT RequestId: abc\tDuration: 1.46 ms\tMemory Size: 512 MB", true},
+		{"START processing the request", false},
+		{"gateway serving request", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := lambdaLifecycleLine(tc.line); got != tc.want {
+			t.Errorf("lambdaLifecycleLine(%q) = %v, want %v", tc.line, got, tc.want)
+		}
+	}
+	lines := []string{
+		"START RequestId: abc Version: $LATEST",
+		"gateway serving request",
+		"REPORT RequestId: abc\tDuration: 1.46 ms",
+		"gateway line two",
+	}
+	got := dropLambdaLifecycleLines(lines)
+	if len(got) != 2 || got[0] != "gateway serving request" || got[1] != "gateway line two" {
+		t.Errorf("dropLambdaLifecycleLines = %q", got)
+	}
+}
+
+// The gateway's pane trims to the rows the pane can hold — the same bound
+// the node pane applies — so a long session never grows an unbounded buffer.
+func TestDashGatewayLogTrimsToPane(t *testing.T) {
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		cursor:  0,
+		width:   80, height: 10, // avail = 10 - 5 - 2 = 3
+		detail:    true,
+		detailLog: detailLogPane{content: "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n"},
+	}
+	view := m.View()
+	if strings.Contains(view, "l1\n") || strings.Contains(view, "l2\n") {
+		t.Errorf("view shows log lines older than the pane can hold:\n%s", view)
+	}
+	for _, line := range []string{"l8", "l9", "l10"} {
+		if !strings.Contains(view, line) {
+			t.Errorf("view is missing the most recent log line %q:\n%s", line, view)
+		}
 	}
 }

@@ -37,7 +37,9 @@ health endpoint. The card offers no actions — there is no engine to start,
 stop or keep — but the arrow keys, the format key, refresh and quit work
 for it like any other tile, and Enter opens its own details screen: the same
 address and status, and, for a cloud-deployed gateway, the function's own
-log group streamed as it is written — paused with f, wrapped or cut with w.
+log group streamed as it is written — paused with f, wrapped or cut with w,
+and the lambda START/END/REPORT lifecycle lines hidden by default and
+shown or hidden again with e.
 A foreground gateway has no log to stream; the details screen says so.
 
 A node that cannot be reached is still a tile, showing why, and a node whose

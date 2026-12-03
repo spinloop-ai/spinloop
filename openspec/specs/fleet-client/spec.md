@@ -981,6 +981,45 @@ than an empty pane or a failure.
   paused
 - **AND** resuming fetches and shows whatever the function wrote while paused
 
+### Requirement: The gateway card's details screen SHALL trim and wrap its log pane
+
+The pane SHALL trim its retained content to what the frame can show — the
+same bound the node detail view applies — and SHALL wrap long lines to the
+pane's width the same way, expanding tabs to the columns the terminal draws
+them in, so a line of tab-separated output wraps at the column the terminal
+draws it at.
+
+#### Scenario: The pane trims to what the frame can show
+
+- **WHEN** the function writes more log lines than the pane can show
+- **THEN** the retained content holds only the newest lines that fit the frame
+
+#### Scenario: A tab-separated line wraps at the column the terminal draws it
+
+- **WHEN** a log line carries tabs and wraps past the pane's width
+- **THEN** each wrapped row fits the pane and the rows reassemble the line with
+  the tabs expanded to the spaces the terminal would advance through
+
+### Requirement: The gateway card's details screen SHALL hide the lambda lifecycle lines by default
+
+The pane SHALL hide the lambda START/END/REPORT lines the runtime writes for
+each invocation by default, showing the gateway's own output; an override
+key SHALL show the lifecycle lines and hide them again, and the footer SHALL
+name the toggle and its state.
+
+#### Scenario: The lifecycle lines are hidden by default
+
+- **WHEN** the operator opens the details screen of a cloud-deployed gateway
+- **THEN** the pane shows the gateway's own output, and the lambda START/END/REPORT
+  lifecycle lines the runtime wrote are hidden
+
+#### Scenario: Toggling the lifecycle lines
+
+- **WHEN** the operator presses the events toggle in the gateway's details screen
+- **THEN** the lifecycle lines the buffer holds are shown, and the footer names
+  the toggle and its state
+- **AND** pressing the key again hides them
+
 ### Requirement: The target SHALL resolve as it does for (2)
 
 

@@ -102,18 +102,15 @@ type dashModel struct {
 
 	width, height int
 
-	// detail is the full-screen view of the node under the cursor, opened by
+	// detail is the full-screen view of the tile under the cursor, opened by
 	// enter and closed by escape. The cursor never moves while it is open, so
-	// the node in view is always entries[cursor]; detail carries only whether
-	// the view is open and the state of its own log tail.
-	detail           bool
-	detailLogGen     int    // bumped on every open, so a reply from a closed or superseded view is discarded
-	detailLogBusy    bool   // a log round is in flight for the node in view
-	detailLogFollow  bool   // whether the tick is allowed to start a round; f toggles it
-	detailLogClip    bool   // whether long log lines are cut rather than wrapped; w toggles it, and the view opens wrapped, so the zero value is the default
-	detailLogOffset  int64  // where the next log round resumes from
-	detailLogContent string // the tailed content, trimmed to what the pane can show
-	detailLogNote    string // why the pane has no content — empty once it does
+	// the tile in view is always entries[cursor]; detail carries only whether
+	// the view is open. detailLog is the shared log pane both detail views
+	// drive — the node's and the gateway's — and detailLogOffset is where the
+	// next node log round resumes from.
+	detail          bool
+	detailLog       detailLogPane
+	detailLogOffset int64 // where the next node log round resumes from
 
 	// gw is the gateway card — the fleet file's gateway section, or nil when
 	// the target names none. It is a read-only entry: no engine, no actions,
@@ -334,7 +331,7 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// pane is static: the log can never stream, so the chain ticks but
 			// starts no round — f toggles the flag either way.
 			var cmd tea.Cmd
-			if m.gw.logFollow && !(m.gw.probeDone && !m.gw.cloudDeployed) {
+			if m.detailLog.follow && !(m.gw.probeDone && !m.gw.cloudDeployed) {
 				cmd = m.startGatewayLogRound()
 			}
 			return m, tea.Batch(detailLogTickCmd(), cmd)
@@ -346,15 +343,18 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// only skips the round it would have started, so unpausing with f
 		// needs nothing more than flipping the flag back.
 		var cmd tea.Cmd
-		if m.detailLogFollow {
+		if m.detailLog.follow {
 			cmd = m.startDetailLogRound()
 		}
 		return m, tea.Batch(detailLogTickCmd(), cmd)
 	case dashDetailLogMsg:
-		m.detailLogBusy = false
-		if !m.detail || msg.gen != m.detailLogGen {
+		// A reply from a closed or reopened view is discarded, and its flag
+		// is left alone: the round the view is waiting for owns busy, and
+		// a stale reply must not clear it mid-flight.
+		if !m.detail || msg.gen != m.detailLog.gen {
 			return m, nil
 		}
+		m.detailLog.busy = false
 		m.applyDetailLog(msg.result)
 	case dashGatewayHealthMsg:
 		m.gwHealthBusy = false
@@ -370,10 +370,10 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// A reply from a closed or reopened view is discarded, and its flag
 		// is left alone: the round the view is waiting for owns logBusy, and
 		// a stale reply must not clear it mid-flight.
-		if !m.detail || msg.gen != m.gw.logGen {
+		if !m.detail || msg.gen != m.detailLog.gen {
 			return m, nil
 		}
-		m.gw.logBusy = false
+		m.detailLog.busy = false
 		m.applyGatewayLog(msg)
 	case tea.KeyMsg:
 		// The keep prompt stands in front of everything: while it is open,

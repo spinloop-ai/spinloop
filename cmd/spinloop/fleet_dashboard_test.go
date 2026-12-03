@@ -3204,8 +3204,8 @@ func TestDashModelOpenDetailOnStandingNode(t *testing.T) {
 	if !m.detail {
 		t.Fatal("the detail view did not open on a standing node")
 	}
-	if !strings.Contains(m.detailLogNote, "set nowhere") {
-		t.Errorf("the standing outcome was not shown as the log note: %q", m.detailLogNote)
+	if !strings.Contains(m.detailLog.note, "set nowhere") {
+		t.Errorf("the standing outcome was not shown as the log note: %q", m.detailLog.note)
 	}
 	view := m.detailView()
 	if !strings.Contains(view, "config-error") || !strings.Contains(view, "set nowhere") {
@@ -3224,18 +3224,18 @@ func TestDashDetailLogAccumulatesAcrossPolls(t *testing.T) {
 		width:   80, height: 24,
 	}
 	m.openDetail()
-	m.detailLogBusy = false // drive the round below directly, not the one opening already started
+	m.detailLog.busy = false // drive the round below directly, not the one opening already started
 	next, _ := m.Update(startDetailRound(t, m))
 	m = next.(*dashModel)
-	if !strings.Contains(m.detailLogContent, "first line") {
-		t.Fatalf("log content missing after the first poll: %q", m.detailLogContent)
+	if !strings.Contains(m.detailLog.content, "first line") {
+		t.Fatalf("log content missing after the first poll: %q", m.detailLog.content)
 	}
 
 	node.appendLog("second line\n")
 	next2, _ := m.Update(startDetailRound(t, m))
 	m = next2.(*dashModel)
-	if !strings.Contains(m.detailLogContent, "first line") || !strings.Contains(m.detailLogContent, "second line") {
-		t.Fatalf("log content did not accumulate: %q", m.detailLogContent)
+	if !strings.Contains(m.detailLog.content, "first line") || !strings.Contains(m.detailLog.content, "second line") {
+		t.Fatalf("log content did not accumulate: %q", m.detailLog.content)
 	}
 }
 
@@ -3251,10 +3251,10 @@ func TestDashDetailLogTrimmedToPaneCapacity(t *testing.T) {
 		width:   80, height: 10,
 	}
 	m.openDetail()
-	m.detailLogBusy = false // drive the round below directly, not the one opening already started
+	m.detailLog.busy = false // drive the round below directly, not the one opening already started
 	next, _ := m.Update(startDetailRound(t, m))
 	m = next.(*dashModel)
-	if got, want := m.detailLogContent, "l3\nl4\nl5\n"; got != want {
+	if got, want := m.detailLog.content, "l3\nl4\nl5\n"; got != want {
 		t.Fatalf("trimmed log content = %q, want %q", got, want)
 	}
 }
@@ -3270,7 +3270,7 @@ func TestDashDetailLogStaleReplyDiscarded(t *testing.T) {
 		width:   80, height: 24,
 	}
 	m.openDetail()
-	m.detailLogBusy = false // drive the round below directly, not the one opening already started
+	m.detailLog.busy = false // drive the round below directly, not the one opening already started
 	node.appendLog("late reply\n")
 	msg := startDetailRound(t, m)
 
@@ -3278,16 +3278,16 @@ func TestDashDetailLogStaleReplyDiscarded(t *testing.T) {
 	m.detail = false
 	next, _ := m.Update(msg)
 	m = next.(*dashModel)
-	if m.detailLogContent != "" {
-		t.Fatalf("a reply after close was applied: %q", m.detailLogContent)
+	if m.detailLog.content != "" {
+		t.Fatalf("a reply after close was applied: %q", m.detailLog.content)
 	}
 
 	// Reopened since — a fresh generation — before the same reply lands.
 	m.openDetail()
 	next2, _ := m.Update(msg)
 	m = next2.(*dashModel)
-	if m.detailLogContent != "" {
-		t.Fatalf("a stale-generation reply was applied: %q", m.detailLogContent)
+	if m.detailLog.content != "" {
+		t.Fatalf("a stale-generation reply was applied: %q", m.detailLog.content)
 	}
 }
 
@@ -3327,14 +3327,14 @@ func TestDashModelDetailFollowToggle(t *testing.T) {
 	}
 	m2, _ := m.Update(dashKey("enter"))
 	mm := m2.(*dashModel)
-	if !mm.detailLogFollow {
+	if !mm.detailLog.follow {
 		t.Fatal("the log does not follow by default when the view opens")
 	}
-	mm.detailLogBusy = false // opening already started its own round; not what this test is about
+	mm.detailLog.busy = false // opening already started its own round; not what this test is about
 
 	m3, _ := mm.Update(dashKey("f"))
 	mm = m3.(*dashModel)
-	if mm.detailLogFollow {
+	if mm.detailLog.follow {
 		t.Fatal("f did not pause the follow")
 	}
 
@@ -3343,13 +3343,13 @@ func TestDashModelDetailFollowToggle(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("the tick chain died while paused instead of just skipping the round")
 	}
-	if mm.detailLogBusy {
+	if mm.detailLog.busy {
 		t.Fatal("a round started while paused")
 	}
 
 	m5, _ := mm.Update(dashKey("f"))
 	mm = m5.(*dashModel)
-	if !mm.detailLogFollow {
+	if !mm.detailLog.follow {
 		t.Fatal("f did not resume the follow")
 	}
 	if _, cmd2 := mm.Update(detailLogTickMsg{}); cmd2 == nil {
@@ -3362,17 +3362,17 @@ func TestDashModelDetailFollowToggle(t *testing.T) {
 func TestDashDetailViewHeaderShowsFollowState(t *testing.T) {
 	lipgloss.SetColorProfile(termenv.Ascii)
 	m := dashModel{
-		entries:         []dashEntry{{name: "n", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
-		results:         []fleet.NodeResult{{Name: "n"}},
-		actions:         make([]dashAction, 1),
-		detail:          true,
-		detailLogFollow: true,
-		width:           80, height: 24,
+		entries:   []dashEntry{{name: "n", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
+		results:   []fleet.NodeResult{{Name: "n"}},
+		actions:   make([]dashAction, 1),
+		detail:    true,
+		detailLog: detailLogPane{follow: true},
+		width:     80, height: 24,
 	}
 	if v := m.detailView(); !strings.Contains(v, "log: following") {
 		t.Errorf("header does not show following:\n%s", v)
 	}
-	m.detailLogFollow = false
+	m.detailLog.follow = false
 	if v := m.detailView(); !strings.Contains(v, "log: paused") {
 		t.Errorf("header does not show paused:\n%s", v)
 	}
@@ -3469,18 +3469,18 @@ func TestDashDetailLogRoundGuards(t *testing.T) {
 // only supplies the note while there is nothing else to show.
 func TestDashDetailLogFailedPollKeepsPriorContent(t *testing.T) {
 	m := &dashModel{
-		entries:          []dashEntry{{name: "a", kind: fleet.KindDaemon}},
-		results:          []fleet.NodeResult{{Name: "a"}},
-		actions:          make([]dashAction, 1),
-		detail:           true,
-		detailLogContent: "already here\n",
+		entries:   []dashEntry{{name: "a", kind: fleet.KindDaemon}},
+		results:   []fleet.NodeResult{{Name: "a"}},
+		actions:   make([]dashAction, 1),
+		detail:    true,
+		detailLog: detailLogPane{content: "already here\n"},
 	}
 	m.applyDetailLog(fleet.NodeResult{Name: "a", Outcome: fleet.OutcomeUnreachable, Err: errors.New("connection refused")})
-	if m.detailLogContent != "already here\n" {
-		t.Fatalf("a failed poll discarded prior content: %q", m.detailLogContent)
+	if m.detailLog.content != "already here\n" {
+		t.Fatalf("a failed poll discarded prior content: %q", m.detailLog.content)
 	}
-	if m.detailLogNote != "" {
-		t.Fatalf("a failed poll overwrote content with a note: %q", m.detailLogNote)
+	if m.detailLog.note != "" {
+		t.Fatalf("a failed poll overwrote content with a note: %q", m.detailLog.note)
 	}
 }
 
@@ -3494,8 +3494,8 @@ func TestDashDetailLogFailedPollBeforeAnyContentShowsNote(t *testing.T) {
 		detail:  true,
 	}
 	m.applyDetailLog(fleet.NodeResult{Name: "a", Outcome: fleet.OutcomeUnreachable, Err: errors.New("connection refused")})
-	if !strings.Contains(m.detailLogNote, "connection refused") {
-		t.Errorf("a failed first poll did not explain itself: %q", m.detailLogNote)
+	if !strings.Contains(m.detailLog.note, "connection refused") {
+		t.Errorf("a failed first poll did not explain itself: %q", m.detailLog.note)
 	}
 }
 
@@ -3503,19 +3503,19 @@ func TestDashDetailLogFailedPollBeforeAnyContentShowsNote(t *testing.T) {
 // cleared note alone.
 func TestDashDetailLogNoNewContentKeepsPriorState(t *testing.T) {
 	m := &dashModel{
-		entries:          []dashEntry{{name: "a", kind: fleet.KindDaemon}},
-		results:          []fleet.NodeResult{{Name: "a"}},
-		actions:          make([]dashAction, 1),
-		detail:           true,
-		detailLogContent: "already here\n",
-		detailLogOffset:  5,
+		entries:         []dashEntry{{name: "a", kind: fleet.KindDaemon}},
+		results:         []fleet.NodeResult{{Name: "a"}},
+		actions:         make([]dashAction, 1),
+		detail:          true,
+		detailLog:       detailLogPane{content: "already here\n"},
+		detailLogOffset: 5,
 	}
 	m.applyDetailLog(fleet.NodeResult{Name: "a", Outcome: fleet.OutcomeOK, Logs: daemon.LogsResponse{NextOffset: 5}})
-	if m.detailLogContent != "already here\n" {
-		t.Fatalf("content changed on an empty successful poll: %q", m.detailLogContent)
+	if m.detailLog.content != "already here\n" {
+		t.Fatalf("content changed on an empty successful poll: %q", m.detailLog.content)
 	}
-	if m.detailLogNote != "" {
-		t.Fatalf("a note appeared despite existing content: %q", m.detailLogNote)
+	if m.detailLog.note != "" {
+		t.Fatalf("a note appeared despite existing content: %q", m.detailLog.note)
 	}
 	if m.detailLogOffset != 5 {
 		t.Fatalf("the offset did not advance to NextOffset: %d", m.detailLogOffset)
@@ -3532,7 +3532,7 @@ func TestDashDetailSectionHeightsFloorsAtOneRow(t *testing.T) {
 		detail:  true,
 		width:   80, height: 1,
 	}
-	if _, log := m.detailSectionHeights(); log != 1 {
+	if _, log := m.detailSectionHeights(2); log != 1 {
 		t.Fatalf("log section height = %d, want the 1-row floor", log)
 	}
 }
@@ -3543,12 +3543,12 @@ func TestDashDetailSectionHeightsFloorsAtOneRow(t *testing.T) {
 func TestDashDetailViewTruncatesOverflowingLogToAvailableRows(t *testing.T) {
 	lipgloss.SetColorProfile(termenv.Ascii)
 	m := dashModel{
-		entries:          []dashEntry{{name: "n", kind: fleet.KindDaemon}},
-		results:          []fleet.NodeResult{{Name: "n"}}, // a 2-line metrics section
-		actions:          make([]dashAction, 1),
-		detail:           true,
-		detailLogContent: "l1\nl2\nl3\nl4\nl5\n",
-		width:            80, height: 10, // avail = 10 - 5 - 2 = 3
+		entries:   []dashEntry{{name: "n", kind: fleet.KindDaemon}},
+		results:   []fleet.NodeResult{{Name: "n"}}, // a 2-line metrics section
+		actions:   make([]dashAction, 1),
+		detail:    true,
+		detailLog: detailLogPane{content: "l1\nl2\nl3\nl4\nl5\n"},
+		width:     80, height: 10, // avail = 10 - 5 - 2 = 3
 	}
 	view := m.detailView()
 	if strings.Contains(view, "l1") || strings.Contains(view, "l2") {
@@ -3565,12 +3565,12 @@ func TestDashDetailViewTruncatesOverflowingLogToAvailableRows(t *testing.T) {
 func TestDashDetailViewWrapsLongLogLineByDefault(t *testing.T) {
 	lipgloss.SetColorProfile(termenv.Ascii)
 	m := dashModel{
-		entries:          []dashEntry{{name: "n", kind: fleet.KindDaemon, node: newFakeDashNode("running")}},
-		results:          []fleet.NodeResult{{Name: "n"}},
-		actions:          make([]dashAction, 1),
-		detail:           true,
-		detailLogContent: strings.Repeat("x", 200) + "\n",
-		width:            80, height: 24,
+		entries:   []dashEntry{{name: "n", kind: fleet.KindDaemon, node: newFakeDashNode("running")}},
+		results:   []fleet.NodeResult{{Name: "n"}},
+		actions:   make([]dashAction, 1),
+		detail:    true,
+		detailLog: detailLogPane{content: strings.Repeat("x", 200) + "\n"},
+		width:     80, height: 24,
 	}
 	v := m.detailView()
 	if !strings.Contains(v, "wrap: on") {
@@ -3597,12 +3597,12 @@ func TestDashDetailViewWrapsLongLogLineByDefault(t *testing.T) {
 func TestDashDetailViewWrapToggle(t *testing.T) {
 	lipgloss.SetColorProfile(termenv.Ascii)
 	m := dashModel{
-		entries:          []dashEntry{{name: "n", kind: fleet.KindDaemon, node: newFakeDashNode("running")}},
-		results:          []fleet.NodeResult{{Name: "n"}},
-		actions:          make([]dashAction, 1),
-		detail:           true,
-		detailLogContent: strings.Repeat("x", 200) + "\n",
-		width:            80, height: 24,
+		entries:   []dashEntry{{name: "n", kind: fleet.KindDaemon, node: newFakeDashNode("running")}},
+		results:   []fleet.NodeResult{{Name: "n"}},
+		actions:   make([]dashAction, 1),
+		detail:    true,
+		detailLog: detailLogPane{content: strings.Repeat("x", 200) + "\n"},
+		width:     80, height: 24,
 	}
 	m.updateDetailKey(dashKey("w"))
 	v := m.detailView()
@@ -3647,12 +3647,12 @@ func TestDashDetailViewStandingNodeShowsWrapState(t *testing.T) {
 func TestDashDetailViewSlicesWrappedRowsToThePane(t *testing.T) {
 	lipgloss.SetColorProfile(termenv.Ascii)
 	m := dashModel{
-		entries:          []dashEntry{{name: "n", kind: fleet.KindDaemon, node: newFakeDashNode("running")}},
-		results:          []fleet.NodeResult{{Name: "n"}}, // a 2-line metrics section
-		actions:          make([]dashAction, 1),
-		detail:           true,
-		detailLogContent: "older\n" + strings.Repeat("x", 200) + "\n",
-		width:            80, height: 9, // avail = 9 - 5 - 2 = 2
+		entries:   []dashEntry{{name: "n", kind: fleet.KindDaemon, node: newFakeDashNode("running")}},
+		results:   []fleet.NodeResult{{Name: "n"}}, // a 2-line metrics section
+		actions:   make([]dashAction, 1),
+		detail:    true,
+		detailLog: detailLogPane{content: "older\n" + strings.Repeat("x", 200) + "\n"},
+		width:     80, height: 9, // avail = 9 - 5 - 2 = 2
 	}
 	v := m.detailView()
 	var rows []string
@@ -3697,10 +3697,10 @@ func TestDashDetailViewRendersMetricsLogAndFooter(t *testing.T) {
 			Name: "up", Outcome: fleet.OutcomeOK,
 			Metrics: metrics.Stats{State: "idle", Runner: "llamacpp", ModelID: "org/qwen"},
 		}},
-		actions:          make([]dashAction, 1),
-		detail:           true,
-		detailLogContent: "line one\nline two\n",
-		width:            80, height: 24,
+		actions:   make([]dashAction, 1),
+		detail:    true,
+		detailLog: detailLogPane{content: "line one\nline two\n"},
+		width:     80, height: 24,
 	}
 	view := m.detailView()
 	if !strings.Contains(view, "node: up") {
@@ -3741,12 +3741,12 @@ func TestDashDetailViewFailingNode(t *testing.T) {
 func TestDashDetailViewNoLogYet(t *testing.T) {
 	lipgloss.SetColorProfile(termenv.Ascii)
 	m := dashModel{
-		entries:       []dashEntry{{name: "n", kind: fleet.KindDaemon}},
-		results:       []fleet.NodeResult{{Name: "n"}},
-		actions:       make([]dashAction, 1),
-		detail:        true,
-		detailLogNote: "no engine log — nothing has run here yet",
-		width:         80, height: 24,
+		entries:   []dashEntry{{name: "n", kind: fleet.KindDaemon}},
+		results:   []fleet.NodeResult{{Name: "n"}},
+		actions:   make([]dashAction, 1),
+		detail:    true,
+		detailLog: detailLogPane{note: "no engine log — nothing has run here yet"},
+		width:     80, height: 24,
 	}
 	view := m.detailView()
 	if !strings.Contains(view, "no engine log — nothing has run here yet") {

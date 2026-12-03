@@ -16,6 +16,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 	ansi "github.com/charmbracelet/x/ansi"
@@ -117,12 +118,58 @@ func dashWrapLines(line string, width int) []string {
 	return append(rows, line)
 }
 
+// expandTabs replaces each tab with the spaces a terminal would advance
+// through, counted at the cell the tab sits in, so the pane's own width
+// arithmetic matches what the terminal draws. ANSI escape sequences are copied
+// verbatim and add no cells. The pane measures and cuts by cells, and a tab
+// counts as zero of them — left as-is, a line of tab-separated output would
+// measure far shorter than it renders and wrap at the wrong column.
+func expandTabs(line string) string {
+	if !strings.ContainsRune(line, '\t') {
+		return line
+	}
+	var b strings.Builder
+	b.Grow(len(line) + 16)
+	col := 0
+	for i := 0; i < len(line); {
+		if line[i] == 0x1b && i+1 < len(line) && line[i+1] == '[' {
+			// an escape sequence: copy it whole, it adds no cells
+			j := i + 2
+			for j < len(line) && line[j] < 0x40 {
+				j++
+			}
+			if j >= len(line) {
+				b.WriteString(line[i:])
+				return b.String()
+			}
+			j++ // the final byte
+			b.WriteString(line[i:j])
+			i = j
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(line[i:])
+		if r == '\t' {
+			spaces := 8 - col%8
+			b.WriteString(strings.Repeat(" ", spaces))
+			col += spaces
+		} else {
+			b.WriteString(line[i : i+size])
+			col += ansi.StringWidth(line[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
+}
+
 // dashLogRows expands a pane's log lines into the rows to draw at the pane's
 // width: wrapped rows where wrapping is on, single cut rows — the old
-// behaviour, one row per line — where it is off.
+// behaviour, one row per line — where it is off. Tabs are expanded before
+// either, so a line of tab-separated output measures the way the terminal
+// draws it.
 func dashLogRows(lines []string, width int, wrap bool) []string {
 	rows := make([]string, 0, len(lines))
 	for _, line := range lines {
+		line = expandTabs(line)
 		if wrap {
 			rows = append(rows, dashWrapLines(line, width)...)
 			continue
