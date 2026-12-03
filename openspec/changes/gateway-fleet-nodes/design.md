@@ -58,18 +58,33 @@ the function's env carries the token and the plane's URLs, not the fleet).
 **The token is resolved exactly as the deploy resolves it.** The deployed
 function holds `SPINLOOP_API_TOKEN`; the show command presents it the same
 way the deploy does — `--api-token` flag, else the `SPINLOOP_API_TOKEN`
-environment variable — and refuses naming the fix when neither resolves.
-Alternative: the fleet file's gateway `tokenEnv` (rejected — show does not
-read the fleet file, and the function's own variable is the honest source).
+environment variable. A token that resolves nothing does not fail the
+command: the deploy facts print, the version and node list probes are
+omitted, and the reason is noted to stderr — the show command is read-only,
+and the facts stand without the probes. The fleet-file path presents the
+token the file's gateway section names (`tokenEnv`), the way the dashboard
+resolves it. Alternative: refusing on a missing token, like the deploy does
+(rejected — the facts are still useful, and the deploy's refusal exists to
+protect an ungated deploy, not a read).
 
-**The probe fails the command naming the gateway.** A stack that is not
-deployed fails exactly as it does today (naming the stack); a gateway that
+**The probe fails the command naming the gateway — in the deployed path.**
+A stack that is not deployed falls back to the fleet file; a gateway that
 deploys but answers nothing at `/v1/fleet` — unreachable, non-200, an
 undecodable body — fails naming the gateway and the reason, the same shape
 the orchestrator's topology read uses. The URL, stack state and region print
 before the probe, so a failure still shows the deploy facts, matching the
 verbose-function-read precedent. The node list never prints silently as
 empty: an unreachable gateway is a failure, not a zero-node fleet.
+
+**The fleet-file path is best-effort.** When no gateway stack is deployed
+(or no AWS credentials resolve), the fleet file's gateway section is read
+instead — the address it names, and the version and node names that gateway
+reports, with no AWS. The path probes the same `/v1/fleet` endpoint with the
+token the section names, best-effort like the version line: an unanswering
+gateway omits the node list with the reason noted to stderr, leaving the
+address printed and the command exiting successfully. Alternative: failing
+the fallback on a probe failure (rejected — the fallback's design is the
+address plus the version, both best-effort, with no AWS at all).
 
 **The card's topology read is one combined round with the health poll.** The
 card has exactly one gateway API round per refresh — `/health` and `/v1/fleet`

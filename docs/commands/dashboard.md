@@ -40,8 +40,10 @@ title bar names the state beside the log's follow state.
 
 ## The gateway card
 
-A fleet file that names a gateway carries a card for it, drawn first: the address and the gateway's reachability, polled from the gateway's
-own `/health` on the board's own cadence. The card is read-only — there is no
+A fleet file that names a gateway carries a card for it, drawn first: the address, the gateway's reachability — polled from the gateway's
+own `/health` — and the node count, read from the gateway's `/v1/fleet`
+endpoint, on the same cadence as the control plane calls behind the node
+cards (60 seconds). The card is read-only — there is no
 engine to start, stop or keep — but the arrow keys, the format key, refresh
 and quit work for it like any other tile, and `enter` opens its own detail
 view.

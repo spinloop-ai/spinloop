@@ -587,10 +587,11 @@ func dashGridRows(tiles []string, cols int) []string {
 	return rows
 }
 
-// dashGatewayTile frames one gateway card: the address and the reachability,
-// the same facts the details screen shows, drawn in the same tile shape and
-// selection treatment as a node. The card is read-only — the health glyph
-// and the status line are the only things that change on a poll.
+// dashGatewayTile frames one gateway card: the address, the reachability and
+// the node count — the same facts the details screen shows — drawn in the
+// same tile shape and selection treatment as a node. The card is read-only —
+// the health glyph, the status line and the count are the only things that
+// change on a poll.
 func dashGatewayTile(g *dashGateway, selected bool) string {
 	tier := dashUnknown
 	if !g.at.IsZero() {
@@ -604,6 +605,7 @@ func dashGatewayTile(g *dashGateway, selected bool) string {
 		dashTileHeader(g.name, tier),
 		dashClip(g.url, dashTileW),
 		dashClip(gatewayStatusLine(g), dashTileW),
+		dashClip("nodes: "+gatewayNodesLine(g), dashTileW),
 	}
 	for len(lines) < dashTileH {
 		lines = append(lines, "")

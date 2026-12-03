@@ -117,7 +117,8 @@ type dashModel struct {
 	// and no start/stop/keep. It is carried alongside the node entries and
 	// drawn first, ahead of them.
 	gw           *dashGateway
-	gwHealthBusy bool // a health poll is in flight
+	gwHealthBusy bool      // a probe round is in flight
+	gwNextReadAt time.Time // when the card is next due to be read
 }
 
 // dashTickMsg fires on the fast interval.
@@ -356,12 +357,14 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.detailLog.busy = false
 		m.applyDetailLog(msg.result)
-	case dashGatewayHealthMsg:
+	case dashGatewayProbeMsg:
 		m.gwHealthBusy = false
 		if m.gw != nil {
 			m.gw.up = msg.up
 			m.gw.reason = msg.reason
 			m.gw.at = msg.at
+			m.gw.nodeCount = msg.nodes
+			m.gw.nodeNote = msg.nodeNote
 		}
 	case dashGatewayLogMsg:
 		if m.gw == nil {
@@ -517,7 +520,7 @@ func (m *dashModel) startRounds() []tea.Cmd {
 			cmds = append(cmds, cmd)
 		}
 	}
-	if cmd := m.startGatewayHealthRound(); cmd != nil {
+	if cmd := m.startGatewayProbeRound(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
 	return cmds

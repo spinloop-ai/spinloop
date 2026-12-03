@@ -17,9 +17,13 @@ which nodes the gateway routes to.
   endpoint and list the configured node names from the topology — in the
   topology's file order — alongside the URL, stack state and region. The probe
   presents the gateway's bearer token, resolved the same way the deploy
-  resolves it (`--api-token`, else `SPINLOOP_API_TOKEN`). When the stack is
-  not deployed, or the probe fails, the command SHALL fail naming the gateway —
-  the node list is a property of a reachable gateway, not of the deploy.
+  resolves it (`--api-token`, else `SPINLOOP_API_TOKEN`). A gateway that
+  answers nothing SHALL fail the command naming the gateway — the node list is
+  a property of a reachable gateway, not of the deploy. When no caller token
+  resolves, the deploy facts still print, the version and node list lines are
+  omitted and the reason is noted to stderr. The fleet-file path — the
+  undeployed-stack fallback — SHALL print the node names the gateway reports
+  too, best-effort like the version line.
 - The dashboard's gateway card SHALL report the node count — how many nodes
   the gateway fronts — drawn on the card tile and in the details screen's
   status section. The count is read from the gateway's `/v1/fleet` topology,

@@ -70,8 +70,8 @@ func TestDashModelForNoGatewayCard(t *testing.T) {
 	if m.tileCount() != 1 {
 		t.Fatalf("tiles = %d, want 1", m.tileCount())
 	}
-	if cmd := m.startGatewayHealthRound(); cmd != nil {
-		t.Error("a board with no gateway started a health poll")
+	if cmd := m.startGatewayProbeRound(); cmd != nil {
+		t.Error("a board with no gateway started a probe round")
 	}
 }
 
@@ -116,8 +116,8 @@ func TestDashModelForGatewayTokenError(t *testing.T) {
 	if !strings.Contains(m.gw.reason, "NO_SUCH_SPINLOOP_VAR") {
 		t.Errorf("reason = %q, want it to name the token variable", m.gw.reason)
 	}
-	if cmd := m.startGatewayHealthRound(); cmd != nil {
-		t.Error("a card whose token never resolved started a health poll")
+	if cmd := m.startGatewayProbeRound(); cmd != nil {
+		t.Error("a card whose token never resolved started a probe round")
 	}
 	m.width, m.height = 80, 24
 	if !strings.Contains(m.View(), "NO_SUCH_SPINLOOP_VAR") {
@@ -146,13 +146,13 @@ func TestDashGatewayHealthPoll(t *testing.T) {
 		gw:      &dashGateway{name: "gw", url: up.URL, token: "secret-token", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
 		width:   80, height: 24,
 	}
-	cmd := m.startGatewayHealthRound()
+	cmd := m.startGatewayProbeRound()
 	if cmd == nil {
-		t.Fatal("no health round to run")
+		t.Fatal("no probe round to run")
 	}
-	msg, ok := cmd().(dashGatewayHealthMsg)
+	msg, ok := cmd().(dashGatewayProbeMsg)
 	if !ok {
-		t.Fatalf("health round answered %T, want dashGatewayHealthMsg", msg)
+		t.Fatalf("probe round answered %T, want dashGatewayProbeMsg", msg)
 	}
 	if !msg.up {
 		t.Fatalf("a reachable gateway read not-up: %v", msg.reason)
@@ -177,8 +177,8 @@ func TestDashGatewayHealthPollUnreachable(t *testing.T) {
 		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:1", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
 		width:   80, height: 24,
 	}
-	cmd := m.startGatewayHealthRound()
-	msg := cmd().(dashGatewayHealthMsg)
+	cmd := m.startGatewayProbeRound()
+	msg := cmd().(dashGatewayProbeMsg)
 	if msg.up {
 		t.Fatal("an unreachable gateway read up")
 	}
@@ -200,8 +200,8 @@ func TestDashGatewayHealthPollWrongToken(t *testing.T) {
 		gw:      &dashGateway{name: "gw", url: srv.URL, token: "wrong", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
 		width:   80, height: 24,
 	}
-	cmd := m.startGatewayHealthRound()
-	msg := cmd().(dashGatewayHealthMsg)
+	cmd := m.startGatewayProbeRound()
+	msg := cmd().(dashGatewayProbeMsg)
 	if msg.up {
 		t.Fatal("a gateway that rejects the token read up")
 	}
@@ -217,7 +217,7 @@ func TestDashGatewayCardRenders(t *testing.T) {
 		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
 		results: []fleet.NodeResult{{Name: "a"}},
 		actions: make([]dashAction, 1),
-		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", up: true, at: time.Now(), cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", up: true, at: time.Now(), nodeCount: 3, cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
 		width:   80, height: 40,
 	}
 	view := m.View()
@@ -956,17 +956,148 @@ func TestDashGatewayLogTrimsToPane(t *testing.T) {
 		actions: make([]dashAction, 1),
 		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
 		cursor:  0,
-		width:   80, height: 10, // avail = 10 - 5 - 2 = 3
+		width:   80, height: 10, // avail = 10 - 5 - 3 = 2
 		detail:    true,
 		detailLog: detailLogPane{content: "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n"},
 	}
 	view := m.View()
-	if strings.Contains(view, "l1\n") || strings.Contains(view, "l2\n") {
+	if strings.Contains(view, "l1\n") || strings.Contains(view, "l2\n") || strings.Contains(view, "l8\n") {
 		t.Errorf("view shows log lines older than the pane can hold:\n%s", view)
 	}
-	for _, line := range []string{"l8", "l9", "l10"} {
+	for _, line := range []string{"l9", "l10"} {
 		if !strings.Contains(view, line) {
 			t.Errorf("view is missing the most recent log line %q:\n%s", line, view)
 		}
+	}
+}
+
+// The card's round reads the health and the topology together and folds the
+// node count into the card: the tile and the details screen both show it.
+func TestDashGatewayNodeCount(t *testing.T) {
+	origProbe := fetchGatewayTopology
+	t.Cleanup(func() { fetchGatewayTopology = origProbe })
+	fetchGatewayTopology = func(_ context.Context, _, _ string) ([]string, error) {
+		return []string{"alpha-node", "beta-node", "gamma-node"}, nil
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer secret-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer up.Close()
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		gw:      &dashGateway{name: "gw", url: up.URL, token: "secret-token", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		width:   80, height: 40,
+	}
+	cmd := m.startGatewayProbeRound()
+	if cmd == nil {
+		t.Fatal("no probe round to run")
+	}
+	msg, ok := cmd().(dashGatewayProbeMsg)
+	if !ok {
+		t.Fatalf("probe round answered %T, want dashGatewayProbeMsg", msg)
+	}
+	if msg.nodes != 3 {
+		t.Errorf("nodes = %d, want 3", msg.nodes)
+	}
+	if msg.nodeNote != "" {
+		t.Errorf("nodeNote = %q, want empty", msg.nodeNote)
+	}
+	m2, _ := m.Update(msg)
+	mm := m2.(*dashModel)
+	if mm.gw.nodeCount != 3 {
+		t.Errorf("card nodeCount = %d, want 3", mm.gw.nodeCount)
+	}
+	mm.width, mm.height = 80, 24
+	if view := mm.View(); !strings.Contains(view, "nodes: 3") {
+		t.Errorf("tile does not show the node count:\n%s", view)
+	}
+	mm.openGatewayDetail()
+	if view := mm.View(); !strings.Contains(view, "nodes:    3") {
+		t.Errorf("details screen does not show the node count:\n%s", view)
+	}
+}
+
+// A topology that cannot be read leaves the count unavailable — the card shows
+// the reachability and the reason, and the view keeps running.
+func TestDashGatewayNodeCountUnavailable(t *testing.T) {
+	origProbe := fetchGatewayTopology
+	t.Cleanup(func() { fetchGatewayTopology = origProbe })
+	fetchGatewayTopology = func(_ context.Context, url, _ string) ([]string, error) {
+		return nil, fmt.Errorf("the gateway %s answered 502", url)
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer up.Close()
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		gw:      &dashGateway{name: "gw", url: up.URL, token: "secret-token", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		width:   80, height: 40,
+	}
+	cmd := m.startGatewayProbeRound()
+	msg := cmd().(dashGatewayProbeMsg)
+	if msg.nodes != 0 {
+		t.Errorf("nodes = %d, want 0 for a failed topology read", msg.nodes)
+	}
+	if msg.nodeNote == "" {
+		t.Error("the message carries no reason for the unavailable count")
+	}
+	m2, _ := m.Update(msg)
+	mm := m2.(*dashModel)
+	if !mm.gw.up {
+		t.Error("the reachability answer was lost: a healthy gateway read not-up")
+	}
+	if mm.gw.nodeNote == "" {
+		t.Error("the card carries no reason for the unavailable count")
+	}
+	if mm.gw.nodeCount != 0 {
+		t.Errorf("nodeCount = %d, want 0", mm.gw.nodeCount)
+	}
+	mm.width, mm.height = 80, 24
+	if view := mm.View(); !strings.Contains(view, "nodes: unavailable") {
+		t.Errorf("tile does not show the count as unavailable:\n%s", view)
+	}
+}
+
+// The card refreshes on the cloud-node cadence, not on the board's tick: a
+// card inside its deadline is not started, and a card past its deadline is.
+func TestDashGatewayCadence(t *testing.T) {
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "tok", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		width:   80, height: 24,
+	}
+	// A cold card is due: the first round starts and spends the deadline.
+	if cmd := m.startGatewayProbeRound(); cmd == nil {
+		t.Fatal("a cold card did not start a probe round")
+	}
+	// Inside the deadline, the card is not started — even with the busy flag
+	// cleared, the deadline is what gates the round.
+	m.gwHealthBusy = false
+	if cmd := m.startGatewayProbeRound(); cmd != nil {
+		t.Error("the card started a round inside its deadline")
+	}
+	// Past the deadline, the card is due again.
+	m.gwNextReadAt = time.Now().Add(-time.Second)
+	if cmd := m.startGatewayProbeRound(); cmd == nil {
+		t.Error("a card past its deadline did not start a probe round")
 	}
 }
