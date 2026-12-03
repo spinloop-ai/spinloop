@@ -136,6 +136,43 @@ type InstanceReporter interface {
 	Instance() Instance
 }
 
+// LifecycleReporter is an optional node capability: a node that reports the
+// control plane's lifecycle record for the environment it runs on — the action
+// in flight, its phase, the nominal retry time and the seed id. Only a cloud
+// node has one; the record lives on the control plane. A caller offering the
+// record (the dashboard) asserts for it and reads no record when it is absent.
+//
+// The values come from the replies the node has already received, so asking
+// costs nothing. A field the node has not been told is empty.
+type LifecycleReporter interface {
+	Lifecycle() Lifecycle
+}
+
+// Lifecycle is the control plane's account of a lifecycle action in flight.
+// Action is "start" or "stop"; the empty Action means no lifecycle action is
+// in flight — the node's own report is all the tile shows.
+type Lifecycle struct {
+	// Action is the lifecycle action the record names — "start" or "stop".
+	Action string
+	// State is the record's phase, verbatim — e.g. "starting", "no-capacity", "seeding", "stopping".
+	State string
+	// At is when the record was written; the zero time for a record that named none.
+	At time.Time
+	// RetryAfterSeconds is the record's nominal wait, in seconds; zero when the record names no wait.
+	RetryAfterSeconds int
+	// SeedID is the seed id the record names while the weights seed.
+	SeedID string
+}
+
+// Abortable is an optional node capability: a node whose start can be cancelled at the control plane. Only a cloud node has one — the abort clears the lifecycle record and deletes the pending retry schedule, which live on the control plane, so a local daemon node does not implement it. A caller offering the abort (the dashboard) asserts for it and drives nothing when it is absent.
+//
+// The return is whether the control plane aborted a start: the record was
+// fresh and named a start. A start that was not in flight is not aborted — the
+// reply carries "ignored" and the return is false.
+type Abortable interface {
+	Abort(ctx context.Context) (bool, error)
+}
+
 // Instance is what a node reports about the instance it runs on. Every field
 // is optional: a reply that did not carry one leaves it empty, and a renderer
 // omits what is empty rather than printing a blank.
@@ -266,6 +303,12 @@ type NodeResult struct {
 	// on one it can describe. The zero value means the node reported none,
 	// which is every node that is a machine rather than an instance.
 	Instance Instance
+
+	// Lifecycle is the control plane's account of a start or stop in flight
+	// for this node, from the reading just taken. The zero value means no
+	// lifecycle action is in flight — the node's own report is the whole
+	// picture.
+	Lifecycle Lifecycle
 
 	// At is when this reading was taken — set by the fan-out as the call
 	// returns. Reads are concurrent and of uneven duration, so a reading can

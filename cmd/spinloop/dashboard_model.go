@@ -98,6 +98,7 @@ type dashModel struct {
 
 	fastBusy, slowBusy bool        // a round in flight in that group
 	nextReadAt         []time.Time // parallel to entries; when each node is next due to be read
+	spinRunning        bool        // the repaint chain is running; set by the chain itself
 
 	width, height int
 
@@ -170,12 +171,28 @@ func dashActionProgress(a dashAction, now time.Time) string {
 	return verb + "  " + formatDuration(int(elapsed.Seconds()))
 }
 
+// dashAbortLine is the footer's account of a sent abort: the start was cancelled at the control plane, or the abort itself failed. The abort is not a stop — a launched instance is left running and comes back through the normal refresh.
+func dashAbortLine(msg dashAbortMsg) string {
+	if msg.err != nil {
+		return msg.node + ": abort failed — " + msg.err.Error()
+	}
+	return msg.node + ": start aborted"
+}
+
 // dashActionProgressMsg is one phase of a call behind an in-flight action,
 // sent to the program by the call's own goroutine as the work proceeds. Each
 // replaces the phase the node's action carries.
 type dashActionProgressMsg struct {
 	node  string
 	phase fleet.StartPhase
+}
+
+// dashAbortMsg is the outcome of an abort sent to the control plane — the
+// one the recorded start gets, since a recorded start carries no call of its
+// own to report. A local start's abort is reported by the call's own message.
+type dashAbortMsg struct {
+	node string
+	err  error
 }
 
 // dashActionMsg is one completed start, stop, or keep.
@@ -211,11 +228,16 @@ func dashSpinTickCmd() tea.Cmd {
 	return tea.Tick(dashSpinInterval, func(time.Time) tea.Msg { return dashSpinTickMsg{} })
 }
 
-// actionInFlight reports whether any node has a start or stop running, which
-// is what the repaint chain runs for.
+// actionInFlight reports whether any node has a start or stop running —
+// locally or recorded by the control plane — which is what the repaint chain
+// runs for. A recorded action needs the same animation a local one does, or
+// a tile whose start is carried by another session draws a static spinner.
 func (m *dashModel) actionInFlight() bool {
-	for _, a := range m.actions {
+	for i, a := range m.actions {
 		if a.verb != "" {
+			return true
+		}
+		if m.lifecycleInFlight(i) {
 			return true
 		}
 	}
@@ -257,13 +279,24 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.results[idx] = r
 			}
 		}
+		// A recorded action needs the repaint chain the same as a local one —
+		// the chain is started by a local action, never by a reading, so a
+		// record that appears on a refresh starts it here. It is not started
+		// twice: the chain is only ever started when it is not already running.
+		if m.actionInFlight() && !m.spinRunning {
+			m.spinRunning = true
+			return m, dashSpinTickCmd()
+		}
+		return m, nil
 	case dashSpinTickMsg:
 		// The repaint chain runs only while there is something to animate; a
 		// tick that finds nothing in flight stops it, and the next action
 		// starts it again.
 		if !m.actionInFlight() {
+			m.spinRunning = false
 			return m, nil
 		}
+		m.spinRunning = true
 		return m, dashSpinTickCmd()
 	case dashActionProgressMsg:
 		if i := m.indexOf(msg.node); i >= 0 && m.actions[i].verb != "" {
@@ -281,6 +314,10 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.scheduleRead(i, time.Time{})
 		}
 		m.statusLine = dashActionLine(msg, aborted)
+	case dashAbortMsg:
+		// The real abort landed (or failed): the outcome is the abort's own
+		// answer — the tile returns to the node's report on the next refresh.
+		m.statusLine = dashAbortLine(msg)
 	case detailLogTickMsg:
 		// The tick reschedules itself only while the view is open; closing
 		// it, or a switch to a node that opened without ever scheduling this
@@ -414,8 +451,9 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.keepVisible()
 		case "s":
 			// The gateway card takes no actions: a selection on it drives
-			// nothing.
-			if !m.isGatewayCursor() && m.tileCount() > 0 && m.actions[m.nodeIndex()].verb == "" {
+			// nothing. A node with a lifecycle in flight — locally or recorded
+			// by the control plane — takes no second start.
+			if !m.isGatewayCursor() && m.tileCount() > 0 && m.actions[m.nodeIndex()].verb == "" && !m.lifecycleInFlight(m.nodeIndex()) {
 				cmd = m.beginAction("start")
 			}
 		case "k":
@@ -428,14 +466,13 @@ func (m *dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.keepErr = ""
 			}
 		case "a":
-			// End the wait on the selected node's in-flight action — the one-shot
-			// equivalent of Ctrl+C. A node with nothing in flight is driven
-			// by nothing.
+			// Cancel the start in flight — locally or recorded by the
+			// control plane. A node with no start in flight is driven by nothing.
 			if !m.isGatewayCursor() && m.tileCount() > 0 {
-				m.abortAction()
+				cmd = m.abortAction()
 			}
 		case "x":
-			if !m.isGatewayCursor() && m.tileCount() > 0 && m.actions[m.nodeIndex()].verb == "" {
+			if !m.isGatewayCursor() && m.tileCount() > 0 && m.actions[m.nodeIndex()].verb == "" && !m.lifecycleInFlight(m.nodeIndex()) {
 				m.confirm = true
 			}
 		case "g":
@@ -487,13 +524,14 @@ func (m *dashModel) startRounds() []tea.Cmd {
 }
 
 // dashNodeInterval is how often one node is read: the short interval while an
-// action is in flight on it, and its kind's own cadence otherwise. The reasons
-// a cloud node is read once a minute — each read is a signed call
-// through the control plane, and an idle node's state changes on the
-// scale of minutes — hold for a node nobody is touching and hold for
-// neither one the operator has just started.
-func dashNodeInterval(kind string, a dashAction) time.Duration {
-	if a.verb == "" && kind == fleet.KindCloud {
+// action is in flight on it — locally or recorded by the control plane — and
+// its kind's own cadence otherwise. The reasons a cloud node is read once a
+// minute — each read is a signed call through the control plane, and an idle
+// node's state changes on the scale of minutes — hold for a node nobody is
+// touching and hold for neither one the operator has just started nor one
+// the control plane is carrying for someone else.
+func dashNodeInterval(kind string, a dashAction, recorded bool) time.Duration {
+	if a.verb == "" && !recorded && kind == fleet.KindCloud {
 		return dashboardCloudRefreshInterval
 	}
 	return dashboardRefreshInterval
@@ -504,12 +542,23 @@ func dashNodeInterval(kind string, a dashAction) time.Duration {
 // cadence, and comparing a deadline against it would skip a round to the
 // tick's own jitter and halve the rate. Only a node read less often than the
 // tick carries a deadline that can defer it, which is a cloud node with
-// nothing in flight on it.
+// nothing in flight on it — locally or recorded.
 func (m *dashModel) isDue(i int, now time.Time) bool {
-	if dashNodeInterval(m.entries[i].kind, m.actions[i]) <= dashboardRefreshInterval {
+	if dashNodeInterval(m.entries[i].kind, m.actions[i], m.lifecycleInFlight(i)) <= dashboardRefreshInterval {
 		return true
 	}
 	return !now.Before(m.dueAt(i))
+}
+
+// lifecycleInFlight reports whether the control plane carries a start or stop
+// for node i — the record in the board's current read names one. The read is
+// the board's account of the node, so a record the board has already seen is
+// not something the caller must re-ask for.
+func (m dashModel) lifecycleInFlight(i int) bool {
+	if i >= len(m.results) {
+		return false
+	}
+	return m.results[i].Lifecycle.Action != ""
 }
 
 // dueAt is when node i is next due to be read, and scheduleRead records the
@@ -575,7 +624,7 @@ func (m *dashModel) refreshCloudGroup(cloud bool) tea.Cmd {
 		m.fastBusy = true
 	}
 	for _, i := range idx {
-		m.scheduleRead(i, now.Add(dashNodeInterval(m.entries[i].kind, m.actions[i])))
+		m.scheduleRead(i, now.Add(dashNodeInterval(m.entries[i].kind, m.actions[i], m.lifecycleInFlight(i))))
 	}
 	interval := m.intervalFor(cloud)
 	return func() tea.Msg {
@@ -596,14 +645,14 @@ func (m *dashModel) intervalFor(cloud bool) time.Duration {
 // result the fleet fan-out gives the one-shot commands, so the board cannot
 // claim a start worked when the row of `fleet start` would not. A failure the
 // operator's abort caused is not reported as a failure of the node — the wait
-// was abandoned, and a success that races the abort is still reported as the
+// was cancelled, and a success that races the abort is still reported as the
 // success, since the line is about what the node did, not what the dashboard
 // did.
 func dashActionLine(msg dashActionMsg, aborted bool) string {
 	r := fleet.Result(msg.node, msg.err, msg.status)
 	if !r.OK() {
 		if aborted {
-			return msg.node + ": " + msg.verb + " abandoned"
+			return msg.node + ": " + msg.verb + " aborted"
 		}
 		return msg.node + ": " + msg.verb + " failed — " + r.Detail()
 	}
@@ -646,9 +695,17 @@ func (m *dashModel) beginAction(verb string) tea.Cmd {
 		m.statusLine = e.name + ": still " + dashVerbProgress(m.actions[i].verb)
 		return nil
 	}
+	// The control plane carries a start or stop for this node — the record in
+	// the board's current read names one — and the node takes no second action.
+	if m.lifecycleInFlight(i) {
+		m.statusLine = e.name + ": still " + dashVerbProgress(m.results[i].Lifecycle.Action)
+		return nil
+	}
 	// The repaint chain runs for as long as anything is in flight, so it is
-	// started only when this action is the first.
-	spin := !m.actionInFlight()
+	// started only when it is not already running — a recorded action's
+	// chain, or the tick still pending after an action finished, is not a
+	// second chain.
+	spin := !m.spinRunning
 	ctx, cancel := context.WithCancel(context.Background())
 	m.actions[i] = dashAction{verb: verb, since: dashNow(), cancel: cancel}
 	// The node is read on the short interval for the duration of the action,
@@ -679,6 +736,7 @@ func (m *dashModel) beginAction(verb string) tea.Cmd {
 		return dashActionMsg{node: e.name, verb: verb, status: status, err: err}
 	}
 	if spin {
+		m.spinRunning = true
 		return tea.Batch(run, dashSpinTickCmd())
 	}
 	return run
@@ -708,12 +766,16 @@ func (m *dashModel) beginKeep(d time.Duration) tea.Cmd {
 		m.statusLine = e.name + ": still " + dashVerbProgress(m.actions[i].verb)
 		return nil
 	}
+	if m.lifecycleInFlight(i) {
+		m.statusLine = e.name + ": still " + dashVerbProgress(m.results[i].Lifecycle.Action)
+		return nil
+	}
 	keeper, ok := e.node.(fleet.Keeper)
 	if !ok {
 		m.statusLine = e.name + ": keep needs a cloud node"
 		return nil
 	}
-	spin := !m.actionInFlight()
+	spin := !m.spinRunning
 	ctx, cancel := context.WithCancel(context.Background())
 	m.actions[i] = dashAction{verb: "keep", since: dashNow(), cancel: cancel}
 	// The node is read on the short interval for the duration of the action,
@@ -727,6 +789,7 @@ func (m *dashModel) beginKeep(d time.Duration) tea.Cmd {
 		return dashActionMsg{node: e.name, verb: "keep", retainUntil: deadline, err: err}
 	}
 	if spin {
+		m.spinRunning = true
 		return tea.Batch(run, dashSpinTickCmd())
 	}
 	return run
@@ -776,44 +839,71 @@ func chopLastRune(s string) string {
 	return s[:len(s)-size]
 }
 
-// abortAction ends the wait on the selected node's in-flight start. Only a
-// start is abortable: it is the one action with no deadline of its own — a
-// cold cloud wake takes minutes, so a wait the operator no longer wants to
-// watch is a wait only the operator can end. A stop is not: it targets a
-// node that is already running, its own call carries no comparable open-
-// ended wait, and abandoning the wait on it would leave the operator unsure
-// whether the stop still went ahead — so a stop in flight, or no action at
-// all, drives nothing here. The abort ends the wait, not the work: the
-// call's own loop returns on the done context — at the retry wait or mid-
-// request, on the path it already has for a given-up wait — and its final
-// message lands as for any finished action: the tile clears, the node may
-// be started or stopped again, and the line says the wait was abandoned,
-// never that a wake the cloud is carrying was cancelled. What the wake goes
-// on to do comes back on the next refresh.
-func (m *dashModel) abortAction() {
+// abortAction cancels the start in flight on the selected node — the one
+// action with no deadline of its own — at the control plane: the record is
+// cleared and the pending retry schedule is deleted, and a running start ends
+// on its next poll. Only a start is abortable: a stop is not, it targets a
+// node that is already running, and abandoning the wait on it would leave
+// the operator unsure whether the stop still went ahead — so a stop in
+// flight, or no action at all, drives nothing here. The abort is not a stop:
+// a launched instance is left running, and comes back through the normal
+// refresh.
+//
+// A local start is cancelled both locally — the call's own context, so its
+// loop returns at the retry wait or mid-request — and at the control plane; a
+// recorded start, issued by another session, is cancelled at the control
+// plane only. The abort's own outcome lands on the status line either way.
+func (m *dashModel) abortAction() tea.Cmd {
 	i := m.nodeIndex()
 	if i < 0 {
-		return
+		return nil
 	}
-	if m.actions[i].verb != "start" {
-		return
+	localStart := m.actions[i].verb == "start"
+	recordedStart := false
+	if i < len(m.results) {
+		recordedStart = m.results[i].Lifecycle.Action == "start"
 	}
-	m.actions[i].aborted = true
-	if cancel := m.actions[i].cancel; cancel != nil {
-		cancel()
+	if !localStart && !recordedStart {
+		return nil
+	}
+	if localStart {
+		m.actions[i].aborted = true
+		if cancel := m.actions[i].cancel; cancel != nil {
+			cancel()
+		}
+	}
+	node := m.entries[i].node
+	if node == nil {
+		return nil
+	}
+	// A node that cannot cancel its start — a local daemon — drives nothing.
+	abortable, ok := node.(fleet.Abortable)
+	if !ok {
+		return nil
+	}
+	return func() tea.Msg {
+		_, err := abortable.Abort(context.Background())
+		return dashAbortMsg{node: m.entries[i].name, err: err}
 	}
 }
 
 // canAbort reports whether the abort key would do anything for the node
-// under the cursor: only a start in flight is abortable, so an idle,
-// running, or already-stopping node has nothing to abort. The footer uses
-// this to drop the abort hint rather than advertise a key that changes
-// nothing for the node it describes.
+// under the cursor: only a start in flight is abortable — locally or recorded
+// by the control plane — so an idle, running, or already-stopping node has
+// nothing to abort. The footer uses this to drop the abort hint rather than
+// advertise a key that changes nothing for the node it describes.
 func (m dashModel) canAbort() bool {
 	if len(m.entries) == 0 || m.isGatewayCursor() {
 		return false
 	}
-	return m.actions[m.nodeIndex()].verb == "start"
+	i := m.nodeIndex()
+	if m.actions[i].verb == "start" {
+		return true
+	}
+	if i >= len(m.results) {
+		return false
+	}
+	return m.results[i].Lifecycle.Action == "start"
 }
 
 // startOffered and stopOffered report whether the start and stop keys would do
@@ -837,13 +927,14 @@ func (m dashModel) stopOffered() bool {
 }
 
 // actionOffered reports whether the node under the cursor could take an action
-// at all: its entry has a node, and the node has nothing in flight.
+// at all: its entry has a node, and nothing is in flight on it — neither a
+// local action nor a record the control plane carries.
 func (m dashModel) actionOffered() bool {
 	if len(m.entries) == 0 || m.isGatewayCursor() {
 		return false
 	}
 	i := m.nodeIndex()
-	return m.entries[i].node != nil && m.actions[i].verb == ""
+	return m.entries[i].node != nil && m.actions[i].verb == "" && !m.lifecycleInFlight(i)
 }
 
 // nodeRunning reports whether the board's current read of the node under the
@@ -872,7 +963,7 @@ func (m dashModel) keepOffered() bool {
 		return false
 	}
 	i := m.nodeIndex()
-	if m.actions[i].verb != "" {
+	if m.actions[i].verb != "" || m.lifecycleInFlight(i) {
 		return false
 	}
 	_, ok := m.entries[i].node.(fleet.Keeper)

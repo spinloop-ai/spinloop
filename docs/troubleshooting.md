@@ -103,12 +103,16 @@ context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
   stderr; `--timeout` (default 15m) bounds the wait. `status` and `logs`
   answer while it boots and after it is gone — logs are readable even from a
   terminated instance.
-- **`start` says another start is in progress.** Another command, machine or
-  gateway is already starting that endpoint, and only one start works on an
-  endpoint at a time. `start` retries on its own and finishes when the other
-  one does. If nothing is really starting, the lock a crashed start left
-  behind expires within about fifteen minutes. `status` shows `starting`
-  meanwhile.
+- **`start` says another start is in progress.** Another command, machine,
+  gateway or dashboard is already starting that endpoint, and only one start
+  works on an endpoint at a time. `start` reports the first start's phase once
+  and exits — it does not take the lock or launch anything — so the second
+  invocation is a report, not a second wait. `status` shows the same
+  `starting` with the record's own phase meanwhile. If nothing is really
+  starting — a start whose session died — the lock it left behind expires
+  within about fifteen minutes, and a stale record expires with the wait it
+  named. To end a start you did not begin, the dashboard's `a` key asks the
+  control plane to cancel it.
 - **Quota.** Bootstrap needs enough GPU vCPU quota for a later launch; a launch
   that can't get an instance reports the AWS error.
 

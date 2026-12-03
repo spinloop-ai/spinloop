@@ -20,6 +20,11 @@ import {
   taggedEnvNames,
 } from '../shared/environments';
 import { jsonResponse } from '../shared/http';
+import { wakeLockHeld } from '../shared/wake-lock';
+import {
+  readLifecycleRecord,
+  startInProgress as recordStartInProgress,
+} from '../shared/start-state';
 import { type StatsResult } from '../shared/stats';
 
 const TAG_KEY = requireEnv('TAG_KEY');
@@ -46,6 +51,50 @@ function retainUntilIfActive(instance: InstanceInfo | null): string | undefined 
     return until.toISOString();
   }
   return undefined;
+}
+
+/**
+ * Whether a start is in progress: the environment's lock is held, or a fresh
+ * record names a start — whichever client began the start. A start waiting
+ * between attempts holds no lock, so the record is the only thing that shows
+ * it. A read that fails is reported as no start in progress: a stats read must
+ * not fail over either.
+ */
+async function startInProgress(env: string): Promise<boolean> {
+  let lockHeld = false;
+  try {
+    lockHeld = await wakeLockHeld(env);
+  } catch (err) {
+    console.log(JSON.stringify({ phase: 'lock-read', environment: env, error: errorName(err) }));
+  }
+  return lockHeld || (await recordStartInProgress(env));
+}
+
+/** The lifecycle fields carried in a stats reply while a start or stop is in progress. */
+function lifecycleFields(record: {
+  action: string;
+  state: string;
+  at: string;
+  retryAfterSeconds: number | null;
+  seedId: string | null;
+} | null): Record<string, unknown> {
+  if (!record) {
+    return {};
+  }
+  const fields: Record<string, unknown> = {
+    lifecycle_action: record.action,
+    lifecycle_state: record.state,
+  };
+  if (record.at) {
+    fields.lifecycle_at = record.at;
+  }
+  if (record.retryAfterSeconds !== null) {
+    fields.lifecycle_retry_after_seconds = record.retryAfterSeconds;
+  }
+  if (record.seedId) {
+    fields.lifecycle_seed_id = record.seedId;
+  }
+  return fields;
 }
 
 /**
@@ -86,14 +135,25 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
   // Find the instance.
   const instance = await findManagedInstance(TAG_KEY, TAG_VALUE, envFilter(env));
 
+  const record = await readLifecycleRecord(env);
+  const stopping = record !== null && record.action === 'stop';
+  const lifecycle = lifecycleFields(record);
   if (!instance || instance.state !== 'running') {
+    const starting = await startInProgress(env);
+    const comingUp = !instance || instance.state === 'stopped' || instance.state === 'pending';
+    const state = stopping
+      ? 'stopping'
+      : starting && comingUp
+        ? 'starting'
+        : (instance?.state ?? (instance ? 'stopped' : 'undeployed'));
     const result: StatsResult = {
       environment: env,
-      state: instance?.state ?? (instance ? 'stopped' : 'undeployed'),
+      state,
       runner: deployConfig.runner,
       modelId: deployConfig.modelId,
       servedName: deployConfig.servedModelName,
       contextSize: deployConfig.contextSize,
+      ...lifecycle,
     };
     // A stopped environment can still be retained: its deadline is the control
     // plane's, not the engine's, so it rides this branch too.
@@ -103,12 +163,13 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
 
   const result: StatsResult = {
     environment: env,
-    state: 'running',
+    state: stopping ? 'stopping' : 'running',
     instanceId: instance.instanceId,
     runner: deployConfig.runner,
     modelId: deployConfig.modelId,
     servedName: deployConfig.servedModelName,
     contextSize: deployConfig.contextSize,
+    ...lifecycle,
   };
   if (instance.instanceType) {
     result.instanceType = instance.instanceType;

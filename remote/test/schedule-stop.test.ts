@@ -24,6 +24,36 @@ const terminateInstance = vi.fn();
 const tagInstance = vi.fn();
 const readEnvDaemonToken = vi.fn();
 
+const store = new Map<string, string>();
+
+vi.mock('@aws-sdk/client-ssm', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@aws-sdk/client-ssm')>()),
+  SSMClient: class {
+    async send(cmd: { constructor: { name: string }; input: { Name: string; Value?: string } }) {
+      const kind = cmd.constructor.name;
+      const { Name, Value } = cmd.input;
+      if (kind === 'PutParameterCommand') {
+        store.set(Name, Value as string);
+        return {};
+      }
+      if (kind === 'GetParameterCommand') {
+        if (!store.has(Name)) {
+          throw Object.assign(new Error('ParameterNotFound'), { name: 'ParameterNotFound' });
+        }
+        return { Parameter: { Value: store.get(Name) } };
+      }
+      if (kind === 'DeleteParameterCommand') {
+        if (!store.has(Name)) {
+          throw Object.assign(new Error('ParameterNotFound'), { name: 'ParameterNotFound' });
+        }
+        store.delete(Name);
+        return {};
+      }
+      throw new Error(`unexpected ${kind}`);
+    }
+  },
+}));
+
 vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lambda/shared/aws')>()),
   findManagedInstance: (...args: unknown[]) => findManagedInstance(...args),
@@ -52,6 +82,7 @@ function runEvent(action: 'start' | 'stop' = 'stop'): ScheduledRunEvent {
 beforeEach(() => {
   vi.clearAllMocks();
   readEnvDaemonToken.mockResolvedValue('daemon-token-test');
+  store.clear();
   stopEngineDaemon.mockResolvedValue(undefined);
 });
 
@@ -119,5 +150,24 @@ describe('a scheduled stop', () => {
 
     expect(findManagedInstance).not.toHaveBeenCalled();
     expect(stopInstance).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('the scheduled stop record', () => {
+  it('records the stop and clears it when the stop returns', async () => {
+    const { startStateParam } = await import('../lambda/shared/start-state');
+    let during: Record<string, unknown> | undefined;
+    stopInstance.mockImplementation(async () => {
+      during = JSON.parse(store.get(startStateParam('dev'))!);
+    });
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+
+    await handler(runEvent());
+
+    expect(during).toBeDefined();
+    expect(during!.action).toBe('stop');
+    expect(during!.state).toBe('stopping');
+    expect(store.has(startStateParam('dev'))).toBe(false);
   });
 });

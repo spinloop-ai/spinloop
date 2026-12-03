@@ -409,6 +409,57 @@ func TestWakeLosingTheRaceUsesTheNode(t *testing.T) {
 	}
 }
 
+// A control plane's held-lock refusal is the same race as the daemon's 409:
+// the engine is being started by someone else, and this wake joins that start.
+func TestWakeJoinsAHeldLockRefusal(t *testing.T) {
+	shortWake(t)
+	node := newFakeNode(t, string(daemon.StateIdle), "")
+	// The held-lock wording, as a cloud node surfaces it: a 503 whose message
+	// names another start.
+	node.startErr = `another start for node "contested" is in progress`
+	node.startStatus = http.StatusServiceUnavailable
+	node.state = string(daemon.StateRunning)
+	node.model = "qwen3-27b"
+	node.listenAsEngine()
+	cfg := fleetOf(t, []string{"contested"}, node)
+
+	stale := []NodeResult{{
+		Name:    "contested",
+		Outcome: OutcomeOK,
+		Status:  daemon.StatusResponse{State: string(daemon.StateIdle)},
+	}}
+	choice, err := cfg.Wake(context.Background(), Want{Model: "qwen3-27b"},
+		ConstantConfig(inference.DeployConfig{Runner: "llamacpp", ModelID: "qwen3-27b"}, nil), stale, nil)
+	if err != nil {
+		t.Fatalf("joining a raced start should not fail the launch: %v", err)
+	}
+	if choice.Node.Name != "contested" {
+		t.Errorf("chose %q", choice.Node.Name)
+	}
+}
+
+// A control plane's failed-read refusal is not a start: nothing is being
+// launched, so the wake refuses the node rather than joining a start that
+// will never happen.
+func TestWakeRefusesALockErrorRefusal(t *testing.T) {
+	shortWake(t)
+	node := newFakeNode(t, string(daemon.StateIdle), "")
+	node.startErr = "could not take the start lock; retrying"
+	node.startStatus = http.StatusServiceUnavailable
+	cfg := fleetOf(t, []string{"unstarted"}, node)
+
+	_, err := cfg.Wake(context.Background(), Want{Model: "m"},
+		ConstantConfig(inference.DeployConfig{Runner: "llamacpp", ModelID: "m"}, nil), statusOf(t, cfg), nil)
+	if err == nil {
+		t.Fatal("expected a failure when the only candidate refuses")
+	}
+	for _, want := range []string{"unstarted", "could not take the start lock"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("message should mention %q, got:\n%s", want, err)
+		}
+	}
+}
+
 // A running engine is never displaced to make room, so it is not a candidate.
 func TestWakeNeverDisplacesARunningEngine(t *testing.T) {
 	shortWake(t)

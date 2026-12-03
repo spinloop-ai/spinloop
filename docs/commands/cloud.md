@@ -289,16 +289,29 @@ plain `pnpm deploy` is pnpm's own built-in command); an older control
 plane simply omits it, and the commands draw the row's sparkline with a
 lapsed figure.
 
-While a start is under way, `status` shows **`starting`** for the endpoint,
-whichever machine began the start, until the instance is running. Once it is
-running but still loading the model it reads `running` and not ready, as
-before. Two starts for one endpoint never launch two instances: the second is
-told "another start is in progress" and retries on its own, so running
-`start` twice, or from two machines, is safe. A start that is waiting for GPU
-capacity is between attempts, not in progress, and `status` does not show it.
-Stopping an endpoint during a start is always allowed; the start ends and
-reports that the instance was stopped, and a client that keeps retrying will
-wake it again.
+While a start is under way, `status` shows **`starting`** for the endpoint —
+carrying the control plane's record of the wait — whichever machine began the
+start, until the instance is running. Once it is running but still loading
+the model it reads `running` and not ready, as before. Only one start works
+on an endpoint at a time: a second `start` — from another machine or another
+session — is told "another start is in progress", reports the first start's
+phase once, and exits; it does not take the lock or launch anything. The
+record the control plane leaves behind — a start waiting for GPU capacity, a
+seeding wait, a terminal state — is what every client sees: `status` and
+`metrics` report the same `starting` the triggering session is watching,
+and the dashboard shows the same phase on the tile. Stopping an endpoint
+during a start is refused, naming the start that holds it; the abort — the
+dashboard's `a` key — is the way out, and it cancels the start at the control
+plane rather than ending the wait locally. The abort is not a stop: a
+launched instance is left running for the idle sweep to collect.
+
+Only the triggering session talks to the control plane in detail: it POSTs the
+start once, and the control plane carries the retry — a one-shot schedule
+per retry, a record at `/cloud-vm-llm/<env>/start-state` describing the wait
+the wake is in — so a session that dies mid-attempt does not strand the start.
+Every other session observes: `status`, `metrics` and the dashboard all read
+the same record, so a second `start` — or a second dashboard — sees the first
+start's own phase rather than launching anything.
 
 Both report **`active`** — how long since the endpoint's engine last did
 any work. It comes from the activity the on-instance daemon tracks, so it is

@@ -1243,17 +1243,16 @@ func TestStartProgress_HeartbeatsAndStops(t *testing.T) {
 // wording and the numbers in it move as the heartbeat repeats.
 func TestStartProgress_HeartbeatReflectsPhase(t *testing.T) {
 	// driveStart feeds one start's callbacks the way cloud.Start would.
-	driveStart := func(p *startProgress, do func(progress, onState func(string))) {
-		progress, onState := p.callbacks()
-		do(progress, onState)
+	driveStart := func(p *startProgress, do func(progress func(string), onPhase func(cloud.Phase))) {
+		progress, onPhase := p.callbacks()
+		do(progress, onPhase)
 	}
 
 	t.Run("no-capacity says waiting for capacity", func(t *testing.T) {
 		stderr := captureStderr(t, func() {
 			p := newStartProgress(10 * time.Millisecond)
-			driveStart(p, func(progress, onState func(string)) {
-				onState("no-capacity")
-				progress("instance no-capacity; retrying in 120s")
+			driveStart(p, func(progress func(string), onPhase func(cloud.Phase)) {
+				onPhase(cloud.Phase{State: "no-capacity", RetryAfterSeconds: 120})
 			})
 			time.Sleep(45 * time.Millisecond)
 			p.close()
@@ -1272,7 +1271,9 @@ func TestStartProgress_HeartbeatReflectsPhase(t *testing.T) {
 	t.Run("a booting state says booting", func(t *testing.T) {
 		stderr := captureStderr(t, func() {
 			p := newStartProgress(10 * time.Millisecond)
-			driveStart(p, func(progress, onState func(string)) { onState("starting") })
+			driveStart(p, func(progress func(string), onPhase func(cloud.Phase)) {
+				onPhase(cloud.Phase{State: "starting"})
+			})
 			time.Sleep(45 * time.Millisecond)
 			p.close()
 		})
@@ -1288,14 +1289,13 @@ func TestStartProgress_HeartbeatReflectsPhase(t *testing.T) {
 	// instance starts booting, it must stop reporting a capacity wait.
 	t.Run("the latest phase wins after a transition", func(t *testing.T) {
 		p := newStartProgress(time.Hour) // no ticks; drive the line directly
-		progress, onState := p.callbacks()
-		onState("no-capacity")
-		progress("instance no-capacity; retrying in 120s")
+		_, onPhase := p.callbacks()
+		onPhase(cloud.Phase{State: "no-capacity", RetryAfterSeconds: 120})
 		if got := p.heartbeat(); !strings.Contains(got, "waiting for capacity") {
 			t.Errorf("after no-capacity, heartbeat = %q, want a capacity wait", got)
 		}
-		onState(cloud.StateInFlight)
-		onState("starting")
+		onPhase(cloud.Phase{InFlight: true})
+		onPhase(cloud.Phase{State: "starting"})
 		if got := p.heartbeat(); !strings.Contains(got, "booting") {
 			t.Errorf("after booting, heartbeat = %q, want a booting line", got)
 		}
@@ -1306,13 +1306,12 @@ func TestStartProgress_HeartbeatReflectsPhase(t *testing.T) {
 	// in-flight report is what retires the capacity wait.
 	t.Run("in-flight after a capacity wait retires it", func(t *testing.T) {
 		p := newStartProgress(time.Hour) // no ticks; drive the line directly
-		progress, onState := p.callbacks()
-		onState("no-capacity")
-		progress("instance no-capacity; retrying in 120s")
+		_, onPhase := p.callbacks()
+		onPhase(cloud.Phase{State: "no-capacity", RetryAfterSeconds: 120})
 		if got := p.heartbeat(); !strings.Contains(got, "waiting for capacity") {
 			t.Errorf("after no-capacity, heartbeat = %q, want a capacity wait", got)
 		}
-		onState(cloud.StateInFlight)
+		onPhase(cloud.Phase{InFlight: true})
 		got := p.heartbeat()
 		if !strings.Contains(got, "waking the instance") {
 			t.Errorf("in-flight after a capacity wait, heartbeat = %q, want the attempt", got)
@@ -1358,19 +1357,24 @@ func TestCloudStart_HeartbeatTracksTheCapacityWaitEnding(t *testing.T) {
 	defer l.Close()
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d/v1", l.Addr().(*net.TCPAddr).Port)
 
-	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
+	var posts, gets int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if calls == 1 {
+		if r.Method == http.MethodPost {
+			posts++
+			// The retryable reply: the record describes the wait, and the
+			// control plane carries the start from here.
 			w.WriteHeader(http.StatusServiceUnavailable)
 			w.Write([]byte(`{"state":"no-capacity","retry_after_seconds":0}`))
 			return
 		}
-		// The attempt that finds capacity holds its request open while the
-		// instance boots and answers only when it is ready.
-		time.Sleep(300 * time.Millisecond)
-		w.Write([]byte(fmt.Sprintf(`{"state":"ready","base_url":"%s","api_key":"sk-test"}`, baseURL)))
+		gets++
+		if gets == 1 {
+			w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_retry_after_seconds":120}`))
+			return
+		}
+		// The control plane carried the start to ready.
+		w.Write([]byte(fmt.Sprintf(`{"state":"running","healthy":true,"base_url":"%s","api_key":"sk-test"}`, baseURL)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -1382,23 +1386,25 @@ func TestCloudStart_HeartbeatTracksTheCapacityWaitEnding(t *testing.T) {
 	})
 
 	lines := strings.Split(strings.TrimSpace(stderr), "\n")
-	lastWaiting, attemptAfterWaiting := -1, false
+	lastWaiting := -1
 	for i, line := range lines {
-		switch {
-		case strings.Contains(line, "waiting for capacity"):
+		if strings.Contains(line, "waiting for capacity") {
 			lastWaiting = i
-		case lastWaiting != -1 && strings.Contains(line, "waking the instance"):
-			attemptAfterWaiting = true
 		}
 	}
 	if lastWaiting == -1 {
 		t.Fatalf("no capacity wait in the output, so the wait was not observed:\n%s", stderr)
 	}
-	if !attemptAfterWaiting {
-		t.Errorf("nothing after the last capacity-wait line says a further attempt went out; the booting attempt still reads as a capacity wait:\n%s", stderr)
+	// No attempt goes out after the last capacity wait: the control plane
+	// carries the start, and the status polls only report the record's phase.
+	for _, line := range lines[lastWaiting+1:] {
+		if strings.Contains(line, "waking the instance") {
+			t.Errorf("a further attempt was reported after the last capacity wait:\n%s", stderr)
+			break
+		}
 	}
-	if calls != 2 {
-		t.Errorf("expected the start to be attempted twice, got %d", calls)
+	if posts != 1 {
+		t.Errorf("expected exactly one trigger POST, got %d", posts)
 	}
 }
 

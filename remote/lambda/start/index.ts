@@ -41,6 +41,21 @@ import { DaemonClient } from '../shared/daemon';
 import { jsonResponse } from '../shared/http';
 import { isScheduledRunEvent, type ScheduledRunEvent } from '../shared/schedules';
 import { acquireWakeLock, releaseWakeLock, wakeLockHeld } from '../shared/wake-lock';
+import {
+  clearLifecycleRecord,
+  readLifecycleRecord,
+  recordLifecycle,
+  recordPresent,
+  startInProgress as recordStartInProgress,
+  stopInProgress as recordStopInProgress,
+} from '../shared/start-state';
+import {
+  deleteStartRetry,
+  isStartRetryEvent,
+  scheduleStartRetry,
+  type StartRetryEvent,
+  type RetryTarget,
+} from '../shared/retry-schedule';
 import { weightsPresent } from '../shared/seed';
 import { findSeedInstances, seedAlive } from '../shared/seed/discovery';
 import { seedIdFor } from '../shared/seed/identity';
@@ -60,6 +75,15 @@ const WEIGHTS_BUCKET = requireEnv('WEIGHTS_BUCKET');
 const MAX_CONCURRENT_SEEDS = Number(requireEnv('MAX_CONCURRENT_SEEDS'));
 const REGION = requireEnv('AWS_REGION');
 const BOOT_LOG_GROUP = requireEnv('BOOT_LOG_GROUP');
+// The one-shot retry schedule a retryable start leaves behind: the group the
+// schedule lives in, the role Scheduler assumes, and this Lambda's own ARN —
+// derived at runtime from the runtime-provided function name, since a Lambda
+// cannot name its own ARN in its own props.
+const SCHEDULE_GROUP = requireEnv('SCHEDULE_GROUP');
+const SCHEDULER_ROLE_ARN = requireEnv('SCHEDULER_ROLE_ARN');
+const AWS_ACCOUNT_ID = requireEnv('AWS_ACCOUNT_ID');
+const AWS_PARTITION = requireEnv('AWS_PARTITION');
+const START_FN_ARN = `arn:${AWS_PARTITION}:lambda:${REGION}:${AWS_ACCOUNT_ID}:function:${process.env.AWS_LAMBDA_FUNCTION_NAME}`;
 const ENGINE_LOG_GROUP = Object.fromEntries(
   RUNNERS.map((r) => [r, requireEnv(logGroupEnvVar(r))]),
 ) as Record<Runner, string>;
@@ -89,6 +113,10 @@ const GONE_STATES = new Set(['stopped', 'stopping', 'shutting-down', 'terminated
 // limit a lock stays valid.
 const LOCK_RETRY_SECONDS = 15;
 const LOCK_MARGIN_MS = 30_000;
+// The grace past the wait the record names that it stays fresh for, so an
+// action that dies before its reply is not reported for longer than the wait
+// it named — the same shape as the lock's own margin.
+const RECORD_GRACE_SECONDS = 60;
 
 // Where a dying boot leaves its reason, and where the wake reads it. Under
 // /var/lib (which always exists) rather than the daemon's config dir, which a
@@ -132,9 +160,12 @@ function parseRetainUntil(raw: string | undefined): string | null {
 }
 
 export async function handler(
-  event: LambdaFunctionURLEvent | ScheduledRunEvent,
+  event: LambdaFunctionURLEvent | ScheduledRunEvent | StartRetryEvent,
   context: Context,
 ): Promise<LambdaFunctionURLResult> {
+  if (isStartRetryEvent(event)) {
+    return retryStart(event, context);
+  }
   if (isScheduledRunEvent(event)) {
     return scheduledStart(event, context);
   }
@@ -148,9 +179,63 @@ export async function handler(
   if (method === 'GET') {
     return status(env);
   }
+  if (event.queryStringParameters?.action === 'abort') {
+    return abortStart(env);
+  }
   const rawRetainUntil = event.queryStringParameters?.retainUntil;
   const retainUntil = parseRetainUntil(rawRetainUntil);
   return wake(env, context, retainUntil);
+}
+
+/**
+ * A `spinloop.start-retry` invocation: the one-shot the wrapper schedules on
+ * every retryable reply, re-invoking the start Lambda at the reply's retry
+ * time. The retry re-checks the record before waking — a fresh record naming
+ * a start is continued, anything else (absent, stale, naming a stop) is a
+ * no-op — and calls the same wake the on-demand trigger calls, so a scheduled
+ * retry behaves exactly like a client trigger, carrying the retention deadline
+ * the trigger named (the record is the one durable carrier it has).
+ */
+async function retryStart(
+  event: StartRetryEvent,
+  context: Context,
+): Promise<LambdaFunctionURLResult> {
+  const record = await readLifecycleRecord(event.environment);
+  if (!record || record.action !== 'start') {
+    console.log(
+      JSON.stringify({ mode: 'retry', action: 'ignored', environment: event.environment }),
+    );
+    return jsonResponse(200, { state: 'ignored', environment: event.environment });
+  }
+  const result = await wake(event.environment, context, record.retainUntil);
+  console.log(
+    JSON.stringify({ mode: 'retry', action: 'start', environment: event.environment, result }),
+  );
+  return result;
+}
+
+/**
+ * `?action=abort`: cancel a start in progress. The abort deletes the record
+ * and the pending retry schedule and leaves any launched instance alone — it
+ * is not a stop; the idle sweep stops the instance later. A running start sees
+ * the record gone on its next poll iteration and ends promptly. A start that
+ * is not in progress — the record absent, stale or naming a stop — is not
+ * aborted: the abort answers `ignored` and drives nothing.
+ */
+async function abortStart(env: string): Promise<LambdaFunctionURLResult> {
+  const record = await readLifecycleRecord(env);
+  if (!record || record.action !== 'start') {
+    return jsonResponse(200, { state: 'ignored', environment: env });
+  }
+  await clearLifecycleRecord(env);
+  await deleteStartRetry(env, retryTarget());
+  console.log(JSON.stringify({ mode: 'abort', environment: env }));
+  return jsonResponse(200, { state: 'aborted', environment: env });
+}
+
+/** The Scheduler target a retry schedule invokes: this Lambda, through the shared role. */
+function retryTarget(): RetryTarget {
+  return { group: SCHEDULE_GROUP, startFnArn: START_FN_ARN, schedulerRoleArn: SCHEDULER_ROLE_ARN };
 }
 
 /**
@@ -164,6 +249,18 @@ async function startHoldsLock(env: string): Promise<boolean> {
     console.log(JSON.stringify({ phase: 'lock-read', environment: env, error: errorName(err) }));
     return false;
   }
+}
+
+/**
+ * Whether a start is in progress: the environment's lock is held, or a fresh
+ * record names a start — whichever client began the start. A start waiting
+ * between attempts holds no lock, so the record is the only thing that shows
+ * it. A read that fails is reported as no start in progress: a status read
+ * must not fail over it.
+ */
+async function startActive(env: string): Promise<boolean> {
+  const [lockHeld, fresh] = await Promise.all([startHoldsLock(env), recordStartInProgress(env)]);
+  return lockHeld || fresh;
 }
 
 /**
@@ -190,25 +287,62 @@ async function scheduledStart(
 }
 
 /** GET — report one environment's state without side effects. */
+/**
+ * The lifecycle fields carried in every reply while a start or stop is in
+ * progress: the record's phase, time written, nominal retry time and seed id.
+ * A reply with no record in flight carries none of them.
+ */
+function lifecycleFields(record: {
+  action: string;
+  state: string;
+  at: string;
+  retryAfterSeconds: number | null;
+  seedId: string | null;
+} | null): Record<string, unknown> {
+  if (!record) {
+    return {};
+  }
+  const fields: Record<string, unknown> = {
+    lifecycle_action: record.action,
+    lifecycle_state: record.state,
+  };
+  if (record.at) {
+    fields.lifecycle_at = record.at;
+  }
+  if (record.retryAfterSeconds !== null) {
+    fields.lifecycle_retry_after_seconds = record.retryAfterSeconds;
+  }
+  if (record.seedId) {
+    fields.lifecycle_seed_id = record.seedId;
+  }
+  return fields;
+}
+
 async function status(env: string): Promise<LambdaFunctionURLResult> {
   const eip = await findEnvEip(env);
   const baseUrl = eip ? baseUrlFor(eip.publicIp, ENGINE_PORT) : '';
   const instance = await findManagedInstance(TAG_KEY, TAG_VALUE, envFilter(env));
-  const starting = await startHoldsLock(env);
+  const record = await readLifecycleRecord(env);
+  const starting = await startActive(env);
+  const stopping = record !== null && record.action === 'stop';
+  const lifecycle = lifecycleFields(record);
   if (!instance || instance.state !== 'running') {
     // No SSM call on this branch: reaching the daemon needs a running box, so
     // a stopped environment reports no activity rather than a made-up one.
-    // While a start holds the lock, an instance that is absent, stopped or
-    // still coming up is `starting`: the instance lookup alone cannot show a
-    // start another client began, because it lags a launch.
+    // While a start holds the lock or its record is fresh, an instance that is
+    // absent, stopped or still coming up is `starting`: the instance lookup
+    // alone cannot show a start another client began, because it lags a launch.
+    // A stop in flight reports `stopping` regardless of the instance.
     const instanceState = instance?.state ?? (eip ? 'stopped' : 'undeployed');
     const comingUp = !instance || instance.state === 'stopped' || instance.state === 'pending';
+    const state = stopping ? 'stopping' : starting && comingUp ? 'starting' : instanceState;
     const result: Record<string, unknown> = {
-      state: starting && comingUp ? 'starting' : instanceState,
+      state,
       environment: env,
       healthy: false,
       base_url: baseUrl,
       start_in_progress: starting,
+      ...lifecycle,
     };
     if (instance?.privateIp) {
       result.private_ip = instance.privateIp;
@@ -230,11 +364,12 @@ async function status(env: string): Promise<LambdaFunctionURLResult> {
     readDeployFacts(env),
   ]);
   const result: Record<string, unknown> = {
-    state: 'running',
+    state: stopping ? 'stopping' : 'running',
     environment: env,
     healthy,
     base_url: baseUrl,
     start_in_progress: starting,
+    ...lifecycle,
     ...deploy,
     ...activity,
   };
@@ -449,6 +584,69 @@ async function goneUnderStart(env: string, instanceId: string): Promise<LambdaFu
   return GONE_STATES.has(state) ? stoppedUnderStart(env, instanceId, state) : null;
 }
 
+/** The reply's retry time, or the lock's own retry as the fallback. */
+function retryAfterOf(result: LambdaFunctionURLResult): number {
+  try {
+    const body = JSON.parse((result as { body: string }).body) as { retry_after_seconds?: unknown };
+    if (typeof body?.retry_after_seconds === 'number' && Number.isFinite(body.retry_after_seconds) && body.retry_after_seconds >= 0) {
+      return body.retry_after_seconds;
+    }
+  } catch {
+    // Fall through: the record is best-effort and a malformed body is not fatal.
+  }
+  return LOCK_RETRY_SECONDS;
+}
+
+/** The reply's phase and seed id, for the record the retryable reply leaves behind. */
+function lifecycleOf(result: LambdaFunctionURLResult): { state: string; seedId: string | null } {
+  try {
+    const body = JSON.parse((result as { body: string }).body) as { state?: unknown; seedId?: unknown };
+    return {
+      state: typeof body?.state === 'string' && body.state !== '' ? body.state : 'starting',
+      seedId: typeof body?.seedId === 'string' && body.seedId !== '' ? body.seedId : null,
+    };
+  } catch {
+    // Fall through: the record is best-effort and a malformed body is not fatal.
+    return { state: 'starting', seedId: null };
+  }
+}
+
+/**
+ * Leave the record that a start is in progress, and the one-shot retry that
+ * continues it, from the wake's reply. A retryable reply (503) is a wait: the
+ * record is refreshed with the reply's phase, its nominal retry time and its
+ * seed id, and a one-shot re-invocation is scheduled at that time, so the
+ * start continues after the client that began it is gone. Anything else —
+ * ready, a boot that died, an abort, an unexpected error — is a start that is
+ * over: the record is cleared and the pending retry is deleted, so a finished
+ * start is never reported as in progress. The pre-lock replies (unconfigured,
+ * undeployed, a lock held by another, a stop in flight) are answered before
+ * this wrapper runs and are not recorded — they are not a wait this start is in.
+ */
+async function recordOrClearLifecycle(
+  env: string,
+  result: LambdaFunctionURLResult,
+  retainUntil: string | null,
+): Promise<void> {
+  // The wake only ever returns the jsonResponse shape.
+  const { statusCode } = result as { statusCode: number };
+  if (statusCode === 503) {
+    // A record that is absent here was deleted by an abort while the wake was
+    // working — the start is over, and a retryable reply must not resurrect
+    // it. The lock is the in-flight signal for a start that was not aborted.
+    if (!(await recordPresent(env))) {
+      return;
+    }
+    const retry = retryAfterOf(result);
+    const { state, seedId } = lifecycleOf(result);
+    await recordLifecycle(env, 'start', state, retry, seedId, undefined, retainUntil);
+    await scheduleStartRetry(env, new Date(Date.now() + retry * 1000), retryTarget());
+    return;
+  }
+  await clearLifecycleRecord(env);
+  await deleteStartRetry(env, retryTarget());
+}
+
 /**
  * POST — launch the environment's instance if needed and block until serving.
  *
@@ -498,6 +696,24 @@ async function wake(
   }
   const baseUrl = baseUrlFor(eip.publicIp, ENGINE_PORT);
 
+  // A start and a stop are never in flight together: a stop in flight refuses
+  // the start, naming the stop. The record is the arbitration signal — a
+  // record that cannot be read is reported as no stop in flight, and the lock
+  // below is the backstop.
+  if (await recordStopInProgress(env)) {
+    console.log(JSON.stringify({ phase: 'stop-in-flight', environment: env }));
+    return jsonResponse(
+      503,
+      {
+        state: 'starting',
+        environment: env,
+        message: `a stop for node ${JSON.stringify(env)} is in progress — wait for it or abort the start`,
+        retry_after_seconds: LOCK_RETRY_SECONDS,
+      },
+      { 'retry-after': String(LOCK_RETRY_SECONDS) },
+    );
+  }
+
   // The lock lasts as long as this invocation can run, so a start killed
   // before it could release the lock blocks the environment for no longer.
   // A lock that cannot be taken for a reason other than being held is
@@ -513,8 +729,38 @@ async function wake(
     console.log(JSON.stringify({ phase: 'lock-error', environment: env, error: errorName(err) }));
     return startInProgress(env, 'could not take the start lock; retrying');
   }
+  let recordOk = false;
   try {
-    return await wakeLocked(env, deadline, retainUntil, deployConfig, eip, securityGroupId, baseUrl);
+    // The record is the safety net for the in-flight attempt: a client that
+    // died mid-attempt still leaves the environment reporting `starting`
+    // while this start works. It expires with the lock — the invocation's
+    // own time limit, plus a grace — and is refreshed on every retryable
+    // reply. A write failure is logged and the wake proceeds unchecked: the
+    // lock is the in-flight signal, and the record is never load-bearing.
+    const remainingSeconds = Math.max(Math.ceil((deadline - Date.now()) / 1000), 0);
+    recordOk = await recordLifecycle(env, 'start', 'starting', null, null, remainingSeconds + RECORD_GRACE_SECONDS, retainUntil);
+    const result = await wakeLocked(env, deadline, retainUntil, deployConfig, eip, securityGroupId, baseUrl, recordOk);
+    await recordOrClearLifecycle(env, result, retainUntil);
+    return result;
+  } catch (err) {
+    // The start is over and will not answer with a retryable reply. Only a
+    // record this wake wrote is cleared here — the write above overwrote
+    // whatever it found — so a record naming a start is this start's and is
+    // cleared. A record naming a stop is another client's stop and survives,
+    // as does anything the store held when the write above failed: a best-
+    // effort record that did not land leaves the store holding a record that
+    // is not this start's to clear. The re-read before the delete narrows a
+    // stop landing in the gap between the two reads.
+    if (recordOk) {
+      const record = await readLifecycleRecord(env);
+      if (record && record.action === 'start') {
+        const fresh = await readLifecycleRecord(env);
+        if (fresh && fresh.action === 'start' && fresh.at === record.at) {
+          await clearLifecycleRecord(env);
+        }
+      }
+    }
+    throw err;
   } finally {
     try {
       await releaseWakeLock(env, owner);
@@ -526,6 +772,36 @@ async function wake(
 }
 
 /** The body of a start, run while this invocation holds the environment's lock. */
+/**
+ * The reply a start returns when the record is gone. An abort deletes the
+ * record; so does a scheduled stop (which records the stop it is running and
+ * clears the record when the stop returns) and an undeploy (which deletes it
+ * beside the lock) — so a missing record is not by itself the abort. When
+ * the record is gone, the instance decides: gone or stopped under the start,
+ * the start ends the way a stop-under-start does; running or still
+ * coming up, the start was aborted. Only checked when the wake wrote its
+ * record — a write failure proceeds unchecked, the lock being the in-flight
+ * signal.
+ */
+async function abortedReply(
+  env: string,
+  instanceId: string,
+  check: boolean,
+): Promise<LambdaFunctionURLResult | null> {
+  if (!check) {
+    return null;
+  }
+  if (await recordPresent(env)) {
+    return null;
+  }
+  const gone = await goneUnderStart(env, instanceId);
+  if (gone) {
+    return gone;
+  }
+  console.log(JSON.stringify({ phase: 'aborted', environment: env }));
+  return jsonResponse(200, { state: 'aborted', environment: env });
+}
+
 async function wakeLocked(
   env: string,
   deadline: number,
@@ -534,6 +810,7 @@ async function wakeLocked(
   eip: EnvEip,
   securityGroupId: string,
   baseUrl: string,
+  checkRecord: boolean,
 ): Promise<LambdaFunctionURLResult> {
   // Weights first: a launch against an incomplete prefix would boot the engine
   // on it, and a re-wake would keep an old one alive on nothing.
@@ -583,6 +860,10 @@ async function wakeLocked(
   // below need its private IP.
   let runningInstance: InstanceInfo | null = null;
   while (Date.now() < deadline) {
+    const aborted = await abortedReply(env, instanceId, checkRecord);
+    if (aborted) {
+      return aborted;
+    }
     let state: string;
     try {
       runningInstance = await getInstance(instanceId);
@@ -647,6 +928,10 @@ async function wakeLocked(
   // instance whose daemon answers is up and its boot ran its tail.
   const client = await daemonClient(env, runningInstance);
   while (Date.now() < deadline) {
+    const aborted = await abortedReply(env, instanceId, checkRecord);
+    if (aborted) {
+      return aborted;
+    }
     const gone = await goneUnderStart(env, instanceId);
     if (gone) {
       return gone;
@@ -689,6 +974,10 @@ async function wakeLocked(
   // loading — so only a 200 (or a 401 from the api-key middleware) means
   // ready; a 503 or connection refused means still loading.
   while (Date.now() < deadline) {
+    const aborted = await abortedReply(env, instanceId, checkRecord);
+    if (aborted) {
+      return aborted;
+    }
     if (await checkHealth(runningInstance)) {
       // Best-effort retain tag: the wake must not fail because of it.
       if (retainUntil) {

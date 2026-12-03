@@ -30,6 +30,36 @@ const readEnvDaemonToken = vi.fn();
 const fetchMock = vi.fn();
 vi.stubGlobal('fetch', fetchMock);
 
+const store = new Map<string, string>();
+
+vi.mock('@aws-sdk/client-ssm', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@aws-sdk/client-ssm')>()),
+  SSMClient: class {
+    async send(cmd: { constructor: { name: string }; input: { Name: string; Value?: string } }) {
+      const kind = cmd.constructor.name;
+      const { Name, Value } = cmd.input;
+      if (kind === 'PutParameterCommand') {
+        store.set(Name, Value as string);
+        return {};
+      }
+      if (kind === 'GetParameterCommand') {
+        if (!store.has(Name)) {
+          throw Object.assign(new Error('ParameterNotFound'), { name: 'ParameterNotFound' });
+        }
+        return { Parameter: { Value: store.get(Name) } };
+      }
+      if (kind === 'DeleteParameterCommand') {
+        if (!store.has(Name)) {
+          throw Object.assign(new Error('ParameterNotFound'), { name: 'ParameterNotFound' });
+        }
+        store.delete(Name);
+        return {};
+      }
+      throw new Error(`unexpected ${kind}`);
+    }
+  },
+}));
+
 vi.mock('../lambda/shared/aws', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lambda/shared/aws')>()),
   findManagedInstance: (...args: unknown[]) => findManagedInstance(...args),
@@ -78,6 +108,7 @@ function bodyOf(result: LambdaFunctionURLResult | void): Record<string, unknown>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  store.clear();
 });
 
 describe('manual stop (terminate)', () => {
@@ -312,5 +343,70 @@ describe('idle sweep (stop running instance)', () => {
 
     expect(stopEngineDaemon).toHaveBeenCalledWith(expect.anything());
     expect(stopInstance).toHaveBeenCalledWith('i-idle');
+  });
+});
+
+
+describe('the stop record', () => {
+  it('is written at the start of the stop and cleared when the stop returns', async () => {
+    const { startStateParam } = await import('../lambda/shared/start-state');
+    let during: Record<string, unknown> | undefined;
+    stopInstance.mockImplementation(async () => {
+      // The record is visible while the stop is in flight.
+      during = JSON.parse(store.get(startStateParam('dev'))!);
+    });
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+
+    await handler(stopEvent('pause'));
+
+    expect(during).toBeDefined();
+    expect(during!.action).toBe('stop');
+    expect(during!.state).toBe('stopping');
+    // The record is cleared when the stop returns.
+    expect(store.has(startStateParam('dev'))).toBe(false);
+  });
+
+  it('refuses a stop while a start is in flight, naming the start', async () => {
+    const { startStateParam } = await import('../lambda/shared/start-state');
+    store.set(
+      startStateParam('dev'),
+      JSON.stringify({
+        action: 'start',
+        state: 'starting',
+        at: new Date().toISOString(),
+        retryAfterSeconds: 120,
+        seedId: null,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+
+    const result = await handler(stopEvent('pause'));
+
+    expect((result as { statusCode: number }).statusCode).toBe(503);
+    expect(bodyOf(result as LambdaFunctionURLResult).message).toContain('start');
+    expect(stopInstance).not.toHaveBeenCalled();
+    expect(terminateInstance).not.toHaveBeenCalled();
+  });
+
+  it('is left alone by the refused stop', async () => {
+    const { startStateParam } = await import('../lambda/shared/start-state');
+    store.set(
+      startStateParam('dev'),
+      JSON.stringify({
+        action: 'start',
+        state: 'starting',
+        at: new Date().toISOString(),
+        retryAfterSeconds: 120,
+        seedId: null,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+
+    await handler(stopEvent('pause'));
+
+    // The start's record survives the refusal — the stop never touched it.
+    expect(store.has(startStateParam('dev'))).toBe(true);
   });
 });

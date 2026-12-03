@@ -274,10 +274,12 @@ func (p *startProgress) report(phase fleet.StartPhase) {
 	p.line(fleet.RenderPhase(phase, time.Now()))
 }
 
-// callbacks are the pair to hand cloud.Start: the phases they build are what
-// report renders.
-func (p *startProgress) callbacks() (progress func(string), onState func(string)) {
-	return fleet.StartPhases(p.report)
+// callbacks are the pair to hand cloud.Start: the phases the onPhase half
+// builds are what report renders; the progress half is the raw line path —
+// the connection-dropped notice — so the two cannot both print a phase.
+func (p *startProgress) callbacks() (progress func(string), onPhase func(cloud.Phase)) {
+	_, phaseFn := fleet.StartPhases(p.report)
+	return p.line, phaseFn
 }
 
 // heartbeat is the periodic line. A phase can hold for minutes — the attempt
@@ -416,8 +418,8 @@ func runCloudStart(ctx context.Context, nodeName string, args []string, timeout 
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	onProgress, onState := progress.callbacks()
-	resp, err := cloud.Start(ctx, cfg, onProgress, onState, retainUntil)
+	onProgress, onPhase := progress.callbacks()
+	resp, err := cloud.Start(ctx, cfg, onProgress, onPhase, retainUntil)
 	if err != nil {
 		return err
 	}
@@ -684,8 +686,8 @@ func runCloudRestart(ctx context.Context, nodeName string, args []string, force 
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	onProgress, onState := progress.callbacks()
-	resp, err := cloud.Restart(ctx, cfg, force, onProgress, onState)
+	onProgress, onPhase := progress.callbacks()
+	resp, err := cloud.Restart(ctx, cfg, force, onProgress, onPhase)
 	if err != nil {
 		return err
 	}

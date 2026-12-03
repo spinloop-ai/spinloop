@@ -372,6 +372,61 @@ func TestCloudNodeStatusOverTheControlPlane(t *testing.T) {
 	}
 }
 
+func TestCloudNodeLifecycleCarriesTheRecordTime(t *testing.T) {
+	stubAWSCreds(t)
+	srv := cloudControlServer(t,
+		`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_at":"2026-09-03T11:59:00.000Z","lifecycle_retry_after_seconds":120}`, http.StatusOK)
+	node, err := NewCloudNode("env", cloud.Config{StartURL: srv.URL, StopURL: srv.URL, Region: "us-east-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := StatusCall(context.Background(), node)
+	if !r.OK() {
+		t.Fatalf("status result = %+v", r)
+	}
+	if r.Lifecycle.Action != "start" || r.Lifecycle.State != "no-capacity" || r.Lifecycle.RetryAfterSeconds != 120 {
+		t.Errorf("lifecycle = %+v", r.Lifecycle)
+	}
+	want := time.Date(2026, 9, 3, 11, 59, 0, 0, time.UTC)
+	if !r.Lifecycle.At.Equal(want) {
+		t.Errorf("lifecycle at = %s, want %s", r.Lifecycle.At, want)
+	}
+}
+
+func TestParseLifecycleAt(t *testing.T) {
+	if got := parseLifecycleAt(""); !got.IsZero() {
+		t.Errorf("parseLifecycleAt(empty) = %s, want the zero time", got)
+	}
+	if got := parseLifecycleAt("not-a-time"); !got.IsZero() {
+		t.Errorf("parseLifecycleAt(unparseable) = %s, want the zero time", got)
+	}
+	want := time.Date(2026, 9, 3, 11, 59, 0, 0, time.UTC)
+	if got := parseLifecycleAt("2026-09-03T11:59:00.000Z"); !got.Equal(want) {
+		t.Errorf("parseLifecycleAt(valid) = %s, want %s", got, want)
+	}
+}
+
+func TestCloudNodeLifecycleCarriesTheRecordTimeViaMetrics(t *testing.T) {
+	stubAWSCreds(t)
+	srv := cloudControlServer(t,
+		`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_at":"2026-09-03T11:59:00.000Z","lifecycle_retry_after_seconds":120}`, http.StatusOK)
+	node, err := NewCloudNode("env", cloud.Config{StartURL: srv.URL, StopURL: srv.URL, StatsURL: srv.URL, Region: "us-east-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := MetricsCall(context.Background(), node)
+	if !r.OK() {
+		t.Fatalf("metrics result = %+v", r)
+	}
+	if r.Lifecycle.Action != "start" || r.Lifecycle.State != "no-capacity" || r.Lifecycle.RetryAfterSeconds != 120 {
+		t.Errorf("lifecycle = %+v", r.Lifecycle)
+	}
+	want := time.Date(2026, 9, 3, 11, 59, 0, 0, time.UTC)
+	if !r.Lifecycle.At.Equal(want) {
+		t.Errorf("lifecycle at = %s, want %s", r.Lifecycle.At, want)
+	}
+}
+
 // A cloud node's keep pins the instance over its control plane: the deadline
 // is computed from the duration and sent as an absolute time, and the value
 // returned to a caller is the control plane's own deadline, not the caller's
@@ -660,28 +715,37 @@ func (n *failingNode) Logs(context.Context, int64, int) (daemon.LogsResponse, er
 	return daemon.LogsResponse{}, nil
 }
 
-// StartWithProgress carries the boot up to the caller as phases: the attempt
-// going out, then the instance coming up once a reply reports it.
+// StartWithProgress carries the boot up to the caller as phases: the
+// in-flight attempt, then the record's account of the environment while the
+// control plane carries the start, then the ready reply.
 func TestCloudNodeStartWithProgressReportsTheBoot(t *testing.T) {
 	stubAWSCreds(t)
 	var (
-		mu       sync.Mutex
-		phases   []StartPhase
-		attempts int
+		mu     sync.Mutex
+		phases []StartPhase
+		posts  int
+		gets   int
 	)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /start", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		attempts++
-		first := attempts == 1
+		posts++
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		if first { // the boot needs a moment; the endpoint says so
-			w.WriteHeader(http.StatusServiceUnavailable)
-			w.Write([]byte(`{"state":"starting","retryAfterSeconds":1}`))
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"state":"starting","retry_after_seconds":1}`))
+	})
+	mux.HandleFunc("GET /start", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gets++
+		second := gets > 1
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if !second {
+			w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"starting","lifecycle_retry_after_seconds":5}`))
 			return
 		}
-		w.Write([]byte(`{"state":"ready","healthy":true}`))
+		w.Write([]byte(`{"state":"running","healthy":true}`))
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -707,12 +771,11 @@ func TestCloudNodeStartWithProgressReportsTheBoot(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if attempts != 2 {
-		t.Errorf("start attempts = %d (want 2)", attempts)
+	if posts != 1 {
+		t.Errorf("trigger POSTs = %d (want 1)", posts)
 	}
-	// The attempt goes out, and the reply reporting the instance coming up
-	// replaces it. The second attempt is a poll of that same boot, so it does
-	// not take the phase back to an attempt.
+	// The attempt goes out, then the record's account of the boot — the
+	// retry poll reports the same boot rather than a new attempt.
 	want := []StartPhaseKind{PhaseAttempting, PhaseBooting}
 	got := make([]StartPhaseKind, len(phases))
 	for i, p := range phases {
@@ -726,34 +789,35 @@ func TestCloudNodeStartWithProgressReportsTheBoot(t *testing.T) {
 	}
 }
 
-// The defect this covers: a start refused for capacity, then granted. The
-// refusal describes the attempt it refused, and is accurate only until the next
-// attempt is issued; the attempt that obtains capacity then holds a single
-// request open for the duration of the boot and reports nothing further. A
-// caller that draws the start's latest situation in a fixed place (the
-// dashboard tile) would show a capacity wait for the remainder of the start,
-// alongside its own refreshes reporting the instance running. The last phase a
-// start reports must therefore not be the capacity wait.
 func TestCloudNodeStartWithProgressRetiresACapacityWait(t *testing.T) {
 	stubAWSCreds(t)
 	var (
-		mu       sync.Mutex
-		phases   []StartPhase
-		attempts int
+		mu     sync.Mutex
+		phases []StartPhase
+		gets   int
 	)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /start", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// No GPU to be had in any zone yet — the record describes that wait.
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"state":"no-capacity","retry_after_seconds":1}`))
+	})
+	mux.HandleFunc("GET /start", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		attempts++
-		first := attempts == 1
+		gets++
+		current := gets
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		if first { // no GPU to be had in any zone yet
-			w.WriteHeader(http.StatusServiceUnavailable)
-			w.Write([]byte(`{"state":"no-capacity","retryAfterSeconds":1}`))
-			return
+		switch {
+		case current == 1:
+			w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_retry_after_seconds":120}`))
+		case current == 2:
+			// The wake was re-entered and the record moved on to the boot.
+			w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"starting","lifecycle_retry_after_seconds":60}`))
+		default:
+			w.Write([]byte(`{"state":"running","healthy":true}`))
 		}
-		w.Write([]byte(`{"state":"ready","healthy":true}`))
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -775,14 +839,16 @@ func TestCloudNodeStartWithProgressRetiresACapacityWait(t *testing.T) {
 	if len(phases) == 0 {
 		t.Fatal("the start reported nothing at all")
 	}
-	// The wait was reported when it was true, with the refusal's own delay...
+	// The capacity wait was reported when it was true, with the record's own
+	// nominal delay...
 	waited := slices.IndexFunc(phases, func(p StartPhase) bool {
 		return p.Kind == PhaseWaitingCapacity && !p.RetryAt.IsZero()
 	})
 	if waited < 0 {
-		t.Errorf("phases = %+v (want the capacity refusal reported with its due time)", phases)
+		t.Errorf("phases = %+v (want the capacity wait reported with its due time)", phases)
 	}
-	// ...and retired by the attempt that superseded it.
+	// ...and retired by the record that moved on — the last phase is the boot,
+	// not the retired wait.
 	if last := phases[len(phases)-1]; last.Kind == PhaseWaitingCapacity {
 		t.Errorf("the start's last phase is the retired capacity wait: %+v (all: %+v)", last, phases)
 	}
@@ -793,17 +859,15 @@ func TestCloudNodeStartWithProgressRetiresACapacityWait(t *testing.T) {
 // on which paths a given start takes; this exercises a start that retries.
 func TestCloudNodeStartWithProgressAcceptsNoReporter(t *testing.T) {
 	stubAWSCreds(t)
-	var attempts int
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /start", func(w http.ResponseWriter, r *http.Request) {
-		attempts++
 		w.Header().Set("Content-Type", "application/json")
-		if attempts == 1 {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			w.Write([]byte(`{"state":"no-capacity","retryAfterSeconds":1}`))
-			return
-		}
-		w.Write([]byte(`{"state":"ready","healthy":true}`))
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"state":"no-capacity","retry_after_seconds":1}`))
+	})
+	mux.HandleFunc("GET /start", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"state":"running","healthy":true}`))
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)

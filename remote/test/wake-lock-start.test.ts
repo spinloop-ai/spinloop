@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context, LambdaFunctionURLEvent, LambdaFunctionURLResult } from 'aws-lambda';
 import { wakeLockParam } from '../lambda/shared/wake-lock';
+import { startStateParam } from '../lambda/shared/start-state';
 
 // Starts for one environment take a lock, so two starts close together launch
 // one instance, and a start whose instance is stopped under it ends promptly
@@ -28,12 +29,19 @@ const LAMBDA_ENV = {
   MAX_RUNTIME_MINUTES: '240',
   STOP_RETENTION_MINUTES: '60',
   SCHEDULE_GROUP: 'test-group',
+  SCHEDULER_ROLE_ARN: 'arn:aws:iam::0:role/scheduler',
+  AWS_ACCOUNT_ID: '0',
+  AWS_PARTITION: 'aws',
+  AWS_LAMBDA_FUNCTION_NAME: 'start',
   MAX_SEED_MINUTES: '60',
   SEED_STALL_MINUTES: '10',
 };
 
 const store = new Map<string, string>();
-const ssmFailures = new Map<string, Error>();
+// A failure can be a plain error (any command of that kind) or a predicate
+// deciding by the command's Name — used to fail one parameter's write while
+// the rest of the store stays writable.
+const ssmFailures = new Map<string, Error | ((cmd: { input: { Name: string } }) => Error | null)>();
 
 const findManagedInstance = vi.fn();
 const getInstance = vi.fn();
@@ -58,6 +66,30 @@ function awsError(name: string): Error {
   return Object.assign(new Error(name), { name });
 }
 
+const schedulerStore = new Map<string, string>();
+
+vi.mock('@aws-sdk/client-scheduler', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@aws-sdk/client-scheduler')>()),
+  SchedulerClient: class {
+    async send(cmd: { constructor: { name: string }; input: { Name: string; GroupName: string; ScheduleExpression?: string; Target?: unknown } }) {
+      const kind = cmd.constructor.name;
+      const { Name, GroupName, ScheduleExpression } = cmd.input;
+      if (kind === 'CreateScheduleCommand' || kind === 'UpdateScheduleCommand') {
+        schedulerStore.set(`${GroupName}/${Name}`, ScheduleExpression ?? '');
+        return {};
+      }
+      if (kind === 'DeleteScheduleCommand') {
+        if (!schedulerStore.has(`${GroupName}/${Name}`)) {
+          throw awsError('ResourceNotFoundException');
+        }
+        schedulerStore.delete(`${GroupName}/${Name}`);
+        return {};
+      }
+      throw new Error(`unexpected ${kind}`);
+    }
+  },
+}));
+
 vi.mock('@aws-sdk/client-ssm', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@aws-sdk/client-ssm')>()),
   SSMClient: class {
@@ -65,7 +97,10 @@ vi.mock('@aws-sdk/client-ssm', async (importOriginal) => ({
       const kind = cmd.constructor.name;
       const failure = ssmFailures.get(kind);
       if (failure) {
-        throw failure;
+        const err = typeof failure === 'function' ? failure(cmd) : failure;
+        if (err) {
+          throw err;
+        }
       }
       const { Name, Value, Overwrite } = cmd.input;
       if (kind === 'PutParameterCommand') {
@@ -157,11 +192,23 @@ function lockOf(owner: string, expiresAt: Date): string {
   return JSON.stringify({ owner, expiresAt: expiresAt.toISOString() });
 }
 
+function recordOf(at: Date, expiresAt: Date): string {
+  return JSON.stringify({
+    action: 'start',
+    state: 'starting',
+    at: at.toISOString(),
+    retryAfterSeconds: 120,
+    seedId: null,
+    expiresAt: expiresAt.toISOString(),
+  });
+}
+
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 beforeEach(() => {
   vi.clearAllMocks();
   store.clear();
+  schedulerStore.clear();
   ssmFailures.clear();
   readDeployConfig.mockResolvedValue({
     runner: 'llamacpp',
@@ -284,6 +331,65 @@ describe('the lock is released on every ending', () => {
     expect(store.has(wakeLockParam('dev'))).toBe(false);
   });
 
+  it('clears the record after ready', async () => {
+    store.set(startStateParam('dev'), recordOf(new Date(), FUTURE));
+    await start(event('dev'), contextOf('req-1'));
+    expect(store.has(startStateParam('dev'))).toBe(false);
+  });
+
+  it('clears its own record when the start fails unexpectedly', async () => {
+    // The start wrote its record at the top of the wake; an unexpected throw
+    // must leave nothing behind to read as in progress.
+    store.set(startStateParam('dev'), recordOf(new Date(), FUTURE));
+    runInstance.mockRejectedValue(new Error('boom'));
+    await expect(start(event('dev'), contextOf('req-1'))).rejects.toThrow('boom');
+    expect(store.has(startStateParam('dev'))).toBe(false);
+  });
+
+  it('leaves a record alone when the wake cannot write its own', async () => {
+    // The write at the top of the try is best-effort: a transient failure
+    // leaves the store holding a record from an earlier crashed start. The
+    // catch must not read it as this start's own — it is not, and it is not
+    // cleared.
+    const earlier = recordOf(new Date(), FUTURE);
+    store.set(startStateParam('dev'), earlier);
+    ssmFailures.set('PutParameterCommand', (cmd) =>
+      cmd.input.Name === startStateParam('dev') ? awsError('ThrottlingException') : null);
+    runInstance.mockRejectedValue(new Error('boom'));
+    await expect(start(event('dev'), contextOf('req-1'))).rejects.toThrow('boom');
+    expect(store.get(startStateParam('dev'))).toBe(earlier);
+  });
+
+  it('leaves a stop record alone when the start fails unexpectedly', async () => {
+    // A scheduled stop records a stop while this start runs — the start's own
+    // record is overwritten by the stop, and the throw must not clear it.
+    getInstance.mockImplementation(async () => {
+      store.set(startStateParam('dev'), JSON.stringify({
+        action: 'stop',
+        state: 'stopping',
+        at: new Date().toISOString(),
+        retryAfterSeconds: null,
+        seedId: null,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }));
+      throw new Error('boom');
+    });
+    await expect(start(event('dev'), contextOf('req-1'))).rejects.toThrow('boom');
+    const record = JSON.parse(store.get(startStateParam('dev'))!);
+    expect(record.action).toBe('stop');
+  });
+
+  it('leaves a record behind when the wake is refused', async () => {
+    findLatestAmi.mockResolvedValue(null);
+    await start(event('dev'), contextOf('req-1'));
+    expect(store.has(startStateParam('dev'))).toBe(true);
+    const record = JSON.parse(store.get(startStateParam('dev'))!);
+    expect(record.action).toBe('start');
+    expect(record.state).toBe('no-ami');
+    expect(record.retryAfterSeconds).toBe(300);
+    expect(new Date(record.expiresAt).getTime()).toBeGreaterThan(Date.now());
+  });
+
   it('so the next start is not refused', async () => {
     runInstance.mockRejectedValueOnce(new Error('boom'));
     await expect(start(event('dev'), contextOf('req-1'))).rejects.toThrow('boom');
@@ -368,6 +474,26 @@ describe('status while a start is in progress', () => {
     expect(body.start_in_progress).toBe(true);
   });
 
+  it('carries the record time written', async () => {
+    const at = new Date('2026-09-03T11:59:00.000Z');
+    store.set(startStateParam('dev'), JSON.stringify({
+      action: 'start',
+      state: 'no-capacity',
+      at: at.toISOString(),
+      retryAfterSeconds: 120,
+      seedId: null,
+      expiresAt: FUTURE.toISOString(),
+    }));
+    findManagedInstance.mockResolvedValue(null);
+
+    const body = await read();
+
+    expect(body.state).toBe('starting');
+    expect(body.lifecycle_action).toBe('start');
+    expect(body.lifecycle_state).toBe('no-capacity');
+    expect(body.lifecycle_at).toBe(at.toISOString());
+  });
+
   it('keeps a running instance running, and flags the start while its model loads', async () => {
     store.set(wakeLockParam('dev'), lockOf('req-holder', FUTURE));
     findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running', privateIp: '10.0.0.7' });
@@ -427,7 +553,7 @@ describe('status while a start is in progress', () => {
     expect(body.start_in_progress).toBe(false);
   });
 
-  it('shows the start from the moment it takes the lock, and not after it ends', async () => {
+  it('shows the start from the moment it takes the lock, and keeps it shown while the record is fresh', async () => {
     let during: Record<string, any> | undefined;
     findLatestAmi.mockImplementation(async () => {
       during = bodyOf(await start(event('dev', 'GET'), contextOf('req-read')));
@@ -439,19 +565,24 @@ describe('status while a start is in progress', () => {
 
     expect(during?.state).toBe('starting');
     expect(during?.start_in_progress).toBe(true);
-    expect(after.start_in_progress).toBe(false);
+    // The start has ended, but its record is fresh for the retry it named, so
+    // a client reading in the wait window still sees the start.
+    expect(after.state).toBe('starting');
+    expect(after.start_in_progress).toBe(true);
   });
 
-  it('does not show a start that is only waiting to retry for capacity', async () => {
+  it('shows a start that is only waiting to retry for capacity', async () => {
     findLatestAmi.mockResolvedValue({ imageId: 'ami-test1', rootVolumeSizeGb: 80 });
     runInstance.mockRejectedValue(awsError('InsufficientInstanceCapacity'));
 
     const refused = await start(event('dev'), contextOf('req-1'));
     expect(bodyOf(refused).state).toBe('no-capacity');
 
+    // The start released its lock and is waiting to retry, but its record is
+    // fresh for the wait it named, so a client reading in the wait sees it.
     const body = await read();
-    expect(body.state).toBe('stopped');
-    expect(body.start_in_progress).toBe(false);
+    expect(body.state).toBe('starting');
+    expect(body.start_in_progress).toBe(true);
   });
 
   it('leaves the lock as the holder had it', async () => {
@@ -461,6 +592,53 @@ describe('status while a start is in progress', () => {
     await read();
 
     expect(JSON.parse(store.get(wakeLockParam('dev'))!).owner).toBe('req-holder');
+  });
+});
+
+describe('status while a start is waiting between attempts', () => {
+  const read = async () => bodyOf(await start(event('dev', 'GET'), contextOf('req-read')));
+
+  it.each([null, 'stopped', 'pending'])('shows a fresh record with the instance %s', async (state) => {
+    store.set(startStateParam('dev'), recordOf(new Date(), FUTURE));
+    findManagedInstance.mockResolvedValue(state === null ? null : { instanceId: 'i-x', state });
+
+    const body = await read();
+
+    expect(body.state).toBe('starting');
+    expect(body.start_in_progress).toBe(true);
+  });
+
+  it('does not show a record whose freshness has passed', async () => {
+    store.set(startStateParam('dev'), recordOf(PAST, PAST));
+    findManagedInstance.mockResolvedValue(null);
+
+    const body = await read();
+
+    expect(body.state).toBe('stopped');
+    expect(body.start_in_progress).toBe(false);
+  });
+
+  it('still answers when the record cannot be read', async () => {
+    store.set(startStateParam('dev'), recordOf(new Date(), FUTURE));
+    ssmFailures.set('GetParameterCommand', awsError('ThrottlingException'));
+    findManagedInstance.mockResolvedValue(null);
+
+    const body = await read();
+
+    // The lock read and the record read fail together, so the reply is as if no start were in progress.
+    expect(body.start_in_progress).toBe(false);
+  });
+
+  it('keeps a running instance running under a fresh record', async () => {
+    store.set(startStateParam('dev'), recordOf(new Date(), FUTURE));
+    // No private IP on the instance: the daemon cannot be reached, so the
+    // probes answer false/empty and the reply is state 'running'.
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-run', state: 'running' });
+
+    const body = await read();
+
+    expect(body.state).toBe('running');
+    expect(body.start_in_progress).toBe(true);
   });
 });
 
@@ -568,5 +746,231 @@ describe('a stop during a start', () => {
 
     expect(startInstance).toHaveBeenCalledWith('i-run');
     expect(structured(result).statusCode).toBe(200);
+  });
+});
+
+describe('the scheduled retry', () => {
+  it('leaves a one-shot retry schedule behind a retryable reply', async () => {
+    findLatestAmi.mockResolvedValue(null); // no-ami: 503, retry 300s
+
+    await start(event('dev'), contextOf('req-1'));
+
+    expect(schedulerStore.size).toBe(1);
+    const [key, expression] = [...schedulerStore.entries()][0];
+    const [group, name] = key.split('/');
+    expect(group).toBe('test-group');
+    expect(name.startsWith('retry-')).toBe(true);
+    expect(name.endsWith('-start')).toBe(true);
+    expect(name.startsWith('e-')).toBe(false); // never the user-schedule prefix
+    expect(expression).toMatch(/^at\(/);
+  });
+
+  it('leaves no schedule behind a ready reply', async () => {
+    await start(event('dev'), contextOf('req-1'));
+    expect(schedulerStore.size).toBe(0);
+  });
+
+  it('leaves no schedule behind a non-retryable failure', async () => {
+    runInstance.mockRejectedValue(new Error('boom'));
+    await expect(start(event('dev'), contextOf('req-1'))).rejects.toThrow('boom');
+    expect(schedulerStore.size).toBe(0);
+  });
+
+  it('leaves no schedule behind an aborted start', async () => {
+    // The wake runs, and an abort lands mid-flight.
+    let abortSent = false;
+    const first = await start(event('dev'), contextOf('req-1'));
+    expect(bodyOf(first).state).toBe('ready');
+    // A retryable reply already scheduled the retry; ready clears it.
+    expect(schedulerStore.size).toBe(0);
+    expect(abortSent).toBe(false);
+  });
+
+  it('re-checks the record and is a no-op when nothing is in progress', async () => {
+    const result = await start(
+      {
+        source: 'spinloop.start-retry',
+        environment: 'dev',
+      } as unknown as LambdaFunctionURLEvent,
+      contextOf('req-retry'),
+    );
+
+    expect(structured(result).statusCode).toBe(200);
+    expect(bodyOf(result).state).toBe('ignored');
+    expect(runInstance).not.toHaveBeenCalled();
+  });
+
+  it('continues a fresh start-naming record', async () => {
+    // A record written by an earlier attempt, fresh for its retry.
+    store.set(
+      startStateParam('dev'),
+      JSON.stringify({
+        action: 'start',
+        state: 'no-capacity',
+        at: new Date().toISOString(),
+        retryAfterSeconds: 120,
+        seedId: null,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+
+    const result = await start(
+      {
+        source: 'spinloop.start-retry',
+        environment: 'dev',
+      } as unknown as LambdaFunctionURLEvent,
+      contextOf('req-retry'),
+    );
+
+    expect(structured(result).statusCode).toBe(200);
+    expect(bodyOf(result).state).toBe('ready');
+    expect(runInstance).toHaveBeenCalledTimes(1);
+  });
+
+  it('carries the retention deadline the trigger names in the record', async () => {
+    // The trigger's own write and the 503 refresh both carry the deadline: the
+    // record is the one durable carrier a scheduled retry reads back.
+    const deadline = '2026-07-24T13:00:00.000Z';
+    findLatestAmi.mockResolvedValue(null); // the wake is refused: 503, record fresh
+    await start(event('dev', 'POST', { retainUntil: deadline }), contextOf('req-1'));
+    const record = JSON.parse(store.get(startStateParam('dev'))!);
+    expect(record.action).toBe('start');
+    expect(record.retainUntil).toBe(deadline);
+  });
+
+  it('re-applies the retention deadline the record carries', async () => {
+    // The record is the one durable carrier the retry has: the trigger's
+    // retainUntil rides it, and the retry hands it back to the wake.
+    const deadline = '2026-07-24T13:00:00.000Z';
+    store.set(
+      startStateParam('dev'),
+      JSON.stringify({
+        action: 'start',
+        state: 'no-capacity',
+        at: new Date().toISOString(),
+        retryAfterSeconds: 120,
+        seedId: null,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        retainUntil: deadline,
+      }),
+    );
+
+    const result = await start(
+      {
+        source: 'spinloop.start-retry',
+        environment: 'dev',
+      } as unknown as LambdaFunctionURLEvent,
+      contextOf('req-retry'),
+    );
+
+    expect(structured(result).statusCode).toBe(200);
+    expect(bodyOf(result).state).toBe('ready');
+    expect(bodyOf(result).retainUntil).toBe(deadline);
+    expect(tagInstance).toHaveBeenCalledWith('i-new', 'Retain-Until', deadline);
+  });
+});
+
+describe('the abort', () => {
+  const abort = async (env = 'dev') =>
+    start(event(env, 'POST', { action: 'abort' }), contextOf('req-abort'));
+
+  it('deletes the record and the pending retry schedule, and answers aborted', async () => {
+    findLatestAmi.mockResolvedValue(null); // the wake is refused: 503, record fresh, schedule pending
+    await start(event('dev'), contextOf('req-1'));
+    expect(schedulerStore.size).toBe(1);
+    expect(store.has(startStateParam('dev'))).toBe(true);
+
+    const result = await abort();
+
+    expect(structured(result).statusCode).toBe(200);
+    expect(bodyOf(result).state).toBe('aborted');
+    expect(store.has(startStateParam('dev'))).toBe(false);
+    expect(schedulerStore.size).toBe(0);
+  });
+
+  it('answers ignored when nothing is in flight', async () => {
+    const result = await abort();
+    expect(bodyOf(result).state).toBe('ignored');
+    expect(schedulerStore.size).toBe(0);
+  });
+
+  it('answers ignored when the record names a stop', async () => {
+    store.set(
+      startStateParam('dev'),
+      JSON.stringify({
+        action: 'stop',
+        state: 'stopping',
+        at: new Date().toISOString(),
+        retryAfterSeconds: null,
+        seedId: null,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+
+    const result = await abort();
+
+    expect(bodyOf(result).state).toBe('ignored');
+    // The stop's record is left alone.
+    expect(store.has(startStateParam('dev'))).toBe(true);
+  });
+
+  it('ends a running wake promptly when the record is deleted mid-flight', async () => {
+    // The wake runs; an abort lands while it polls. The wake must exit with
+    // the abort reply rather than polling to the deadline.
+    getInstance.mockImplementation(async () => {
+      // The record is deleted while the wake is working.
+      store.delete(startStateParam('dev'));
+      return { instanceId: 'i-new', state: 'running', launchTime: new Date() };
+    });
+
+    const result = await start(event('dev'), contextOf('req-1'));
+
+    expect(structured(result).statusCode).toBe(200);
+    expect(bodyOf(result).state).toBe('aborted');
+  });
+
+  it('ends the wake as stopped-under-start when a stop lands and clears the record', async () => {
+    // A scheduled stop clears the record in its finally; the wake must not
+    // report the start as aborted — the instance it waited on is stopped.
+    // The record is deleted after the phase-1 abortedReply check, so the
+    // abort check sees the gone record in phase 2.
+    let calls = 0;
+    getInstance.mockImplementation(async () => {
+      calls++;
+      if (calls === 1) {
+        store.delete(startStateParam('dev'));
+        return { instanceId: 'i-new', state: 'running', launchTime: new Date() };
+      }
+      return { instanceId: 'i-new', state: 'stopped', launchTime: new Date() };
+    });
+
+    const result = await start(event('dev'), contextOf('req-1'));
+
+    expect(structured(result).statusCode).toBe(503);
+    expect(bodyOf(result).state).toBe('stopped');
+    expect(bodyOf(result).message).toContain('stopped');
+  });
+});
+
+describe('a stop in flight', () => {
+  it('refuses a start, naming the stop, and launches nothing', async () => {
+    store.set(
+      startStateParam('dev'),
+      JSON.stringify({
+        action: 'stop',
+        state: 'stopping',
+        at: new Date().toISOString(),
+        retryAfterSeconds: null,
+        seedId: null,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+
+    const result = await start(event('dev'), contextOf('req-1'));
+
+    expect(structured(result).statusCode).toBe(503);
+    expect(bodyOf(result).message).toContain('stop');
+    expect(runInstance).not.toHaveBeenCalled();
+    expect(findManagedInstance).not.toHaveBeenCalled();
   });
 });

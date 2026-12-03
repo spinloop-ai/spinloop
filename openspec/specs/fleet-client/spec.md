@@ -1148,7 +1148,7 @@ was drawing before the resize.
 - **THEN** the selection moves according to the new column count, not the one
   in effect before the resize
 
-### Requirement: The dashboard drives the selected node
+### Requirement: The dashboard drives and aborts the selected node
 
 
 
@@ -1180,11 +1180,12 @@ starts it, and the wakes run side by side.
 
 
 
-A node that already has an action in flight SHALL take no further start or
-stop; the dashboard says it is still working and drives nothing. Start SHALL
-proceed without confirmation. Stop SHALL require an explicit confirmation
-before it is sent, because it ends an engine that may be serving work: a
-declined or abandoned confirmation SHALL send nothing.
+A node that already has an action in flight — locally or recorded by the
+control plane — SHALL take no further start or stop; the dashboard says it
+is still working and drives nothing. Start SHALL proceed without
+confirmation. Stop SHALL require an explicit confirmation before it is sent,
+because it ends an engine that may be serving work: a declined or abandoned
+confirmation SHALL send nothing.
 
 
 
@@ -1205,9 +1206,7 @@ declined or abandoned confirmation SHALL send nothing.
 - **AND** when the start finishes, the tile is the node's report alone and the
   outcome is on the status line
 
-### Requirement: While an action is in flight, the
-
-
+### Requirement: While an action is in flight, the node's tile SHALL carry it
 
 While an action is in flight, the node's own tile SHALL carry it: the verb,
 the action's current situation, and how long the action has been running,
@@ -1215,15 +1214,25 @@ beside the node's last report rather than in place of it — the action's own
 account says what the operator asked for, the report says what the node is
 doing.
 
+#### Scenario: An in-flight action is carried beside the report
 
+- **WHEN** the operator starts a node
+- **THEN** its tile shows the verb, the situation and the elapsed time beside
+  the node's last report
 
-#### Scenario: A refused start does not outlive its refusal
+### Requirement: A recorded action's situation comes from the record
 
-- **WHEN** a node's start is refused for want of capacity, and a later attempt
-  is issued once capacity is free
-- **THEN** the tile reports the capacity wait while it holds, and stops
-  reporting it once the next attempt is under way, rather than showing it
-  beside a refresh reporting the node running
+The action's current situation SHALL be the phase the control plane records
+for the environment — the reply's lifecycle state and nominal retry time —
+for a cloud node, so a second session's start is reported as the same
+situation the triggering session sees; a daemon node reports its own phase
+as today.
+
+#### Scenario: A recorded action reports the record's phase
+
+- **WHEN** a second session reads a node whose start another session began
+- **THEN** the tile reports the record's phase and nominal retry time, the
+  same situation the triggering session sees
 
 ### Requirement: For a node
 
@@ -1282,18 +1291,42 @@ doing before.
 - **THEN** its tile shows the verb and the start's own account alone
 - **AND** the first answered refresh appears on the tile beside them
 
-### Requirement: In particular, a start refused for want
+### Requirement: A refused start does not outlive its refusal
 
+A start refused for want of capacity SHALL stop reporting that refusal once
+a further attempt is under way — so a tile never shows a capacity wait beside
+a refresh reporting the node up and running.
 
+#### Scenario: A refused start does not outlive its refusal
 
-In particular, a start refused for want of capacity SHALL stop reporting
-that refusal once a further attempt is under way — so a tile never shows a
-capacity wait beside a refresh reporting the node up and running. Anything
-the tile says about time SHALL be computed when the tile is drawn, not when
-the situation it describes arose: a wait counts down towards the attempt it
-is waiting for, and an action counts up from when the operator issued it.
+- **WHEN** a node's start is refused for want of capacity, and a later attempt
+  is issued once capacity is free
+- **THEN** the tile reports the capacity wait while it holds, and stops
+  reporting it once the next attempt is under way, rather than showing it
+  beside a refresh reporting the node running
 
+### Requirement: What the tile says about time is computed when the tile is drawn
 
+Anything the tile says about time SHALL be computed when the tile is drawn,
+not when the situation it describes arose: a wait counts down towards the
+attempt it is waiting for, and an action counts up from when the operator
+issued it. For a recorded action, the wait counts down towards the deadline
+the record was written against — the record's own time written plus its
+nominal retry time — so the countdown moves as the clock does and does not
+reset on every render.
+
+#### Scenario: A recorded action's countdown moves with the clock
+
+- **WHEN** a recorded action is shown on a tile
+- **THEN** the countdown reflects the record's own deadline — the record's
+  time written plus its nominal retry time — and not the moment the tile was
+  drawn
+
+### Requirement: Concurrent actions report independently
+
+While actions are in flight on different nodes, each SHALL be reported on its
+own tile, and each finishing action SHALL clear its own node and leave its
+outcome on the status line without disturbing the other.
 
 #### Scenario: Two nodes wake at once
 
@@ -1309,9 +1342,10 @@ is waiting for, and an action counts up from when the operator issued it.
 A start's situation can hold unchanged for minutes — the attempt that
 succeeds keeps one request open for the whole boot and reports nothing while
 it does — so these are what distinguish an action that is waiting from one
-that is wedged. An action in flight SHALL also carry a spinner beside its
-verb, whose frame is likewise chosen when the tile is drawn, and the board
-SHALL redraw often enough for it to turn.
+that is wedged. An action in flight — local or recorded by the control
+plane — SHALL also carry a spinner beside its verb, whose frame is likewise
+chosen when the tile is drawn, and the board SHALL redraw often enough for
+it to turn.
 
 
 
@@ -1338,8 +1372,8 @@ dashboard.
 - **WHEN** the operator's start on a node is still in flight — the cloud waiting
   for capacity, the boot slow, or the connection behind it dropping and
   retrying — and the operator issues the abort on that node
-- **THEN** the dashboard stops waiting on the start, the node's tile returns to
-  the node's report, and the outcome is shown on the status line
+- **THEN** the dashboard asks the control plane to abort the start, the node's
+  tile returns to the node's report, and the outcome is shown on the status line
 - **AND** the node may be started or stopped again, and the dashboard keeps
   running with its refreshes
 
@@ -1350,31 +1384,73 @@ dashboard.
 What an action changes in state — an engine coming up after a start, coming
 down after a stop — SHALL appear through the normal refresh, without the
 operator asking for it. A start in flight SHALL be abortable from the
-keyboard, on the node under the cursor.
+keyboard, on the node under the cursor, whether the start was issued by this
+session or by another.
 
 
 
-#### Scenario: An abort is not a cancellation of the wake
+#### Scenario: An abort cancels the start at the control plane
 
 - **WHEN** the operator aborts a start whose wake the cloud is already carrying
   on
-- **THEN** the dashboard reports that it stopped waiting, not that the wake was
-  cancelled
-- **AND** the node's state, whatever the wake goes on to do, appears through the
-  normal refresh
+- **THEN** the dashboard asks the start Lambda to abort the environment's start,
+  and the tile reports that the start was cancelled
+- **AND** the node's state, whatever the start went on to leave, appears through
+  the normal refresh
 
-### Requirement: A start carries no deadline — a
+### Requirement: A start carries no deadline
 
-
-
-A start carries no deadline — a cold cloud wake takes minutes, and a
+A start SHALL carry no deadline — a cold cloud wake takes minutes, and a
 deadline would report a failure to a slow success — so the operator's abort
-is its exit: an abort SHALL end the dashboard's wait on the start, return
-the node's tile to the node's report, free the node to be started or stopped
-again, and show its outcome on the status line, without closing the
-dashboard.
+is its exit.
+
+#### Scenario: An abort is the exit for a slow start
+
+- **WHEN** a start is taking minutes
+- **THEN** the operator's abort is the only way to end the wait
+
+### Requirement: An abort cancels the start at the control plane
+
+An abort SHALL cancel the start at the control plane — the record is cleared
+and the pending retry schedule is deleted, and a running start ends on its
+next poll — and SHALL return the node's tile to the node's report, free the
+node to be started or stopped again, and show its outcome on the status line,
+without closing the dashboard.
+
+#### Scenario: An abort frees the node
+
+- **WHEN** the operator aborts a start
+- **THEN** the tile returns to the node's report, the node is free to start or
+  stop again, and the outcome is shown on the status line
+
+### Requirement: An abort is not a stop
+
+The abort SHALL NOT present itself as a stop: the instance, if one was
+launched, is left running, and the node's state — however the start went on
+to leave it — SHALL appear through the normal refresh.
+
+#### Scenario: An abort leaves a launched instance running
+
+- **WHEN** the operator aborts a start whose launch launched an instance
+- **THEN** the instance is left running, and the node's state comes back
+  through the normal refresh
+
+### Requirement: An abort
 
 
+
+A stop in flight SHALL NOT be abortable: it targets an engine that is already
+running rather than a cold wake with no deadline of its own, and abandoning
+the dashboard's wait on it would leave the operator unsure whether the stop
+still went ahead.
+
+
+
+#### Scenario: An abort is offered for a start this session did not issue
+
+- **WHEN** another session's start is in flight on the node under the cursor
+- **THEN** the key help names the abort key, and pressing it asks the control
+  plane to abort the environment's start
 
 #### Scenario: A stop in flight cannot be aborted
 
@@ -1383,17 +1459,17 @@ dashboard.
   showing it as stopping, and the node's state comes back through the normal
   refresh
 
-### Requirement: An abort
+### Requirement: The abort key SHALL drive nothing on
 
 
 
-An abort ends the wait, not the work it set in motion: the dashboard SHALL
-NOT present it as a cancellation of the wake, and what the wake goes on to
-do — the node's state — SHALL appear through the normal refresh. A stop in
-flight SHALL NOT be abortable: it targets an engine that is already running
-rather than a cold wake with no deadline of its own, and abandoning the
-dashboard's wait on it would leave the operator unsure whether the stop
-still went ahead.
+The abort key SHALL drive nothing on a node whose in-flight action is a
+stop. The dashboard's key help SHALL name the abort key only while a start
+is in flight on the node it describes — the node under the cursor on the
+grid, the node in view in the detail view — locally or recorded by the
+control plane, and SHALL NOT name it for an idle or running node, or one
+whose in-flight action is a stop, so the operator is never invited to press
+a key that would do nothing there.
 
 
 
@@ -1405,23 +1481,11 @@ still went ahead.
 - **WHEN** that node has a start in flight
 - **THEN** the key help names the abort key
 
-### Requirement: The abort key SHALL drive nothing on
-
-
-
-The abort key SHALL drive nothing on a node whose in-flight action is a
-stop. The dashboard's key help SHALL name the abort key only while a start
-is in flight on the node it describes — the node under the cursor on the
-grid, the node in view in the detail view — and SHALL NOT name it for an
-idle or running node, or one whose in-flight action is a stop, so the
-operator is never invited to press a key that would do nothing there.
-
-
-
 #### Scenario: The key help hides start and stop where they would do nothing
 
 - **WHEN** the node under the cursor (or shown in the detail view) has no
-  action in flight and the board's current read of it reports it running
+  action in flight — locally or recorded — and the board's current read of it
+  reports it running
 - **THEN** the key help names the stop key and does not name the start key
 - **WHEN** that node has no action in flight and the board's current read of
   it reports it not running
@@ -1434,11 +1498,12 @@ operator is never invited to press a key that would do nothing there.
 
 
 The dashboard's key help SHALL name the start key for the node it describes
-only when that node has no action in flight and the board's current read of
-it does not report it running, and SHALL name the stop key for that node
-only when it has no action in flight and the board's current read of it
-reports it running, so the operator is never invited to press a key that
-would do nothing there.
+only when that node has no action in flight, neither local nor recorded by
+the control plane, and the board's current read of it does not report it
+running, and SHALL name the stop key for that node only when it has no
+action in flight, neither local nor recorded, and the board's current read
+of it reports it running, so the operator is never invited to press a key
+that would do nothing there.
 
 
 
@@ -1447,6 +1512,13 @@ would do nothing there.
 - **WHEN** the node under the cursor has no action in flight, and no read of
   it has answered yet, or its newest read failed
 - **THEN** the key help names the start key and does not name the stop key
+
+#### Scenario: A recorded start hides both start and stop
+
+- **WHEN** a start is in flight on the node under the cursor, recorded by the
+  control plane and issued by another session, and no action is in flight
+  locally
+- **THEN** the key help names neither the start key nor the stop key
 
 ### Requirement: A read reports its node running when
 
@@ -1468,6 +1540,7 @@ anything on it.
   refuses it
 - **THEN** the failure is shown in the status line with the daemon's own reason
   and the dashboard keeps running with its refreshes
+
 
 ### Requirement: Node detail view opens and closes
 
@@ -1829,6 +1902,7 @@ showing a failed outcome.
 
 
 
+
 #### Scenario: A running, ready node reads healthy
 
 - **WHEN** a node's last completed refresh reports its engine `running` and
@@ -1890,15 +1964,39 @@ colour for what a node's health is read from.
 - **THEN** its panel's status glyph is grey rather than the green that answer
   earned when it was current
 
-### Requirement: A node's health SHALL fall into exactly
-
-
+### Requirement: A node's health SHALL fall into exactly five tiers
 
 A node's health SHALL fall into exactly one of five tiers: healthy,
-attention, unhealthy, not serving, and unknown. Healthy is coloured green,
-attention yellow, and unhealthy red.
+attention, unhealthy, not serving, and unknown. Healthy is green, attention
+yellow, unhealthy red; not serving and unknown are grey, read as "nothing to
+watch", kept apart by their marks — not serving a faded filled dot, unknown a
+`?`.
 
+#### Scenario: A health tier is shown for every node
 
+- **WHEN** a node is shown on the dashboard
+- **THEN** its panel's status glyph is one of the five tiers
+
+### Requirement: A healthy node is answered, current and serving
+
+A healthy node SHALL have answered its last refresh, that answer SHALL be
+current, its engine SHALL NOT be crashed, not `idle`, not `stopped`, not
+`undeployed`, not `starting`, and — when the daemon reports readiness for
+it — the engine SHALL be ready. A `running` node whose daemon reports no
+readiness (an older daemon, or a runner with no known health check) SHALL
+count as healthy too, rather than reporting a health tier the daemon cannot
+actually back.
+
+#### Scenario: A healthy node reads healthy
+
+- **WHEN** a node answered its last refresh, that answer is current, its engine is not crashed, not `idle`, not `stopped`, not `undeployed`, not `starting` and — when the daemon reports readiness — ready
+- **THEN** its panel's status glyph is green
+
+### Requirement: Attention is a node working or reporting not ready
+
+Attention: a node SHALL read as attention when it has a start or stop
+action in flight for it, is `running` with its daemon explicitly reporting
+the engine not yet ready, or is `starting` — a start is in progress on it.
 
 #### Scenario: An action in flight reads attention
 
@@ -1906,6 +2004,25 @@ attention yellow, and unhealthy red.
   finished
 - **THEN** that node's panel's status glyph is yellow while the action is in
   flight, whatever the node's last completed refresh reported
+
+### Requirement: Unhealthy is a node that crashed or failed
+
+Unhealthy: a node SHALL read as unhealthy when its engine has crashed, or
+its last refresh's outcome was a failure (`unreachable`, `unauthorized`,
+`config-error`, `failed`, or `unsupported`).
+
+#### Scenario: An engine that crashed reads unhealthy
+
+- **WHEN** a node's engine has crashed
+- **THEN** its panel's status glyph is red
+
+### Requirement: Not serving is a node that answered but is not serving
+
+Not serving: a node SHALL read as not serving when it answered its last
+refresh, that answer is current, no action is in flight for it, and its
+engine is not serving — its state is `idle`, the daemon has started nothing,
+`stopped`, a daemon engine that was stopped, or `undeployed`, a cloud
+environment with no instance at all.
 
 #### Scenario: An undeployed node reads not serving
 
@@ -1929,6 +2046,18 @@ attention yellow, and unhealthy red.
 - **THEN** its panel's status glyph is the faded grey dot, not the green of
   a serving node
 
+### Requirement: Unknown is a node the dashboard has no current status for
+
+Unknown: no current status SHALL be determined for the node — it has not yet
+answered any refresh, its last refresh answered without reporting an engine
+state, or its newest answer has aged well past its cadence and no longer
+describes the node now.
+
+#### Scenario: A node the dashboard has not heard from reads unknown
+
+- **WHEN** a node has not yet answered any refresh
+- **THEN** its panel's status glyph is the `?`
+
 ### Requirement: The behaviour described here SHALL apply (2)
 
 
@@ -1948,6 +2077,12 @@ The behaviour described here SHALL apply.
   that has not yet answered any refresh
 - **THEN** the first shows the faded grey filled dot and the second the grey
   `?`, so the two greys are told apart by their mark
+
+#### Scenario: A starting node reads attention
+
+- **WHEN** a node's last completed refresh reports its state `starting` and no
+  start or stop is in flight for it
+- **THEN** its panel's status glyph is yellow
 
 The board SHALL carry a title bar of its own along the top of the frame, on
 the same surface a tile's header bar uses: the product's name, the screen in

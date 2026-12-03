@@ -87,7 +87,7 @@ func (m *dashModel) updateDetailKey(msg tea.KeyMsg) tea.Cmd {
 	case "w":
 		m.detailLogClip = !m.detailLogClip
 	case "s":
-		if len(m.entries) > 0 && m.actions[m.nodeIndex()].verb == "" {
+		if len(m.entries) > 0 && m.actions[m.nodeIndex()].verb == "" && !m.lifecycleInFlight(m.nodeIndex()) {
 			return m.beginAction("start")
 		}
 	case "k":
@@ -101,10 +101,10 @@ func (m *dashModel) updateDetailKey(msg tea.KeyMsg) tea.Cmd {
 		}
 	case "a":
 		if len(m.entries) > 0 {
-			m.abortAction()
+			return m.abortAction()
 		}
 	case "x":
-		if len(m.entries) > 0 && m.actions[m.nodeIndex()].verb == "" {
+		if len(m.entries) > 0 && m.actions[m.nodeIndex()].verb == "" && !m.lifecycleInFlight(m.nodeIndex()) {
 			m.confirm = true
 		}
 	}

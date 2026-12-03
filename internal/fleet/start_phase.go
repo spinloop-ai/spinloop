@@ -1,6 +1,6 @@
 // A start's situation as data, and the one place it becomes text.
 //
-// A start that waits — for capacity, for a boot, for a dropped connection —
+// A start that waits — for capacity, for a boot, for a seed —
 // has one situation at a time, and it holds for minutes. A caller that appends
 // a line per transition to a scrolling log reads correctly whichever way that
 // is carried; a caller that draws the most recent line in a fixed place (the
@@ -13,7 +13,6 @@ package fleet
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/spinloop-ai/spinloop/internal/cloud"
@@ -31,9 +30,6 @@ const (
 	PhaseWaitingCapacity
 	// PhaseBooting: the control plane reported the instance coming up.
 	PhaseBooting
-	// PhaseReconnecting: the attempt's connection dropped, and the next one is
-	// due at RetryAt.
-	PhaseReconnecting
 	// PhaseSeeding: the weights are still being fetched, so no instance has
 	// been launched yet and there is no boot to time — the count-up answers
 	// "how long has the fetch been going".
@@ -45,23 +41,29 @@ const (
 // from, so a phase that holds for minutes still draws a value that moves.
 type StartPhase struct {
 	Kind StartPhaseKind
-	// Since is when this phase began.
+	// Since is when this phase began. Zero for a phase the control plane
+	// recorded — the record carries no start time — in which case a boot
+	// counts no elapsed and a wait counts down from its nominal retry time.
 	Since time.Time
 	// RetryAt is when the next attempt is due; zero outside a wait, and zero
-	// during a wait whose reply named no delay.
+	// during a wait whose record named no delay.
 	RetryAt time.Time
 	// Detail is the control plane's state string, or a transport error.
 	Detail string
+	// SeedID is the seed id the record names while the weights seed.
+	SeedID string
 }
 
-// The two control-plane states the mapping reads by name. stateNoCapacity is
-// an attempt refused because no zone had a GPU to give it — the one state that
-// means the instance is not coming up at all. stateReady ends the start, and
+// The control-plane states the mapping reads by name. stateNoCapacity,
+// stateQuotaExceeded and stateNoAmi are refused attempts — the states that
+// mean the instance is not coming up at all. stateReady ends the start, and
 // the caller reports its outcome rather than a phase.
 const (
-	stateNoCapacity = "no-capacity"
-	stateReady      = "ready"
-	stateSeeding    = "seeding"
+	stateNoCapacity    = "no-capacity"
+	stateQuotaExceeded = "quota-exceeded"
+	stateNoAmi         = "no-ami"
+	stateReady         = "ready"
+	stateSeeding       = "seeding"
 )
 
 // RenderPhase is the phase's line at time now. A wait counts down towards
@@ -71,23 +73,29 @@ const (
 func RenderPhase(p StartPhase, now time.Time) string {
 	switch p.Kind {
 	case PhaseWaitingCapacity:
-		return "waiting for capacity" + retryIn(p.RetryAt, now)
+		line := "waiting for capacity"
+		switch p.Detail {
+		case stateQuotaExceeded:
+			line = "quota exceeded"
+		case stateNoAmi:
+			line = "no AMI available"
+		}
+		return line + retryIn(p.RetryAt, now)
 	case PhaseBooting:
 		if p.Since.IsZero() {
 			return "booting"
 		}
 		return "booting (" + formatPhaseDuration(now.Sub(p.Since)) + ")"
 	case PhaseSeeding:
+		if p.SeedID != "" {
+			// The record names the seed and its nominal wait, not a start time —
+			// the count-up this phase otherwise draws has nothing to count.
+			return "seeding the weights (seed " + p.SeedID + ")" + retryIn(p.RetryAt, now)
+		}
 		if p.Since.IsZero() {
 			return "seeding the weights"
 		}
 		return "seeding the weights (" + formatPhaseDuration(now.Sub(p.Since)) + ")"
-	case PhaseReconnecting:
-		line := "connection dropped"
-		if p.Detail != "" {
-			line += " (" + p.Detail + ")"
-		}
-		return line + retryIn(p.RetryAt, now)
 	default:
 		return "waking the instance…"
 	}
@@ -126,134 +134,78 @@ func formatPhaseDuration(d time.Duration) string {
 	}
 }
 
-// StartPhases adapts cloud.Start's progress and onState callbacks onto a
-// stream of phases: it returns the pair to hand cloud.Start, and calls report
-// once per transition. The two callbacks are separate and neither carries a
-// phase on its own — onState carries the state of a reply, and the progress
-// line that follows a 503 carries that reply's retry-after — so the mapping
-// holds the state between them.
+// LifecyclePhase builds the phase a lifecycle record carries — the situation
+// the tile shows while a start is in flight. The record has no start time, so
+// the phase carries no Since: a boot counts no elapsed. A wait — capacity,
+// quota, AMI or a seed — counts down towards the record's nominal retry time,
+// which is measured from the time the record was written — the deadline it
+// was written against — rather than from now, so the countdown moves as the
+// clock does and does not reset on every render. A stop is not a phase — it
+// reports its own verb, as a local stop does — so nil is returned and the
+// tile draws the verb alone.
+func LifecyclePhase(l Lifecycle, now time.Time) *StartPhase {
+	if l.Action == "stop" {
+		return nil
+	}
+	p := &StartPhase{Detail: l.State, SeedID: l.SeedID}
+	if l.RetryAfterSeconds > 0 {
+		if !l.At.IsZero() {
+			p.RetryAt = l.At.Add(time.Duration(l.RetryAfterSeconds) * time.Second)
+		} else {
+			p.RetryAt = now.Add(time.Duration(l.RetryAfterSeconds) * time.Second)
+		}
+	}
+	switch l.State {
+	case stateNoCapacity, stateQuotaExceeded, stateNoAmi:
+		p.Kind = PhaseWaitingCapacity
+	case stateSeeding:
+		p.Kind = PhaseSeeding
+	default:
+		p.Kind = PhaseBooting
+	}
+	return p
+}
+
+// StartPhases adapts cloud.Start's onPhase callback onto a stream of phases: it
+// returns the pair to hand cloud.Start, and calls report once per transition.
+// The progress half is a no-op — the phases the callback reports are the whole
+// of what the caller renders; raw lines are the CLI's own concern, carried by
+// its own progress callback.
 //
 // It is here rather than in either caller because both `spinloop cloud start`
 // and the dashboard drive cloud.Start and render the result.
-func StartPhases(report func(StartPhase)) (progress func(string), onState func(string)) {
+func StartPhases(report func(StartPhase)) (progress func(string), onPhase func(cloud.Phase)) {
 	t := &startPhases{report: report, now: time.Now}
-	return t.progress, t.state
+	return t.progress, t.onPhase
 }
 
-// startPhases holds the current phase between the two callbacks.
+// startPhases holds the report between the callbacks.
 type startPhases struct {
 	report func(StartPhase)
 	now    func() time.Time
-	phase  StartPhase
-	begun  bool
 }
 
-// set replaces the phase and reports it.
-func (t *startPhases) set(p StartPhase) {
-	t.phase = p
-	t.begun = true
-	t.report(p)
-}
+// progress is the no-op half of the pair — the phases carry everything.
+func (t *startPhases) progress(string) {}
 
-// enter moves to a phase kind, or leaves the current phase alone when it is
-// already that kind — so Since keeps counting from when the situation began
-// rather than restarting on every poll that reports the same thing.
-func (t *startPhases) enter(kind StartPhaseKind, detail string) {
-	if t.begun && t.phase.Kind == kind {
+// onPhase maps one cloud.Phase onto a StartPhase and reports it.
+func (t *startPhases) onPhase(p cloud.Phase) {
+	if t.report == nil {
 		return
 	}
-	t.set(StartPhase{Kind: kind, Since: t.now(), Detail: detail})
-}
-
-// state maps one reply's state onto a phase.
-func (t *startPhases) state(s string) {
-	switch {
-	case s == cloud.StateInFlight:
-		// A fresh attempt supersedes a capacity wait and a dropped
-		// connection: each described the attempt before it. It does not
-		// supersede a boot — once a reply has reported the instance coming
-		// up, the attempts that follow are polls of that same boot, and its
-		// elapsed time counts from the first reply that reported it. A
-		// seeding wait is the same shape: the attempts that follow a seeding
-		// reply poll the same fetch, and its clock keeps running.
-		if t.phase.Kind != PhaseBooting && t.phase.Kind != PhaseSeeding || !t.begun {
-			t.enter(PhaseAttempting, "")
-		}
-	case s == stateReady:
-		// The reply that ends the start. Its outcome is the caller's to
-		// report; entering a phase here would draw a line for a situation
-		// that is over before it can be read.
-	case s == stateNoCapacity:
-		// The reply's retry-after reaches this caller only on the progress
-		// line cloud.Start writes next, so the wait carries no due time
-		// until that line arrives.
-		t.enter(PhaseWaitingCapacity, s)
-	case s == stateSeeding:
-		// No instance exists yet, so this is not a boot: the fetch is what
-		// the count-up measures. enter() keeps Since on the first seeding
-		// reply, so repeated polls do not restart the clock.
-		t.enter(PhaseSeeding, s)
-	default:
-		t.enter(PhaseBooting, s)
-	}
-}
-
-// droppedPrefix is how cloud.Start opens the line it writes when an attempt's
-// connection drops mid-request.
-const droppedPrefix = "connection dropped"
-
-// progress maps one of cloud.Start's status lines onto a phase. The lines are
-// the only place the 503's retry-after and a transport error reach this
-// caller; which state a retry line refers to came through onState immediately
-// before it, so only the delay is read off the line itself.
-func (t *startPhases) progress(line string) {
-	wait, hasWait := parseRetryIn(line)
-	if strings.HasPrefix(line, droppedPrefix) {
-		p := StartPhase{Kind: PhaseReconnecting, Since: t.now(), Detail: parenDetail(line)}
-		if hasWait {
-			p.RetryAt = p.Since.Add(wait)
-		}
-		t.set(p)
+	if p.InFlight {
+		t.report(StartPhase{Kind: PhaseAttempting, Since: t.now()})
 		return
 	}
-	if hasWait && t.phase.Kind == PhaseWaitingCapacity {
-		t.phase.RetryAt = t.now().Add(wait)
-		t.report(t.phase)
+	phase := LifecyclePhase(Lifecycle{
+		Action:            "start",
+		State:             p.State,
+		At:                p.At,
+		RetryAfterSeconds: p.RetryAfterSeconds,
+		SeedID:            p.SeedID,
+	}, t.now())
+	if phase == nil {
+		return
 	}
-}
-
-// retryInMarker precedes the delay in every line cloud.Start writes before a
-// wait.
-const retryInMarker = "retrying in "
-
-// parseRetryIn reads the delay a status line names, in either of the forms
-// cloud.Start writes it — a whole number of seconds from the reply's
-// retry-after, or a Go duration for the fixed wait after a dropped connection.
-// A line naming no delay reports false, and the phase then carries no due time
-// rather than a wrong one.
-func parseRetryIn(line string) (time.Duration, bool) {
-	i := strings.Index(line, retryInMarker)
-	if i < 0 {
-		return 0, false
-	}
-	fields := strings.Fields(line[i+len(retryInMarker):])
-	if len(fields) == 0 {
-		return 0, false
-	}
-	d, err := time.ParseDuration(strings.TrimRight(fields[0], "."))
-	if err != nil || d < 0 {
-		return 0, false
-	}
-	return d, true
-}
-
-// parenDetail is the parenthesised part of a status line — the transport error
-// on a dropped connection — or "" when the line carries none.
-func parenDetail(line string) string {
-	open := strings.Index(line, "(")
-	shut := strings.LastIndex(line, ")")
-	if open < 0 || shut < open {
-		return ""
-	}
-	return line[open+1 : shut]
+	t.report(*phase)
 }
