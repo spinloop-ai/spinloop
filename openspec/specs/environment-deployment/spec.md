@@ -135,15 +135,7 @@ rule. It SHALL NOT be an account-wide setting. Where no CIDR is stated, the
 default SHALL depend on whether the node is already deployed on the plane,
 as the plane reports it — not on whether this machine has a record of it. A
 **new** node SHALL default to the caller's detected public address as a
-`/32`. When that address cannot be detected, deploy SHALL send no CIDR, and
-the plane SHALL create the node's group admitting the gateway and the control
-plane only when a gateway is deployed, and SHALL refuse with a 400 naming
-`allowedCidr`, creating nothing, when none is.
-
-Every deploy SHALL bring the node's gateway and control-plane rules up to
-date with the security groups the gateway and the control plane hold now,
-whether or not a CIDR is stated, so a redeploy re-admits a control plane or
-gateway whose security group has changed since the node was first deployed.
+`/32`.
 
 #### Scenario: Ingress defaults to the caller's address
 
@@ -156,6 +148,13 @@ gateway whose security group has changed since the node was first deployed.
 - **WHEN** two nodes are deployed with different CIDRs
 - **THEN** each instance admits only its own CIDR
 
+### Requirement: A new node with no CIDR is reached through the gateway
+
+When a new node's caller address cannot be detected, deploy SHALL send no
+CIDR. The plane SHALL then create the node's group admitting the gateway and
+the control plane only when a gateway is deployed, and SHALL refuse with a
+400 naming `allowedCidr`, creating nothing, when none is.
+
 #### Scenario: A new node with no CIDR is reached through the gateway
 
 - **WHEN** deploy creates a node, the caller's address cannot be detected,
@@ -167,6 +166,13 @@ gateway whose security group has changed since the node was first deployed.
 
 - **WHEN** deploy creates a node with no CIDR and no gateway is deployed
 - **THEN** the plane refuses naming `allowedCidr` and creates nothing
+
+### Requirement: Every deploy re-admits the gateway and the control plane
+
+Every deploy SHALL bring the node's gateway and control-plane rules up to
+date with the security groups the gateway and the control plane hold now,
+whether or not a CIDR is stated, so a redeploy re-admits a control plane or
+gateway whose security group has changed since the node was first deployed.
 
 #### Scenario: A redeploy re-admits a replaced control plane
 
