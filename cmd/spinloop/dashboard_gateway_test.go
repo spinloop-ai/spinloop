@@ -227,9 +227,16 @@ func TestDashGatewayCardRenders(t *testing.T) {
 	if !strings.Contains(view, "up") {
 		t.Errorf("grid does not show the card's reachability:\n%s", view)
 	}
+	if !strings.Contains(view, "nodes: 3") {
+		t.Errorf("grid does not show the card's node count:\n%s", view)
+	}
+	// A card with the selection on the node renders unselected.
+	m.cursor = 1
+	if view := m.View(); !strings.Contains(view, "nodes: 3") {
+		t.Errorf("an unselected card does not show the node count:\n%s", view)
+	}
 	// The selection follows the grid: moving up from the node lands on
 	// the card.
-	m.cursor = 1
 	m2, _ := m.Update(dashKey("up"))
 	mm := m2.(*dashModel)
 	if mm.cursor != 0 {

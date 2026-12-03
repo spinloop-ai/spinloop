@@ -581,3 +581,58 @@ func TestFetchGatewayTopology_UndecodableBody(t *testing.T) {
 		t.Fatal("an undecodable topology should fail")
 	}
 }
+
+func TestGatewayShow_ApiTokenFlagWins(t *testing.T) {
+	gatewayShowEnv(t)
+	stubGatewayShowSeams(t)
+	t.Setenv("SPINLOOP_API_TOKEN", "env-token")
+	var seenToken string
+	origProbe := fetchGatewayTopology
+	t.Cleanup(func() { fetchGatewayTopology = origProbe })
+	fetchGatewayTopology = func(_ context.Context, _, token string) ([]string, error) {
+		seenToken = token
+		return []string{"alpha-node"}, nil
+	}
+
+	out := captureStdout(t, func() {
+		if err := cmdGateway([]string{"show", "--region", "us-east-1", "--api-token", "flag-token"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if seenToken != "flag-token" {
+		t.Errorf("the probe presented %q, want the flag's token", seenToken)
+	}
+	if !strings.Contains(out, "alpha-node") {
+		t.Errorf("show output missing the node list:\n%s", out)
+	}
+}
+
+func TestFetchGatewayTopology_InvalidAddress(t *testing.T) {
+	_, err := fetchGatewayTopologyFn(context.Background(), "://not-an-address", "secret-token")
+	if err == nil {
+		t.Fatal("an unparseable address should fail")
+	}
+	if !strings.Contains(err.Error(), "not an address") {
+		t.Errorf("error should name the address, got: %v", err)
+	}
+}
+
+func TestFetchGatewayTopology_EmptyTokenSendsNoAuthHeader(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"wake":true,"nodes":[{"name":"alpha-node","kind":"daemon"}]}`)
+	}))
+	defer srv.Close()
+
+	names, err := fetchGatewayTopologyFn(context.Background(), srv.URL, "")
+	if err != nil {
+		t.Fatalf("an empty token should not fail the probe: %v", err)
+	}
+	if len(names) != 1 || names[0] != "alpha-node" {
+		t.Errorf("names = %v, want the topology's node names", names)
+	}
+}
