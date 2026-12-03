@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -48,6 +50,74 @@ func gatewayShowEnv(t *testing.T) {
 	t.Helper()
 	isolateConfig(t)
 	stubAWSEnv(t)
+}
+
+// The health probe against a real server: one GET /health, the token as the
+// bearer, the version read back — the production path the stubbed tests never
+// reach.
+func TestFetchShowHealth_ReportsTheGatewayVersion(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"ok":true,"version":"1.56.0"}`))
+	}))
+	defer srv.Close()
+
+	version, reason := fetchShowHealth(context.Background(), srv.URL, "secret")
+	if reason != "" {
+		t.Fatalf("reason = %q, want none", reason)
+	}
+	if version != "1.56.0" {
+		t.Errorf("version = %q, want %q", version, "1.56.0")
+	}
+}
+
+func TestFetchShowHealth_RefusingHealthPathReportsTheReason(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	version, reason := fetchShowHealth(context.Background(), srv.URL, "secret")
+	if version != "" {
+		t.Errorf("version = %q, want none", version)
+	}
+	if reason == "" {
+		t.Fatal("the reason should be named")
+	}
+}
+
+func TestFetchShowHealth_AnAnswerWithoutAVersionReportsTheReason(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	version, reason := fetchShowHealth(context.Background(), srv.URL, "")
+	if version != "" {
+		t.Errorf("version = %q, want none", version)
+	}
+	if reason == "" {
+		t.Fatal("the reason should be named")
+	}
+}
+
+func TestFetchShowHealth_AnUnreachableGatewayReportsTheReason(t *testing.T) {
+	version, reason := fetchShowHealth(context.Background(), "http://127.0.0.1:1", "secret")
+	if version != "" {
+		t.Errorf("version = %q, want none", version)
+	}
+	if reason == "" {
+		t.Fatal("the reason should be named")
+	}
 }
 
 func TestGatewayShow_PrintsUrlAndStackState(t *testing.T) {
