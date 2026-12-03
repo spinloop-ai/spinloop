@@ -1,5 +1,25 @@
 # Spec Delta
 
+## MODIFIED Requirements
+
+### Requirement: With `--verbose`, the command SHALL also print the diagnostics
+
+With `--verbose`, the command SHALL also print the diagnostics: the function's
+name, runtime, memory, timeout and log group, and the VPC it runs in with its
+subnets and security groups, read live from the function's own configuration.
+Diagnostics are the function's own configuration, so they print only when the
+gateway stack is deployed; an undeployed gateway has none to print.
+
+#### Scenario: Verbose adds the diagnostics
+
+- **WHEN** the user runs `spinloop gateway show --verbose` and the gateway stack is deployed
+- **THEN** the output also names the function's name, runtime, memory, timeout and log group, and the VPC with its subnets and security groups
+
+#### Scenario: An undeployed gateway prints the fleet file's address, not the diagnostics
+
+- **WHEN** the user runs `spinloop gateway show --verbose` and the gateway stack is not deployed
+- **THEN** the output names the gateway's address from the fleet file, and no diagnostics are printed
+
 ## ADDED Requirements
 
 ### Requirement: Show prints the version the gateway reported
