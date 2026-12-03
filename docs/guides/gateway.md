@@ -25,7 +25,7 @@ The same gateway can be hosted on AWS Lambda instead of on a machine — see
 
 | Path | Meaning |
 | ---- | ------- |
-| `GET /health` | That the gateway is up — touches no node; how you tell gateway-down from fleet-down |
+| `GET /health` | That the gateway is up, and the gateway's build-time version — touches no node; how you tell gateway-down from fleet-down |
 | `GET /v1/models` | What a request can reach: what running nodes serve, plus what a woken stopped node would start with — each item carrying the context size the gateway knows for that model |
 | `POST /v1/chat/completions` | Routed to the node serving the request's `model` |
 | `POST /v1/completions` | The same, for the completions endpoint |

@@ -77,6 +77,9 @@ type Options struct {
 	// accepts; a larger one is answered 413. Zero or less uses
 	// DefaultMaxRequestBytes.
 	MaxRequestBytes int64
+	// Version is the spinloop binary's build-time version string, reported in
+	// the /health response. Empty means "dev", the binary's default.
+	Version string
 }
 
 // Handler is the gateway: the fleet it serves, the token its callers present,
@@ -90,6 +93,7 @@ type Handler struct {
 	now    func() time.Time
 
 	maxRequestBytes int64
+	version         string
 
 	mu         sync.Mutex
 	results    []fleet.NodeResult
@@ -122,7 +126,11 @@ func New(cfg *fleet.Config, token string, opts Options) *Handler {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxRequestBytes
 	}
-	return &Handler{cfg: cfg, token: token, cfgFor: opts.ConfigFor, log: log, now: now, maxRequestBytes: maxBytes}
+	version := opts.Version
+	if version == "" {
+		version = "dev"
+	}
+	return &Handler{cfg: cfg, token: token, cfgFor: opts.ConfigFor, log: log, now: now, maxRequestBytes: maxBytes, version: version}
 }
 
 // Listen opens the gateway's listener, applying the daemon's exposure rule:
@@ -259,10 +267,12 @@ func (h *Handler) authenticate(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// handleHealth answers that the gateway is up. It contacts no node on
-// purpose: it is how an operator tells the gateway down from the fleet down.
+// handleHealth answers that the gateway is up, and reports the gateway's own
+// build-time version string. It contacts no node on purpose: it is how an
+// operator tells the gateway down from the fleet down and answers "is this
+// gateway on the release I expect?" without SSH access.
 func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": h.version})
 }
 
 // handleModels lists what a request can reach, in the OpenAI list shape: what

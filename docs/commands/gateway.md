@@ -151,15 +151,47 @@ grants neither the gateway stack's reads nor the deploy's permissions.
 spinloop gateway show
 ```
 
-prints the deployed gateway's Function URL, the gateway stack's state and
-the region — the address the fleet is served under, and whether the deploy
-is healthy. `--verbose` adds the diagnostics: the function's name, runtime,
-memory, timeout and log group, and the VPC it runs in with its subnets and
-security groups:
+prints the gateway's address and the version the gateway itself reports —
+the build-time version the gateway answers with on its `/health`, probed
+from the gateway it serves. With a deployed gateway stack, the stack's state
+and the region are printed alongside the address — the address the fleet is
+served under, and whether the deploy is healthy:
+
+```
+gateway:     https://abc123.lambda-url.us-east-1.on.aws/
+stack:       cloud-vm-llm-gateway (CREATE_COMPLETE)
+region:      us-east-1
+version:     1.56.0
+```
+
+`--verbose` adds the diagnostics: the function's name, runtime, memory,
+timeout and log group, and the VPC it runs in with its subnets and security
+groups:
 
 ```sh
 spinloop gateway show --verbose
 ```
+
+The version line is printed in both verbose and non-verbose output, and it
+is probed rather than read from the stack — a stack output can only describe
+what the deploy believed, not what the function is running. The probe is made
+with the caller token (`--api-token` or `SPINLOOP_API_TOKEN`): a missing
+token, an unreachable gateway or a refusing health path omits the version
+line and notes the reason on stderr, leaving the deploy facts intact.
+
+When no gateway stack is deployed, the fleet file's gateway section is read
+instead — the address it names, and the version that gateway reports, with
+no AWS at all:
+
+```
+gateway:     http://gateway.internal:4000
+version:     1.56.0
+```
+
+The fleet file is `--fleet`, default `./fleet.yaml`; the section's token is
+resolved from the `tokenEnv` it names, the way the dashboard resolves it.
+A fleet file with no gateway section fails naming the file and the section
+to add; a missing file fails naming the expected path.
 
 `spinloop gateway destroy` removes the gateway stack and nothing else:
 
@@ -169,9 +201,10 @@ spinloop gateway destroy   # removes the gateway stack and nothing else
 
 The deploy, show and destroy all take `--region`; the deploy and destroy take
 `--ref`, `--dir`, `--package-manager`, `--dry-run` and `--yes`; the deploy
-also takes `--fleet` and `--api-token`. The destroy removes exactly the
-gateway stack — no environment, instance, control-plane function or other
-stack — and is a no-op when the stack is not deployed.
+also takes `--fleet` and `--api-token`; the show takes `--fleet` and
+`--api-token` too. The destroy removes exactly the gateway stack — no
+environment, instance, control-plane function or other stack — and is a
+no-op when the stack is not deployed.
 
 ## Pointing an agent at it
 
@@ -219,7 +252,7 @@ default. A model the gateway reports no size for is listed unlimited. See
 
 | Path | Meaning |
 | ---- | ------- |
-| `GET /health` | That the gateway is up. It touches no node on purpose — it is how you tell the gateway down from the fleet down. |
+| `GET /health` | That the gateway is up, and the gateway's build-time version. It touches no node on purpose — it is how you tell the gateway down from the fleet down, and how `spinloop gateway show` reads the version without SSH access. |
 | `GET /v1/models` | The OpenAI list of what a request can reach: what the running nodes report (the served name when a node reports one, else the model id), and, for a stopped node [waking can reach](#waking-a-node), the model it would start with — its own Spinloop source for a `kind: daemon` node, its own stats reply for a `kind: cloud` one. Each item carries the context size the gateway knows for that model — the running node's own report, or the size the config a stopped node would start with declares — where it knows one; an extra field, which OpenAI-compatible clients ignore. Duplicates once. Nothing reachable is an empty list, not an error. |
 | `POST /v1/chat/completions` | Routed to the node serving the request's `model`, the way a launch routes. |
 | `POST /v1/completions` | The same, for the completions endpoint. |

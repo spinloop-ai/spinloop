@@ -342,6 +342,50 @@ func TestTokenlessLoopbackServesWithoutAuth(t *testing.T) {
 	}
 }
 
+func TestHealthReportsVersion(t *testing.T) {
+	cfg := fleetOf(t, []string{"box"}, newFakeNode(t, string(daemon.StateIdle), ""))
+	h := New(cfg, "", Options{Version: "1.56.0"})
+	req := httptest.NewRequest(http.MethodGet, "http://gw/health", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HTTP %d, want 200", rec.Code)
+	}
+	var body struct {
+		OK      bool   `json:"ok"`
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+		t.Fatalf("health body is not JSON: %v", err)
+	}
+	if !body.OK {
+		t.Errorf("health body missing ok: %s", rec.Body.String())
+	}
+	if body.Version != "1.56.0" {
+		t.Errorf("version = %q, want %q", body.Version, "1.56.0")
+	}
+}
+
+func TestHealthDefaultsVersionToDev(t *testing.T) {
+	cfg := fleetOf(t, []string{"box"}, newFakeNode(t, string(daemon.StateIdle), ""))
+	h := New(cfg, "", Options{})
+	req := httptest.NewRequest(http.MethodGet, "http://gw/health", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HTTP %d, want 200", rec.Code)
+	}
+	var body struct {
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+		t.Fatalf("health body is not JSON: %v", err)
+	}
+	if body.Version != "dev" {
+		t.Errorf("version = %q, want %q", body.Version, "dev")
+	}
+}
+
 func TestHealthTouchesNoNode(t *testing.T) {
 	// A node on a dead port: unreachable, but health must not care.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
