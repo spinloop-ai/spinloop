@@ -114,11 +114,13 @@ describe('recordLifecycle', () => {
   });
 
   it('uses the explicit expiry when the caller names one', async () => {
+    // The expiry is computed from the call's own clock, so the bound is
+    // asserted against the clock read before the call, not after it.
+    const now = Date.now();
     await recordLifecycle('dev', 'stop', 'stopping', null, null, 120);
 
     const record = JSON.parse(store.get(startStateParam('dev'))!);
     const expiresAt = new Date(record.expiresAt).getTime();
-    const now = Date.now();
     expect(expiresAt).toBeGreaterThanOrEqual(now + 120_000);
     expect(expiresAt).toBeLessThanOrEqual(now + 120_000 + 5_000);
   });
