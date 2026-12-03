@@ -123,7 +123,7 @@ func buildGatewayHandler(fleetPath, apiToken, apiTokenFile string, maxRequestByt
 	cfgFor := func(entry fleet.NodeConfig) (inference.DeployConfig, error) {
 		return nodeDeployConfig(cfg, entry)
 	}
-	h := gateway.New(cfg, token, gateway.Options{ConfigFor: cfgFor, Log: logger, MaxRequestBytes: maxRequestBytes})
+	h := gateway.New(cfg, token, gateway.Options{ConfigFor: cfgFor, Log: logger, MaxRequestBytes: maxRequestBytes, Version: version})
 	return h, token, cfg, nil
 }
 
