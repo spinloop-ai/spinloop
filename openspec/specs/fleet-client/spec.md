@@ -958,6 +958,14 @@ log is following or paused. For any other gateway, the details screen SHALL
 state that log streaming is only available for cloud-deployed gateways, rather
 than an empty pane or a failure.
 
+The pane SHALL trim its retained content to what the frame can show — the same
+bound the node detail view applies — and SHALL wrap long lines to the pane's
+width the same way, expanding tabs to the columns the terminal draws them in.
+The pane SHALL hide the lambda START/END/REPORT lifecycle lines the runtime
+writes for each invocation by default, showing the gateway's own output; an
+override key SHALL show the lifecycle lines and hide them again, and the
+footer SHALL name the toggle and its state.
+
 
 
 #### Scenario: A cloud-deployed gateway streams its logs
@@ -980,6 +988,19 @@ than an empty pane or a failure.
 - **THEN** the screen stops picking up new output and shows that the log is
   paused
 - **AND** resuming fetches and shows whatever the function wrote while paused
+
+#### Scenario: The lambda lifecycle lines are hidden by default
+
+- **WHEN** the operator opens the details screen of a cloud-deployed gateway
+- **THEN** the pane shows the gateway's own output, and the lambda START/END/REPORT
+  lifecycle lines the runtime wrote are hidden
+
+#### Scenario: Toggling the lifecycle lines
+
+- **WHEN** the operator presses the events toggle in the gateway's details screen
+- **THEN** the lifecycle lines the buffer holds are shown, and the footer names
+  the toggle and its state
+- **AND** pressing the key again hides them
 
 ### Requirement: The target SHALL resolve as it does for (2)
 
