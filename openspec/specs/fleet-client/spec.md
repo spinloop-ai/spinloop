@@ -871,11 +871,11 @@ takes keyboard input and drives the node the operator has selected.
 
 
 When the resolved target is a fleet file whose gateway section names a gateway,
-the dashboard SHALL show a card for the gateway, drawn before the node panels,
-refreshed on the dashboard's own cadence. The card SHALL show the gateway's
-address and its reachability, polled from the gateway's `/health`; a failed
-poll — or a token reference that resolves to nothing — SHALL be shown on the
-card as the reason, never as an error that closes the view.
+the dashboard SHALL show a card for the gateway, drawn before the node panels
+and refreshed on the same cadence as the control plane calls behind the node
+cards. The card SHALL show the gateway's address, its reachability and the
+node count, and a failed poll SHALL be shown as the reason, never as an error
+that closes the view.
 
 
 
@@ -911,6 +911,12 @@ card as the reason, never as an error that closes the view.
   gateway
 - **THEN** the view shows a card for the gateway first, then the node panels, and the card is selected and opened exactly like a node
 
+#### Scenario: The card shows the node count
+
+- **WHEN** the operator opens the dashboard against a fleet file naming a gateway
+  that answers `/v1/fleet`
+- **THEN** the gateway's card shows how many nodes the gateway fronts
+
 ### Requirement: The gateway card is read-only
 
 
@@ -937,7 +943,7 @@ Entering the gateway card SHALL open a full-screen details screen for the
 gateway, the same way enter opens a node's detail view: replacing the grid,
 closing with escape, and leaving the fleet's refresh and any in-flight action
 on any node running behind it. The details screen SHALL show the gateway's
-address and its reachability — the same facts its card shows.
+address, its reachability and the node count — the same facts its card shows.
 
 
 
@@ -945,6 +951,11 @@ address and its reachability — the same facts its card shows.
 
 - **WHEN** the operator enters the gateway card
 - **THEN** the view replaces the grid with the details screen, and escape returns to the grid
+
+#### Scenario: The details screen shows the node count
+
+- **WHEN** the operator enters the gateway card
+- **THEN** the screen shows the address, the reachability and the node count
 
 ### Requirement: The gateway card's details screen streams the gateway's logs
 
