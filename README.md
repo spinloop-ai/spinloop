@@ -3,11 +3,16 @@
 </p>
 
 <p align="center">
-  Spin up your agent loop. One CLI to run a fleet of LLMs on local machine / LAN / Tailscale or in AWS.
+  Spin up your agent loop.<br>
+  <em>Your own software factory, running on models you control.</em>
 </p>
 
 <p align="center">
-  <code>spinloop</code> is a CLI for deploying models, observing them, fetching metrics and connecting them to your coding agent. A static, zero-dependencies binary you can run anywhere.
+  <code>spinloop</code> runs a fleet of LLMs on your own hardware (local, LAN,
+  Tailscale, or a cloud GPU that stops when you do) and works a backlog against
+  it, each item delivered by an agent with inference delivered by your fleet.
+  From one file you serve a model, point any coding agent at it, or turn a
+  queue of work into changes.
 </p>
 
 ---
@@ -15,12 +20,6 @@
 ```sh
 brew install spinloop-ai/tap/spinloop
 ```
-
-`spinloop` runs a model where it suits you — on this machine, on any machine on
-your network, or on a cloud GPU that exists only while you are using it — and
-then points your coding agent at whichever one is serving it. A `Spinloop`
-file describes the model once, and every step below works from that one
-description.
 
 ## Why spinloop
 
@@ -114,6 +113,10 @@ harness configuration needed.
 Not serving it yourself? The same commands point an agent at a hosted model:
 `spinloop harness add -p openrouter -m deepseek/deepseek-v4-flash`, then
 `spinloop harness open`.
+
+Beyond one model at a time, `spinloop orchestrator` works a whole backlog of
+items across the fleet, each a one-shot agent a [GitHub Action or the `work`
+CLI](docs/commands/work.md) drops into the queue.
 
 ## Supported providers
 
