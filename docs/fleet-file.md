@@ -79,7 +79,7 @@ and how to create one.
 | `tokenEnv` | no        | The variable holding the gateway's token; `OPENAI_API_KEY` when absent                             |
 | `name`     | no        | The label the gateway wears in a model picker; the address's host when absent                      |
 
-A gateway in the file also appears on the [`spinloop dashboard`](commands/dashboard.md) as a card, read-only, with the gateway's address and reachability — and, for a gateway deployed on the cloud plane, a details view that streams its log group.
+A gateway in the file also appears on the [`spinloop dashboard`](commands/dashboard.md) as a card, read-only, with the gateway's address, reachability and node count — and, for a gateway deployed on the cloud plane, a details view that streams its log group.
 
 ## Where a node's engine answers
 
