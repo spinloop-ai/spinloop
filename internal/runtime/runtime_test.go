@@ -64,11 +64,11 @@ func TestValidateProject_PyprojectMarker(t *testing.T) {
 }
 
 func TestAddHarnessArgs_Minimal(t *testing.T) {
-	args, err := AddHarnessArgs(AddHarnessOptions{Name: "strands", Model: "global.anthropic.claude-opus-5-5"})
+	args, err := AddHarnessArgs(AddHarnessOptions{Name: "strands", Model: "qwen3.6-27b", GatewayURL: "https://abc123.lambda-url.us-east-1.on.aws"})
 	if err != nil {
 		t.Fatalf("AddHarnessArgs: %v", err)
 	}
-	want := []string{"add", "harness", "--name", "strands", "--model", `{"provider":"bedrock","modelId":"global.anthropic.claude-opus-5-5"}`}
+	want := []string{"add", "harness", "--name", "strands", "--model", `{"provider":"lite_llm","modelId":"qwen3.6-27b","apiBase":"https://abc123.lambda-url.us-east-1.on.aws"}`, "--api-key", "-"}
 	if strings.Join(args, " ") != strings.Join(want, " ") {
 		t.Errorf("args = %v, want %v", args, want)
 	}
@@ -77,7 +77,8 @@ func TestAddHarnessArgs_Minimal(t *testing.T) {
 func TestAddHarnessArgs_Everything(t *testing.T) {
 	args, err := AddHarnessArgs(AddHarnessOptions{
 		Name:           "strands",
-		Model:          "global.anthropic.claude-opus-5-5",
+		Model:          "qwen3.6-27b",
+		GatewayURL:     "https://abc123.lambda-url.us-east-1.on.aws",
 		Instructions:   "You are a helpful assistant.",
 		Skills:         `[{"url":"https://github.com/anthropics/skills.git","path":"skills/docx"}]`,
 		MaxIterations:  15,
@@ -103,19 +104,30 @@ func TestAddHarnessArgs_Everything(t *testing.T) {
 }
 
 func TestAddHarnessArgs_RequiresNameAndModel(t *testing.T) {
-	if _, err := AddHarnessArgs(AddHarnessOptions{Model: "m"}); err == nil {
+	if _, err := AddHarnessArgs(AddHarnessOptions{Model: "m", GatewayURL: "https://gateway.example"}); err == nil {
 		t.Error("AddHarnessArgs without a name should fail")
 	}
-	if _, err := AddHarnessArgs(AddHarnessOptions{Name: "n"}); err == nil {
+	if _, err := AddHarnessArgs(AddHarnessOptions{Name: "n", GatewayURL: "https://gateway.example"}); err == nil {
 		t.Error("AddHarnessArgs without a model should fail")
+	}
+}
+
+func TestAddHarnessArgs_RequiresGateway(t *testing.T) {
+	_, err := AddHarnessArgs(AddHarnessOptions{Name: "n", Model: "m"})
+	if err == nil {
+		t.Error("AddHarnessArgs without a gateway should fail")
+	}
+	if !strings.Contains(err.Error(), "--fleet") {
+		t.Errorf("error should name the flag: %v", err)
 	}
 }
 
 func TestAddHarnessArgs_RejectsBadSkills(t *testing.T) {
 	_, err := AddHarnessArgs(AddHarnessOptions{
-		Name:   "strands",
-		Model:  "m",
-		Skills: "not json",
+		Name:       "strands",
+		Model:      "m",
+		GatewayURL: "https://gateway.example",
+		Skills:     "not json",
 	})
 	if err == nil {
 		t.Error("AddHarnessArgs with a non-JSON skills string should fail")
@@ -125,14 +137,22 @@ func TestAddHarnessArgs_RejectsBadSkills(t *testing.T) {
 	}
 }
 
-func TestAddHarnessArgs_NoKeyInModelConfig(t *testing.T) {
-	args, err := AddHarnessArgs(AddHarnessOptions{Name: "strands", Model: "m"})
+func TestAddHarnessArgs_TokenIsNeverAnArgument(t *testing.T) {
+	args, err := AddHarnessArgs(AddHarnessOptions{Name: "strands", Model: "m", GatewayURL: "https://gateway.example"})
 	if err != nil {
 		t.Fatalf("AddHarnessArgs: %v", err)
 	}
 	joined := strings.Join(args, " ")
-	if strings.Contains(joined, "apiKey") || strings.Contains(joined, "api-key") {
-		t.Errorf("the deploy never carries a key: %s", joined)
+	// The token is piped to stdin, never passed as a flag value: the CLI
+	// reads it from there, so the only api-key-shaped argument is the
+	// "-" itself.
+	if strings.Contains(joined, "apiKey") {
+		t.Errorf("the model config never carries a key: %s", joined)
+	}
+	for i, arg := range args {
+		if arg == "--api-key" && args[i+1] != "-" {
+			t.Errorf("--api-key must read the token from stdin, not a literal: %v", args)
+		}
 	}
 }
 

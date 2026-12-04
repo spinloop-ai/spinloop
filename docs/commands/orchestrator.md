@@ -253,9 +253,12 @@ whole run — not per node, not per item:
   checked once, at startup: an unreachable CLI stops the command before it
   works an item, naming the fix.
 
-  The deployed harness carries its own model and tools, so the node the
-  fleet declares is used for admission accounting only — its model is
-  never applied to the deployed harness. The lifecycle wrapper and
+  The deployed harness carries the fleet's gateway as its model endpoint —
+  deployed with [`spinloop runtime deploy`](runtime.md), which configures it
+  with the `lite_llm` provider, pointing at the gateway the fleet file's
+  `gateway` section names. The harness carries its own model endpoint and
+  tools, so the node the fleet declares is used for admission accounting
+  only — its model is never applied to the deployed harness. The lifecycle wrapper and
   `harness.yaml`'s `env` never apply — there is no local process to wrap.
   Stopping an item stops the local `agentcore invoke` process; the remote
   invocation is not interrupted by it. The project is validated at
