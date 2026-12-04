@@ -141,9 +141,7 @@ Need one that isn't listed? Add it yourself — see
 
 ## Documentation
 
-The site is at [docs.spinloop.ai](https://docs.spinloop.ai); the source lives in
-the [`docs/`](docs/) directory, and MkDocs Material builds it
-(`scripts/docs-serve.sh` serves it locally).
+Full documentation is at [docs.spinloop.ai](https://docs.spinloop.ai):
 
 - [Getting started](docs/getting-started.md) — install to launched agent, end to end
 - [The `Spinloop` file](docs/spinloop-file.md) — full syntax and examples
