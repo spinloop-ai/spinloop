@@ -106,10 +106,10 @@ spinloop harness open    # launch the agent, now running it
 spinloop code            # the same launch, in one word
 ```
 
-opencode, Pi and lucinate are the harnesses spinloop configures, chosen when you
-launch. The endpoint `spinloop serve` exposes is a plain OpenAI-compatible API,
-so any client that speaks it — OpenClaw, Hermes, or anything else — can use the
-model directly, without being configured as a harness.
+spinloop configures three harnesses — opencode, Pi and lucinate — and you choose
+which at launch. It also serves a plain OpenAI-compatible endpoint, so OpenClaw,
+Hermes, or any other client that speaks it can use the model directly, with no
+harness configuration needed.
 
 Not serving it yourself? The same commands point an agent at a hosted model:
 `spinloop harness add -p openrouter -m deepseek/deepseek-v4-flash`, then
