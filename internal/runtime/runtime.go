@@ -50,8 +50,9 @@ func ValidateProject(dir string) error {
 
 // AddHarnessOptions carries the arguments `agentcore add harness` is run
 // with: the harness name, the model alias the harness asks the gateway for,
-// the gateway the harness carries as its model endpoint, the optional system
-// prompt, skills JSON, and the optional per-invocation limits.
+// the gateway's OpenAI-compatible base URL — the apiBase the harness carries
+// as its model endpoint — the optional system prompt, skills JSON, and the
+// optional per-invocation limits.
 type AddHarnessOptions struct {
 	Name           string
 	Model          string
@@ -66,10 +67,10 @@ type AddHarnessOptions struct {
 // AddHarnessArgs builds the `agentcore add harness` invocation. The model
 // config is the CLI's own lite_llm shape: the provider, the model alias the
 // gateway serves (the CLI prepends its own litellm_proxy/ prefix), and the
-// gateway's address as apiBase — the gateway carries the routing, the
-// harness only names what it asks for. The `--api-key -` flag reads the
-// gateway's token from stdin; the token itself is piped by the caller and
-// never appears in the arguments.
+// gateway's OpenAI-compatible base URL as apiBase — the gateway carries the
+// routing, the harness only names what it asks for. The `--api-key -` flag
+// reads the gateway's token from stdin; the token itself is piped by the
+// caller and never appears in the arguments.
 func AddHarnessArgs(opts AddHarnessOptions) ([]string, error) {
 	if opts.Name == "" {
 		return nil, fmt.Errorf("--name is required (the harness to add)")

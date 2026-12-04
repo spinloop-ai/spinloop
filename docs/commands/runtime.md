@@ -22,8 +22,9 @@ never creates one.
 
 The deployed harness carries the fleet's **gateway** as its model endpoint:
 the harness is configured with the `lite_llm` provider, pointing at the
-gateway the fleet file's `gateway` section names, asking for the model alias
-you pass. The gateway serves the model and routes it to the node the fleet
+gateway's OpenAI-compatible base URL — the address the fleet file's
+`gateway` section names, with the `/v1` prefix added when it names no path —
+asking for the model alias you pass. The gateway serves the model and routes it to the node the fleet
 declares — the harness never carries a model of its own. The gateway's
 caller token is read from the variable the section names (the environment
 first, then the `.env` beside the fleet file) and piped to the CLI on stdin —
@@ -52,7 +53,9 @@ must name a `gateway` section — the URL the gateway serves on, with a
 scheme, plus the variable holding its caller token. A file with no `gateway`
 section fails naming the fix. The URL is the gateway's own address — the
 Function URL `spinloop gateway deploy` prints when the gateway is hosted on
-AWS Lambda — not an engine's.
+AWS Lambda — not an engine's. The harness's apiBase is the gateway's
+OpenAI-compatible base URL: the value as given when it names a path, the
+`/v1` prefix added when it does not.
 
 ## What the deploy does
 
@@ -62,7 +65,7 @@ AWS Lambda — not an engine's.
    variable the section names, from the environment first, then the `.env`
    beside the file — failing naming the variable where it is set nowhere.
 3. Runs `agentcore add harness --name <name> --model
-   '{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>"}'
+   '{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>/v1"}'
    --api-key -` — the CLI writes `app/<name>/harness.yaml` and, where you
    passed it, `system-prompt.md`, and registers the harness in
    `agentcore/agentcore.json`. The token is piped to the CLI on stdin, and

@@ -221,10 +221,14 @@ func runRuntimeDeploy(project, name, fleetPath, model, instructions, skills stri
 	if err != nil {
 		return err
 	}
+	// The harness's apiBase is the gateway's OpenAI-compatible base URL —
+	// the /v1 prefix added when the file's URL names no path, the same
+	// derivation a launch makes.
+	apiBase := fleet.EndpointBaseURL(gatewayURL)
 	args, err := runtime.AddHarnessArgs(runtime.AddHarnessOptions{
 		Name:           name,
 		Model:          model,
-		GatewayURL:     gatewayURL,
+		GatewayURL:     apiBase,
 		Instructions:   instructions,
 		Skills:         skills,
 		MaxIterations:  maxIterations,
@@ -245,7 +249,7 @@ func runRuntimeDeploy(project, name, fleetPath, model, instructions, skills stri
 	}
 
 	fmt.Printf("Deployed harness %q to %s.\n\n", name, project)
-	fmt.Printf("The harness carries %s as its model endpoint.\n", gatewayURL)
+	fmt.Printf("The harness carries %s as its model endpoint.\n", apiBase)
 	fmt.Printf("Dispatch items through it:\n  spinloop orchestrator --dispatch agentcore --dispatch-agentcore %s --dispatch-agentcore-harness %s\n", project, name)
 	if arn := runtimeHarnessARN(project, name); arn != "" {
 		fmt.Printf("\nARN: %s\n", arn)

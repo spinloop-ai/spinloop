@@ -77,7 +77,7 @@ the variable the section names, read from the environment first, then the
 `.env` beside the file — and fail naming the variable where it is set
 nowhere. The command SHALL run `agentcore add harness` in the project with
 the harness name, the lite_llm model config (`{"provider":"lite_llm","modelId":
-"<alias>","apiBase":"<gateway-url>"}`), `--api-key -`, the system prompt and
+"<alias>","apiBase":"<gateway-url>/v1"}`), `--api-key -`, the system prompt and
 any optional skills and limits — the CLI writes `app/<name>/harness.yaml` +
 `system-prompt.md` and registers the harness in `agentcore.json` — with the
 gateway's token piped to the CLI on stdin. The command SHALL then run
