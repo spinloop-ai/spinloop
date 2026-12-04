@@ -204,7 +204,7 @@ The command:
    `.env` beside the file — failing naming the variable where it is set
    nowhere.
 3. Runs `agentcore add harness --name <name> --model '{"provider":"lite_llm",
-   "modelId":"<alias>","apiBase":"<gateway-url>"}' --api-key -
+   "modelId":"<alias>","apiBase":"<gateway-url>/v1"}' --api-key -
    [--system-prompt <instructions>] [--skills <json>]
    [--max-iterations N] [--max-tokens N] [--timeout-seconds N]` in the
    project, with the gateway's token piped to the CLI on stdin. The CLI
