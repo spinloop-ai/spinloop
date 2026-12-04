@@ -136,7 +136,7 @@ fills in the base URL, package and key variable for you. Run
 | Unsloth Studio | `unsloth` | Local Unsloth Studio server |
 | OpenAI-compatible | `openai-compatible` | Any endpoint that speaks the OpenAI API |
 
-Need one that isn't listed? Add it yourself — see
+Need one that isn't listed? You can add your own — see
 [Adding providers and models](docs/commands/provider.md).
 
 ## Documentation
