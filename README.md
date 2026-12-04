@@ -41,7 +41,7 @@ built-in catalogue, merges the settings into what you already have without
 touching the rest, and reads secrets from a local `.env` instead of hard-coding
 them into your config.
 
-## Serve a model, then point your agent at it
+## Serve a model
 
 ### 1. On this machine
 
@@ -95,24 +95,27 @@ spinloop cloud keep 4h   # hold it against the idle sweep while you work
 spinloop cloud stop      # terminate now, rather than waiting for the idle timer
 ```
 
-### Then point your agent at it
+## Then point your agent at it
 
-Wherever the model ended up, this part is the same:
+Wherever the model ended up, launch is one word:
 
 ```sh
-spinloop harness apply   # point your agent at that model
-spinloop harness open    # launch the agent, now running it
-spinloop code            # the same launch, in one word
+spinloop code
 ```
+
+`spinloop code` launches the active harness; give it `-O` (or a `Spinloop`
+path) and it applies that file first. Under the hood it is `spinloop harness
+open`, so `harness apply` is there when you want to apply the file once and keep
+launching separately.
 
 spinloop configures three harnesses — opencode, Pi and lucinate — and you choose
 which at launch. It also serves a plain OpenAI-compatible endpoint, so OpenClaw,
 Hermes, or any other client that speaks it can use the model directly, with no
 harness configuration needed.
 
-Not serving it yourself? The same commands point an agent at a hosted model:
-`spinloop harness add -p openrouter -m deepseek/deepseek-v4-flash`, then
-`spinloop harness open`.
+Not serving it yourself? `spinloop code` still works: add the hosted model once
+with `spinloop harness add -p openrouter -m deepseek/deepseek-v4-flash`, then
+launch it the same one word.
 
 Beyond one model at a time, `spinloop orchestrator` works a whole backlog of
 items across the fleet, each a one-shot agent a [GitHub Action or the `work`
