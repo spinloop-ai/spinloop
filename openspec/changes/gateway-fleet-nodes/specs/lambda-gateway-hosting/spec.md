@@ -7,14 +7,10 @@
 
 The CLI SHALL provide `spinloop gateway show`, which SHALL print the
 deployed gateway's Function URL, the state of the gateway stack and the
-configured node names — the address the fleet is served under, whether the
-deploy is healthy, and the fleet the gateway fronts. The command SHALL read
-the live state of the gateway stack — its outputs and status — without
-mutating anything, and SHALL read the gateway's `/v1/fleet` endpoint for the
-node names, presenting the gateway's bearer token the same way the deploy
-resolves it (the `--api-token` flag, else `SPINLOOP_API_TOKEN`). The node
-list is a property of a reachable gateway, so a gateway that answers nothing
-SHALL fail the command naming the gateway.
+configured node names. The command SHALL read the stack live and SHALL read
+the gateway's `/v1/fleet` endpoint for the node names, presenting the
+gateway's bearer token the way the deploy resolves it. A gateway that
+answers nothing SHALL fail the command naming the gateway.
 
 
 #### Scenario: Show prints the URL and the stack state

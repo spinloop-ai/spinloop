@@ -6,12 +6,11 @@
 
 
 When the resolved target is a fleet file whose gateway section names a gateway,
-the dashboard SHALL show a card for the gateway, drawn before the node panels,
-refreshed on the same cadence as the control plane calls behind the node cards.
-The card SHALL show the gateway's address, its reachability — polled from the
-gateway's `/health` — and the node count, read from the gateway's `/v1/fleet`
-topology. A failed poll — or a token reference that resolves to nothing —
-SHALL be shown on the card as the reason, never as an error that closes the view.
+the dashboard SHALL show a card for the gateway, drawn before the node panels
+and refreshed on the same cadence as the control plane calls behind the node
+cards. The card SHALL show the gateway's address, its reachability and the
+node count, and a failed poll SHALL be shown as the reason, never as an error
+that closes the view.
 
 
 #### Scenario: The gateway's card shows its health
