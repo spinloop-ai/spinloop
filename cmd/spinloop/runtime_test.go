@@ -89,7 +89,7 @@ func TestRuntimeDeploy_HappyPath(t *testing.T) {
 	if !strings.Contains(add, "add harness --name strands --model") {
 		t.Errorf("add invocation = %q", add)
 	}
-	if !strings.Contains(add, `"provider":"lite_llm"`) || !strings.Contains(add, `"modelId":"qwen3.6-27b"`) || !strings.Contains(add, `"apiBase":"https://abc123.lambda-url.us-east-1.on.aws"`) {
+	if !strings.Contains(add, `"provider":"lite_llm"`) || !strings.Contains(add, `"modelId":"qwen3.6-27b"`) || !strings.Contains(add, `"apiBase":"https://abc123.lambda-url.us-east-1.on.aws/v1"`) {
 		t.Errorf("add invocation should carry the lite_llm model config: %q", add)
 	}
 	// The gateway's token is piped to stdin — never passed as an argument.
@@ -108,7 +108,7 @@ func TestRuntimeDeploy_HappyPath(t *testing.T) {
 	if !strings.Contains(stdout, "Deployed harness \"strands\"") {
 		t.Errorf("output missing the deployed-harness line:\n%s", stdout)
 	}
-	if !strings.Contains(stdout, "https://abc123.lambda-url.us-east-1.on.aws") {
+	if !strings.Contains(stdout, "https://abc123.lambda-url.us-east-1.on.aws/v1") {
 		t.Errorf("output missing the gateway the harness carries:\n%s", stdout)
 	}
 	if !strings.Contains(stdout, "--dispatch-agentcore-harness strands") {
@@ -140,6 +140,34 @@ func TestRuntimeDeploy_PassesEverythingThrough(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("add invocation missing %q:\n%s", want, joined)
 		}
+	}
+}
+
+func TestRuntimeDeploy_URLCarryingPathIsUsedAsIs(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	dir := runtimeProject(t)
+	fleetPath := filepath.Join(t.TempDir(), "fleet.yaml")
+	content := `gateway:
+  url: https://gw.example.com/v1
+  tokenEnv: FLEET_GATEWAY_TOKEN
+
+nodes:
+  - name: qwen
+    kind: cloud
+`
+	if err := os.WriteFile(fleetPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLEET_GATEWAY_TOKEN", "the-gateway-token")
+
+	captureStdout(t, func() {
+		if err := runRuntimeDeploy(dir, "strands", fleetPath, "qwen3.6-27b", "", "", 0, 0, 0); err != nil {
+			t.Fatalf("runRuntimeDeploy: %v", err)
+		}
+	})
+	joined := strings.Join((*calls)[0].Args, " ")
+	if !strings.Contains(joined, `"apiBase":"https://gw.example.com/v1"`) {
+		t.Errorf("a URL carrying a path should be used as-is, not /v1-appended: %q", joined)
 	}
 }
 
