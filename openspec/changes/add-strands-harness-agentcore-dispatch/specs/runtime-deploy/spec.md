@@ -75,12 +75,19 @@ not a model of its own. The command SHALL take:
 The command SHALL load the fleet file, resolve the gateway's URL and token —
 the variable the section names, read from the environment first, then the
 `.env` beside the file — and fail naming the variable where it is set
-nowhere. The command SHALL run `agentcore add harness` in the project with
-the harness name, the lite_llm model config (`{"provider":"lite_llm","modelId":
-"<alias>","apiBase":"<gateway-url>/v1"}`), `--api-key -`, the system prompt and
-any optional skills and limits — the CLI writes `app/<name>/harness.yaml` +
-`system-prompt.md` and registers the harness in `agentcore.json` — with the
-gateway's token piped to the CLI on stdin. The command SHALL then run
+nowhere. The command SHALL then create the API key credential provider the
+gateway's token lives in — `agentcore identity api-key-credential-provider
+create --name <harness>-gateway --api-key -`, with the token piped to the CLI
+on stdin — or, where the provider already exists, refresh its secret with
+`agentcore identity api-key-credential-provider update --name
+<harness>-gateway --api-key -`. The provider's name is the harness name with
+underscores replaced by hyphens, plus `-gateway`, so it fits the Harness
+resource's ARN pattern. The command SHALL then run `agentcore add harness`
+in the project with the harness name, the lite_llm model config
+(`{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>/v1",
+"apiKeyArn":"<provider-arn>"}`), the system prompt and any optional skills and
+limits — the CLI writes `app/<name>/harness.yaml` + `system-prompt.md` and
+registers the harness in `agentcore.json`. The command SHALL then run
 `agentcore deploy` in the project. The command SHALL report the deployed
 harness's name, the gateway it carries, how the dispatcher invokes it, and
 the harness's ARN where available.
@@ -90,9 +97,16 @@ the harness's ARN where available.
 - **WHEN** the user runs `spinloop runtime deploy --project ./MyAgent
   --name strands --fleet ./fleet.yaml --model qwen3.6-27b` against an
   existing AgentCore project and a fleet file naming a gateway section
-- **THEN** the project's harness is added via the CLI with the lite_llm model
-  config carrying the gateway's address, and `agentcore deploy` runs in the
-  project
+- **THEN** the credential provider is created (or refreshed) via the CLI,
+  the project's harness is added via the CLI with the lite_llm model config
+  carrying the gateway's address and the provider's ARN, and `agentcore
+  deploy` runs in the project
+
+#### Scenario: An existing credential provider is refreshed, not created
+
+- **WHEN** the credential provider already exists in the project
+- **THEN** the provider is refreshed via the CLI's update, the harness is
+  added carrying its ARN, and no create is made
 
 #### Scenario: A missing project fails before anything is written
 
@@ -125,13 +139,13 @@ the harness's ARN where available.
 ### Requirement: The token is never on a command line or in the arguments
 
 `spinloop runtime deploy` SHALL pass the gateway's token to the CLI only on
-stdin, never as an argument — the CLI reads `--api-key -` from stdin and
-writes the key encrypted into the project's `.env.local`. The token SHALL
-never appear in the arguments, the output, or any file spinloop writes.
+stdin, never as an argument — the CLI reads `--api-key -` from stdin. The
+token SHALL never appear in the arguments, the output, or any file spinloop
+writes.
 
 #### Scenario: The token is piped on stdin
 
-- **WHEN** the harness is added for deployment
+- **WHEN** the credential provider is created or refreshed for deployment
 - **THEN** the CLI's invocation carries `--api-key -`, and the gateway's
   token is piped to the CLI's stdin — never passed as a flag value
 
@@ -153,7 +167,7 @@ the CLI on stdin, never written by spinloop.
 
 #### Scenario: No credentials are written
 
-- **WHEN** the harness is added for deployment
+- **WHEN** the credential provider is created or refreshed for deployment
 - **THEN** the command never passes an API key, a bearer token, or a
   credential of any kind as an argument, and the harness.yaml it produces
   carries no key
