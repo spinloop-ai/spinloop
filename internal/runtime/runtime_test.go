@@ -64,11 +64,11 @@ func TestValidateProject_PyprojectMarker(t *testing.T) {
 }
 
 func TestAddHarnessArgs_Minimal(t *testing.T) {
-	args, err := AddHarnessArgs(AddHarnessOptions{Name: "strands", Model: "qwen3.6-27b", GatewayURL: "https://abc123.lambda-url.us-east-1.on.aws"})
+	args, err := AddHarnessArgs(AddHarnessOptions{Name: "strands", Model: "qwen3.6-27b", GatewayURL: "https://abc123.lambda-url.us-east-1.on.aws", CredentialArn: "arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"})
 	if err != nil {
 		t.Fatalf("AddHarnessArgs: %v", err)
 	}
-	want := []string{"add", "harness", "--name", "strands", "--model", `{"provider":"lite_llm","modelId":"qwen3.6-27b","apiBase":"https://abc123.lambda-url.us-east-1.on.aws"}`, "--api-key", "-"}
+	want := []string{"add", "harness", "--name", "strands", "--model", `{"provider":"lite_llm","modelId":"qwen3.6-27b","apiBase":"https://abc123.lambda-url.us-east-1.on.aws","apiKeyArn":"arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"}`}
 	if strings.Join(args, " ") != strings.Join(want, " ") {
 		t.Errorf("args = %v, want %v", args, want)
 	}
@@ -79,6 +79,7 @@ func TestAddHarnessArgs_Everything(t *testing.T) {
 		Name:           "strands",
 		Model:          "qwen3.6-27b",
 		GatewayURL:     "https://abc123.lambda-url.us-east-1.on.aws",
+		CredentialArn:  "arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway",
 		Instructions:   "You are a helpful assistant.",
 		Skills:         `[{"url":"https://github.com/anthropics/skills.git","path":"skills/docx"}]`,
 		MaxIterations:  15,
@@ -110,6 +111,9 @@ func TestAddHarnessArgs_RequiresNameAndModel(t *testing.T) {
 	if _, err := AddHarnessArgs(AddHarnessOptions{Name: "n", GatewayURL: "https://gateway.example"}); err == nil {
 		t.Error("AddHarnessArgs without a model should fail")
 	}
+	if _, err := AddHarnessArgs(AddHarnessOptions{Name: "n", Model: "m", GatewayURL: "https://gateway.example"}); err == nil {
+		t.Error("AddHarnessArgs without a credential provider ARN should fail")
+	}
 }
 
 func TestAddHarnessArgs_RequiresGateway(t *testing.T) {
@@ -124,10 +128,11 @@ func TestAddHarnessArgs_RequiresGateway(t *testing.T) {
 
 func TestAddHarnessArgs_RejectsBadSkills(t *testing.T) {
 	_, err := AddHarnessArgs(AddHarnessOptions{
-		Name:       "strands",
-		Model:      "m",
-		GatewayURL: "https://gateway.example",
-		Skills:     "not json",
+		Name:          "strands",
+		Model:         "m",
+		GatewayURL:    "https://gateway.example",
+		CredentialArn: "arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway",
+		Skills:        "not json",
 	})
 	if err == nil {
 		t.Error("AddHarnessArgs with a non-JSON skills string should fail")
@@ -137,22 +142,22 @@ func TestAddHarnessArgs_RejectsBadSkills(t *testing.T) {
 	}
 }
 
-func TestAddHarnessArgs_TokenIsNeverAnArgument(t *testing.T) {
-	args, err := AddHarnessArgs(AddHarnessOptions{Name: "strands", Model: "m", GatewayURL: "https://gateway.example"})
+func TestAddHarnessArgs_NoKeyIsAnArgument(t *testing.T) {
+	args, err := AddHarnessArgs(AddHarnessOptions{Name: "strands", Model: "m", GatewayURL: "https://gateway.example", CredentialArn: "arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"})
 	if err != nil {
 		t.Fatalf("AddHarnessArgs: %v", err)
 	}
 	joined := strings.Join(args, " ")
-	// The token is piped to stdin, never passed as a flag value: the CLI
-	// reads it from there, so the only api-key-shaped argument is the
-	// "-" itself.
-	if strings.Contains(joined, "apiKey") {
-		t.Errorf("the model config never carries a key: %s", joined)
-	}
-	for i, arg := range args {
-		if arg == "--api-key" && args[i+1] != "-" {
-			t.Errorf("--api-key must read the token from stdin, not a literal: %v", args)
+	// The credential is created ahead of the harness and carried as its ARN —
+	// a resource address, never a secret — so no key-shaped argument rides in
+	// the invocation at all.
+	for _, arg := range args {
+		if arg == "--api-key" || strings.Contains(arg, "api-key") {
+			t.Errorf("no api-key flag should ride in the invocation: %v", args)
 		}
+	}
+	if strings.Contains(joined, `"apiKey":`) {
+		t.Errorf("the model config carries no apiKey field: %s", joined)
 	}
 }
 
@@ -181,5 +186,37 @@ func TestFindHarnessARN_SkipsNonMatchingHarness(t *testing.T) {
 func TestFindHarnessARN_EmptyDocument(t *testing.T) {
 	if got := FindHarnessARN(map[string]any{}, "strands"); got != "" {
 		t.Errorf("ARN = %q, want empty", got)
+	}
+}
+
+func TestCredentialProviderName_UnderscoresBecomeHyphens(t *testing.T) {
+	if got := CredentialProviderName("strands"); got != "strands-gateway" {
+		t.Errorf("name = %q", got)
+	}
+	if got := CredentialProviderName("strands_v2"); got != "strands-v2-gateway" {
+		t.Errorf("name = %q", got)
+	}
+}
+
+func TestParseCredentialProviderArn_ReadsTheARN(t *testing.T) {
+	out := `{"name":"strands-gateway","credentialProviderArn":"arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway","apiKeySecretSource":"MANAGED"}`
+	got, err := ParseCredentialProviderArn(out)
+	if err != nil {
+		t.Fatalf("ParseCredentialProviderArn: %v", err)
+	}
+	if got != "arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway" {
+		t.Errorf("ARN = %q", got)
+	}
+}
+
+func TestParseCredentialProviderArn_NoARN(t *testing.T) {
+	if _, err := ParseCredentialProviderArn(`{"name":"strands-gateway"}`); err == nil {
+		t.Error("a reply naming no ARN should fail")
+	}
+}
+
+func TestParseCredentialProviderArn_NotJSON(t *testing.T) {
+	if _, err := ParseCredentialProviderArn("not json"); err == nil {
+		t.Error("a reply that is not JSON should fail")
 	}
 }

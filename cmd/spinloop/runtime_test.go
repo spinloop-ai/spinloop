@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,16 +16,54 @@ type recordedCall struct {
 }
 
 // stubRuntimeSeams wires the deploy seams to hermetic fakes: no AWS, no
-// CLI, no network. It returns a pointer to the recorded invocations.
+// CLI, no network. It returns a pointer to the recorded invocations. The
+// credential provider does not exist yet, so the get fails and the create
+// succeeds — the fresh-deploy path.
 func stubRuntimeSeams(t *testing.T) *[]recordedCall {
 	t.Helper()
 	var calls []recordedCall
 
-	origStep, origCapture := runRuntimeStep, runRuntimeCapture
+	origStep, origCapture, origCaptureStdin := runRuntimeStep, runRuntimeCapture, runRuntimeCaptureStdin
 	t.Cleanup(func() {
-		runRuntimeStep, runRuntimeCapture = origStep, origCapture
+		runRuntimeStep, runRuntimeCapture, runRuntimeCaptureStdin = origStep, origCapture, origCaptureStdin
 	})
 
+	runRuntimeCaptureStdin = func(_ string, args []string, stdin []byte) (string, error) {
+		calls = append(calls, recordedCall{Args: args, Stdin: stdin})
+		if strings.Contains(strings.Join(args, " "), " get ") {
+			return "", errors.New("not found")
+		}
+		return `{"name":"strands-gateway","credentialProviderArn":"arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"}`, nil
+	}
+	runRuntimeStep = func(_ string, args []string, stdin []byte) error {
+		calls = append(calls, recordedCall{Args: args, Stdin: stdin})
+		return nil
+	}
+	runRuntimeCapture = func(_ string, _ []string) (string, error) {
+		return `{"harnesses":[{"name":"strands","arn":"arn:aws:bedrock-agentcore:us-east-1:1:harness/strands-abc123"}]}`, nil
+	}
+	return &calls
+}
+
+// stubRuntimeSeamsExisting is stubRuntimeSeams for a project whose credential
+// provider already exists: the get succeeds and the update refreshes the
+// secret to the current token.
+func stubRuntimeSeamsExisting(t *testing.T) *[]recordedCall {
+	t.Helper()
+	var calls []recordedCall
+
+	origStep, origCapture, origCaptureStdin := runRuntimeStep, runRuntimeCapture, runRuntimeCaptureStdin
+	t.Cleanup(func() {
+		runRuntimeStep, runRuntimeCapture, runRuntimeCaptureStdin = origStep, origCapture, origCaptureStdin
+	})
+
+	runRuntimeCaptureStdin = func(_ string, args []string, stdin []byte) (string, error) {
+		calls = append(calls, recordedCall{Args: args, Stdin: stdin})
+		if strings.Contains(strings.Join(args, " "), " get ") {
+			return `{"name":"strands-gateway","credentialProviderArn":"arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"}`, nil
+		}
+		return "", errors.New("unexpected call")
+	}
 	runRuntimeStep = func(_ string, args []string, stdin []byte) error {
 		calls = append(calls, recordedCall{Args: args, Stdin: stdin})
 		return nil
@@ -82,19 +121,33 @@ func TestRuntimeDeploy_HappyPath(t *testing.T) {
 		}
 	})
 
-	if len(*calls) != 2 {
-		t.Fatalf("CLI invocations = %d, want 2 (add harness, deploy): %v", len(*calls), *calls)
+	// The get (which misses), the create, the add harness and the deploy — the
+	// credential provider is created ahead of the harness, the harness is
+	// added carrying its ARN, and the deploy provisions the project.
+	if len(*calls) != 4 {
+		t.Fatalf("CLI invocations = %d, want 4 (get, create, add harness, deploy): %v", len(*calls), *calls)
 	}
-	add := strings.Join((*calls)[0].Args, " ")
+	create := strings.Join((*calls)[1].Args, " ")
+	if !strings.Contains(create, "identity api-key-credential-provider create --name strands-gateway --api-key -") {
+		t.Errorf("create invocation = %q", create)
+	}
+	// The gateway's token is piped to the credential provider's create — never
+	// passed as an argument.
+	if (*calls)[1].Stdin == nil || string((*calls)[1].Stdin) != "the-gateway-token" {
+		t.Errorf("create invocation should carry the gateway token on stdin: %v", (*calls)[1].Stdin)
+	}
+	add := strings.Join((*calls)[2].Args, " ")
 	if !strings.Contains(add, "add harness --name strands --model") {
 		t.Errorf("add invocation = %q", add)
 	}
 	if !strings.Contains(add, `"provider":"lite_llm"`) || !strings.Contains(add, `"modelId":"qwen3.6-27b"`) || !strings.Contains(add, `"apiBase":"https://abc123.lambda-url.us-east-1.on.aws/v1"`) {
 		t.Errorf("add invocation should carry the lite_llm model config: %q", add)
 	}
-	// The gateway's token is piped to stdin — never passed as an argument.
-	if (*calls)[0].Stdin == nil || string((*calls)[0].Stdin) != "the-gateway-token" {
-		t.Errorf("add invocation should carry the gateway token on stdin: %v", (*calls)[0].Stdin)
+	if !strings.Contains(add, `"apiKeyArn":"arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"`) {
+		t.Errorf("add invocation should carry the credential provider ARN: %q", add)
+	}
+	if strings.Contains(add, "--api-key") {
+		t.Errorf("add invocation should not pass --api-key: %q", add)
 	}
 	for _, call := range *calls {
 		joined := strings.Join(call.Args, " ")
@@ -102,8 +155,8 @@ func TestRuntimeDeploy_HappyPath(t *testing.T) {
 			t.Errorf("the token never appears in the arguments: %v", call.Args)
 		}
 	}
-	if (*calls)[1].Args[0] != "deploy" {
-		t.Errorf("second invocation = %v, want deploy", (*calls)[1].Args)
+	if (*calls)[3].Args[0] != "deploy" {
+		t.Errorf("fourth invocation = %v, want deploy", (*calls)[3].Args)
 	}
 	if !strings.Contains(stdout, "Deployed harness \"strands\"") {
 		t.Errorf("output missing the deployed-harness line:\n%s", stdout)
@@ -129,7 +182,7 @@ func TestRuntimeDeploy_PassesEverythingThrough(t *testing.T) {
 			t.Fatalf("runRuntimeDeploy: %v", err)
 		}
 	})
-	joined := strings.Join((*calls)[0].Args, " ")
+	joined := strings.Join((*calls)[2].Args, " ")
 	for _, want := range []string{
 		"--system-prompt You are a helpful assistant.",
 		"--skills",
@@ -165,7 +218,7 @@ nodes:
 			t.Fatalf("runRuntimeDeploy: %v", err)
 		}
 	})
-	joined := strings.Join((*calls)[0].Args, " ")
+	joined := strings.Join((*calls)[2].Args, " ")
 	if !strings.Contains(joined, `"apiBase":"https://gw.example.com/v1"`) {
 		t.Errorf("a URL carrying a path should be used as-is, not /v1-appended: %q", joined)
 	}
@@ -273,8 +326,17 @@ func TestRuntimeDeploy_RejectsBadSkills(t *testing.T) {
 }
 
 func TestRuntimeDeploy_CLIFailureSurfaces(t *testing.T) {
-	origStep := runRuntimeStep
-	t.Cleanup(func() { runRuntimeStep = origStep })
+	origStep, origCapture, origCaptureStdin := runRuntimeStep, runRuntimeCapture, runRuntimeCaptureStdin
+	t.Cleanup(func() {
+		runRuntimeStep, runRuntimeCapture, runRuntimeCaptureStdin = origStep, origCapture, origCaptureStdin
+	})
+	runRuntimeCaptureStdin = func(_ string, args []string, _ []byte) (string, error) {
+		if strings.Contains(strings.Join(args, " "), " get ") {
+			return "", errors.New("not found")
+		}
+		return `{"name":"strands-gateway","credentialProviderArn":"arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"}`, nil
+	}
+	runRuntimeCapture = func(_ string, _ []string) (string, error) { return "", nil }
 	runRuntimeStep = func(_ string, _ []string, _ []byte) error {
 		return os.ErrNotExist
 	}
@@ -286,8 +348,13 @@ func TestRuntimeDeploy_CLIFailureSurfaces(t *testing.T) {
 }
 
 func TestRuntimeDeploy_MissingARNIsNotAnError(t *testing.T) {
-	origCapture := runRuntimeCapture
-	t.Cleanup(func() { runRuntimeCapture = origCapture })
+	origStep, origCapture, origCaptureStdin := runRuntimeStep, runRuntimeCapture, runRuntimeCaptureStdin
+	t.Cleanup(func() {
+		runRuntimeStep, runRuntimeCapture, runRuntimeCaptureStdin = origStep, origCapture, origCaptureStdin
+	})
+	runRuntimeCaptureStdin = func(_ string, _ []string, _ []byte) (string, error) {
+		return `{"name":"strands-gateway","credentialProviderArn":"arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"}`, nil
+	}
 	runRuntimeStep = func(_ string, _ []string, _ []byte) error { return nil }
 	runRuntimeCapture = func(_ string, _ []string) (string, error) {
 		return "not json", nil
@@ -364,5 +431,69 @@ func TestRuntimeInit_RejectsPositionalArgs(t *testing.T) {
 	isolateConfig(t)
 	if _, err := rootExec(t, "runtime", "init", "anything"); err == nil {
 		t.Error("runtime init should reject positional arguments")
+	}
+}
+
+func TestRuntimeDeploy_ExistingProviderIsRefreshed(t *testing.T) {
+	// A project whose credential provider already exists: the get succeeds,
+	// the update refreshes its secret to the current token, and no create is
+	// made.
+	calls := stubRuntimeSeamsExisting(t)
+	dir := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+
+	captureStdout(t, func() {
+		if err := runRuntimeDeploy(dir, "strands", fleetPath, "qwen3.6-27b", "", "", 0, 0, 0); err != nil {
+			t.Fatalf("runRuntimeDeploy: %v", err)
+		}
+	})
+	// get, update, add harness, deploy
+	if len(*calls) != 4 {
+		t.Fatalf("CLI invocations = %d, want 4 (get, update, add harness, deploy): %v", len(*calls), *calls)
+	}
+	get := strings.Join((*calls)[0].Args, " ")
+	if !strings.Contains(get, "identity api-key-credential-provider get --name strands-gateway") {
+		t.Errorf("get invocation = %q", get)
+	}
+	update := strings.Join((*calls)[1].Args, " ")
+	if !strings.Contains(update, "identity api-key-credential-provider update --name strands-gateway --api-key -") {
+		t.Errorf("update invocation = %q", update)
+	}
+	if (*calls)[1].Stdin == nil || string((*calls)[1].Stdin) != "the-gateway-token" {
+		t.Errorf("update invocation should carry the gateway token on stdin: %v", (*calls)[1].Stdin)
+	}
+	add := strings.Join((*calls)[2].Args, " ")
+	if !strings.Contains(add, `"apiKeyArn":"arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"`) {
+		t.Errorf("add invocation should carry the credential provider ARN: %q", add)
+	}
+	for _, call := range *calls {
+		joined := strings.Join(call.Args, " ")
+		if strings.Contains(joined, "the-gateway-token") {
+			t.Errorf("the token never appears in the arguments: %v", call.Args)
+		}
+	}
+	if (*calls)[3].Args[0] != "deploy" {
+		t.Errorf("fourth invocation = %v, want deploy", (*calls)[3].Args)
+	}
+}
+
+func TestRuntimeDeploy_ProviderCreateFailureSurfaces(t *testing.T) {
+	origStep, origCapture, origCaptureStdin := runRuntimeStep, runRuntimeCapture, runRuntimeCaptureStdin
+	t.Cleanup(func() {
+		runRuntimeStep, runRuntimeCapture, runRuntimeCaptureStdin = origStep, origCapture, origCaptureStdin
+	})
+	runRuntimeCaptureStdin = func(_ string, _ []string, _ []byte) (string, error) {
+		return "", errors.New("no credentials")
+	}
+	runRuntimeCapture = func(_ string, _ []string) (string, error) { return "", nil }
+	runRuntimeStep = func(_ string, _ []string, _ []byte) error { return nil }
+	dir := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", 0, 0, 0)
+	if err == nil {
+		t.Fatal("deploy with a failing provider create should fail")
+	}
+	if !strings.Contains(err.Error(), "credential provider") {
+		t.Errorf("error should name the credential provider: %v", err)
 	}
 }

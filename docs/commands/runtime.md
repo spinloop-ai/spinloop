@@ -28,7 +28,12 @@ asking for the model alias you pass. The gateway serves the model and routes it 
 declares — the harness never carries a model of its own. The gateway's
 caller token is read from the variable the section names (the environment
 first, then the `.env` beside the fleet file) and piped to the CLI on stdin —
-never passed on a command line or written anywhere spinloop owns.
+never passed on a command line or written anywhere spinloop owns. The harness
+carries the token's credential provider — a token-vault provider the CLI
+creates ahead of the harness — as its model endpoint's credential: the CLI
+refuses to provision a project credential at deploy time (the name it
+synthesizes fails the Harness resource's ARN pattern), so the deploy creates
+the provider itself and points the harness at its ARN.
 
 `spinloop runtime init` prints the full flow — install the CLI, create an
 empty project scaffold (`--template empty`, so spinloop can add the harness
@@ -64,15 +69,20 @@ OpenAI-compatible base URL: the value as given when it names a path, the
 2. Loads the fleet file and resolves the gateway's URL and token — the
    variable the section names, from the environment first, then the `.env`
    beside the file — failing naming the variable where it is set nowhere.
-3. Runs `agentcore add harness --name <name> --model
-   '{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>/v1"}'
-   --api-key -` — the CLI writes `app/<name>/harness.yaml` and, where you
-   passed it, `system-prompt.md`, and registers the harness in
-   `agentcore/agentcore.json`. The token is piped to the CLI on stdin, and
-   the CLI writes it encrypted into the project's `.env.local` — never into
-   a command line, an argument or a file spinloop owns.
-4. Runs `agentcore deploy`, which packages and provisions the harness.
-5. Reports the harness name, the gateway it carries, how to dispatch through
+3. Creates the credential provider the gateway's token lives in —
+   `agentcore identity api-key-credential-provider create --name <harness>-gateway --api-key -`
+   — or, where the provider already exists, refreshes its secret with
+   `agentcore identity api-key-credential-provider update --name <harness>-gateway --api-key -`.
+   The token is piped to the CLI on stdin in both cases, and never appears
+   on a command line or in the arguments.
+4. Runs `agentcore add harness --name <name> --model
+   '{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>/v1","apiKeyArn":"<provider-arn>"}'`
+   — the CLI writes `app/<name>/harness.yaml` and, where you passed it,
+   `system-prompt.md`, and registers the harness in `agentcore/agentcore.json`.
+   The harness carries the credential provider's ARN directly — a resource
+   address, not a secret — so no key is piped to the add invocation.
+5. Runs `agentcore deploy`, which packages and provisions the harness.
+6. Reports the harness name, the gateway it carries, how to dispatch through
    it, and — where `agentcore status --json` answers — the ARN of the
    deployed harness.
 
