@@ -40,7 +40,7 @@ Constraints:
   CLI still looks it up from the project, so the project directory is always
   needed.
 - A project holds either kind of agent — a Harness (managed, YAML-configured)
-  or a Runtime (code-owned) — or both. `spinloop agentcore deploy` deploys a
+  or a Runtime (code-owned) — or both. `spinloop runtime deploy` deploys a
   Harness into an existing project.
 - The agent image (`images/agent/Dockerfile`) bakes in the harnesses the
   docker backend launches; it currently carries opencode and Pi, so it
@@ -55,7 +55,7 @@ Goals:
   launchable with `spinloop harness open`.
 - The orchestrator dispatches items to `strands` under the `bare` and
   `docker` backends (the standard local options).
-- `spinloop agentcore deploy` deploys the strands harness into an existing
+- `spinloop runtime deploy` deploys the strands harness into an existing
   AgentCore project as a managed harness.
 - The orchestrator dispatches items to a deployed harness under a new
   `agentcore` backend — the same admission/matching as any other backend.
@@ -165,15 +165,16 @@ The CLI's stdout/stderr is the item's kept log.
   server-side, but the item is recorded as aborted/failed per the loop's own
   contract.
 
-### D5. `spinloop agentcore deploy` is a standalone command driving the CLI
+### D5. `spinloop runtime deploy` is a standalone command driving the CLI
 
-A new top-level `spinloop agentcore` command group with a single `deploy`
-subcommand (the same shape as `spinloop cloud`), not folded into the GPU
+A new top-level `spinloop runtime` command group with `init` and `deploy`
+subcommands (the same shape as `spinloop cloud`), not folded into the GPU
 cloud bootstrap — the bootstrap is scoped to the GPU control plane.
 
 ```
-spinloop agentcore deploy --project <dir> --name <harness-name> \
-  --model <bedrock-model-id> [--instructions <text>] [--skills <json>] \
+spinloop runtime deploy --project <dir> --name <harness-name> \
+  --fleet <fleet-file> --model <model-alias> \
+  [--instructions <text>] [--skills <json>] \
   [--max-iterations <n>] [--max-tokens <n>] [--timeout-seconds <n>]
 ```
 
@@ -182,8 +183,13 @@ spinloop agentcore deploy --project <dir> --name <harness-name> \
   `agentcore/agentcore.json` or `pyproject.toml`). The project is never
   created by spinloop.
 - `--name` (required): the harness name to add to the project.
-- `--model` (required): the Bedrock model id the harness carries (e.g.
-  `global.anthropic.claude-opus-5-5`).
+- `--fleet` (default `./fleet.yaml`): the fleet file whose gateway the
+  harness carries. The file must name a `gateway` section with a URL
+  carrying a scheme — the address the deployed harness carries as its
+  model endpoint (the Function URL `spinloop gateway deploy` prints when
+  the gateway is hosted on AWS Lambda).
+- `--model` (required): the model alias the harness asks the gateway for —
+  the served name of the model the fleet serves (e.g. `qwen3.6-27b`).
 - `--instructions` (optional): the system prompt the harness carries.
 - `--skills` (optional): a JSON string of skill sources (git/s3/awsSkills)
   passed through to the CLI — the same shape the harness.yaml carries.
@@ -193,22 +199,31 @@ spinloop agentcore deploy --project <dir> --name <harness-name> \
 The command:
 
 1. Validates the project and the required flags.
-2. Runs `agentcore add harness --name <name> --model '{"provider":"bedrock",
-   "modelId":"<model>"}' [--system-prompt <instructions>] [--skills <json>]
+2. Loads the fleet file and resolves the gateway's URL and token — the
+   variable the section names, read from the environment first, then the
+   `.env` beside the file — failing naming the variable where it is set
+   nowhere.
+3. Runs `agentcore add harness --name <name> --model '{"provider":"lite_llm",
+   "modelId":"<alias>","apiBase":"<gateway-url>"}' --api-key -
+   [--system-prompt <instructions>] [--skills <json>]
    [--max-iterations N] [--max-tokens N] [--timeout-seconds N]` in the
-   project. The CLI writes `app/<name>/harness.yaml` +
-   `system-prompt.md` and registers the harness in `agentcore.json`.
-3. Runs `agentcore deploy` in the project (the CLI packages and provisions
+   project, with the gateway's token piped to the CLI on stdin. The CLI
+   writes `app/<name>/harness.yaml` + `system-prompt.md`, registers the
+   harness in `agentcore.json`, and writes the token encrypted into the
+   project's `.env.local`.
+4. Runs `agentcore deploy` in the project (the CLI packages and provisions
    the harness).
-4. Reports the deployed harness's name and how the dispatcher invokes it
-   (`spinloop orchestrator --dispatch agentcore --dispatch-agentcore
-   <dir> --dispatch-agentcore-harness <name>`), and the harness's ARN from
-   `agentcore status` where available.
+5. Reports the deployed harness's name, the gateway it carries, how the
+   dispatcher invokes it (`spinloop orchestrator --dispatch agentcore
+   --dispatch-agentcore <dir> --dispatch-agentcore-harness <name>`), and
+   the harness's ARN from `agentcore status` where available.
 
 The command never creates a project or resource of any kind — the operator
 creates the project with the AgentCore CLI first — and never writes
 credentials: the managed harness uses the execution role the CLI provisions,
-and the Bedrock model path needs no key.
+and the gateway's token is piped to the CLI on stdin, never passed as an
+argument. The harness's model, system prompt and skills — the only plumbing
+it carries — come from this command, and nothing else.
 
 ### D6. The agentcore backend reuses the orchestrator's admission loop
 

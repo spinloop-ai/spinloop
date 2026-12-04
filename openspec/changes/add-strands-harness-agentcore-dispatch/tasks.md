@@ -15,7 +15,7 @@
 ## 3. The agentcore deploy command
 
 - [x] 3.1 Add `spinloop agentcore` — a command group (bare invocation shows help, deploys nothing) with a `deploy` subcommand; verify with `go test ./cmd/spinloop/...`.
-- [x] 3.2 Implement `deploy`: validate `--project` (exists, is an AgentCore project), `--name` and `--model` (required); run `agentcore add harness --name <name> --model '{"provider":"bedrock","modelId":"<model>"}' [--system-prompt <instructions>] [--skills <json>] [--max-iterations N] [--max-tokens N] [--timeout-seconds N]` in the project; run `agentcore deploy`; report the deployed harness's name, how the dispatcher invokes it, and its ARN where available; verify with unit tests (fake CLI).
+- [x] 3.2 Implement `deploy`: validate `--project` (exists, is an AgentCore project), `--name` and `--model` (required), `--fleet` (a fleet file naming a gateway section); resolve the gateway's URL and token (the section's variable, the environment first then the `.env` beside the file); run `agentcore add harness --name <name> --model '{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>"}' --api-key - [--system-prompt <instructions>] [--skills <json>] [--max-iterations N] [--max-tokens N] [--timeout-seconds N]` in the project, the token piped to the CLI on stdin; run `agentcore deploy`; report the deployed harness's name, the gateway it carries, how the dispatcher invokes it, and its ARN where available; verify with unit tests (fake CLI).
 - [x] 3.3 Verify the command never creates a project, never passes credentials to the CLI, and never writes credentials into the project; verify with unit tests.
 
 ## 4. Docs and completion

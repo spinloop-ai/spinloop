@@ -333,6 +333,9 @@ agent starts.
 This is how a machine that holds the fleet file points a harness at the fleet:
 A launch reads the section when it is there, so a Spinloop
 beside the file needs only the model, and the address travels with the file.
+The same section is what [`spinloop runtime deploy`](commands/runtime.md)
+reads when it deploys the strands harness: the harness carries the gateway
+as its model endpoint, and the token is resolved from the same variable.
 `spinloop fleet route` answers a file that names a gateway the same way — the
 address, and that no node is queried and nothing is started.
 
