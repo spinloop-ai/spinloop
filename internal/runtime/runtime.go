@@ -51,12 +51,14 @@ func ValidateProject(dir string) error {
 // AddHarnessOptions carries the arguments `agentcore add harness` is run
 // with: the harness name, the model alias the harness asks the gateway for,
 // the gateway's OpenAI-compatible base URL — the apiBase the harness carries
-// as its model endpoint — the optional system prompt, skills JSON, and the
-// optional per-invocation limits.
+// as its model endpoint — the credential provider ARN the harness carries as
+// its model endpoint's credential, the optional system prompt, skills JSON,
+// and the optional per-invocation limits.
 type AddHarnessOptions struct {
 	Name           string
 	Model          string
 	GatewayURL     string
+	CredentialArn  string
 	Instructions   string
 	Skills         string
 	MaxIterations  int
@@ -66,11 +68,12 @@ type AddHarnessOptions struct {
 
 // AddHarnessArgs builds the `agentcore add harness` invocation. The model
 // config is the CLI's own lite_llm shape: the provider, the model alias the
-// gateway serves (the CLI prepends its own litellm_proxy/ prefix), and the
+// gateway serves (the CLI prepends its own litellm_proxy/ prefix), the
 // gateway's OpenAI-compatible base URL as apiBase — the gateway carries the
-// routing, the harness only names what it asks for. The `--api-key -` flag
-// reads the gateway's token from stdin; the token itself is piped by the
-// caller and never appears in the arguments.
+// routing, the harness only names what it asks for — and the credential
+// provider ARN the harness carries as its model endpoint's credential. The
+// credential is created ahead of the harness, so no token is piped here;
+// the ARN is a resource address, not a secret.
 func AddHarnessArgs(opts AddHarnessOptions) ([]string, error) {
 	if opts.Name == "" {
 		return nil, fmt.Errorf("--name is required (the harness to add)")
@@ -81,18 +84,22 @@ func AddHarnessArgs(opts AddHarnessOptions) ([]string, error) {
 	if opts.GatewayURL == "" {
 		return nil, fmt.Errorf("--fleet is required (the fleet file whose gateway the harness carries)")
 	}
-	// The model config's shape matches the CLI's own flag: the provider,
-	// the model alias and the gateway's address.
-	type litellmModel struct {
-		Provider string `json:"provider"`
-		ModelID  string `json:"modelId"`
-		APIBase  string `json:"apiBase"`
+	if opts.CredentialArn == "" {
+		return nil, fmt.Errorf("the credential provider ARN is required (the provider the gateway's token lives in)")
 	}
-	modelJSON, err := json.Marshal(litellmModel{Provider: "lite_llm", ModelID: opts.Model, APIBase: opts.GatewayURL})
+	// The model config's shape matches the CLI's own flag: the provider,
+	// the model alias, the gateway's address and the credential's ARN.
+	type litellmModel struct {
+		Provider  string `json:"provider"`
+		ModelID   string `json:"modelId"`
+		APIBase   string `json:"apiBase"`
+		APIKeyArn string `json:"apiKeyArn"`
+	}
+	modelJSON, err := json.Marshal(litellmModel{Provider: "lite_llm", ModelID: opts.Model, APIBase: opts.GatewayURL, APIKeyArn: opts.CredentialArn})
 	if err != nil {
 		return nil, fmt.Errorf("building the model config: %v", err)
 	}
-	args := []string{"add", "harness", "--name", opts.Name, "--model", string(modelJSON), "--api-key", "-"}
+	args := []string{"add", "harness", "--name", opts.Name, "--model", string(modelJSON)}
 	if opts.Instructions != "" {
 		args = append(args, "--system-prompt", opts.Instructions)
 	}
@@ -112,6 +119,34 @@ func AddHarnessArgs(opts AddHarnessOptions) ([]string, error) {
 		args = append(args, "--timeout-seconds", strconv.Itoa(opts.TimeoutSeconds))
 	}
 	return args, nil
+}
+
+// CredentialProviderName derives the name of the API key credential provider
+// the gateway's token lives in: the address the harness carries as its model
+// endpoint's credential. The name must fit the Harness resource's ARN pattern
+// ([a-zA-Z0-9-.]+), so the harness name's underscores become hyphens and the
+// provider is suffixed -gateway — the name the harness reaches, not the
+// harness's own name.
+func CredentialProviderName(harnessName string) string {
+	return strings.NewReplacer("_", "-").Replace(harnessName) + "-gateway"
+}
+
+// ParseCredentialProviderArn reads the credential provider ARN from the JSON
+// the CLI prints for `identity api-key-credential-provider get` or `create`:
+// the shape the identity commands report — name, credentialProviderArn, and
+// the rest — with the ARN the harness carries as its model endpoint's
+// credential.
+func ParseCredentialProviderArn(output string) (string, error) {
+	var doc struct {
+		CredentialProviderArn string `json:"credentialProviderArn"`
+	}
+	if err := json.Unmarshal([]byte(output), &doc); err != nil {
+		return "", fmt.Errorf("reading the CLI's reply for the credential provider: %v", err)
+	}
+	if doc.CredentialProviderArn == "" {
+		return "", fmt.Errorf("the CLI's reply names no credential provider ARN")
+	}
+	return doc.CredentialProviderArn, nil
 }
 
 // FindHarnessARN finds the ARN of the harness named name in a parsed

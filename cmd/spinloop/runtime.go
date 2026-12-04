@@ -176,6 +176,25 @@ var runRuntimeCapture = func(project string, args []string) (string, error) {
 	return out.String(), nil
 }
 
+// runRuntimeCaptureStdin runs one `agentcore <args...>` invocation in project,
+// piping stdin to it and capturing its stdout — the seam tests replace. The
+// gateway's token is piped this way: never an argument, never in the output
+// the caller prints.
+var runRuntimeCaptureStdin = func(project string, args []string, stdin []byte) (string, error) {
+	cmd := exec.Command("agentcore", args...)
+	cmd.Dir = project
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return out.String(), err
+	}
+	return out.String(), nil
+}
+
 // harnessNamePattern is the harness name shape the CLI accepts: a letter
 // followed by letters, numbers or underscores.
 var harnessNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
@@ -206,6 +225,39 @@ func resolveDeployGateway(fleetPath string) (string, string, error) {
 	return gw.URL, token, nil
 }
 
+// ensureCredentialProvider creates the API key credential provider the
+// gateway's token lives in — or refreshes its secret to the current token —
+// and returns the ARN the harness carries as its model endpoint's
+// credential. The provider is created ahead of the harness, with the CLI's
+// own identity commands: the harness then carries the ARN directly, so the
+// CLI never has to provision a project credential at deploy time (its
+// synthesized provider name fails the Harness resource's ARN pattern). The
+// token itself is piped to the CLI's stdin, never passed as an argument.
+func ensureCredentialProvider(project, providerName, token string) (string, error) {
+	out, err := runRuntimeCaptureStdin(project, []string{"identity", "api-key-credential-provider", "get", "--name", providerName}, nil)
+	if err == nil {
+		arn, err := runtime.ParseCredentialProviderArn(out)
+		if err != nil {
+			return "", err
+		}
+		// The provider already exists: refresh its secret to the token the
+		// fleet file names, so the harness carries the current credential.
+		if err := runRuntimeStep(project, []string{"identity", "api-key-credential-provider", "update", "--name", providerName, "--api-key", "-"}, []byte(token)); err != nil {
+			return "", fmt.Errorf("refreshing the gateway's credential provider: %v", err)
+		}
+		return arn, nil
+	}
+	out, err = runRuntimeCaptureStdin(project, []string{"identity", "api-key-credential-provider", "create", "--name", providerName, "--api-key", "-"}, []byte(token))
+	if err != nil {
+		return "", fmt.Errorf("creating the gateway's credential provider: %v", err)
+	}
+	arn, err := runtime.ParseCredentialProviderArn(out)
+	if err != nil {
+		return "", err
+	}
+	return arn, nil
+}
+
 // runRuntimeDeploy is the body of `spinloop runtime deploy`.
 func runRuntimeDeploy(project, name, fleetPath, model, instructions, skills string, maxIterations, maxTokens, timeoutSeconds int) error {
 	if project == "" {
@@ -221,14 +273,32 @@ func runRuntimeDeploy(project, name, fleetPath, model, instructions, skills stri
 	if err != nil {
 		return err
 	}
+	// Fail fast on bad flags, before any AWS call is made: the checks
+	// AddHarnessArgs applies, run early so a bad --model or --skills does
+	// not create a credential provider first.
+	if model == "" {
+		return fmt.Errorf("--model is required (the model alias the harness asks the gateway for)")
+	}
+	if skills != "" && !json.Valid([]byte(skills)) {
+		return fmt.Errorf("--skills must be a JSON string of skill sources (the same shape harness.yaml carries)")
+	}
 	// The harness's apiBase is the gateway's OpenAI-compatible base URL —
 	// the /v1 prefix added when the file's URL names no path, the same
 	// derivation a launch makes.
 	apiBase := fleet.EndpointBaseURL(gatewayURL)
+	// The harness carries the gateway as its model endpoint: the credential
+	// provider holding the gateway's token, created (or refreshed) before
+	// the harness is added, so the harness carries the ARN directly.
+	providerName := runtime.CredentialProviderName(name)
+	arn, err := ensureCredentialProvider(project, providerName, token)
+	if err != nil {
+		return err
+	}
 	args, err := runtime.AddHarnessArgs(runtime.AddHarnessOptions{
 		Name:           name,
 		Model:          model,
 		GatewayURL:     apiBase,
+		CredentialArn:  arn,
 		Instructions:   instructions,
 		Skills:         skills,
 		MaxIterations:  maxIterations,
@@ -238,10 +308,7 @@ func runRuntimeDeploy(project, name, fleetPath, model, instructions, skills stri
 	if err != nil {
 		return err
 	}
-	// The gateway's token is piped to the CLI's stdin, never passed as an
-	// argument — the CLI reads it from there and writes it encrypted into
-	// the project's .env.local.
-	if err := runRuntimeStep(project, args, []byte(token)); err != nil {
+	if err := runRuntimeStep(project, args, nil); err != nil {
 		return err
 	}
 	if err := runRuntimeStep(project, []string{"deploy"}, nil); err != nil {

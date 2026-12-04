@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -39,7 +40,7 @@ func NewGatewayTopologist(gateway, token string) *GatewayTopologist {
 
 // Topology reads the fleet's current topology from the gateway.
 func (g *GatewayTopologist) Topology(ctx context.Context) (Topology, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.Gateway+"/v1/fleet", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(g.Gateway, "/")+"/v1/fleet", nil)
 	if err != nil {
 		return Topology{}, fmt.Errorf("the gateway %s is not an address: %v", g.Gateway, err)
 	}

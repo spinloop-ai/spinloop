@@ -187,7 +187,10 @@ spinloop runtime deploy --project <dir> --name <harness-name> \
   harness carries. The file must name a `gateway` section with a URL
   carrying a scheme — the address the deployed harness carries as its
   model endpoint (the Function URL `spinloop gateway deploy` prints when
-  the gateway is hosted on AWS Lambda).
+  the gateway is hosted on AWS Lambda). The gateway's token — the variable
+  the section names, read from the environment first, then the `.env`
+  beside the file — is piped to the CLI to create (or refresh) the
+  credential provider the harness carries.
 - `--model` (required): the model alias the harness asks the gateway for —
   the served name of the model the fleet serves (e.g. `qwen3.6-27b`).
 - `--instructions` (optional): the system prompt the harness carries.
@@ -203,26 +206,39 @@ The command:
    variable the section names, read from the environment first, then the
    `.env` beside the file — failing naming the variable where it is set
    nowhere.
-3. Runs `agentcore add harness --name <name> --model '{"provider":"lite_llm",
-   "modelId":"<alias>","apiBase":"<gateway-url>/v1"}' --api-key -
+3. Creates the API key credential provider the gateway's token lives in —
+   `agentcore identity api-key-credential-provider create --name
+   <harness>-gateway --api-key -` (the token piped to stdin) — or, where
+   the provider already exists, refreshes its secret with
+   `agentcore identity api-key-credential-provider update --name
+   <harness>-gateway --api-key -`. The name is the harness name with
+   underscores replaced by hyphens plus `-gateway`, so it fits the Harness
+   resource's ARN pattern. The token is never passed as an argument.
+   This step exists because the CLI's own `add harness --api-key -` flow
+   synthesizes a provider name under the project — `<project>_<harness>_
+   <credential>` with literal underscores — which the Harness resource's
+   ARN pattern rejects; the deploy therefore creates the provider itself
+   and points the harness at its ARN.
+4. Runs `agentcore add harness --name <name> --model '{"provider":"lite_llm",
+   "modelId":"<alias>","apiBase":"<gateway-url>/v1","apiKeyArn":"<provider-arn>"}'
    [--system-prompt <instructions>] [--skills <json>]
    [--max-iterations N] [--max-tokens N] [--timeout-seconds N]` in the
-   project, with the gateway's token piped to the CLI on stdin. The CLI
-   writes `app/<name>/harness.yaml` + `system-prompt.md`, registers the
-   harness in `agentcore.json`, and writes the token encrypted into the
-   project's `.env.local`.
-4. Runs `agentcore deploy` in the project (the CLI packages and provisions
+   project. The CLI writes `app/<name>/harness.yaml` + `system-prompt.md`
+   and registers the harness in `agentcore.json`. The harness carries the
+   credential provider's ARN directly — a resource address, not a secret —
+   so no key is piped to the add invocation.
+5. Runs `agentcore deploy` in the project (the CLI packages and provisions
    the harness).
-5. Reports the deployed harness's name, the gateway it carries, how the
+6. Reports the deployed harness's name, the gateway it carries, how the
    dispatcher invokes it (`spinloop orchestrator --dispatch agentcore
    --dispatch-agentcore <dir> --dispatch-agentcore-harness <name>`), and
    the harness's ARN from `agentcore status` where available.
 
-The command never creates a project or resource of any kind — the operator
-creates the project with the AgentCore CLI first — and never writes
-credentials: the managed harness uses the execution role the CLI provisions,
-and the gateway's token is piped to the CLI on stdin, never passed as an
-argument. The harness's model, system prompt and skills — the only plumbing
+The command never creates a project — the operator creates it with the
+AgentCore CLI first — and never writes credentials: the managed harness
+uses the execution role the CLI provisions, the gateway's token is piped to
+the CLI on stdin (never passed as an argument), and the harness carries the
+credential provider's ARN, a resource address, not a secret. The harness's model, system prompt and skills — the only plumbing
 it carries — come from this command, and nothing else.
 
 ### D6. The agentcore backend reuses the orchestrator's admission loop
@@ -245,6 +261,11 @@ runs on the deployed harness).
 - [Risk] `agentcore add harness` may fail if the harness already exists in
   the project. → The command surfaces the CLI's error verbatim; the docs say
   to remove or edit the harness directly for an update.
+- [Risk] The CLI's own `add harness --api-key -` flow fails against the
+  Harness resource's ARN pattern (it synthesizes a provider name with
+  literal underscores). → The deploy creates the credential provider itself
+  and passes its ARN in the model JSON instead; the token is piped to the
+  create/update call, never to the add.
 - [Risk] Stopping a remote invocation is not possible — Stop kills the local
   CLI process, leaving the harness's turn to finish server-side. → Accepted:
   the item is recorded aborted per the loop's own contract; the harness is
