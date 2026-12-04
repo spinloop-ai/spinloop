@@ -20,20 +20,24 @@ prompt) have no path today.
 - A new `agentcore` dispatch backend for the orchestrator, alongside `bare`
   and `docker`: an admitted item is invoked on a deployed Bedrock AgentCore
   harness (via the AgentCore CLI) instead of running a local process.
-- A new standalone deploy command, `spinloop agentcore deploy`, that deploys
+- A new standalone deploy command, `spinloop runtime deploy`, that deploys
   the strands harness onto an **existing** AgentCore project in an AWS
   account — the operator creates the project with the AgentCore CLI first;
   spinloop drives `agentcore add harness` (which writes `harness.yaml` +
   `system-prompt.md` and registers the harness in `agentcore.json`) and then
-  `agentcore deploy`. This is deliberately NOT folded into `spinloop cloud
-  bootstrap`, which is scoped to the GPU control plane.
+  `agentcore deploy`. The deployed harness carries the fleet's gateway as its
+  model endpoint — the `lite_llm` provider pointed at the gateway the fleet
+  file's `gateway` section names, the gateway's token piped to the CLI on
+  stdin — so a cloud-hosted gateway serves the model the harness asks for.
+  This is deliberately NOT folded into `spinloop cloud bootstrap`, which is
+  scoped to the GPU control plane.
 
 ## Capabilities
 
 ### New Capabilities
 - `strands-harness`: the strands wrapper harness — its generated agent file,
   one-shot form, and registered status as a harness.
-- `agentcore-deploy`: the standalone `spinloop agentcore deploy` command —
+- `runtime-deploy`: the standalone `spinloop runtime deploy` command —
   deploying the strands harness into an existing AgentCore project as a
   managed harness.
 

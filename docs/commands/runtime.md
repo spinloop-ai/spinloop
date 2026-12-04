@@ -11,7 +11,8 @@ spinloop runtime init
 spinloop runtime deploy \
   --project ./myproject \
   --name strands \
-  --model global.anthropic.claude-opus-5-5
+  --fleet ./fleet.yaml \
+  --model qwen3.6-27b
 ```
 
 The command is a group of two: `init` prints the getting-started instructions
@@ -19,12 +20,22 @@ The command is a group of two: `init` prints the getting-started instructions
 deploys it. The project is created first, with the AgentCore CLI — spinloop
 never creates one.
 
+The deployed harness carries the fleet's **gateway** as its model endpoint:
+the harness is configured with the `lite_llm` provider, pointing at the
+gateway the fleet file's `gateway` section names, asking for the model alias
+you pass. The gateway serves the model and routes it to the node the fleet
+declares — the harness never carries a model of its own. The gateway's
+caller token is read from the variable the section names (the environment
+first, then the `.env` beside the fleet file) and piped to the CLI on stdin —
+never passed on a command line or written anywhere spinloop owns.
+
 `spinloop runtime init` prints the full flow — install the CLI, create an
 empty project scaffold (`--template empty`, so spinloop can add the harness
-itself), deploy the harness into it, check the deployment, then dispatch
-through it. The project name must start with a letter and contain only
-alphanumeric characters, up to 23 — `agentcore create --name my-project` is
-rejected by the CLI, `agentcore create --name myproject` is not.
+itself), deploy the fleet gateway, deploy the harness into the project, check
+the deployment, then dispatch through it. The project name must start with a
+letter and contain only alphanumeric characters, up to 23 —
+`agentcore create --name my-project` is rejected by the CLI,
+`agentcore create --name myproject` is not.
 
 ## The project
 
@@ -33,19 +44,38 @@ The project is a directory the AgentCore CLI recognises: it carries
 validates the directory before anything is run and fails naming the markers
 where neither is present — it never creates one.
 
+## The fleet
+
+The harness carries the fleet's gateway, so the deploy reads the fleet file
+the way the orchestrator does: `--fleet <path>` (default `./fleet.yaml`)
+must name a `gateway` section — the URL the gateway serves on, with a
+scheme, plus the variable holding its caller token. A file with no `gateway`
+section fails naming the fix. The URL is the gateway's own address — the
+Function URL `spinloop gateway deploy` prints when the gateway is hosted on
+AWS Lambda — not an engine's.
+
 ## What the deploy does
 
 1. Validates the project and the harness name — a letter followed by letters,
    numbers or underscores — before anything is run.
-2. Runs `agentcore add harness --name <name> --model '{"provider":"bedrock","modelId":"<id>"}'` — the CLI writes `app/<name>/harness.yaml` and, where you passed it, `system-prompt.md`, and registers the harness in `agentcore/agentcore.json`.
-3. Runs `agentcore deploy`, which packages and provisions the harness.
-4. Reports the harness name, how to dispatch through it, and — where
-   `agentcore status --json` answers — the ARN of the deployed harness.
+2. Loads the fleet file and resolves the gateway's URL and token — the
+   variable the section names, from the environment first, then the `.env`
+   beside the file — failing naming the variable where it is set nowhere.
+3. Runs `agentcore add harness --name <name> --model
+   '{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>"}'
+   --api-key -` — the CLI writes `app/<name>/harness.yaml` and, where you
+   passed it, `system-prompt.md`, and registers the harness in
+   `agentcore/agentcore.json`. The token is piped to the CLI on stdin, and
+   the CLI writes it encrypted into the project's `.env.local` — never into
+   a command line, an argument or a file spinloop owns.
+4. Runs `agentcore deploy`, which packages and provisions the harness.
+5. Reports the harness name, the gateway it carries, how to dispatch through
+   it, and — where `agentcore status --json` answers — the ARN of the
+   deployed harness.
 
-The managed harness uses the execution role the AgentCore CLI provisions, so
-the deploy never carries a key of any kind: no `--api-key`, no credential
-written to the project. The harness's model, system prompt and skills — the
-only plumbing it carries — come from this command, and nothing else.
+The managed harness uses the execution role the AgentCore CLI provisions. The
+harness's model, system prompt and skills — the only plumbing it carries —
+come from this command, and nothing else.
 
 ## Flags
 
@@ -53,7 +83,8 @@ only plumbing it carries — come from this command, and nothing else.
 | ---- | ------- |
 | `--project <dir>` | The existing AgentCore project to deploy into. Required. |
 | `--name <name>` | The name of the harness to add to the project. Required. |
-| `--model <id>` | The Bedrock model id the harness carries, e.g. `global.anthropic.claude-opus-5-5`. Required. |
+| `--fleet <path>` | The fleet file whose gateway the harness carries, defaulting to `./fleet.yaml`. Required in effect — a file naming no `gateway` section fails. |
+| `--model <alias>` | The model alias the harness asks the gateway for — the served name of the model the fleet serves, e.g. `qwen3.6-27b`. Required. |
 | `--instructions <text>` | The system prompt the harness carries. |
 | `--skills <json>` | A JSON string of skill sources, passed through to the CLI unchanged. |
 | `--max-iterations <n>` | Max agent loop iterations per invocation. |
@@ -62,8 +93,8 @@ only plumbing it carries — come from this command, and nothing else.
 
 ## After the deploy
 
-The command prints the dispatch command that runs items on the deployed
-harness:
+The command prints the gateway the harness carries, and the dispatch command
+that runs items on the deployed harness:
 
 ```sh
 spinloop orchestrator --dispatch agentcore \
@@ -71,7 +102,7 @@ spinloop orchestrator --dispatch agentcore \
   --dispatch-agentcore-harness strands
 ```
 
-The deployed harness carries its own model and tools — the node the fleet
-declares is used for admission accounting only, and its model is never applied
-to the deployed harness. The [orchestrator](orchestrator.md#where-an-items-agent-runs-dispatch)
+The deployed harness carries its own model endpoint and tools — the node the
+fleet declares is used for admission accounting only, and its model is never
+applied to the deployed harness. The [orchestrator](orchestrator.md#where-an-items-agent-runs-dispatch)
 documents the backend.

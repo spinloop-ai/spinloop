@@ -4,8 +4,9 @@
 //
 // The package never creates a project, a harness, or a resource of any
 // kind — the operator creates the project with the AgentCore CLI first —
-// and never carries credentials: the managed harness uses the execution
-// role the CLI provisions, and the Bedrock model path needs no key.
+// and never carries credentials: the harness carries the gateway as its
+// model endpoint, and the gateway's token is piped to the CLI on stdin,
+// never on a command line or in the arguments.
 package runtime
 
 import (
@@ -48,11 +49,13 @@ func ValidateProject(dir string) error {
 }
 
 // AddHarnessOptions carries the arguments `agentcore add harness` is run
-// with: the harness name, the Bedrock model id, the optional system prompt,
-// skills JSON, and the optional per-invocation limits.
+// with: the harness name, the model alias the harness asks the gateway for,
+// the gateway the harness carries as its model endpoint, the optional system
+// prompt, skills JSON, and the optional per-invocation limits.
 type AddHarnessOptions struct {
 	Name           string
 	Model          string
+	GatewayURL     string
 	Instructions   string
 	Skills         string
 	MaxIterations  int
@@ -61,25 +64,34 @@ type AddHarnessOptions struct {
 }
 
 // AddHarnessArgs builds the `agentcore add harness` invocation. The model
-// config is the CLI's own shape: {"provider":"bedrock","modelId":"<id>"}.
+// config is the CLI's own lite_llm shape: the provider, the model alias the
+// gateway serves (the CLI prepends its own litellm_proxy/ prefix), and the
+// gateway's address as apiBase — the gateway carries the routing, the
+// harness only names what it asks for. The `--api-key -` flag reads the
+// gateway's token from stdin; the token itself is piped by the caller and
+// never appears in the arguments.
 func AddHarnessArgs(opts AddHarnessOptions) ([]string, error) {
 	if opts.Name == "" {
 		return nil, fmt.Errorf("--name is required (the harness to add)")
 	}
 	if opts.Model == "" {
-		return nil, fmt.Errorf("--model is required (the Bedrock model id the harness carries)")
+		return nil, fmt.Errorf("--model is required (the model alias the harness asks the gateway for)")
+	}
+	if opts.GatewayURL == "" {
+		return nil, fmt.Errorf("--fleet is required (the fleet file whose gateway the harness carries)")
 	}
 	// The model config's shape matches the CLI's own flag: the provider,
-	// then the model id.
-	type bedrockModel struct {
+	// the model alias and the gateway's address.
+	type litellmModel struct {
 		Provider string `json:"provider"`
 		ModelID  string `json:"modelId"`
+		APIBase  string `json:"apiBase"`
 	}
-	modelJSON, err := json.Marshal(bedrockModel{Provider: "bedrock", ModelID: opts.Model})
+	modelJSON, err := json.Marshal(litellmModel{Provider: "lite_llm", ModelID: opts.Model, APIBase: opts.GatewayURL})
 	if err != nil {
 		return nil, fmt.Errorf("building the model config: %v", err)
 	}
-	args := []string{"add", "harness", "--name", opts.Name, "--model", string(modelJSON)}
+	args := []string{"add", "harness", "--name", opts.Name, "--model", string(modelJSON), "--api-key", "-"}
 	if opts.Instructions != "" {
 		args = append(args, "--system-prompt", opts.Instructions)
 	}
