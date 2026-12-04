@@ -34,13 +34,13 @@ Pointing one at a new provider means opening that file by hand and getting four
 things exactly right: the base URL, the model id, the package it loads, and the
 name of the environment variable holding your key. One stray brace and the agent
 won't start. Local models are the worst of it — each runtime has its own ports,
-model refs and quirks, and none of it is written down where you need it.
+model refs and quirks, and the details don't live anywhere you can consult them.
 
 `spinloop` is the supply line for your coding agent. Tell it the provider you
-want and it configures the agent for you: one command to pick any model from a
-built-in catalogue, merging settings into what you already have without touching
-the rest, with secrets read from a local `.env` and never hard-coded into your
-config.
+want and it configures the agent for you: one command picks any model from a
+built-in catalogue, merges the settings into what you already have without
+touching the rest, and reads secrets from a local `.env` instead of hard-coding
+them into your config.
 
 ## Serve a model, then point your agent at it
 
@@ -117,9 +117,10 @@ Not serving it yourself? The same commands point an agent at a hosted model:
 
 ## Supported providers
 
-Every provider below is built in — name it with `-p` and `spinloop` fills in the
-base URL, package and key variable for you. Run `spinloop provider list` to see
-them, and `spinloop provider list --models <provider>` to fetch live model ids.
+The catalogue ships with every provider below. Name one with `-p` and `spinloop`
+fills in the base URL, package and key variable for you. Run
+`spinloop provider list` to see them, and
+`spinloop provider list --models <provider>` to fetch live model ids.
 
 | Provider | `-p` name | What it is |
 | --- | --- | --- |
@@ -140,9 +141,9 @@ Need one that isn't listed? Add it yourself — see
 
 ## Documentation
 
-The site is at [docs.spinloop.ai](https://docs.spinloop.ai); the source is the
-[`docs/`](docs/) directory, built with MkDocs Material (`scripts/docs-serve.sh`
-serves it locally).
+The site is at [docs.spinloop.ai](https://docs.spinloop.ai); the source lives in
+the [`docs/`](docs/) directory, and MkDocs Material builds it
+(`scripts/docs-serve.sh` serves it locally).
 
 - [Getting started](docs/getting-started.md) — install to launched agent, end to end
 - [The `Spinloop` file](docs/spinloop-file.md) — full syntax and examples
@@ -152,9 +153,9 @@ serves it locally).
 
 ## Contributing
 
-Issues and pull requests are welcome. Adding a provider, adding a harness, and
-what a change needs before it can be merged are covered in
-[`docs/maintainer/development.md`](docs/maintainer/development.md).
+Issues and pull requests are welcome. The
+[development guide](docs/maintainer/development.md) explains how to add a
+provider or a harness, and what a change needs before it can be merged.
 
 ## License
 
