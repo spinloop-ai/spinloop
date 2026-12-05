@@ -602,9 +602,28 @@ func TestWorkBoard_ClockReadingToleratesGarbage(t *testing.T) {
 }
 
 func TestWorkBoard_NoURLNamesTheFlag(t *testing.T) {
+	t.Setenv(workAPIURLEnv, "")
 	_, err := runWork(t, "board")
-	if err == nil || !strings.Contains(err.Error(), "--url") {
-		t.Fatalf("error = %v, want one naming --url", err)
+	if err == nil || !strings.Contains(err.Error(), "--url") || !strings.Contains(err.Error(), workAPIURLEnv) {
+		t.Fatalf("error = %v, want one naming --url and the environment", err)
+	}
+}
+
+func TestWorkBoard_TheAddressComesFromTheEnvironment(t *testing.T) {
+	// The board resolves its target through the same seam as the one-shot
+	// commands: with the address from the environment it passes resolution
+	// and reaches the terminal check — the piped refusal, not the address
+	// one.
+	t.Setenv(workAPIURLEnv, "http://127.0.0.1:1")
+	_, err := runWork(t, "board")
+	if err == nil {
+		t.Fatal("a piped board was not refused")
+	}
+	if !strings.Contains(err.Error(), "spinloop work list") {
+		t.Errorf("error = %q, want the terminal refusal", err)
+	}
+	if strings.Contains(err.Error(), "--url") {
+		t.Errorf("error = %q, want the terminal refusal, not the address one", err)
 	}
 }
 
