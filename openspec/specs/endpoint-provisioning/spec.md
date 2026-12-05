@@ -37,12 +37,13 @@ specification) together with its policy
 
 
 
-Bootstrap SHALL NOT start any AMI bake; the bake is a separate `spinloop
-cloud bake` step. Bootstrap SHALL NOT create any Elastic IP or EC2 instance,
-and SHALL NOT register an environment; those belong to `spinloop cloud
-deploy`. Bootstrap SHALL NOT reimplement the infrastructure; it SHALL
+Bootstrap SHALL NOT start any AMI bake, create any Elastic IP or EC2 instance,
+or register an environment; those belong to `spinloop cloud bake` and
+`spinloop cloud deploy`. It SHALL NOT reimplement the infrastructure; it SHALL
 orchestrate the existing CDK project. On success, bootstrap SHALL signpost
-`spinloop cloud bake` as the next step, ahead of `spinloop cloud deploy`.
+`spinloop cloud bake` as the next step, ahead of `spinloop cloud deploy`, and
+SHALL alongside them suggest `spinloop gateway deploy` as an optional next
+step.
 
 
 
@@ -51,6 +52,12 @@ orchestrate the existing CDK project. On success, bootstrap SHALL signpost
 - **WHEN** `spinloop cloud bootstrap` completes
 - **THEN** its output names `spinloop cloud bake` as the next step, ahead of
   `spinloop cloud deploy`
+
+#### Scenario: The gateway deploy is suggested as optional
+
+- **WHEN** `spinloop cloud bootstrap` completes
+- **THEN** its output names `spinloop gateway deploy` alongside the bake and
+  deploy signposts, marked as optional
 
 #### Scenario: Orchestration stops on a failed step
 

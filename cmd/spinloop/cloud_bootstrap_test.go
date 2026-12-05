@@ -156,7 +156,7 @@ func TestBootstrap_ConfirmGate(t *testing.T) {
 	})
 }
 
-func TestBootstrap_SignpostsTheBake(t *testing.T) {
+func TestBootstrap_SignpostsNextSteps(t *testing.T) {
 	isolateConfig(t)
 	stubAWSEnv(t)
 	stubBootstrapSeams(t, false)
@@ -172,6 +172,16 @@ func TestBootstrap_SignpostsTheBake(t *testing.T) {
 	}
 	if bakeIdx > deployIdx {
 		t.Errorf("bake should be signposted before deploy:\n%s", out)
+	}
+	gatewayIdx := strings.Index(out, "spinloop gateway deploy")
+	if gatewayIdx < 0 {
+		t.Fatalf("success output should suggest the gateway deploy:\n%s", out)
+	}
+	if gatewayIdx < deployIdx {
+		t.Errorf("the gateway suggestion should sit alongside bake and deploy:\n%s", out)
+	}
+	if !strings.Contains(out[gatewayIdx:], "optional") {
+		t.Errorf("the gateway suggestion should be marked optional:\n%s", out)
 	}
 }
 
