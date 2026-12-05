@@ -60,7 +60,9 @@ show, the same bound the node detail view applies, and wraps long lines the
 same way — tabs in a line expand to the columns the terminal draws them in.
 A gateway running in the foreground has no log group to stream: the view says
 log streaming is only available for cloud-deployed gateways, and leaves the
-address and reachability on screen.
+address and reachability on screen. The same log is readable from the CLI:
+[`spinloop logs --node gateway`](logs.md) tails it, and follows it, outside
+the board.
 
 ## Which target
 

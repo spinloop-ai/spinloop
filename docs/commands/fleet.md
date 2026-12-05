@@ -344,6 +344,11 @@ an engine, one that is unreachable, and one whose daemon is older than the
 endpoint (which names itself as needing an upgrade — a fleet mid-rollout will
 legitimately hold a mix).
 
+The fleet's gateway itself is read by the same command:
+`spinloop logs --node gateway` reads the deployed gateway function's log —
+the same log the gateway card streams — as [spinloop logs](logs.md)
+describes.
+
 | Flag | Meaning |
 | ---- | ------- |
 | `--limit` | Lines of backlog per node (default 200) |
