@@ -34,6 +34,11 @@ func logsCmd() *cobra.Command {
 answers with — a daemon's log file, or a cloud node's log store.
 Naming a node reads only that one. Nodes are read concurrently.
 
+--node gateway is the exception to that: it reads the fleet's own gateway —
+the deployed gateway function's log group, the log the dashboard's gateway
+card streams — not an engine's output. A gateway that is not cloud-deployed
+has no log to stream, and the read says so.
+
 The target is a cloud node on the control plane (--node), a fleet file
 (--fleet), or
 the fleet.yaml in the working directory. --fleet has no -f here: that is
@@ -43,7 +48,8 @@ line.
 --source, --since and --instance narrow a log that can be queried. Only a
 cloud node's can — a daemon's log is one file on one machine, where
 none of the three narrows anything — so a node that cannot be narrowed is
-read as it would be without them.`,
+read as it would be without them. On --node gateway only --since means
+anything: it is the window the tail is read from.`,
 		Args:          cobra.MaximumNArgs(1),
 		SilenceErrors: true,
 		SilenceUsage:  true,
