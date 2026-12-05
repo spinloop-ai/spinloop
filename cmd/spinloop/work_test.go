@@ -496,12 +496,27 @@ func TestWork_TwoTokenFlagsAtOnceIsARefusal(t *testing.T) {
 
 func TestWork_TheTokenComesFromTheEnvironment(t *testing.T) {
 	base, got := workAPIStub(t, http.StatusOK, map[string]any{"object": "list", "data": []any{}})
-	t.Setenv(daemon.TokenEnvVar, "sekret")
+	t.Setenv(orchestrator.TokenEnvVar, "sekret")
 	if _, err := runWork(t, "list", "--url", base); err != nil {
 		t.Fatal(err)
 	}
 	if got.bearer != "Bearer sekret" {
 		t.Errorf("the environment's token goes as the bearer: %q", got.bearer)
+	}
+}
+
+// The work list API's token is its own variable: the daemon control API's
+// SPINLOOP_API_TOKEN no longer feeds it, so a run that sets only the daemon's
+// variable leaves the work commands unauthenticated.
+func TestWork_TheDaemonsTokenVariableNoLongerFeedsTheWorkFamily(t *testing.T) {
+	base, got := workAPIStub(t, http.StatusOK, map[string]any{"object": "list", "data": []any{}})
+	t.Setenv(daemon.TokenEnvVar, "the-daemons-token")
+	t.Setenv(orchestrator.TokenEnvVar, "")
+	if _, err := runWork(t, "list", "--url", base); err != nil {
+		t.Fatal(err)
+	}
+	if got.bearer != "" {
+		t.Errorf("the daemon's token variable must not feed the work family: %q", got.bearer)
 	}
 }
 
@@ -549,7 +564,7 @@ func TestWork_AddressAndTokenBothFromTheEnvironment(t *testing.T) {
 	// runs the commands with no flags at all.
 	base, got := workAPIStub(t, http.StatusOK, map[string]any{"object": "list", "data": []any{}})
 	t.Setenv(workAPIURLEnv, base)
-	t.Setenv(daemon.TokenEnvVar, "sekret")
+	t.Setenv(orchestrator.TokenEnvVar, "sekret")
 	if _, err := runWork(t, "list"); err != nil {
 		t.Fatal(err)
 	}
@@ -563,7 +578,7 @@ func TestWork_AddressAndTokenBothFromTheEnvironment(t *testing.T) {
 
 func TestWork_TheTokenComesFromTheFile(t *testing.T) {
 	base, got := workAPIStub(t, http.StatusOK, map[string]any{"object": "list", "data": []any{}})
-	t.Setenv(daemon.TokenEnvVar, "")
+	t.Setenv(orchestrator.TokenEnvVar, "")
 	path := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(path, []byte("filetok\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -579,7 +594,7 @@ func TestWork_TheTokenComesFromTheFile(t *testing.T) {
 func TestWork_TheRefusedBearerIsReported(t *testing.T) {
 	base, _ := workAPIStub(t, http.StatusUnauthorized,
 		workAPIErrorReply("missing or invalid bearer token"))
-	t.Setenv(daemon.TokenEnvVar, "")
+	t.Setenv(orchestrator.TokenEnvVar, "")
 	_, err := runWork(t, "list", "--url", base)
 	if err == nil || !strings.Contains(err.Error(), "missing or invalid bearer token") {
 		t.Errorf("the API's refusal is the command's error: %v", err)

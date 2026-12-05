@@ -37,7 +37,7 @@ after asking, p sets a card's priority through the same path
 only where they would do something.
 
 Like every work command the board names the API with --url, else the
-SPINLOOP_API_URL environment, and presents its token; the run's view of the
+SPINLOOP_WORK_API_URL environment, and presents its token; the run's view of the
 items is the source of truth, and a refusal reads the way the API states it.
 The board needs a terminal; to report the same work into a pipe, use spinloop
 work list instead.`,

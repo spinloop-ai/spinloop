@@ -17,8 +17,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/spinloop-ai/spinloop/internal/daemon"
 )
 
 // The statuses the work list API answers with, named for the 404's sake:
@@ -33,6 +31,13 @@ const (
 // DefaultListen is where the work list API answers when --listen is not
 // given: a fixed port on every interface, the gateway's own rule.
 const DefaultListen = ":4010"
+
+// TokenEnvVar names the environment variable the work list API's bearer token
+// comes from where no token flag is given: the API's own variable, the daemon
+// control API's and the gateway's callers' SPINLOOP_API_TOKEN not being this
+// API's to read. The package that serves the API owns the variable's name, as
+// internal/daemon owns the daemon's; Listen's refusal names it.
+const TokenEnvVar = "SPINLOOP_WORK_API_TOKEN"
 
 // LoopbackListen is where `--loopback` binds the work list API: the default
 // port on loopback, the safe bind a local-only orchestrator wants — one that
@@ -73,7 +78,7 @@ func Listen(addr, token string) (net.Listener, error) {
 			"refusing to serve the work list API on non-loopback %q without a token: "+
 				"pass --api-token-file <path>, set %s, or pass --api-token — "+
 				"or bind loopback, e.g. --listen 127.0.0.1:4010, which needs none",
-			addr, daemon.TokenEnvVar)
+			addr, TokenEnvVar)
 	}
 	return net.Listen("tcp", addr)
 }
