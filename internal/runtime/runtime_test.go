@@ -68,9 +68,33 @@ func TestAddHarnessArgs_Minimal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddHarnessArgs: %v", err)
 	}
-	want := []string{"add", "harness", "--name", "strands", "--model", `{"provider":"lite_llm","modelId":"qwen3.6-27b","apiBase":"https://abc123.lambda-url.us-east-1.on.aws","apiKeyArn":"arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"}`}
+	want := []string{"add", "harness", "--name", "strands", "--model", `{"provider":"lite_llm","modelId":"qwen3.6-27b","apiBase":"https://abc123.lambda-url.us-east-1.on.aws","apiKeyArn":"arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"}`, "--memory", `{"managedMemoryConfiguration":{}}`}
 	if strings.Join(args, " ") != strings.Join(want, " ") {
 		t.Errorf("args = %v, want %v", args, want)
+	}
+}
+
+func TestAddHarnessArgs_MemoryOff(t *testing.T) {
+	args, err := AddHarnessArgs(AddHarnessOptions{Name: "strands", Model: "m", GatewayURL: "https://gateway.example", CredentialArn: "arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway", Memory: "off"})
+	if err != nil {
+		t.Fatalf("AddHarnessArgs: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, `--memory {"disabled":{}}`) {
+		t.Errorf("args should carry the disabled memory config: %s", joined)
+	}
+	if strings.Contains(joined, "managedMemoryConfiguration") {
+		t.Errorf("args should not carry the managed memory config: %s", joined)
+	}
+}
+
+func TestAddHarnessArgs_RejectsBadMemory(t *testing.T) {
+	_, err := AddHarnessArgs(AddHarnessOptions{Name: "strands", Model: "m", GatewayURL: "https://gateway.example", CredentialArn: "arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway", Memory: "maybe"})
+	if err == nil {
+		t.Error("AddHarnessArgs with an invalid memory value should fail")
+	}
+	if !strings.Contains(err.Error(), "--memory") {
+		t.Errorf("error should name the flag: %v", err)
 	}
 }
 
@@ -80,6 +104,7 @@ func TestAddHarnessArgs_Everything(t *testing.T) {
 		Model:          "qwen3.6-27b",
 		GatewayURL:     "https://abc123.lambda-url.us-east-1.on.aws",
 		CredentialArn:  "arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway",
+		Memory:         "on",
 		Instructions:   "You are a helpful assistant.",
 		Skills:         `[{"url":"https://github.com/anthropics/skills.git","path":"skills/docx"}]`,
 		MaxIterations:  15,
@@ -92,6 +117,7 @@ func TestAddHarnessArgs_Everything(t *testing.T) {
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"--name strands",
+		"--memory {\"managedMemoryConfiguration\":{}}",
 		"--system-prompt You are a helpful assistant.",
 		"--skills",
 		"--max-iterations 15",
@@ -101,6 +127,29 @@ func TestAddHarnessArgs_Everything(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("args missing %q:\n%s", want, joined)
 		}
+	}
+}
+
+func TestMemoryConfigJSON(t *testing.T) {
+	for _, memory := range []string{"", "on"} {
+		got, err := MemoryConfigJSON(memory)
+		if err != nil {
+			t.Errorf("MemoryConfigJSON(%q): %v", memory, err)
+			continue
+		}
+		if got != `{"managedMemoryConfiguration":{}}` {
+			t.Errorf("MemoryConfigJSON(%q) = %q", memory, got)
+		}
+	}
+	got, err := MemoryConfigJSON("off")
+	if err != nil {
+		t.Errorf("MemoryConfigJSON(off): %v", err)
+	}
+	if got != `{"disabled":{}}` {
+		t.Errorf("MemoryConfigJSON(off) = %q", got)
+	}
+	if _, err := MemoryConfigJSON("maybe"); err == nil {
+		t.Error("MemoryConfigJSON with an invalid value should fail")
 	}
 }
 
