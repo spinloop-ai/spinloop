@@ -279,17 +279,20 @@ spinloop dashboard
 ### The gateway card
 
 A fleet file that names a gateway carries a card for it, before the node
-tiles: the address and the gateway's reachability, polled from the
-gateway's own `/health`. The card is read-only — there is no engine to
+tiles: the address, the gateway's reachability — polled from the gateway's
+own `/health` — and the node count, read from the gateway's `/v1/fleet`
+endpoint. Both readings refresh on the same cadence as the control plane
+calls behind the node cards. The card is read-only — there is no engine to
 start, stop or keep — so `s`, `k`, `a` and `x` drive nothing for it and the
 footer does not name them. The arrow keys, `g`, `r` and `q` work for the card
 exactly as they do for the nodes, and `Enter` opens the gateway's own detail
-view: the same address and reachability, and, for a gateway deployed on the
-cloud plane, the log the deployed function writes — streamed live, paused
-with `f`, wrapped or cut with `w`, the same two keys the node detail view
-offers. A gateway running in the foreground has no log group to stream; its
-detail view says log streaming is only available for cloud-deployed gateways,
-and shows the address and reachability either way.
+view: the same address, reachability and node count, and, for a gateway
+deployed on the cloud plane, the log the deployed function writes — streamed
+live, paused with `f`, wrapped or cut with `w`, the same two keys the node
+detail view offers. A gateway running in the foreground has no log group to
+stream; its detail view says log streaming is only available for
+cloud-deployed gateways, and shows the address, reachability and node count
+either way.
 
 `s`, `k`, `x` and `a` drive the node shown exactly as they drive the selected
 node on the grid — the same no-confirmation start, the same keep prompt, the
@@ -340,6 +343,11 @@ Nodes with nothing to give say so rather than vanishing: one that has never run
 an engine, one that is unreachable, and one whose daemon is older than the
 endpoint (which names itself as needing an upgrade — a fleet mid-rollout will
 legitimately hold a mix).
+
+The fleet's gateway itself is read by the same command:
+`spinloop logs --node gateway` reads the deployed gateway function's log —
+the same log the gateway card streams — as [spinloop logs](logs.md)
+describes.
 
 | Flag | Meaning |
 | ---- | ------- |

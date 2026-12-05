@@ -44,6 +44,13 @@ type dashGateway struct {
 	at         time.Time
 	healthSkip bool
 
+	// the topology read's answer: the count of nodes the gateway fronts and
+	// the reason the count is unavailable. The count is read from the
+	// gateway's /v1/fleet in the same round as the health poll, so it lands
+	// and waits together with the reachability.
+	nodeCount int
+	nodeNote  string
+
 	// the details screen's state: the probe of the deployed stack, the log
 	// group, the reason the log cannot be streamed, and the toggle for the
 	// lambda lifecycle lines. All of it resets on every open, except the
@@ -85,11 +92,15 @@ func gatewayCardFor(cfg *fleet.Config) *dashGateway {
 	return card
 }
 
-// dashGatewayHealthMsg is one completed health poll of the gateway.
-type dashGatewayHealthMsg struct {
-	up     bool
-	reason string
-	at     time.Time
+// dashGatewayProbeMsg is one completed probe of the gateway: the health
+// poll's answer and the topology read's count, folded into a single round at
+// the cloud-node cadence.
+type dashGatewayProbeMsg struct {
+	up       bool
+	reason   string
+	nodes    int
+	nodeNote string
+	at       time.Time
 }
 
 // fetchGatewayHealth is the seam the health round uses: one GET /health against
@@ -117,20 +128,35 @@ var fetchGatewayHealth = func(ctx context.Context, url, token string) (bool, str
 	return false, fmt.Sprintf("answered %s", resp.Status)
 }
 
-// startGatewayHealthRound starts the health poll for the card. It is never
-// started over a round still in flight, and it is never started for a board
-// with no gateway.
-func (m *dashModel) startGatewayHealthRound() tea.Cmd {
+// startGatewayProbeRound starts the card's round — the health poll and the
+// topology read together — when the card is due. It is never started over a
+// round still in flight, never started for a board with no gateway, and never
+// started before the card's deadline: the card refreshes on the same cadence
+// as the control plane calls behind the node cards, not on the board's tick.
+// Starting the round spends the deadline, the way a node's does.
+func (m *dashModel) startGatewayProbeRound() tea.Cmd {
 	if m.gw == nil || m.gwHealthBusy || m.gw.healthSkip {
 		return nil
 	}
+	now := time.Now()
+	if now.Before(m.gwNextReadAt) {
+		return nil
+	}
 	m.gwHealthBusy = true
+	m.gwNextReadAt = now.Add(dashboardCloudRefreshInterval)
 	url, token := m.gw.url, m.gw.token
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), gatewayHealthTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), dashboardCloudRefreshInterval)
 		defer cancel()
 		up, reason := fetchGatewayHealth(ctx, url, token)
-		return dashGatewayHealthMsg{up: up, reason: reason, at: time.Now()}
+		msg := dashGatewayProbeMsg{up: up, reason: reason, at: time.Now()}
+		names, err := fetchGatewayTopology(ctx, url, token)
+		if err != nil {
+			msg.nodeNote = err.Error()
+		} else {
+			msg.nodes = len(names)
+		}
+		return msg
 	}
 }
 
@@ -328,13 +354,14 @@ func dropLambdaLifecycleLines(lines []string) []string {
 	return kept
 }
 
-// gatewayStatusLines is the status section: the gateway's address and its
-// reachability, the same facts the card shows.
+// gatewayStatusLines is the status section: the gateway's address, its
+// reachability and the node count, the same facts the card shows.
 func (m *dashModel) gatewayStatusLines() []string {
 	g := m.gw
 	return []string{
 		"address:  " + g.url,
 		"status:   " + gatewayStatusLine(g),
+		"nodes:    " + gatewayNodesLine(g),
 	}
 }
 
@@ -349,6 +376,22 @@ func gatewayStatusLine(g *dashGateway) string {
 		return "up"
 	}
 	return "not answering — " + g.reason
+}
+
+// gatewayNodesLine is the card's and the details screen's node-count line:
+// the count of nodes the gateway fronts, the reason the count is unavailable,
+// or the waiting line before the first round lands.
+func gatewayNodesLine(g *dashGateway) string {
+	if g.healthSkip {
+		return "unavailable"
+	}
+	if g.at.IsZero() {
+		return "waiting for first refresh…"
+	}
+	if g.nodeNote != "" {
+		return "unavailable — " + g.nodeNote
+	}
+	return fmt.Sprintf("%d", g.nodeCount)
 }
 
 // gatewayDetailView draws the full-screen frame: header, the gateway's status

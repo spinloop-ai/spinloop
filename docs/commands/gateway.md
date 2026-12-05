@@ -150,17 +150,19 @@ grants neither the gateway stack's reads nor the deploy's permissions.
 spinloop gateway show
 ```
 
-prints the gateway's address and the version the gateway itself reports —
-the build-time version the gateway answers with on its `/health`, probed
-from the gateway it serves. With a deployed gateway stack, the stack's state
-and the region are printed alongside the address — the address the fleet is
-served under, and whether the deploy is healthy:
+prints the gateway's address, the version the gateway itself reports and
+the configured node names — the address the fleet is served under, the
+build-time version the gateway answers with on its `/health`, and the fleet
+the gateway fronts, probed from its `/v1/fleet`. With a deployed gateway
+stack, the stack's state and the region are printed alongside the address —
+whether the deploy is healthy:
 
 ```
 gateway:     https://abc123.lambda-url.us-east-1.on.aws/
 stack:       cloud-vm-llm-gateway (CREATE_COMPLETE)
 region:      us-east-1
 version:     1.56.0
+nodes:       alpha-node, beta-node
 ```
 
 `--verbose` adds the diagnostics: the function's name, runtime, memory,
@@ -171,21 +173,29 @@ groups:
 spinloop gateway show --verbose
 ```
 
-The version line is printed in both verbose and non-verbose output, and it
-is probed rather than read from the stack — a stack output can only describe
-what the deploy believed, not what the function is running. The probe is made
-with the caller token (`--api-token` or `SPINLOOP_API_TOKEN`): a missing
-token, an unreachable gateway or a refusing health path omits the version
-line and notes the reason on stderr, leaving the deploy facts intact.
+The version and nodes lines are printed in both verbose and non-verbose
+output, and both are probed rather than read from the stack — a stack output
+can only describe what the deploy believed, not what the function is running.
+The probes are made with the caller token (`--api-token` or
+`SPINLOOP_API_TOKEN`): a missing token omits both lines and notes the reason
+on stderr, leaving the deploy facts intact. An unreachable or erroring
+`/v1/fleet` probe fails the command naming the gateway — the node list is a
+property of a reachable gateway, never an empty list that reads as a
+nodeless fleet.
 
 When no gateway stack is deployed, the fleet file's gateway section is read
-instead — the address it names, and the version that gateway reports, with
-no AWS at all:
+instead — the address it names, and the version and node names that gateway
+reports, with no AWS at all:
 
 ```
 gateway:     http://gateway.internal:4000
 version:     1.56.0
+nodes:       alpha-node, beta-node
 ```
+
+The fleet-file path is best-effort like the version line: an unanswering
+gateway omits the lines with the reason noted on stderr, and the address is
+always printed.
 
 The fleet file is `--fleet`, default `./fleet.yaml`; the section's token is
 resolved from the `tokenEnv` it names, the way the dashboard resolves it.
@@ -200,10 +210,27 @@ spinloop gateway destroy   # removes the gateway stack and nothing else
 
 The deploy, show and destroy all take `--region`; the deploy and destroy take
 `--ref`, `--dir`, `--package-manager`, `--dry-run` and `--yes`; the deploy
-also takes `--fleet` and `--api-token`; the show takes `--fleet` and
-`--api-token` too. The destroy removes exactly the gateway stack — no
+also takes `--fleet` and `--api-token`; the show takes `--fleet`,
+`--api-token` and `--verbose`. The destroy removes exactly the gateway stack — no
 environment, instance, control-plane function or other stack — and is a
-no-op when the stack is not deployed.
+no-op when the stack is not deployed. The `logs` signpost takes `--fleet`
+alone, to name the fleet file in the command it points at.
+
+## Reading the gateway's logs
+
+The gateway's own logs are read with
+[`spinloop logs --node gateway`](logs.md) — the deployed gateway function's
+log group, the same log the [dashboard](dashboard.md)'s gateway card streams:
+
+```sh
+spinloop logs --node gateway --fleet ./fleet.yaml
+spinloop logs --node gateway -f        # follow it
+```
+
+`spinloop gateway logs` is a signpost: it reads nothing and fails naming that
+command, with the fleet file in play, so the pointer can be run verbatim. A
+foreground gateway logs to its own terminal and has no log to stream — only a
+cloud-deployed one has a log group to read.
 
 ## Pointing an agent at it
 
@@ -393,6 +420,7 @@ on a shared machine wants, and the reason the token is not optional there.
 
 - [`spinloop fleet`](fleet.md) — the file the gateway serves, and the nodes it
   drives
+- [`spinloop logs`](logs.md) — what the gateway, and every engine, has said
 - [`spinloop daemon`](serve.md#the-control-api-api-and-spinloop-daemon) — what
   each node runs
  - [`examples/gateway-docker/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/gateway-docker)

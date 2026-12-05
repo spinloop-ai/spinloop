@@ -30,14 +30,8 @@ func runLogs(target fleetTarget, q fleet.LogQuery, follow bool, limit int, forma
 		return err
 	}
 
-	cfg, err := resolveFleetTarget(context.Background(), target)
-	if err != nil {
-		return err
-	}
 	// The flag's node and a positional argument are the two ways to say
-	// which node; when both say, they must say the same one. The target
-	// still supplies its details, so an unknown name is caught here rather
-	// than at the socket.
+	// which node; when both say, they must say the same one.
 	only := args0(args)
 	if only == "" {
 		only = target.nodeName
@@ -45,6 +39,19 @@ func runLogs(target fleetTarget, q fleet.LogQuery, follow bool, limit int, forma
 		return fmt.Errorf("--node %s and the argument %s name different nodes: name the one to read",
 			target.nodeName, only)
 	}
+	if only == gatewayNodeName {
+		// The gateway is not a node: the reserved name reads the fleet's
+		// gateway's own log, and the fleet is resolved without a node name
+		// so the name never falls through to the control plane.
+		return runGatewayLogs(target, q, follow, limit, format)
+	}
+
+	cfg, err := resolveFleetTarget(context.Background(), target)
+	if err != nil {
+		return err
+	}
+	// The target still supplies its details, so an unknown name is caught
+	// here rather than at the socket.
 	if only != "" {
 		if cfg, err = cfg.Only(only); err != nil {
 			return err

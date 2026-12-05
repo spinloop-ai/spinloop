@@ -286,8 +286,13 @@ func TestCmdOrchestrator_WorksAgainstAGatewayOnLoopback(t *testing.T) {
 		f.Close()
 	})
 
+	// A free loopback port rather than -l's default, so the test cannot
+	// collide with an orchestrator already serving 4010 on this machine.
+	apiAddr := freeAddr(t)
 	done := make(chan error, 1)
-	go func() { done <- cmdOrchestrator([]string{"--gateway", "http://" + ln.Addr().String(), "-l"}) }()
+	go func() {
+		done <- cmdOrchestrator([]string{"--gateway", "http://" + ln.Addr().String(), "--listen", apiAddr})
+	}()
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -363,9 +368,11 @@ func TestCmdOrchestrator_TheAPITokenIsResolvedTheDaemonsWay(t *testing.T) {
 	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
 
 	// The environment: a non-loopback bind with it gets past the refusal,
-	// and the run ends on the gateway, not the token.
+	// and the run ends on the gateway, not the token. Every interface on a
+	// free port, so the bind cannot collide with an orchestrator already
+	// serving the default port on this machine.
 	t.Setenv(orchestrator.TokenEnvVar, "the-api-token")
-	err := cmdOrchestrator([]string{"--gateway", "http://127.0.0.1:1"})
+	err := cmdOrchestrator([]string{"--gateway", "http://127.0.0.1:1", "--listen", ":0"})
 	if err == nil || !strings.Contains(err.Error(), "http://127.0.0.1:1") {
 		t.Fatalf("a token from the environment should get past the refusal, got %v", err)
 	}
@@ -374,7 +381,7 @@ func TestCmdOrchestrator_TheAPITokenIsResolvedTheDaemonsWay(t *testing.T) {
 	t.Setenv(orchestrator.TokenEnvVar, "")
 	tokenFile := filepath.Join(dir, "token")
 	mustWrite(t, tokenFile, "the-api-token\n")
-	err = cmdOrchestrator([]string{"--gateway", "http://127.0.0.1:1", "--api-token-file", tokenFile})
+	err = cmdOrchestrator([]string{"--gateway", "http://127.0.0.1:1", "--listen", ":0", "--api-token-file", tokenFile})
 	if err == nil || !strings.Contains(err.Error(), "http://127.0.0.1:1") {
 		t.Fatalf("a token from a file should get past the refusal, got %v", err)
 	}
@@ -383,6 +390,14 @@ func TestCmdOrchestrator_TheAPITokenIsResolvedTheDaemonsWay(t *testing.T) {
 	err = cmdOrchestrator([]string{"--gateway", "http://127.0.0.1:1", "-l", "--api-token", "a", "--api-token-file", tokenFile})
 	if err == nil || !strings.Contains(err.Error(), "--api-token") || !strings.Contains(err.Error(), "--api-token-file") {
 		t.Fatalf("two token sources at once should be a conflict, got %v", err)
+	}
+}
+
+// --loopback binds the work list API on loopback at the default port.
+func TestOrchestratorListenAddr_LoopbackTakesTheDefaultLoopbackAddress(t *testing.T) {
+	got, err := orchestratorListenAddr(orchestrator.DefaultListen, false, true)
+	if err != nil || got != orchestrator.LoopbackListen {
+		t.Errorf("--loopback should bind %q, got %q, %v", orchestrator.LoopbackListen, got, err)
 	}
 }
 
@@ -420,8 +435,13 @@ func TestCmdOrchestrator_LoopbackServesTheWorkListWithoutAToken(t *testing.T) {
 		f.Close()
 	})
 
+	// A free loopback port rather than -l's default, so the test cannot
+	// collide with an orchestrator already serving 4010 on this machine.
+	apiAddr := freeAddr(t)
 	done := make(chan error, 1)
-	go func() { done <- cmdOrchestrator([]string{"--gateway", "http://" + ln.Addr().String(), "-l"}) }()
+	go func() {
+		done <- cmdOrchestrator([]string{"--gateway", "http://" + ln.Addr().String(), "--listen", apiAddr})
+	}()
 
 	// The startup line names the address the work list answers on.
 	deadline := time.Now().Add(10 * time.Second)
@@ -433,7 +453,7 @@ func TestCmdOrchestrator_LoopbackServesTheWorkListWithoutAToken(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	data, _ := os.ReadFile(stdout)
-	if !strings.Contains(string(data), "Work list on 127.0.0.1:4010") {
+	if !strings.Contains(string(data), "Work list on "+apiAddr) {
 		t.Fatalf("the startup line should name the work list's address, got:\n%s", data)
 	}
 	// Stdout is redirected to a file, not a terminal, so the startup work
@@ -445,7 +465,7 @@ func TestCmdOrchestrator_LoopbackServesTheWorkListWithoutAToken(t *testing.T) {
 	}
 
 	// A tokenless caller reads the work list while the run works.
-	resp, err := http.Get("http://127.0.0.1:4010/v1/items")
+	resp, err := http.Get("http://" + apiAddr + "/v1/items")
 	if err != nil {
 		t.Fatalf("the work list API should answer on loopback: %v", err)
 	}
@@ -466,7 +486,7 @@ func TestCmdOrchestrator_LoopbackServesTheWorkListWithoutAToken(t *testing.T) {
 	}
 
 	// The server is down with the run, the state saved.
-	if resp, err := http.Get("http://127.0.0.1:4010/health"); err == nil {
+	if resp, err := http.Get("http://" + apiAddr + "/health"); err == nil {
 		resp.Body.Close()
 		t.Error("the interrupt should take the work list API down with the run")
 	}
@@ -515,8 +535,13 @@ func TestCmdOrchestrator_StartupShowsARestartsRecoveredState(t *testing.T) {
 		f.Close()
 	})
 
+	// A free loopback port rather than -l's default, so the test cannot
+	// collide with an orchestrator already serving 4010 on this machine.
+	apiAddr := freeAddr(t)
 	done := make(chan error, 1)
-	go func() { done <- cmdOrchestrator([]string{"--gateway", "http://" + ln.Addr().String(), "-l"}) }()
+	go func() {
+		done <- cmdOrchestrator([]string{"--gateway", "http://" + ln.Addr().String(), "--listen", apiAddr})
+	}()
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {

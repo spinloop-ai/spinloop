@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,12 +15,14 @@ import (
 
 // stubGatewayShowSeams wires the show command's read seams to hermetic fakes:
 // the stack read answers with a fixed URL and state, the function read with a
-// fixed config, and the health probe answers with a fixed version. It returns
-// the recorded calls.
+// fixed config, the health probe with a fixed version, and the topology
+// probe with a fixed node list. It returns the recorded calls.
 func stubGatewayShowSeams(t *testing.T) {
 	t.Helper()
-	origStack, origFn, origHealth := stackInfoFn, functionInfoFn, fetchShowHealth
-	t.Cleanup(func() { stackInfoFn, functionInfoFn, fetchShowHealth = origStack, origFn, origHealth })
+	origStack, origFn, origHealth, origProbe := stackInfoFn, functionInfoFn, fetchShowHealth, fetchGatewayTopology
+	t.Cleanup(func() {
+		stackInfoFn, functionInfoFn, fetchShowHealth, fetchGatewayTopology = origStack, origFn, origHealth, origProbe
+	})
 
 	stackInfoFn = func(_ context.Context, _ aws.Config, stack string) (cloud.StackInfo, error) {
 		return cloud.StackInfo{
@@ -42,14 +45,18 @@ func stubGatewayShowSeams(t *testing.T) {
 	fetchShowHealth = func(_ context.Context, _, _ string) (string, string) {
 		return "1.56.0", ""
 	}
+	fetchGatewayTopology = func(_ context.Context, _, _ string) ([]string, error) {
+		return []string{"alpha-node", "beta-node", "gamma-node"}, nil
+	}
 }
 
-// gatewayShowEnv isolates the config and pins the credential chain, the way
-// the deploy tests do.
+// gatewayShowEnv isolates the config and pins the credential chain and the
+// caller token, the way the deploy tests do.
 func gatewayShowEnv(t *testing.T) {
 	t.Helper()
 	isolateConfig(t)
 	stubAWSEnv(t)
+	t.Setenv("SPINLOOP_API_TOKEN", "sekrit-token")
 }
 
 // The health probe against a real server: one GET /health, the token as the
@@ -134,6 +141,7 @@ func TestGatewayShow_PrintsUrlAndStackState(t *testing.T) {
 		"cloud-vm-llm-gateway",
 		"CREATE_COMPLETE",
 		"us-east-1",
+		"alpha-node, beta-node, gamma-node",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("show output missing %q:\n%s", want, out)
@@ -215,8 +223,9 @@ func TestGatewayShow_ProbeFailureOmitsTheVersion(t *testing.T) {
 	}
 }
 
-func TestGatewayShow_NoTokenSkipsTheProbe(t *testing.T) {
+func TestGatewayShow_NoTokenOmitsTheProbes(t *testing.T) {
 	gatewayShowEnv(t)
+	t.Setenv("SPINLOOP_API_TOKEN", "")
 	stubGatewayShowSeams(t)
 
 	var out string
@@ -227,23 +236,36 @@ func TestGatewayShow_NoTokenSkipsTheProbe(t *testing.T) {
 			}
 		})
 	})
+	// The deploy facts stand; the probes are omitted and the reason is noted.
+	if !strings.Contains(out, "https://abc123.lambda-url.us-east-1.on.aws/") {
+		t.Errorf("the URL should still print:\n%s", out)
+	}
+	if !strings.Contains(out, "cloud-vm-llm-gateway") {
+		t.Errorf("the stack should still print:\n%s", out)
+	}
 	if strings.Contains(out, "version:") {
 		t.Errorf("the version line should be omitted without a token:\n%s", out)
 	}
-	if !strings.Contains(note, "no caller token available") {
+	if strings.Contains(out, "nodes:") {
+		t.Errorf("the node list should be omitted without a token:\n%s", out)
+	}
+	if !strings.Contains(note, "SPINLOOP_API_TOKEN") {
 		t.Errorf("stderr should name the missing token, got:\n%s", note)
 	}
 }
 
 func TestGatewayShow_StackAbsentShowsFleetGateway(t *testing.T) {
 	gatewayShowEnv(t)
-	origStack, origHealth := stackInfoFn, fetchShowHealth
-	t.Cleanup(func() { stackInfoFn, fetchShowHealth = origStack, origHealth })
+	origStack, origHealth, origProbe := stackInfoFn, fetchShowHealth, fetchGatewayTopology
+	t.Cleanup(func() { stackInfoFn, fetchShowHealth, fetchGatewayTopology = origStack, origHealth, origProbe })
 	stackInfoFn = func(_ context.Context, _ aws.Config, stack string) (cloud.StackInfo, error) {
 		return cloud.StackInfo{}, errors.New("stack \"cloud-vm-llm-gateway\" is not deployed")
 	}
 	fetchShowHealth = func(_ context.Context, _, _ string) (string, string) {
 		return "1.56.0", ""
+	}
+	fetchGatewayTopology = func(_ context.Context, _, _ string) ([]string, error) {
+		return []string{"alpha-node", "beta-node"}, nil
 	}
 
 	writeFleetFile(t, "nodes:\n  - name: box\n    host: 127.0.0.1\n    port: 1\ngateway:\n  url: http://gateway.internal:4000\n  tokenEnv: GATEWAY_TOKEN\n")
@@ -257,6 +279,7 @@ func TestGatewayShow_StackAbsentShowsFleetGateway(t *testing.T) {
 	for _, want := range []string{
 		"gateway:     http://gateway.internal:4000",
 		"version:     1.56.0",
+		"alpha-node, beta-node",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("non-cloud show output missing %q:\n%s", want, out)
@@ -270,13 +293,16 @@ func TestGatewayShow_StackAbsentShowsFleetGateway(t *testing.T) {
 
 func TestGatewayShow_StackAbsentAndGatewayUnreachableStillPrintsAddress(t *testing.T) {
 	gatewayShowEnv(t)
-	origStack, origHealth := stackInfoFn, fetchShowHealth
-	t.Cleanup(func() { stackInfoFn, fetchShowHealth = origStack, origHealth })
+	origStack, origHealth, origProbe := stackInfoFn, fetchShowHealth, fetchGatewayTopology
+	t.Cleanup(func() { stackInfoFn, fetchShowHealth, fetchGatewayTopology = origStack, origHealth, origProbe })
 	stackInfoFn = func(_ context.Context, _ aws.Config, stack string) (cloud.StackInfo, error) {
 		return cloud.StackInfo{}, errors.New("stack \"cloud-vm-llm-gateway\" is not deployed")
 	}
 	fetchShowHealth = func(_ context.Context, _, _ string) (string, string) {
 		return "", "dial tcp: connect: connection refused"
+	}
+	fetchGatewayTopology = func(_ context.Context, _, _ string) ([]string, error) {
+		return nil, errors.New("dial tcp: connect: connection refused")
 	}
 
 	writeFleetFile(t, "nodes:\n  - name: box\n    host: 127.0.0.1\n    port: 1\ngateway:\n  url: http://gateway.internal:4000\n  tokenEnv: GATEWAY_TOKEN\n")
@@ -384,10 +410,13 @@ func TestGatewayShow_CredentialsAbsentShowsFleetGateway(t *testing.T) {
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
 
-	origHealth := fetchShowHealth
-	t.Cleanup(func() { fetchShowHealth = origHealth })
+	origHealth, origProbe := fetchShowHealth, fetchGatewayTopology
+	t.Cleanup(func() { fetchShowHealth, fetchGatewayTopology = origHealth, origProbe })
 	fetchShowHealth = func(_ context.Context, _, _ string) (string, string) {
 		return "1.56.0", ""
+	}
+	fetchGatewayTopology = func(_ context.Context, _, _ string) ([]string, error) {
+		return []string{"alpha-node", "beta-node"}, nil
 	}
 
 	writeFleetFile(t, "nodes:\n  - name: box\n    host: 127.0.0.1\n    port: 1\ngateway:\n  url: http://gateway.internal:4000\n  tokenEnv: GATEWAY_TOKEN\n")
@@ -404,6 +433,7 @@ func TestGatewayShow_CredentialsAbsentShowsFleetGateway(t *testing.T) {
 	for _, want := range []string{
 		"gateway:     http://gateway.internal:4000",
 		"version:     1.56.0",
+		"alpha-node, beta-node",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("credentials-absent show output missing %q:\n%s", want, out)
@@ -455,5 +485,154 @@ func TestGatewayShow_NoVerboseDiagnosticsWhenTheFunctionReadFails(t *testing.T) 
 	})
 	if !strings.Contains(out, "https://abc123.lambda-url.us-east-1.on.aws/") {
 		t.Errorf("the URL should be printed before the function read:\n%s", out)
+	}
+}
+
+func TestGatewayShow_ProbeFailureNamesTheGateway(t *testing.T) {
+	gatewayShowEnv(t)
+	stubGatewayShowSeams(t)
+	origProbe := fetchGatewayTopology
+	t.Cleanup(func() { fetchGatewayTopology = origProbe })
+	fetchGatewayTopology = func(_ context.Context, url, _ string) ([]string, error) {
+		return nil, fmt.Errorf("the gateway %s answered 502", url)
+	}
+
+	err := cmdGateway([]string{"show", "--region", "us-east-1"})
+	if err == nil {
+		t.Fatal("a failing probe should fail the show")
+	}
+	if !strings.Contains(err.Error(), "502") {
+		t.Errorf("error should name the probe's answer, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "lambda-url") {
+		t.Errorf("error should name the gateway, got: %v", err)
+	}
+}
+
+func TestGatewayShow_NodesLineEmptyFleet(t *testing.T) {
+	gatewayShowEnv(t)
+	stubGatewayShowSeams(t)
+	origProbe := fetchGatewayTopology
+	t.Cleanup(func() { fetchGatewayTopology = origProbe })
+	fetchGatewayTopology = func(_ context.Context, _, _ string) ([]string, error) {
+		return []string{}, nil
+	}
+
+	out := captureStdout(t, func() {
+		if err := cmdGateway([]string{"show", "--region", "us-east-1"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "nodes:") {
+		t.Errorf("show output missing the nodes line:\n%s", out)
+	}
+	if !strings.Contains(out, "(none)") {
+		t.Errorf("a nodeless fleet should print (none):\n%s", out)
+	}
+}
+
+func TestFetchGatewayTopology(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/fleet" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer secret-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"wake":true,"nodes":[{"name":"alpha-node","kind":"daemon"},{"name":"beta-node","kind":"cloud"}]}`)
+	}))
+	defer srv.Close()
+
+	names, err := fetchGatewayTopologyFn(context.Background(), srv.URL, "secret-token")
+	if err != nil {
+		t.Fatalf("the probe failed: %v", err)
+	}
+	if len(names) != 2 || names[0] != "alpha-node" || names[1] != "beta-node" {
+		t.Errorf("names = %v, want the topology's node names in file order", names)
+	}
+}
+
+func TestFetchGatewayTopology_Non200(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+
+	_, err := fetchGatewayTopologyFn(context.Background(), srv.URL, "secret-token")
+	if err == nil {
+		t.Fatal("a non-200 topology answer should fail")
+	}
+	if !strings.Contains(err.Error(), "502") {
+		t.Errorf("error should name the answer, got: %v", err)
+	}
+}
+
+func TestFetchGatewayTopology_UndecodableBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `not-json`)
+	}))
+	defer srv.Close()
+
+	_, err := fetchGatewayTopologyFn(context.Background(), srv.URL, "secret-token")
+	if err == nil {
+		t.Fatal("an undecodable topology should fail")
+	}
+}
+
+func TestGatewayShow_ApiTokenFlagWins(t *testing.T) {
+	gatewayShowEnv(t)
+	stubGatewayShowSeams(t)
+	t.Setenv("SPINLOOP_API_TOKEN", "env-token")
+	var seenToken string
+	origProbe := fetchGatewayTopology
+	t.Cleanup(func() { fetchGatewayTopology = origProbe })
+	fetchGatewayTopology = func(_ context.Context, _, token string) ([]string, error) {
+		seenToken = token
+		return []string{"alpha-node"}, nil
+	}
+
+	out := captureStdout(t, func() {
+		if err := cmdGateway([]string{"show", "--region", "us-east-1", "--api-token", "flag-token"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if seenToken != "flag-token" {
+		t.Errorf("the probe presented %q, want the flag's token", seenToken)
+	}
+	if !strings.Contains(out, "alpha-node") {
+		t.Errorf("show output missing the node list:\n%s", out)
+	}
+}
+
+func TestFetchGatewayTopology_InvalidAddress(t *testing.T) {
+	_, err := fetchGatewayTopologyFn(context.Background(), "://not-an-address", "secret-token")
+	if err == nil {
+		t.Fatal("an unparseable address should fail")
+	}
+	if !strings.Contains(err.Error(), "not an address") {
+		t.Errorf("error should name the address, got: %v", err)
+	}
+}
+
+func TestFetchGatewayTopology_EmptyTokenSendsNoAuthHeader(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"wake":true,"nodes":[{"name":"alpha-node","kind":"daemon"}]}`)
+	}))
+	defer srv.Close()
+
+	names, err := fetchGatewayTopologyFn(context.Background(), srv.URL, "")
+	if err != nil {
+		t.Fatalf("an empty token should not fail the probe: %v", err)
+	}
+	if len(names) != 1 || names[0] != "alpha-node" {
+		t.Errorf("names = %v, want the topology's node names", names)
 	}
 }

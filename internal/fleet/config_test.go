@@ -92,6 +92,51 @@ nodes:
 	}
 }
 
+// The name `gateway` belongs to the fleet's gateway section, so a node cannot
+// wear it: the refusal names the reservation and the fix.
+func TestLoadRejectsReservedNodeName(t *testing.T) {
+	path := writeFleet(t, `
+nodes:
+  - name: gateway
+    host: a.local
+`, "")
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("a node named gateway was accepted")
+	}
+	for _, want := range []string{"gateway", "reserved", "gateway section", "another name"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not say %q", err, want)
+		}
+	}
+}
+
+// The reservation is on the exact name: a name that contains it is an
+// ordinary node name.
+func TestLoadAllowsNamesContainingGateway(t *testing.T) {
+	cfg, err := Load(writeFleet(t, `
+nodes:
+  - name: gateway-box
+    host: a.local
+`, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Nodes) != 1 || cfg.Nodes[0].Name != "gateway-box" {
+		t.Fatalf("nodes = %+v, want the single gateway-box node", cfg.Nodes)
+	}
+}
+
+// A fleet assembled rather than parsed — the way ForCloudNode builds one —
+// gets the same refusal, since it runs the same validation.
+func TestValidateRejectsReservedNodeName(t *testing.T) {
+	cfg := &Config{Nodes: []NodeConfig{{Name: ReservedNodeName, Kind: KindDaemon, Host: "a.local"}}}
+	err := cfg.validate()
+	if err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("validate() = %v, want the reservation refusal", err)
+	}
+}
+
 func TestLoadRejectsIncompleteNodes(t *testing.T) {
 	for name, body := range map[string]string{
 		"no nodes":                 "nodes: []\n",

@@ -40,8 +40,10 @@ title bar names the state beside the log's follow state.
 
 ## The gateway card
 
-A fleet file that names a gateway carries a card for it, drawn first: the address and the gateway's reachability, polled from the gateway's
-own `/health` on the board's own cadence. The card is read-only — there is no
+A fleet file that names a gateway carries a card for it, drawn first: the address, the gateway's reachability — polled from the gateway's
+own `/health` — and the node count, read from the gateway's `/v1/fleet`
+endpoint, on the same cadence as the control plane calls behind the node
+cards (60 seconds). The card is read-only — there is no
 engine to start, stop or keep — but the arrow keys, the format key, refresh
 and quit work for it like any other tile, and `enter` opens its own detail
 view.
@@ -58,7 +60,9 @@ show, the same bound the node detail view applies, and wraps long lines the
 same way — tabs in a line expand to the columns the terminal draws them in.
 A gateway running in the foreground has no log group to stream: the view says
 log streaming is only available for cloud-deployed gateways, and leaves the
-address and reachability on screen.
+address and reachability on screen. The same log is readable from the CLI:
+[`spinloop logs --node gateway`](logs.md) tails it, and follows it, outside
+the board.
 
 ## Which target
 

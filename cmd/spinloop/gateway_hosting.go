@@ -13,10 +13,12 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spinloop-ai/spinloop/internal/cloud"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
+	"github.com/spinloop-ai/spinloop/internal/gateway"
 )
 
 // gatewayStackName is the CloudFormation stack the gateway deploys — the
@@ -41,7 +43,49 @@ var (
 	outputsFn        = cloud.StackOutputs
 	stackInfoFn      = cloud.ReadStackInfo
 	functionInfoFn   = cloud.GetGatewayFunctionInfo
+	// fetchGatewayTopology is the show command's read of the gateway's own
+	// /v1/fleet endpoint: one authenticated GET, decoded into the topology,
+	// returning the configured node names in file order. It is a variable
+	// so tests substitute a fake.
+	fetchGatewayTopology = fetchGatewayTopologyFn
 )
+
+// fetchGatewayTopologyTimeout bounds one topology read: the gateway's own
+// worst case is a single fan-out over its fleet, so this is room for the
+// read, not a second opinion on the fleet.
+const fetchGatewayTopologyTimeout = 30 * time.Second
+
+// fetchGatewayTopologyFn is the seam the show command's probe uses. The
+// token is the gateway's bearer token — the same one the deploy sets on the
+// function — and a failure reads the same whichever way the probe fails:
+// the gateway is not answering, or its reply is not the topology.
+func fetchGatewayTopologyFn(ctx context.Context, url, token string) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(url, "/")+"/v1/fleet", nil)
+	if err != nil {
+		return nil, fmt.Errorf("the gateway %s is not an address: %v", url, err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	client := &http.Client{Timeout: fetchGatewayTopologyTimeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("the gateway %s did not answer: %v", url, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("the gateway %s answered %s", url, resp.Status)
+	}
+	var topo gateway.Topology
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&topo); err != nil {
+		return nil, fmt.Errorf("the gateway %s's topology is not a record: %v", url, err)
+	}
+	names := make([]string, 0, len(topo.Nodes))
+	for _, n := range topo.Nodes {
+		names = append(names, n.Name)
+	}
+	return names, nil
+}
 
 // gatewayDeployCmd deploys the fleet gateway to AWS Lambda.
 func gatewayDeployCmd() *cobra.Command {
@@ -124,10 +168,10 @@ stack.`,
 }
 
 // gatewayShowCmd prints the gateway's URL, the version the gateway itself
-// reports, and — with --verbose and a deployed stack — the diagnostics: the
-// stack's state, the function's name and config, its VPC and security group,
-// and its log group. With no gateway stack deployed, the fleet file's gateway
-// section is read instead.
+// reports and the configured node names, and — with --verbose and a deployed
+// stack — the diagnostics: the stack's state, the function's name and config,
+// its VPC and security group, and its log group. With no gateway stack
+// deployed, the fleet file's gateway section is read instead.
 func gatewayShowCmd() *cobra.Command {
 	var (
 		region    string
@@ -137,16 +181,17 @@ func gatewayShowCmd() *cobra.Command {
 	)
 	c := &cobra.Command{
 		Use:   "show",
-		Short: "print the gateway's URL, version and details",
-		Long: `prints the gateway's address and the version the gateway itself
-reports — the build-time version the gateway answers with on its /health,
-probed from the gateway it serves. With a deployed gateway stack the stack's
-state and the region are printed alongside the address, and --verbose adds
-the gateway's diagnostics: the function's name, runtime, memory, timeout and
-log group, and the VPC it runs in with its subnets and security groups.
-When no gateway stack is deployed, the fleet file's gateway section is read
-instead — the address it names, and the version that gateway reports, with
-no AWS needed.`,
+		Short: "print the gateway's URL, version, node names and details",
+		Long: `prints the gateway's address, the version the gateway itself
+reports and the configured node names — the address the fleet is served
+under, the build-time version the gateway answers with on its /health, and
+the fleet the gateway fronts, probed from its /v1/fleet. With a deployed
+gateway stack the stack's state and the region are printed alongside the
+address, and --verbose adds the gateway's diagnostics: the function's name,
+runtime, memory, timeout and log group, and the VPC it runs in with its
+subnets and security groups. When no gateway stack is deployed, the fleet
+file's gateway section is read instead — the address it names, and the
+version and node names that gateway reports, with no AWS needed.`,
 		Args:              cobra.NoArgs,
 		SilenceErrors:     true,
 		SilenceUsage:      true,
@@ -206,11 +251,12 @@ var fetchShowHealth = func(ctx context.Context, url, token string) (string, stri
 }
 
 // runGatewayShow is the body of `spinloop gateway show`. It reads the live
-// state of the gateway stack — the URL, the stack state and the region, and
-// the version the gateway itself reports, probed from its /health — and prints
-// it. When no gateway stack is deployed (or no AWS credentials resolve), it
-// reads the fleet file's gateway section instead: the address it names, and
-// the version that gateway reports, with no AWS at all.
+// state of the gateway stack — the URL, the stack state and the region, the
+// version the gateway itself reports, probed from its /health, and the
+// configured node names, probed from its /v1/fleet — and prints it. When no
+// gateway stack is deployed (or no AWS credentials resolve), it reads the
+// fleet file's gateway section instead: the address it names, and the
+// version and node names that gateway reports, with no AWS at all.
 func runGatewayShow(region string, verbose bool, fleetPath, apiToken string) error {
 	resolvedRegion := resolveRegion(region)
 
@@ -241,7 +287,32 @@ func runGatewayShow(region string, verbose bool, fleetPath, apiToken string) err
 	fmt.Printf("gateway:     %s\n", url)
 	fmt.Printf("stack:       %s (%s)\n", gatewayStackName, info.Status)
 	fmt.Printf("region:      %s\n", resolvedRegion)
-	printGatewayVersion(ctx, url, apiToken)
+
+	// The token is resolved the way the deploy resolves it — the flag, else
+	// the environment — and the version and the node list are probed with it.
+	// A token that resolves nothing does not fail the command: the deploy
+	// facts stand, the two probes are omitted, and the reason is noted to
+	// stderr.
+	token, tokenErr := resolveGatewayToken(apiToken)
+	if tokenErr != nil {
+		fmt.Fprintf(os.Stderr, "note: %s — the version and node list are omitted\n", tokenErr)
+	} else {
+		printGatewayVersion(ctx, url, token)
+
+		// The node list comes from the gateway itself — the fleet the gateway
+		// serves, in file order — and a gateway that answers nothing fails
+		// the command naming it, rather than printing an empty list that
+		// reads as a nodeless fleet.
+		names, err := fetchGatewayTopology(ctx, url, token)
+		if err != nil {
+			return err
+		}
+		nodes := strings.Join(names, ", ")
+		if nodes == "" {
+			nodes = "(none)"
+		}
+		fmt.Printf("nodes:       %s\n", nodes)
+	}
 
 	if !verbose {
 		return nil
@@ -290,10 +361,10 @@ func printGatewayVersion(ctx context.Context, url, token string) {
 }
 
 // showFleetGateway is the body of `spinloop gateway show` when no gateway
-// stack is deployed (or no AWS credentials resolve): it reads the fleet file's
-// gateway section, probes that gateway's /health with the token the section
-// names, and prints the address and the version the gateway reported. It
-// needs no AWS.
+// stack is deployed (or no AWS credentials resolve): it reads the fleet
+// file's gateway section, probes that gateway's /health and /v1/fleet with
+// the token the section names, and prints the address, the version and the
+// configured node names the gateway reports. It needs no AWS.
 func showFleetGateway(ctx context.Context, fleetPath string) error {
 	cfg, err := fleet.Resolve(fleetPath)
 	if err != nil {
@@ -313,15 +384,29 @@ func showFleetGateway(ctx context.Context, fleetPath string) error {
 	version, reason := fetchShowHealth(ctx, url, token)
 	if reason != "" {
 		fmt.Fprintf(os.Stderr, "note: the gateway did not answer its health path: %s\n", reason)
+	} else {
+		fmt.Printf("version:     %s\n", version)
+	}
+	// The node list comes from the gateway itself, best-effort like the
+	// version: the address is the fact worth printing, and an unanswering
+	// gateway omits the line with the reason noted.
+	names, err := fetchGatewayTopology(ctx, url, token)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "note: the gateway did not answer its fleet path: %s\n", err)
 		return nil
 	}
-	fmt.Printf("version:     %s\n", version)
+	nodes := strings.Join(names, ", ")
+	if nodes == "" {
+		nodes = "(none)"
+	}
+	fmt.Printf("nodes:       %s\n", nodes)
 	return nil
 }
 
 // resolveGatewayToken resolves the caller token the deploy sets on the
-// function: --api-token when given, else the SPINLOOP_API_TOKEN environment
-// variable. A missing token is a refusal, not an ungated deploy.
+// function and the show command presents to the gateway: --api-token when
+// given, else the SPINLOOP_API_TOKEN environment variable. A missing token is
+// a refusal, not an ungated read.
 func resolveGatewayToken(flagValue string) (string, error) {
 	if flagValue != "" {
 		return flagValue, nil
@@ -330,7 +415,7 @@ func resolveGatewayToken(flagValue string) (string, error) {
 		return v, nil
 	}
 	return "", fmt.Errorf(
-		"the gateway needs a caller token — pass --api-token <value> or set %s in the environment (the token never enters the ZIP)",
+		"the gateway needs a caller token — pass --api-token <value> or set %s in the environment",
 		gatewayTokenEnvVar)
 }
 

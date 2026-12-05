@@ -871,11 +871,11 @@ takes keyboard input and drives the node the operator has selected.
 
 
 When the resolved target is a fleet file whose gateway section names a gateway,
-the dashboard SHALL show a card for the gateway, drawn before the node panels,
-refreshed on the dashboard's own cadence. The card SHALL show the gateway's
-address and its reachability, polled from the gateway's `/health`; a failed
-poll — or a token reference that resolves to nothing — SHALL be shown on the
-card as the reason, never as an error that closes the view.
+the dashboard SHALL show a card for the gateway, drawn before the node panels
+and refreshed on the same cadence as the control plane calls behind the node
+cards. The card SHALL show the gateway's address, its reachability and the
+node count, and a failed poll SHALL be shown as the reason, never as an error
+that closes the view.
 
 
 
@@ -911,6 +911,12 @@ card as the reason, never as an error that closes the view.
   gateway
 - **THEN** the view shows a card for the gateway first, then the node panels, and the card is selected and opened exactly like a node
 
+#### Scenario: The card shows the node count
+
+- **WHEN** the operator opens the dashboard against a fleet file naming a gateway
+  that answers `/v1/fleet`
+- **THEN** the gateway's card shows how many nodes the gateway fronts
+
 ### Requirement: The gateway card is read-only
 
 
@@ -937,7 +943,7 @@ Entering the gateway card SHALL open a full-screen details screen for the
 gateway, the same way enter opens a node's detail view: replacing the grid,
 closing with escape, and leaving the fleet's refresh and any in-flight action
 on any node running behind it. The details screen SHALL show the gateway's
-address and its reachability — the same facts its card shows.
+address, its reachability and the node count — the same facts its card shows.
 
 
 
@@ -945,6 +951,11 @@ address and its reachability — the same facts its card shows.
 
 - **WHEN** the operator enters the gateway card
 - **THEN** the view replaces the grid with the details screen, and escape returns to the grid
+
+#### Scenario: The details screen shows the node count
+
+- **WHEN** the operator enters the gateway card
+- **THEN** the screen shows the address, the reachability and the node count
 
 ### Requirement: The gateway card's details screen streams the gateway's logs
 
@@ -2535,3 +2546,70 @@ on each verb's page, since a blank column is not self-explaining.
 - **WHEN** a node kind has no answer for a capability
 - **THEN** it does not implement that capability, and no caller carries a
   branch naming that kind
+
+### Requirement: `--node gateway` reads the fleet's gateway logs
+
+
+
+`spinloop logs --node gateway` SHALL read the fleet's gateway's own output —
+the deployed gateway function's log group, read with the caller's own AWS
+credentials: the same source the dashboard's gateway card streams. The fleet
+SHALL resolve as it does for every other target, except that the name SHALL
+NOT fall through to the control plane — `gateway` names the fleet's gateway
+section, never a cloud node.
+
+
+
+#### Scenario: The deployed gateway's log is read
+
+- **WHEN** the operator runs `spinloop logs --node gateway --fleet ./fleet.yaml`,
+  the file names a `gateway` section, and the gateway's stack is deployed
+- **THEN** the gateway function's most recent output is printed — the events
+  the dashboard's gateway card shows
+
+#### Scenario: A foreground gateway says its log is not streamable
+
+- **WHEN** the operator runs `spinloop logs --node gateway` and the gateway is
+  not cloud-deployed
+- **THEN** the read fails saying the gateway's logs are only streamable for a
+  cloud-deployed gateway
+
+#### Scenario: A fleet with no gateway section
+
+- **WHEN** the operator runs `spinloop logs --node gateway` against a fleet
+  file that names no `gateway` section
+- **THEN** the command fails naming the missing section
+
+#### Scenario: The name never falls through to the plane
+
+- **WHEN** the operator runs `spinloop logs --node gateway` with no fleet file
+  in the working directory
+- **THEN** the command fails naming the fleet file it looked for, and does not
+  consult the control plane for a cloud node of that name
+
+### Requirement: The gateway's log is read with the logs command's discipline
+
+
+
+A one-shot read SHALL print the gateway's most recent output within the
+`--since` window, up to `--limit` lines of it. `-f`/`--follow` SHALL keep
+printing new output as it arrives, and `--format json` SHALL carry the same
+facts in the machine-readable shape the command already uses. `--source` and
+`--instance` SHALL NOT narrow the gateway's log: given them, it is read as it
+would be without them. A single source is read, so the lines SHALL carry no
+node prefix.
+
+
+
+#### Scenario: The gateway's log can be followed
+
+- **WHEN** the operator runs `spinloop logs --node gateway -f`
+- **THEN** the backlog is printed, and new output keeps being printed as it
+  arrives, until interrupted
+
+#### Scenario: The flags that narrow nothing are ignored
+
+- **WHEN** the operator runs `spinloop logs --node gateway --source boot
+  --instance i-0abc`
+- **THEN** the gateway's log is read as it would be without them, and the read
+  does not fail for the flags
