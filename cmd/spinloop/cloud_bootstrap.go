@@ -272,8 +272,9 @@ func runCloudBootstrap(hfToken, ref, dir, region string, dryRun, assumeYes bool,
 	}
 
 	fmt.Println("\nThe account is bootstrapped. Before a cloud node can start, its AMI needs baking:")
-	fmt.Println("  spinloop cloud bake <runner>         # bakes the AMI(s) a node runs from; waits until available")
-	fmt.Println("  spinloop cloud deploy --node <name> # names a cloud node; discovers this control plane")
+	fmt.Println("  spinloop cloud bake <runner>           # bakes the AMI(s) a node runs from; waits until available")
+	fmt.Println("  spinloop cloud deploy --node <name>    # names a cloud node; discovers this control plane")
+	fmt.Println("  spinloop gateway deploy --fleet <path> # optional: hosts the fleet under one OpenAI-compatible endpoint")
 
 	warnUnreachableNodes(ctx, cfg)
 
