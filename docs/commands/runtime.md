@@ -76,19 +76,23 @@ OpenAI-compatible base URL: the value as given when it names a path, the
    The token is piped to the CLI on stdin in both cases, and never appears
    on a command line or in the arguments.
 4. Runs `agentcore add harness --name <name> --model
-   '{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>/v1","apiKeyArn":"<provider-arn>"}'`
-   — the CLI writes `app/<name>/harness.yaml` and, where you passed it,
-   `system-prompt.md`, and registers the harness in `agentcore/agentcore.json`.
-   The harness carries the credential provider's ARN directly — a resource
-   address, not a secret — so no key is piped to the add invocation.
+   '{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>/v1","apiKeyArn":"<provider-arn>"}'
+   --memory <json>` — the CLI writes `app/<name>/harness.yaml` and, where you
+   passed it, `system-prompt.md`, and registers the harness in
+   `agentcore/agentcore.json`. The harness carries the credential provider's
+   ARN directly — a resource address, not a secret — so no key is piped to the
+   add invocation. The `--memory` value is the memory setting below: `on`
+   (the default) is `{"managedMemoryConfiguration":{}}`, the service-managed
+   memory the CLI scaffolds by default; `off` is `{"disabled":{}}`, so the
+   harness runs stateless.
 5. Runs `agentcore deploy`, which packages and provisions the harness.
 6. Reports the harness name, the gateway it carries, how to dispatch through
    it, and — where `agentcore status --json` answers — the ARN of the
    deployed harness.
 
 The managed harness uses the execution role the AgentCore CLI provisions. The
-harness's model, system prompt and skills — the only plumbing it carries —
-come from this command, and nothing else.
+harness's model, system prompt, skills and memory setting — the only plumbing
+it carries — come from this command, and nothing else.
 
 ## Flags
 
@@ -99,6 +103,7 @@ come from this command, and nothing else.
 | `--fleet <path>` | The fleet file whose gateway the harness carries, defaulting to `./fleet.yaml`. Required in effect — a file naming no `gateway` section fails. |
 | `--model <alias>` | The model alias the harness asks the gateway for — the served name of the model the fleet serves, e.g. `qwen3.6-27b`. Required. |
 | `--instructions <text>` | The system prompt the harness carries. |
+| `--memory on\|off` | The harness's agent memory: `on` (the default) uses the service-managed memory — the harness persists its turns and retrieves context across invocations; `off` disables it, so the harness runs stateless. |
 | `--skills <json>` | A JSON string of skill sources, passed through to the CLI unchanged. |
 | `--max-iterations <n>` | Max agent loop iterations per invocation. |
 | `--max-tokens <n>` | Max total output tokens per invocation. |
