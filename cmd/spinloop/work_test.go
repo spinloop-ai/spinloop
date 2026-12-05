@@ -529,6 +529,38 @@ func TestWork_TheFlagBeatsTheEnvironmentsAddress(t *testing.T) {
 	}
 }
 
+func TestWork_TheAddReachesTheEnvironmentsAPI(t *testing.T) {
+	base, got := workAPIStub(t, http.StatusCreated, map[string]any{"object": "item", "id": "b"})
+	t.Setenv(workAPIURLEnv, base)
+	out, err := runWork(t, "add", "--id", "b", "--instructions", "do b", "--dir", ".")
+	if err != nil {
+		t.Fatalf("the add: %v (out %s)", err, out)
+	}
+	if !strings.Contains(out, `item "b" added`) {
+		t.Errorf("the add reports the item: %s", out)
+	}
+	if got.method != "POST" || got.path != "/v1/items" {
+		t.Errorf("the item goes to the API the environment names: %s %s", got.method, got.path)
+	}
+}
+
+func TestWork_AddressAndTokenBothFromTheEnvironment(t *testing.T) {
+	// The whole point of the fallback: a script sets the two variables and
+	// runs the commands with no flags at all.
+	base, got := workAPIStub(t, http.StatusOK, map[string]any{"object": "list", "data": []any{}})
+	t.Setenv(workAPIURLEnv, base)
+	t.Setenv(daemon.TokenEnvVar, "sekret")
+	if _, err := runWork(t, "list"); err != nil {
+		t.Fatal(err)
+	}
+	if got.method != "GET" || got.path != "/v1/items" {
+		t.Errorf("the command calls the API the environment names: %s %s", got.method, got.path)
+	}
+	if got.bearer != "Bearer sekret" {
+		t.Errorf("the environment's token goes as the bearer: %q", got.bearer)
+	}
+}
+
 func TestWork_TheTokenComesFromTheFile(t *testing.T) {
 	base, got := workAPIStub(t, http.StatusOK, map[string]any{"object": "list", "data": []any{}})
 	t.Setenv(daemon.TokenEnvVar, "")
