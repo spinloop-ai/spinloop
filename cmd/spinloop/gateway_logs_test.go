@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -356,5 +358,161 @@ func TestFollowGatewayLogsResumesFromTheCursor(t *testing.T) {
 	}
 	if n := strings.Count(out, "one\n"); n != 1 {
 		t.Errorf("the already-seen event printed %d times, want once: %q", n, out)
+	}
+}
+
+// The follow wired to the command ends cleanly on interrupt, the way every
+// follow does: the signal stops it, and stopping is not a failure.
+func TestCmdLogsGatewayFollowEndsOnInterrupt(t *testing.T) {
+	gatewayFleet(t)
+	prev := fleetLogsInterval
+	fleetLogsInterval = 20 * time.Millisecond
+	t.Cleanup(func() { fleetLogsInterval = prev })
+
+	var mu sync.Mutex
+	polls := 0
+	origProbe := probeGatewayStack
+	probeGatewayStack = func(ctx context.Context) (string, error) { return "/gw", nil }
+	t.Cleanup(func() { probeGatewayStack = origProbe })
+	origFetch := fetchGatewayLogsFn
+	fetchGatewayLogsFn = func(ctx context.Context, region, group string, limit int, start time.Time) (cloud.LogResult, error) {
+		mu.Lock()
+		polls++
+		mu.Unlock()
+		return cloud.LogResult{Events: gatewayEvents("hello")}, nil
+	}
+	t.Cleanup(func() { fetchGatewayLogsFn = origFetch })
+
+	done := make(chan error, 1)
+	go func() { done <- cmdLogs([]string{"--node", "gateway", "-f"}) }()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		mu.Lock()
+		n := polls
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no poll arrived; the command did not enter follow mode")
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("the command exited before any poll: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("an interrupted follow is a clean exit, got %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the follow did not stop on interrupt")
+	}
+}
+
+// A fetch failure mid-follow is the follow's failure, not a quiet exit —
+// the quiet exit belongs to the cancelled context alone.
+func TestFollowGatewayLogsFetchFailureFails(t *testing.T) {
+	origProbe := probeGatewayStack
+	probeGatewayStack = func(ctx context.Context) (string, error) { return "/gw", nil }
+	t.Cleanup(func() { probeGatewayStack = origProbe })
+	origFetch := fetchGatewayLogsFn
+	fetchGatewayLogsFn = func(ctx context.Context, region, group string, limit int, start time.Time) (cloud.LogResult, error) {
+		return cloud.LogResult{}, errors.New("the log group does not exist")
+	}
+	t.Cleanup(func() { fetchGatewayLogsFn = origFetch })
+
+	var buf bytes.Buffer
+	err := followGatewayLogsLoop(context.Background(), fleet.LogQuery{}, 200, "text", &buf)
+	if err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("follow returned %v, want the fetch's failure", err)
+	}
+}
+
+// The json follow speaks the command's json shape on every round: one entry
+// under the gateway's name, carrying only what is new.
+func TestFollowGatewayLogsJSON(t *testing.T) {
+	origProbe := probeGatewayStack
+	probeGatewayStack = func(ctx context.Context) (string, error) { return "/gw", nil }
+	t.Cleanup(func() { probeGatewayStack = origProbe })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var mu sync.Mutex
+	poll := 0
+	origFetch := fetchGatewayLogsFn
+	fetchGatewayLogsFn = func(ctx context.Context, region, group string, limit int, start time.Time) (cloud.LogResult, error) {
+		mu.Lock()
+		poll++
+		n := poll
+		mu.Unlock()
+		switch n {
+		case 1:
+			return cloud.LogResult{Events: gatewayEvents("hello")}, nil
+		case 2:
+			return cloud.LogResult{Events: gatewayEvents("hello", "world")}, nil
+		default:
+			cancel()
+			return cloud.LogResult{}, ctx.Err()
+		}
+	}
+	t.Cleanup(func() { fetchGatewayLogsFn = origFetch })
+
+	var buf bytes.Buffer
+	if err := followGatewayLogsLoop(ctx, fleet.LogQuery{Since: time.Hour}, 200, "json", &buf); err != nil {
+		t.Fatalf("follow returned %v", err)
+	}
+	dec := json.NewDecoder(&buf)
+	rounds := 0
+	for {
+		var entries []fleetLogJSON
+		if err := dec.Decode(&entries); err != nil {
+			break
+		}
+		rounds++
+		if len(entries) != 1 || entries[0].Node != "gateway" || entries[0].Outcome != "ok" {
+			t.Errorf("round %d entries = %+v, want one ok entry named gateway", rounds, entries)
+		}
+	}
+	if rounds != 2 {
+		t.Fatalf("wrote %d json rounds, want the two that carried output", rounds)
+	}
+}
+
+// A failed read is the command's failure, worded as it came.
+func TestCmdLogsGatewayReadFailure(t *testing.T) {
+	gatewayFleet(t)
+	stub := &gatewayLogStub{group: "/gw", err: errors.New("reading logs failed: credentials expired")}
+	stub.install(t)
+
+	err := cmdLogs([]string{"--node", "gateway"})
+	if err == nil || !strings.Contains(err.Error(), "credentials expired") {
+		t.Errorf("err = %v, want the read's failure", err)
+	}
+}
+
+// --since 0 names no window: the tail is read from the beginning of the log.
+func TestCmdLogsGatewaySinceZeroReadsFromTheBeginning(t *testing.T) {
+	gatewayFleet(t)
+	stub := &gatewayLogStub{group: "/gw", events: gatewayEvents("one")}
+	stub.install(t)
+
+	captureStdout(t, func() {
+		if err := cmdLogs([]string{"--node", "gateway", "--since", "0s"}); err != nil {
+			t.Errorf("logs --node gateway returned %v", err)
+		}
+	})
+	if stub.pollCount() != 1 {
+		t.Fatalf("polls = %d, want one", stub.pollCount())
+	}
+	if start := stub.calls[0].start; !start.IsZero() {
+		t.Errorf("start = %v, want the zero time", start)
 	}
 }
