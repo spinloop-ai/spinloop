@@ -43,10 +43,11 @@ func TestWorkLogs_NoOutputYetPrintsNothingNotAFault(t *testing.T) {
 }
 
 func TestWorkLogsCmd_NoURLFailsBeforeTheCall(t *testing.T) {
+	t.Setenv(workAPIURLEnv, "")
 	_, got := workAPIStub(t, http.StatusOK, map[string]any{"id": "a", "log": "hi\n"})
 	_, err := runWork(t, "logs", "a")
-	if err == nil || !strings.Contains(err.Error(), "--url") {
-		t.Errorf("no --url, the command fails naming the flag: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "--url") || !strings.Contains(err.Error(), workAPIURLEnv) {
+		t.Errorf("no address, the command fails naming the flag and the environment: %v", err)
 	}
 	if got.method != "" {
 		t.Errorf("no address, no call: the stub saw %s %s", got.method, got.path)

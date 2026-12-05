@@ -126,7 +126,8 @@ state, and its log; `work priority <id> <n>` sets an item's priority.
 `work board` draws the same list as a live kanban — a
 column per state, with keys to add, abort, retry, remove, set a card's
 priority, and tail an item's log without leaving the screen. The commands name the API's address
-with `--url` and present its token, and a refusal reads the way the API states it.
+with `--url`, else the `SPINLOOP_API_URL` environment, and present its token, and a refusal reads
+the way the API states it.
 
 ## Stopping and restarting
 

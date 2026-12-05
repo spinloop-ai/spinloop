@@ -36,10 +36,11 @@ after asking, p sets a card's priority through the same path
 ` + "`work priority`" + ` sends. r reads again at once; q or Ctrl+C leaves. Keys are offered
 only where they would do something.
 
-Like every work command the board names the API with --url and presents
-its token; the run's view of the items is the source of truth, and a
-refusal reads the way the API states it. The board needs a terminal; to
-report the same work into a pipe, use spinloop work list instead.`,
+Like every work command the board names the API with --url, else the
+SPINLOOP_API_URL environment, and presents its token; the run's view of the
+items is the source of truth, and a refusal reads the way the API states it.
+The board needs a terminal; to report the same work into a pipe, use spinloop
+work list instead.`,
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -58,9 +59,9 @@ report the same work into a pipe, use spinloop work list instead.`,
 }
 
 // runWorkBoard opens the view. The terminal check comes after the target
-// resolves — a missing --url names the flag wherever the board is asked
-// for — and before anything is drawn: a piped invocation never
-// half-enters the view.
+// resolves — a missing address names the flag and the environment wherever
+// the board is asked for — and before anything is drawn: a piped invocation
+// never half-enters the view.
 func runWorkBoard(base, token string) error {
 	if !term.IsTerminal(int(os.Stdout.Fd())) {
 		return fmt.Errorf("the work board needs an interactive terminal — " +
