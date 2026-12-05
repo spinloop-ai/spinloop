@@ -40,6 +40,11 @@ func SplitTag(tag string) (key, value string, ok bool) {
 // from the working directory the way ./Spinloop is.
 const DefaultFile = "fleet.yaml"
 
+// ReservedNodeName is the node name a fleet file may not use: the name belongs
+// to the fleet's gateway section, and `spinloop logs --node gateway` reads that
+// gateway's logs, so a node wearing it would make the name mean two things.
+const ReservedNodeName = "gateway"
+
 // The kinds a node entry can name. The default is daemon; a node with no
 // `kind:` is one. Each names how the fleet reaches and drives that node.
 const (
@@ -554,6 +559,11 @@ func (c *Config) validate() error {
 		n := &c.Nodes[i]
 		if n.Name == "" {
 			return fmt.Errorf("node %d has no name", i+1)
+		}
+		if n.Name == ReservedNodeName {
+			return fmt.Errorf(
+				"node name %q is reserved: the name belongs to the fleet's gateway section, which `spinloop logs --node gateway` reads, so a node cannot wear it — give this node another name",
+				n.Name)
 		}
 		if seen[n.Name] {
 			return fmt.Errorf("duplicate node name %q", n.Name)

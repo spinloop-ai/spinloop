@@ -213,7 +213,24 @@ The deploy, show and destroy all take `--region`; the deploy and destroy take
 also takes `--fleet` and `--api-token`; the show takes `--fleet`,
 `--api-token` and `--verbose`. The destroy removes exactly the gateway stack — no
 environment, instance, control-plane function or other stack — and is a
-no-op when the stack is not deployed.
+no-op when the stack is not deployed. The `logs` signpost takes `--fleet`
+alone, to name the fleet file in the command it points at.
+
+## Reading the gateway's logs
+
+The gateway's own logs are read with
+[`spinloop logs --node gateway`](logs.md) — the deployed gateway function's
+log group, the same log the [dashboard](dashboard.md)'s gateway card streams:
+
+```sh
+spinloop logs --node gateway --fleet ./fleet.yaml
+spinloop logs --node gateway -f        # follow it
+```
+
+`spinloop gateway logs` is a signpost: it reads nothing and fails naming that
+command, with the fleet file in play, so the pointer can be run verbatim. A
+foreground gateway logs to its own terminal and has no log to stream — only a
+cloud-deployed one has a log group to read.
 
 ## Pointing an agent at it
 
@@ -403,6 +420,7 @@ on a shared machine wants, and the reason the token is not optional there.
 
 - [`spinloop fleet`](fleet.md) — the file the gateway serves, and the nodes it
   drives
+- [`spinloop logs`](logs.md) — what the gateway, and every engine, has said
 - [`spinloop daemon`](serve.md#the-control-api-api-and-spinloop-daemon) — what
   each node runs
  - [`examples/gateway-docker/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/gateway-docker)
