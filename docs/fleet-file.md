@@ -60,7 +60,7 @@ and how to create one.
 
 | Field            | Required?            | Meaning                                                                                                                        |
 | ---------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `name`           | yes                  | Unique in the file; what you type at `fleet start <node>`. For a `kind: cloud` node, the cloud node on the control plane it drives    |
+| `name`           | yes                  | Unique in the file; what you type at `fleet start <node>`. `gateway` is reserved for the [gateway](#gateway) section. For a `kind: cloud` node, the cloud node on the control plane it drives    |
 | `host`           | for `kind: daemon`   | Where the daemon answers — a LAN name, a tailscale name, or an address                                                          |
 | `port`           | no                   | The daemon's control API port; 4242 when omitted                                                                                 |
 | `kind`           | no                   | `daemon` (default) or `cloud`; see [Cloud nodes](#cloud-nodes)                                                  |
@@ -413,6 +413,8 @@ the reason named:
 
 - no `nodes` — list at least one;
 - a node with no `name`, or two nodes with the same name;
+- a node named `gateway` — the name is reserved for the fleet's
+  [gateway](#gateway), which `spinloop logs --node gateway` reads the logs of;
 - a `kind: daemon` node with no `host`;
 - an unknown `kind` — only `daemon` and `cloud` are supported;
 - a `kind: cloud` node whose `name` is not shaped like a node

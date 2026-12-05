@@ -51,7 +51,9 @@ The agent then needs only the gateway's token, as OPENAI_API_KEY.
 
 The gateway subcommands host the same gateway on AWS Lambda: deploy
 stages the function ZIP and deploys the gateway stack, show prints the
-deployed gateway's URL and details, and destroy removes the stack.`,
+deployed gateway's URL and details, and destroy removes the stack. The
+gateway's own logs are read by spinloop logs --node gateway; the logs
+subcommand points there.`,
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -63,7 +65,7 @@ deployed gateway's URL and details, and destroy removes the stack.`,
 			return runGatewayCommand(fleetPath, listen, apiToken, apiTokenFile, wakeTimeout, maxRequestBytes, loopback, c.Flags())
 		},
 	}
-	c.AddCommand(gatewayDeployCmd(), gatewayShowCmd(), gatewayDestroyCmd())
+	c.AddCommand(gatewayDeployCmd(), gatewayShowCmd(), gatewayDestroyCmd(), gatewayLogsCmd())
 	fs := c.Flags()
 	fs.StringVarP(&fleetPath, "fleet", "f", "", fleetFileUsage)
 	fs.StringVar(&listen, "listen", gateway.DefaultListen, "the address to listen on")

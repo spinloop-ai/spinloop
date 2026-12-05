@@ -7,6 +7,7 @@ daemon's log file or a cloud node's log store.
 spinloop logs                         # every node in this directory's fleet.yaml
 spinloop logs studio                  # just that node
 spinloop logs --node prod              # one cloud node, no file needed
+spinloop logs --node gateway           # the fleet's gateway itself
 spinloop logs -f                      # follow
 spinloop logs --node prod --source boot --since 30m
 ```
@@ -28,6 +29,32 @@ that node's own log.
 **`--fleet` has no `-f` here.** `-f` is `--follow`, as it is on every other
 tool that follows something, and a flag cannot carry two meanings on one
 command line.
+
+One name is not a node: `--node gateway` reads the fleet's own gateway — see
+[The gateway itself](#the-gateway-itself).
+
+## The gateway itself
+
+`gateway` is a reserved name no fleet file can give a node, and
+`--node gateway` reads the fleet's gateway's own output: the deployed gateway
+function's log group, the same log the [dashboard](dashboard.md)'s gateway
+card streams.
+
+```sh
+spinloop logs --node gateway --fleet ./fleet.yaml
+spinloop logs --node gateway -f        # follow it
+```
+
+- The fleet resolves as it does for any target — `--fleet`, or the
+  `fleet.yaml` in the working directory — and the name never falls through to
+  the control plane. A file naming no `gateway` section fails naming the
+  missing section.
+- `--since` bounds how far back the tail is read from (default 1h);
+  `--limit`, `--follow` and `--format` work as they do for nodes.
+  `--source` and `--instance` narrow nothing here and are ignored.
+- A gateway that is not cloud-deployed — a foreground one, logging to its own
+  terminal — has no log to stream, and the read says so. Deploy one with
+  [`spinloop gateway deploy`](gateway.md).
 
 ## Which flags apply to which nodes
 
