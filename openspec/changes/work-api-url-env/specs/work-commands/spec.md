@@ -30,14 +30,12 @@ orchestrator's work list API.
 
 ### Requirement: Every subcommand SHALL take a `--url` flag
 
-Every subcommand SHALL take a `--url` flag naming the API's base address, and
-SHALL resolve the API's address from `--url`, else the `SPINLOOP_API_URL`
-environment variable where the flag is not given — the flag winning over the
-environment where both are given. It SHALL present the API's token as a bearer
-on every request it makes — resolved from `--api-token`, else
-`--api-token-file`, else the `SPINLOOP_API_TOKEN` environment variable, two of
-the flags given at once being a refusal naming both. A subcommand that names
-no address SHALL fail before it calls the API, naming the `--url` flag and the
+Every subcommand SHALL take a `--url` flag naming the API's base address, else
+resolve it from the `SPINLOOP_API_URL` environment variable — the flag winning
+where both are given. It SHALL present the API's token as a bearer on every
+request, resolved from `--api-token`, else `--api-token-file`, else the
+`SPINLOOP_API_TOKEN` environment variable. A subcommand naming no address
+SHALL fail before calling the API, naming the `--url` flag and the
 `SPINLOOP_API_URL` environment variable.
 
 #### Scenario: Two token flags at once
