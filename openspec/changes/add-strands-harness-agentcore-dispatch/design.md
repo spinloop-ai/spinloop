@@ -194,6 +194,11 @@ spinloop runtime deploy --project <dir> --name <harness-name> \
 - `--model` (required): the model alias the harness asks the gateway for —
   the served name of the model the fleet serves (e.g. `qwen3.6-27b`).
 - `--instructions` (optional): the system prompt the harness carries.
+- `--memory on|off` (optional, default `on`): the harness's agent memory.
+  `on` is `{"managedMemoryConfiguration":{}}` — the service-managed memory
+  the CLI scaffolds by default, so the harness persists its turns and
+  retrieves context across invocations; `off` is `{"disabled":{}}`, so the
+  harness runs stateless. Passed to the CLI's `--memory` flag.
 - `--skills` (optional): a JSON string of skill sources (git/s3/awsSkills)
   passed through to the CLI — the same shape the harness.yaml carries.
 - `--max-iterations` / `--max-tokens` / `--timeout-seconds` (optional): the
@@ -221,12 +226,12 @@ The command:
    and points the harness at its ARN.
 4. Runs `agentcore add harness --name <name> --model '{"provider":"lite_llm",
    "modelId":"<alias>","apiBase":"<gateway-url>/v1","apiKeyArn":"<provider-arn>"}'
-   [--system-prompt <instructions>] [--skills <json>]
+   --memory <json> [--system-prompt <instructions>] [--skills <json>]
    [--max-iterations N] [--max-tokens N] [--timeout-seconds N]` in the
    project. The CLI writes `app/<name>/harness.yaml` + `system-prompt.md`
    and registers the harness in `agentcore.json`. The harness carries the
    credential provider's ARN directly — a resource address, not a secret —
-   so no key is piped to the add invocation.
+   so no key is piped to the add invocation. The `--memory` value is the memory setting: `on` (the default) is `{"managedMemoryConfiguration":{}}`, `off` is `{"disabled":{}}`.
 5. Runs `agentcore deploy` in the project (the CLI packages and provisions
    the harness).
 6. Reports the deployed harness's name, the gateway it carries, how the

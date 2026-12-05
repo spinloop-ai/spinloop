@@ -52,13 +52,15 @@ func ValidateProject(dir string) error {
 // with: the harness name, the model alias the harness asks the gateway for,
 // the gateway's OpenAI-compatible base URL — the apiBase the harness carries
 // as its model endpoint — the credential provider ARN the harness carries as
-// its model endpoint's credential, the optional system prompt, skills JSON,
-// and the optional per-invocation limits.
+// its model endpoint's credential, the memory setting (on or off), the
+// optional system prompt, skills JSON, and the optional per-invocation
+// limits.
 type AddHarnessOptions struct {
 	Name           string
 	Model          string
 	GatewayURL     string
 	CredentialArn  string
+	Memory         string
 	Instructions   string
 	Skills         string
 	MaxIterations  int
@@ -73,7 +75,9 @@ type AddHarnessOptions struct {
 // routing, the harness only names what it asks for — and the credential
 // provider ARN the harness carries as its model endpoint's credential. The
 // credential is created ahead of the harness, so no token is piped here;
-// the ARN is a resource address, not a secret.
+// the ARN is a resource address, not a secret. The memory setting is passed
+// as the CLI's own memory config: on is the service-managed memory the CLI
+// scaffolds by default, off disables it.
 func AddHarnessArgs(opts AddHarnessOptions) ([]string, error) {
 	if opts.Name == "" {
 		return nil, fmt.Errorf("--name is required (the harness to add)")
@@ -87,6 +91,10 @@ func AddHarnessArgs(opts AddHarnessOptions) ([]string, error) {
 	if opts.CredentialArn == "" {
 		return nil, fmt.Errorf("the credential provider ARN is required (the provider the gateway's token lives in)")
 	}
+	memoryJSON, err := MemoryConfigJSON(opts.Memory)
+	if err != nil {
+		return nil, err
+	}
 	// The model config's shape matches the CLI's own flag: the provider,
 	// the model alias, the gateway's address and the credential's ARN.
 	type litellmModel struct {
@@ -99,7 +107,7 @@ func AddHarnessArgs(opts AddHarnessOptions) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("building the model config: %v", err)
 	}
-	args := []string{"add", "harness", "--name", opts.Name, "--model", string(modelJSON)}
+	args := []string{"add", "harness", "--name", opts.Name, "--model", string(modelJSON), "--memory", memoryJSON}
 	if opts.Instructions != "" {
 		args = append(args, "--system-prompt", opts.Instructions)
 	}
@@ -119,6 +127,22 @@ func AddHarnessArgs(opts AddHarnessOptions) ([]string, error) {
 		args = append(args, "--timeout-seconds", strconv.Itoa(opts.TimeoutSeconds))
 	}
 	return args, nil
+}
+
+// MemoryConfigJSON maps the --memory flag's value to the CLI's memory
+// configuration JSON: "on" (or empty, the default) is the service-managed
+// memory the CLI scaffolds by default — the harness persists its turns and
+// retrieves context across invocations — "off" disables memory, so the
+// harness runs stateless. Anything else is rejected, naming the two values.
+func MemoryConfigJSON(memory string) (string, error) {
+	switch memory {
+	case "", "on":
+		return `{"managedMemoryConfiguration":{}}`, nil
+	case "off":
+		return `{"disabled":{}}`, nil
+	default:
+		return "", fmt.Errorf("--memory must be on or off (on: the service-managed memory, off: no memory)")
+	}
 }
 
 // CredentialProviderName derives the name of the API key credential provider

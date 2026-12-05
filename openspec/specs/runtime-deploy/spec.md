@@ -67,6 +67,11 @@ not a model of its own. The command SHALL take:
 - `--model <alias>` (required) — the model alias the harness asks the
   gateway for — the served name of the model the fleet serves.
 - `--instructions <text>` (optional) — the system prompt the harness carries.
+- `--memory on|off` (optional, default `on`) — the harness's agent memory.
+  `on` uses the service-managed memory — `{"managedMemoryConfiguration":{}}`,
+  the configuration the CLI scaffolds by default; `off` disables it —
+  `{"disabled":{}}`, so the harness runs stateless. A value other than `on`
+  or `off` SHALL fail the command naming the two values.
 - `--skills <json>` (optional) — a JSON string of skill sources the harness
   carries, passed through to the CLI.
 - `--max-iterations <n>` / `--max-tokens <n>` / `--timeout-seconds <n>`
@@ -85,10 +90,12 @@ underscores replaced by hyphens, plus `-gateway`, so it fits the Harness
 resource's ARN pattern. The command SHALL then run `agentcore add harness`
 in the project with the harness name, the lite_llm model config
 (`{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>/v1",
-"apiKeyArn":"<provider-arn>"}`), the system prompt and any optional skills and
-limits — the CLI writes `app/<name>/harness.yaml` + `system-prompt.md` and
-registers the harness in `agentcore.json`. The command SHALL then run
-`agentcore deploy` in the project. The command SHALL report the deployed
+"apiKeyArn":"<provider-arn>"}`), the memory config (`--memory
+{"managedMemoryConfiguration":{}}` when `on`, `--memory {"disabled":{}}` when
+`off`), the system prompt and any optional skills and limits — the CLI writes
+`app/<name>/harness.yaml` + `system-prompt.md` and registers the harness in
+`agentcore.json`. The command SHALL then run `agentcore deploy` in the
+project. The command SHALL report the deployed
 harness's name, the gateway it carries, how the dispatcher invokes it, and
 the harness's ARN where available.
 
@@ -107,6 +114,19 @@ the harness's ARN where available.
 - **WHEN** the credential provider already exists in the project
 - **THEN** the provider is refreshed via the CLI's update, the harness is
   added carrying its ARN, and no create is made
+
+#### Scenario: The memory setting is carried by the harness
+
+- **WHEN** the user runs `spinloop runtime deploy` with `--memory off`
+- **THEN** the harness is added carrying `--memory {"disabled":{}}`, so it
+  runs stateless; with `--memory on` (or no `--memory`) the harness is added
+  carrying `--memory {"managedMemoryConfiguration":{}}`
+
+#### Scenario: An invalid memory value fails before anything is written
+
+- **WHEN** `--memory` names a value other than `on` or `off`
+- **THEN** the command fails naming the two values, and the credential
+  provider is not created and nothing is deployed
 
 #### Scenario: A missing project fails before anything is written
 

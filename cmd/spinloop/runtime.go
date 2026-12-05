@@ -100,7 +100,7 @@ AgentCore CLI's own docs for the create flow.
 
 // runtimeDeployCmd builds the `deploy` subcommand.
 func runtimeDeployCmd() *cobra.Command {
-	var project, name, fleetPath, model, instructions, skills string
+	var project, name, fleetPath, model, instructions, skills, memory string
 	var maxIterations, maxTokens, timeoutSeconds int
 	c := &cobra.Command{
 		Use:   "deploy",
@@ -113,15 +113,15 @@ first, with the AgentCore CLI; spinloop never creates a project.
 
 The deployed harness carries the fleet's gateway as its model endpoint —
 the gateway serves the model the harness asks for, and routes it to the
-node the fleet declares — plus the system prompt and skills this command
-passes it. The dispatcher runs items on it with --dispatch agentcore (see
-the orchestrator's --help).`,
+node the fleet declares — plus the system prompt, skills and memory
+setting this command passes it. The dispatcher runs items on it with
+--dispatch agentcore (see the orchestrator's --help).`,
 		Args:              cobra.NoArgs,
 		SilenceErrors:     true,
 		SilenceUsage:      true,
 		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, _ []string) error {
-			return runRuntimeDeploy(project, name, fleetPath, model, instructions, skills, maxIterations, maxTokens, timeoutSeconds)
+			return runRuntimeDeploy(project, name, fleetPath, model, instructions, skills, memory, maxIterations, maxTokens, timeoutSeconds)
 		},
 	}
 	fs := c.Flags()
@@ -131,6 +131,7 @@ the orchestrator's --help).`,
 	fs.StringVar(&model, "model", "", "the model alias the harness asks the gateway for (the served name of the model the fleet serves)")
 	fs.StringVar(&instructions, "instructions", "", "the system prompt the harness carries")
 	fs.StringVar(&skills, "skills", "", "a JSON string of skill sources the harness carries (passed through to the CLI)")
+	fs.StringVar(&memory, "memory", "on", "the harness's agent memory: on (default) uses the service-managed memory, off disables it")
 	fs.IntVar(&maxIterations, "max-iterations", 0, "max agent loop iterations per invocation")
 	fs.IntVar(&maxTokens, "max-tokens", 0, "max total output tokens per invocation")
 	fs.IntVar(&timeoutSeconds, "timeout-seconds", 0, "max duration in seconds per invocation")
@@ -259,7 +260,7 @@ func ensureCredentialProvider(project, providerName, token string) (string, erro
 }
 
 // runRuntimeDeploy is the body of `spinloop runtime deploy`.
-func runRuntimeDeploy(project, name, fleetPath, model, instructions, skills string, maxIterations, maxTokens, timeoutSeconds int) error {
+func runRuntimeDeploy(project, name, fleetPath, model, instructions, skills, memory string, maxIterations, maxTokens, timeoutSeconds int) error {
 	if project == "" {
 		return fmt.Errorf("--project is required (the existing AgentCore project to deploy into)")
 	}
@@ -274,13 +275,16 @@ func runRuntimeDeploy(project, name, fleetPath, model, instructions, skills stri
 		return err
 	}
 	// Fail fast on bad flags, before any AWS call is made: the checks
-	// AddHarnessArgs applies, run early so a bad --model or --skills does
-	// not create a credential provider first.
+	// AddHarnessArgs applies, run early so a bad --model, --skills or
+	// --memory does not create a credential provider first.
 	if model == "" {
 		return fmt.Errorf("--model is required (the model alias the harness asks the gateway for)")
 	}
 	if skills != "" && !json.Valid([]byte(skills)) {
 		return fmt.Errorf("--skills must be a JSON string of skill sources (the same shape harness.yaml carries)")
+	}
+	if _, err := runtime.MemoryConfigJSON(memory); err != nil {
+		return err
 	}
 	// The harness's apiBase is the gateway's OpenAI-compatible base URL —
 	// the /v1 prefix added when the file's URL names no path, the same
@@ -299,6 +303,7 @@ func runRuntimeDeploy(project, name, fleetPath, model, instructions, skills stri
 		Model:          model,
 		GatewayURL:     apiBase,
 		CredentialArn:  arn,
+		Memory:         memory,
 		Instructions:   instructions,
 		Skills:         skills,
 		MaxIterations:  maxIterations,

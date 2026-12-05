@@ -116,7 +116,7 @@ func TestRuntimeDeploy_HappyPath(t *testing.T) {
 	fleetPath := runtimeFleet(t)
 
 	stdout := captureStdout(t, func() {
-		if err := runRuntimeDeploy(dir, "strands", fleetPath, "qwen3.6-27b", "", "", 0, 0, 0); err != nil {
+		if err := runRuntimeDeploy(dir, "strands", fleetPath, "qwen3.6-27b", "", "", "on", 0, 0, 0); err != nil {
 			t.Fatalf("runRuntimeDeploy: %v", err)
 		}
 	})
@@ -145,6 +145,9 @@ func TestRuntimeDeploy_HappyPath(t *testing.T) {
 	}
 	if !strings.Contains(add, `"apiKeyArn":"arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"`) {
 		t.Errorf("add invocation should carry the credential provider ARN: %q", add)
+	}
+	if !strings.Contains(add, `--memory {"managedMemoryConfiguration":{}}`) {
+		t.Errorf("add invocation should carry the managed memory config by default: %q", add)
 	}
 	if strings.Contains(add, "--api-key") {
 		t.Errorf("add invocation should not pass --api-key: %q", add)
@@ -178,7 +181,7 @@ func TestRuntimeDeploy_PassesEverythingThrough(t *testing.T) {
 	fleetPath := runtimeFleet(t)
 
 	captureStdout(t, func() {
-		if err := runRuntimeDeploy(dir, "strands", fleetPath, "qwen3.6-27b", "You are a helpful assistant.", `[{"url":"https://github.com/anthropics/skills.git","path":"skills/docx"}]`, 15, 20000, 300); err != nil {
+		if err := runRuntimeDeploy(dir, "strands", fleetPath, "qwen3.6-27b", "You are a helpful assistant.", `[{"url":"https://github.com/anthropics/skills.git","path":"skills/docx"}]`, "on", 15, 20000, 300); err != nil {
 			t.Fatalf("runRuntimeDeploy: %v", err)
 		}
 	})
@@ -214,7 +217,7 @@ nodes:
 	t.Setenv("FLEET_GATEWAY_TOKEN", "the-gateway-token")
 
 	captureStdout(t, func() {
-		if err := runRuntimeDeploy(dir, "strands", fleetPath, "qwen3.6-27b", "", "", 0, 0, 0); err != nil {
+		if err := runRuntimeDeploy(dir, "strands", fleetPath, "qwen3.6-27b", "", "", "on", 0, 0, 0); err != nil {
 			t.Fatalf("runRuntimeDeploy: %v", err)
 		}
 	})
@@ -225,14 +228,14 @@ nodes:
 }
 
 func TestRuntimeDeploy_RequiresProject(t *testing.T) {
-	if err := runRuntimeDeploy("", "strands", "", "m", "", "", 0, 0, 0); err == nil {
+	if err := runRuntimeDeploy("", "strands", "", "m", "", "", "on", 0, 0, 0); err == nil {
 		t.Error("deploy with no project should fail")
 	}
 }
 
 func TestRuntimeDeploy_RejectsNonProject(t *testing.T) {
 	dir := t.TempDir() // no agentcore markers
-	err := runRuntimeDeploy(dir, "strands", "", "m", "", "", 0, 0, 0)
+	err := runRuntimeDeploy(dir, "strands", "", "m", "", "", "on", 0, 0, 0)
 	if err == nil {
 		t.Fatal("deploy into a non-project directory should fail")
 	}
@@ -245,7 +248,7 @@ func TestRuntimeDeploy_RejectsBadName(t *testing.T) {
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
 	for _, name := range []string{"", "1bad", "has-dash", "with space"} {
-		if err := runRuntimeDeploy(dir, name, fleetPath, "m", "", "", 0, 0, 0); err == nil {
+		if err := runRuntimeDeploy(dir, name, fleetPath, "m", "", "", "on", 0, 0, 0); err == nil {
 			t.Errorf("name %q should be rejected", name)
 		}
 	}
@@ -254,7 +257,7 @@ func TestRuntimeDeploy_RejectsBadName(t *testing.T) {
 func TestRuntimeDeploy_RequiresModel(t *testing.T) {
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
-	err := runRuntimeDeploy(dir, "strands", fleetPath, "", "", "", 0, 0, 0)
+	err := runRuntimeDeploy(dir, "strands", fleetPath, "", "", "", "on", 0, 0, 0)
 	if err == nil {
 		t.Error("deploy without a model should fail")
 	}
@@ -270,7 +273,7 @@ func TestRuntimeDeploy_RejectsMissingGatewaySection(t *testing.T) {
 	if err := os.WriteFile(fleetPath, []byte("nodes:\n  - name: qwen\n    kind: cloud\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", 0, 0, 0)
+	err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", "on", 0, 0, 0)
 	if err == nil {
 		t.Fatal("deploy against a fleet file with no gateway section should fail")
 	}
@@ -282,7 +285,7 @@ func TestRuntimeDeploy_RejectsMissingGatewaySection(t *testing.T) {
 func TestRuntimeDeploy_RejectsMissingFleetFile(t *testing.T) {
 	stubRuntimeSeams(t)
 	dir := runtimeProject(t)
-	err := runRuntimeDeploy(dir, "strands", filepath.Join(t.TempDir(), "nope.yaml"), "m", "", "", 0, 0, 0)
+	err := runRuntimeDeploy(dir, "strands", filepath.Join(t.TempDir(), "nope.yaml"), "m", "", "", "on", 0, 0, 0)
 	if err == nil {
 		t.Fatal("deploy against a missing fleet file should fail")
 	}
@@ -303,7 +306,7 @@ nodes:
 	if err := os.WriteFile(fleetPath, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", 0, 0, 0)
+	err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", "on", 0, 0, 0)
 	if err == nil {
 		t.Fatal("deploy with an unresolvable gateway token should fail")
 	}
@@ -316,12 +319,53 @@ func TestRuntimeDeploy_RejectsBadSkills(t *testing.T) {
 	stubRuntimeSeams(t)
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
-	err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "not json", 0, 0, 0)
+	err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "not json", "on", 0, 0, 0)
 	if err == nil {
 		t.Error("deploy with a non-JSON skills string should fail")
 	}
 	if !strings.Contains(err.Error(), "--skills") {
 		t.Errorf("error should name the flag: %v", err)
+	}
+}
+
+func TestRuntimeDeploy_MemoryOff(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	dir := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+
+	captureStdout(t, func() {
+		if err := runRuntimeDeploy(dir, "strands", fleetPath, "qwen3.6-27b", "", "", "off", 0, 0, 0); err != nil {
+			t.Fatalf("runRuntimeDeploy: %v", err)
+		}
+	})
+	// get, create, add harness, deploy — the add invocation carries the
+	// disabled memory config.
+	if len(*calls) != 4 {
+		t.Fatalf("CLI invocations = %d, want 4: %v", len(*calls), *calls)
+	}
+	add := strings.Join((*calls)[2].Args, " ")
+	if !strings.Contains(add, `--memory {"disabled":{}}`) {
+		t.Errorf("add invocation should carry the disabled memory config: %q", add)
+	}
+	if strings.Contains(add, "managedMemoryConfiguration") {
+		t.Errorf("add invocation should not carry the managed memory config: %q", add)
+	}
+}
+
+func TestRuntimeDeploy_RejectsBadMemory(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	dir := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", "maybe", 0, 0, 0)
+	if err == nil {
+		t.Error("deploy with an invalid --memory value should fail")
+	}
+	if !strings.Contains(err.Error(), "--memory") || !strings.Contains(err.Error(), "on or off") {
+		t.Errorf("error should name the flag and its values: %v", err)
+	}
+	// The bad value is rejected before any AWS call is made.
+	if len(*calls) != 0 {
+		t.Errorf("no CLI invocations should be made for an invalid --memory: %v", *calls)
 	}
 }
 
@@ -342,7 +386,7 @@ func TestRuntimeDeploy_CLIFailureSurfaces(t *testing.T) {
 	}
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
-	if err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", 0, 0, 0); err == nil {
+	if err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", "on", 0, 0, 0); err == nil {
 		t.Error("deploy with a failing CLI should fail")
 	}
 }
@@ -363,7 +407,7 @@ func TestRuntimeDeploy_MissingARNIsNotAnError(t *testing.T) {
 	fleetPath := runtimeFleet(t)
 
 	stdout := captureStdout(t, func() {
-		if err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", 0, 0, 0); err != nil {
+		if err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", "on", 0, 0, 0); err != nil {
 			t.Fatalf("runRuntimeDeploy: %v", err)
 		}
 	})
@@ -443,7 +487,7 @@ func TestRuntimeDeploy_ExistingProviderIsRefreshed(t *testing.T) {
 	fleetPath := runtimeFleet(t)
 
 	captureStdout(t, func() {
-		if err := runRuntimeDeploy(dir, "strands", fleetPath, "qwen3.6-27b", "", "", 0, 0, 0); err != nil {
+		if err := runRuntimeDeploy(dir, "strands", fleetPath, "qwen3.6-27b", "", "", "on", 0, 0, 0); err != nil {
 			t.Fatalf("runRuntimeDeploy: %v", err)
 		}
 	})
@@ -489,7 +533,7 @@ func TestRuntimeDeploy_ProviderCreateFailureSurfaces(t *testing.T) {
 	runRuntimeStep = func(_ string, _ []string, _ []byte) error { return nil }
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
-	err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", 0, 0, 0)
+	err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", "on", 0, 0, 0)
 	if err == nil {
 		t.Fatal("deploy with a failing provider create should fail")
 	}
