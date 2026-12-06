@@ -263,7 +263,7 @@ func runOrchestratorCommand(gatewayAddr, gatewayLabel, itemsPath, token, harness
 		if agentcoreHarness == "" {
 			return fmt.Errorf("the agentcore backend needs a harness to invoke: set --dispatch-agentcore-harness, or carry dispatch-agentcore-harness in harness.yaml")
 		}
-		if err := orchestrator.CheckAgentcoreCLI(); err != nil {
+		if err := orchestrator.CheckAgentcoreDeployment(agentcoreProject); err != nil {
 			return err
 		}
 		dispatch = orchestrator.NewAgentcoreLauncher(h, gatewayAddr, token, agentcoreProject, agentcoreHarness, createItemDirs).WithBaseDir(hc.BaseDir)

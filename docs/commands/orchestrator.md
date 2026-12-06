@@ -260,15 +260,19 @@ whole run — not per node, not per item:
   defaulting to `ghcr.io/spinloop-ai/agent:<spinloop's own version>` — the
   image built alongside that release.
 - **`agentcore`** — a deployed Bedrock AgentCore harness, invoked through
-  the AgentCore CLI (`agentcore invoke --harness <name> --prompt <instructions>`),
-  with the project directory as the CLI's working directory. It needs two
-  things: the project — `--dispatch-agentcore-project` or
+  the AgentCore data plane — the same `InvokeHarness` call the AgentCore
+  CLI's own invoke makes — so running items needs no AgentCore CLI at all.
+  It needs two things: the project — `--dispatch-agentcore-project` or
   `dispatch-agentcore-project` in
   [`harness.yaml`](#harnessyaml-environment-and-lifecycle-scripts) — and
   the harness to invoke — `--dispatch-agentcore-harness` or
-  `dispatch-agentcore-harness` in the same file. The AgentCore CLI is
-  checked once, at startup: an unreachable CLI stops the command before it
-  works an item, naming the fix.
+  `dispatch-agentcore-harness` in the same file. The project must already be
+  deployed (`spinloop runtime deploy` drives the CLI for that): the project's
+  own record of its deployment (`agentcore/.cli/deployed-state.json`) is
+  checked at startup, before any item is worked, and a project that was never
+  deployed stops the command, naming the fix. The harness's ARN is resolved
+  from the deployed stack on the first item, in the region the project's
+  deployment targets record.
 
   The deployed harness carries the fleet's gateway as its model endpoint —
   deployed with [`spinloop runtime deploy`](runtime.md), which configures it
@@ -277,9 +281,11 @@ whole run — not per node, not per item:
   tools, so the node the fleet declares is used for admission accounting
   only — its model is never applied to the deployed harness. The lifecycle wrapper and
   `harness.yaml`'s `env` never apply — there is no local process to wrap.
-  Stopping an item stops the local `agentcore invoke` process; the remote
-  invocation is not interrupted by it. The project is validated at
-  startup, before any item is worked.
+  Every item runs under a fresh session, and its kept log is the invocation's
+  JSON — the session, how the agent's turn ended, its usage and latency, and
+  the turn's transcript — the shape the AgentCore CLI's own invoke renders.
+  Stopping an item ends the local invocation; the agent's turn, once the
+  service holds it, is not interrupted by it.
 
 [`harness.yaml`](#harnessyaml-environment-and-lifecycle-scripts) can also
 name the backend, with `dispatch:` — useful for keeping the choice with

@@ -779,8 +779,8 @@ func TestCmdOrchestrator_AgentcoreBackendRequiresAHarnessName(t *testing.T) {
 }
 
 // harness.yaml's dispatch-agentcore-project and dispatch-agentcore-harness are the
-// run's choice where the flags are not given: a run pointed at a valid project
-// gets past the backend's own checks and stops at the gateway instead.
+// run's choice where the flags are not given: a run pointed at a valid, deployed
+// project gets past the backend's own checks and stops at the gateway instead.
 func TestCmdOrchestrator_HarnessYamlAgentcoreFieldsAreUsedWhenFlagsNotGiven(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "the-token")
@@ -791,17 +791,46 @@ func TestCmdOrchestrator_HarnessYamlAgentcoreFieldsAreUsedWhenFlagsNotGiven(t *t
 		t.Fatal(err)
 	}
 	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
+	// A recorded deployment: the backend's startup check reads the project's
+	// deployed state before any item is worked.
+	if err := os.MkdirAll(filepath.Join(dir, "agentcore", ".cli"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, "agentcore/.cli/deployed-state.json", `{"targets":{"default":{"stackArn":"arn:aws:cloudformation:us-east-1:123456789012:stack/AgentCore-p-default/abc"}}}`)
 	mustWrite(t, "harness.yaml", "dispatch: agentcore\ndispatch-agentcore-project: .\ndispatch-agentcore-harness: my-harness\n")
 
 	// The backend's own checks pass (project exists and is an AgentCore
-	// project; the harness name is set), so the run stops at the unreachable
-	// gateway — naming it, not the backend.
+	// project; the harness name is set; the project is deployed), so the run
+	// stops at the unreachable gateway — naming it, not the backend.
 	err := cmdOrchestrator([]string{"--gateway", "http://127.0.0.1:1", "-l"})
 	if err == nil {
 		t.Fatal("an unreachable gateway should stop the run")
 	}
 	if strings.Contains(err.Error(), "--dispatch-agentcore-project") || strings.Contains(err.Error(), "agentcore/agentcore.json") {
 		t.Errorf("the failure should not come from the backend's own checks, got %v", err)
+	}
+}
+
+// --dispatch agentcore refuses to start where the project has never been
+// deployed: the check runs at startup, before any item is worked, naming the
+// deploy that puts one there.
+func TestCmdOrchestrator_AgentcoreBackendRequiresADeployedProject(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
+
+	err := cmdOrchestrator([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore", "--dispatch-agentcore-project", ".", "--dispatch-agentcore-harness", "strands"})
+	if err == nil {
+		t.Fatal("an agentcore backend pointed at an undeployed project should fail")
+	}
+	if !strings.Contains(err.Error(), "deployed-state.json") || !strings.Contains(err.Error(), "agentcore deploy") {
+		t.Errorf("the failure should name the deployed state and the deploy, got %v", err)
 	}
 }
 

@@ -36,9 +36,13 @@ Constraints:
   writes `app/<name>/harness.yaml` + `system-prompt.md` and registers the
   harness in `agentcore/agentcore.json`; `agentcore deploy` builds and
   provisions it; `agentcore invoke --harness <name> --prompt <text>` invokes
-  it from the project. A harness can also be selected by ID or ARN, but the
-  CLI still looks it up from the project, so the project directory is always
-  needed.
+  it from the project. The CLI's invoke is a thin front over the AgentCore
+  data plane: it resolves the harness from the project's record of its
+  deployment — `agentcore/.cli/deployed-state.json` names the stack the
+  project deployed to, and the stack exports the harness's ARN — then makes
+  the data plane's `InvokeHarness` call under a fresh session. The data plane
+  is reachable directly from the same AgentCore SDK family the repo's cloud
+  commands already sign with.
 - A project holds either kind of agent — a Harness (managed, YAML-configured)
   or a Runtime (code-owned) — or both. `spinloop runtime deploy` deploys a
   Harness into an existing project.
@@ -141,20 +145,45 @@ table). The agent image gains the strands CLI (`ARG STRANDS_VERSION`).
 ### D4. The agentcore backend invokes the deployed harness
 
 The backend is a `Launcher` in `internal/orchestrator` (a new file), built
-from the shared `launchPlan`, invoked via the AgentCore CLI:
+from the shared `launchPlan` and invoked through the AgentCore data plane —
+the same `InvokeHarness` call the AgentCore CLI's own invoke makes:
 
 ```
-agentcore invoke --harness <name> --prompt <instructions>
+InvokeHarness(harnessArn, runtimeSessionId, messages=[user: instructions], qualifier=DEFAULT)
 ```
 
-with `cwd` = the project directory (the CLI looks the harness up from the
-project). The project is configured by `--dispatch-agentcore-project <dir>`
-(flag) or harness.yaml's `dispatch-agentcore-project` field, the way
-`--dispatch-image` configures the docker backend; the harness name is
-configured by `--dispatch-agentcore-harness <name>` (flag) or harness.yaml's
+The project is configured by `--dispatch-agentcore-project <dir>` (flag) or
+harness.yaml's `dispatch-agentcore-project` field, the way `--dispatch-image`
+configures the docker backend; the harness name is configured by
+`--dispatch-agentcore-harness <name>` (flag) or harness.yaml's
 `dispatch-agentcore-harness` field — the same flag-wins-over-file pattern.
-The CLI's stdout/stderr is the item's kept log.
+No AgentCore CLI is needed to run an item: the CLI deploys the project (D5),
+the data plane runs it.
 
+- **The harness ARN is resolved from the project's own record of its
+  deployment**, exactly the way the CLI's invoke resolves it: the project's
+  `agentcore/.cli/deployed-state.json` names the stack the project deployed
+  to (the target's `stackArn`, or its `resources.stackName`), and the stack
+  exports the harness's ARN under the name the AgentCore CDK gives it
+  (`<StackName>-Harness-<name>-Arn`); the region comes from the project's
+  `agentcore/aws-targets.json`. Resolution happens once per run and is cached
+  for every item — the deployment does not change under a run. A failure is
+  not cached: a later launch tries again, the way a retried item retries
+  everything else.
+- **The startup check stays local** — project markers, harness name, and the
+  recorded deployment (`CheckAgentcoreDeployment`), the same "refuse before
+  any item is worked, naming the fix" role the docker backend's daemon check
+  plays. The ARN's own lookup waits for the first item, where a failure names
+  the item rather than stopping the run.
+- **Each item runs under a fresh session** — a random v4 UUID, the shape the
+  CLI gives each of its invocations, inside the service's 33-to-100-character
+  bounds. One item's work never continues another's conversation.
+- **The item's kept log is the invocation's JSON** — the session, how the
+  turn ended, its usage and latency, and the turn's transcript (the user's
+  prompt first, then the agent's text, reasoning, and tool calls with their
+  inputs and results) — the shape the CLI's own invoke renders, gathered from
+  the stream the way the CLI gathers it. A log reads the same whichever
+  backend ran the item.
 - **The node is still used for admission accounting** (the gateway topology,
   tags, and limits are unchanged); the deployed harness carries its own model
   and tools, so the node's model is not applied to it.
@@ -162,11 +191,12 @@ The CLI's stdout/stderr is the item's kept log.
   local process to wrap, and the deployed harness carries its own
   configuration. Startup/shutdown scripts would have nothing meaningful to
   wrap; env injection would be meaningless against a remote harness.
-- **The Child is the local `agentcore invoke` process** — exactly the bare
-  backend's contract (Stop/Kill signal the process group). Stopping the CLI
-  does not kill the remote invocation; the harness may finish the turn
-  server-side, but the item is recorded as aborted/failed per the loop's own
-  contract.
+- **The Child is the invocation's local side** — a goroutine reading the
+  event stream under a cancellable context; Stop and Kill alike end it
+  promptly. Stopping the invocation does not end the agent's turn
+  server-side — the service holds it — but the item is recorded as
+  aborted/failed per the loop's own contract, and the kept log keeps
+  whatever the turn had reached.
 
 ### D5. `spinloop runtime deploy` is a standalone command driving the CLI
 
@@ -329,10 +359,12 @@ file:
 
 ## Risks / Trade-offs
 
-- [Risk] The AgentCore CLI's invocation contract (payload shape, harness
-  resolution) may differ from the docs. → The backend invokes the CLI and
-  treats its output as the log; the spec tests the call contract against a
-  fake CLI, not the real one. A real deploy is verified manually by the
+- [Risk] The data-plane invocation contract (payload shape, harness
+  resolution) may differ from what the docs say. → The backend makes the same
+  `InvokeHarness` call the CLI's own invoke makes — verified against the CLI's
+  published bundle — and resolves the ARN the same way (deployed-state.json →
+  the stack's exported ARN); the spec tests the call contract against a fake
+  stream, not the real one. A real deploy is verified manually by the
   operator (the docs say so).
 - [Risk] `agentcore add harness` refuses a name the project already carries,
   so a redeploy cannot simply re-add. → A redeploy updates the harness in
@@ -348,10 +380,11 @@ file:
   literal underscores). → The deploy creates the credential provider itself
   and passes its ARN in the model JSON instead; the token is piped to the
   create/update call, never to the add.
-- [Risk] Stopping a remote invocation is not possible — Stop kills the local
-  CLI process, leaving the harness's turn to finish server-side. → Accepted:
-  the item is recorded aborted per the loop's own contract; the harness is
-  the operator's resource and may continue.
+- [Risk] Stopping a remote invocation is not possible — Stop ends the local
+  invocation (the stream stops being read, the log keeps what reached),
+  leaving the harness's turn to finish server-side. → Accepted: the item is
+  recorded aborted per the loop's own contract; the harness is the
+  operator's resource and may continue.
 - [Risk] The local wrapper file is generated TypeScript run by the CLI's
   runtime — a syntax error fails the launch. → `Apply` and the docker backend
   validate the generated file (parse-check) before the launch; the bare
