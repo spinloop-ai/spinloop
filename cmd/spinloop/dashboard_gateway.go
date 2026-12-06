@@ -62,6 +62,15 @@ type dashGateway struct {
 	logGroup      string // the function's log group, when cloud-deployed
 	note          string // the reason the log cannot be streamed
 	showEvents    bool   // whether the lambda lifecycle lines are shown; e toggles it
+
+	// shownLog is the pane's content with the lambda lifecycle lines already
+	// dropped, trimmed to the pane's capacity like the pane's own content.
+	// The pane's content keeps the unfiltered stream for the events toggle;
+	// this keeps the gateway's own output from being evicted by the hidden
+	// lines the toggle suppresses — a round's lifecycle lines must not eat
+	// the retention window the visible lines are measured against. Resets on
+	// every open, like the rest of the details state.
+	shownLog string
 }
 
 // gatewayCardFor builds the card from the resolved fleet file's gateway
@@ -250,6 +259,7 @@ func (m *dashModel) openGatewayDetail() tea.Cmd {
 	g.logGroup = ""
 	g.note = ""
 	g.showEvents = false
+	g.shownLog = ""
 	return tea.Batch(detailLogTickCmd(), m.startGatewayLogRound())
 }
 
@@ -276,8 +286,13 @@ func (m *dashModel) updateGatewayDetailKey(msg tea.KeyMsg) tea.Cmd {
 // applyGatewayLog folds one completed log round into the screen: new content
 // is appended and trimmed to what the pane can show, so a long session never
 // grows an unbounded buffer, and a failed round leaves prior content in place
-// rather than blanking it. The note explains an empty pane — waiting for the
-// log, the probe that found no cloud gateway, or why the read failed.
+// rather than blanking it. The content is folded into two buffers in the one
+// pass: the pane's unfiltered stream, which the events toggle reads, and the
+// card's own stream with the lambda lifecycle lines dropped, which the pane
+// shows while the toggle is off — each trimmed to the pane's capacity, so
+// the hidden lines never eat the retention window the visible lines are
+// measured against. The note explains an empty pane — waiting for the log,
+// the probe that found no cloud gateway, or why the read failed.
 func (m *dashModel) applyGatewayLog(msg dashGatewayLogMsg) {
 	g := m.gw
 	g.probeDone = true
@@ -305,12 +320,18 @@ func (m *dashModel) applyGatewayLog(msg dashGatewayLogMsg) {
 		}
 		return
 	}
-	var b strings.Builder
+	var all, own strings.Builder
 	for _, e := range msg.events {
-		b.WriteString(e.Message)
-		b.WriteByte('\n')
+		all.WriteString(e.Message)
+		all.WriteByte('\n')
+		if !lambdaLifecycleLine(e.Message) {
+			own.WriteString(e.Message)
+			own.WriteByte('\n')
+		}
 	}
-	m.detailLog.add(b.String(), m.gatewayLogCapacity())
+	capacity := m.gatewayLogCapacity()
+	m.detailLog.add(all.String(), capacity)
+	g.shownLog = lastLines(g.shownLog+own.String(), capacity)
 	m.detailLog.note = ""
 }
 
@@ -351,20 +372,6 @@ func lambdaLifecycleLine(line string) bool {
 			strings.Contains(line, "Status:")
 	}
 	return false
-}
-
-// dropLambdaLifecycleLines filters a pane's lines down to the gateway's own
-// output, dropping the lambda lifecycle lines. The filter is a rendering
-// fact, not a retention one: the buffer keeps everything, so toggling the
-// toggle back on shows the lines that were already fetched.
-func dropLambdaLifecycleLines(lines []string) []string {
-	kept := make([]string, 0, len(lines))
-	for _, line := range lines {
-		if !lambdaLifecycleLine(line) {
-			kept = append(kept, line)
-		}
-	}
-	return kept
 }
 
 // gatewayStatusLines is the status section: the gateway's address, its
@@ -448,9 +455,12 @@ func (m dashModel) gatewayDetailView() string {
 	} else if !g.showEvents {
 		// The lambda lifecycle lines are noise for a gateway whose pane is
 		// meant for the gateway's own output — hidden by default, toggled
-		// with e. The buffer keeps everything, so showing them again shows
-		// the lines already fetched.
-		logLines = dropLambdaLifecycleLines(logLines)
+		// with e. The pane then reads the card's own stream: the lifecycle
+		// lines were dropped as the round was folded in, so the hidden
+		// lines never evict the visible ones from the retention window.
+		// The unfiltered buffer still holds them, so showing them again
+		// shows the lines already fetched.
+		logLines = detailLogLines(g.shownLog, m.detailLog.note)
 	}
 	return m.detailFrame("fleet dashboard  ·  gateway: "+g.name, detail, metrics, logLines, m.gatewayDetailKeys(), m.detailLog.clip)
 }
