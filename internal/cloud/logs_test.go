@@ -17,6 +17,9 @@ import (
 // fakeLogs is a substituted CloudWatch Logs API: pages holds each group's
 // responses in order, errs the error a group fails with. calls records the
 // inputs so the tests can assert on the window and stream prefix asked for.
+// A newest-first ask (StartFromHead false) is answered with the page's events
+// reversed, the way the real API delivers them — the order a read keeps by is
+// part of the contract the reader relies on.
 type fakeLogs struct {
 	pages map[string][]*cloudwatchlogs.FilterLogEventsOutput
 	errs  map[string]error
@@ -41,7 +44,18 @@ func (f *fakeLogs) FilterLogEvents(_ context.Context, in *cloudwatchlogs.FilterL
 	if i >= len(pages) {
 		return &cloudwatchlogs.FilterLogEventsOutput{}, nil
 	}
-	return pages[i], nil
+	out := pages[i]
+	if in.StartFromHead != nil && !*in.StartFromHead && len(out.Events) > 1 {
+		rev := &cloudwatchlogs.FilterLogEventsOutput{
+			NextToken: out.NextToken,
+			Events:    make([]cwltypes.FilteredLogEvent, len(out.Events)),
+		}
+		for j, e := range out.Events {
+			rev.Events[len(out.Events)-1-j] = e
+		}
+		return rev, nil
+	}
+	return out, nil
 }
 
 // event builds one CloudWatch event at the given millisecond.
