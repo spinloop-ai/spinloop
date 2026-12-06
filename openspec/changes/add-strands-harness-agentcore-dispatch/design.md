@@ -244,21 +244,26 @@ The command:
    <credential>` with literal underscores — which the Harness resource's
    ARN pattern rejects; the deploy therefore creates the provider itself
    and points the harness at its ARN.
-4. Replaces a harness the project already carries under the same name: the
-   CLI refuses to re-add a name the project carries, and the scaffold it
-   leaves in `app/<name>/` blocks the fresh add — so the existing harness
-   is removed from the project (`agentcore remove harness --name <name>`)
-   and its scaffold cleared before the new one is added. A redeploy
-   therefore runs bare, off the edited file; the harness's configuration
-   is what the deploy resolved, never hand edits to the scaffold.
-5. Runs `agentcore add harness --name <name> --model '{"provider":"lite_llm",
-   "modelId":"<alias>","apiBase":"<gateway-url>/v1","apiKeyArn":"<provider-arn>"}'
+4. Checks whether the project already carries a harness under the same
+   name. On a first deploy the CLI adds it (step 5). On a redeploy the
+   harness is updated in place — the flow AWS documents for changing a
+   deployed project harness: the scaffold spinloop generated is rewritten
+   from the deploy's resolved configuration (`app/<name>/harness.yaml`,
+   and `system-prompt.md` where the deploy resolved a system prompt), the
+   registry entry in `agentcore/agentcore.json` is untouched, and
+   `agentcore deploy` reconciles the change. The scaffold carries a header
+   marking it as managed by spinloop and not to be edited; the CLI is
+   never asked to add or remove the harness.
+5. On a first deploy, runs `agentcore add harness --name <name> --model
+   '{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>/v1","apiKeyArn":"<provider-arn>"}'
    --memory <json> [--system-prompt <instructions>] [--skills <json>]
    [--max-iterations N] [--max-tokens N] [--timeout-seconds N]` in the
    project. The CLI writes `app/<name>/harness.yaml` + `system-prompt.md`
    and registers the harness in `agentcore.json`. The harness carries the
    credential provider's ARN directly — a resource address, not a secret —
    so no key is piped to the add invocation. The `--memory` value is the memory setting: `on` (the default) is `{"mode":"managed"}`, `off` is `{"mode":"disabled"}`.
+   On a redeploy this step is skipped: the scaffold rewritten in step 4
+   carries the same configuration.
 6. Runs `agentcore deploy` in the project (the CLI packages and provisions
    the harness).
 7. Reports the deployed harness's name, the gateway it carries, how the
@@ -329,9 +334,15 @@ file:
   treats its output as the log; the spec tests the call contract against a
   fake CLI, not the real one. A real deploy is verified manually by the
   operator (the docs say so).
-- [Risk] `agentcore add harness` may fail if the harness already exists in
-  the project. → The command surfaces the CLI's error verbatim; the docs say
-  to remove or edit the harness directly for an update.
+- [Risk] `agentcore add harness` refuses a name the project already carries,
+  so a redeploy cannot simply re-add. → A redeploy updates the harness in
+  place instead — the flow AWS documents for changing a deployed project
+  harness: spinloop rewrites the scaffold it generated and `agentcore
+  deploy` reconciles the change. The cost is that spinloop owns the scaffold
+  YAML's shape (the nested API fields, the `litellm_proxy/` prefix, the
+  memory configuration in its API form, the CLI template's defaults); the
+  shape was verified once by parsing a scaffold the CLI's own scaffolder
+  generates — identical — and unit tests pin it going forward.
 - [Risk] The CLI's own `add harness --api-key -` flow fails against the
   Harness resource's ARN pattern (it synthesizes a provider name with
   literal underscores). → The deploy creates the credential provider itself

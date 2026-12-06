@@ -383,6 +383,40 @@ func ensureCredentialProvider(project, providerName, token string) (string, erro
 	return arn, nil
 }
 
+// writeHarnessScaffold rewrites app/<name> under project — the scaffold
+// 'agentcore add harness' creates on a first deploy — from the deploy's
+// resolved configuration: harness.yaml, and system-prompt.md where the
+// deploy resolved a system prompt. The registry entry in agentcore.json is
+// untouched (the harness is already registered), so a redeploy is an in-place
+// rewrite of the scaffold — the flow AWS documents for changing a deployed
+// harness — and 'agentcore deploy' reconciles the change. The scaffold is
+// spinloop's generated artifact: hand edits to it are overwritten by the next
+// deploy, which resolves its configuration from flags and harness.yaml.
+func writeHarnessScaffold(project string, opts runtime.AddHarnessOptions) error {
+	dir := filepath.Join(project, "app", opts.Name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("creating the harness scaffold directory %s: %v", dir, err)
+	}
+	yamlContent, err := runtime.HarnessYAML(opts)
+	if err != nil {
+		return err
+	}
+	harnessPath := filepath.Join(dir, "harness.yaml")
+	if err := os.WriteFile(harnessPath, []byte(yamlContent), 0o600); err != nil {
+		return fmt.Errorf("writing %s: %v", harnessPath, err)
+	}
+	// The system prompt lives beside the scaffold, and only where the deploy
+	// resolved one: an absent system prompt leaves any existing
+	// system-prompt.md in place rather than clearing it.
+	if opts.Instructions != "" {
+		promptPath := filepath.Join(dir, "system-prompt.md")
+		if err := os.WriteFile(promptPath, []byte(opts.Instructions), 0o600); err != nil {
+			return fmt.Errorf("writing %s: %v", promptPath, err)
+		}
+	}
+	return nil
+}
+
 // runRuntimeDeploy is the body of `spinloop runtime deploy`. The deploy's
 // configuration is resolved field by field: an explicit flag wins, then
 // harness.yaml's own field — the file --harness-config names, else
@@ -466,22 +500,7 @@ func runRuntimeDeploy(f runtimeDeployFlags) error {
 	if err != nil {
 		return err
 	}
-	// A redeploy replaces the harness: the CLI refuses to re-add a name the
-	// project already carries, and the scaffold it leaves in app/<name>
-	// blocks the fresh add — so the existing harness is removed from the
-	// project and its scaffold cleared before the new one is added. The
-	// harness's configuration is what the deploy resolved: flags and
-	// harness.yaml, never hand edits to the scaffold.
-	if runtime.ProjectHarnessExists(project, name) {
-		fmt.Printf("The project already carries harness %q — replacing it.\n", name)
-		if err := runRuntimeStep(project, []string{"remove", "harness", "--name", name}, nil); err != nil {
-			return fmt.Errorf("removing the existing harness %q: %v", name, err)
-		}
-		if err := os.RemoveAll(filepath.Join(project, "app", name)); err != nil {
-			return fmt.Errorf("clearing the existing harness's scaffold (app/%s): %v", name, err)
-		}
-	}
-	args, err := runtime.AddHarnessArgs(runtime.AddHarnessOptions{
+	opts := runtime.AddHarnessOptions{
 		Name:           name,
 		Model:          model,
 		GatewayURL:     apiBase,
@@ -492,12 +511,30 @@ func runRuntimeDeploy(f runtimeDeployFlags) error {
 		MaxIterations:  maxIterations,
 		MaxTokens:      maxTokens,
 		TimeoutSeconds: timeoutSeconds,
-	})
-	if err != nil {
-		return err
 	}
-	if err := runRuntimeStep(project, args, nil); err != nil {
-		return err
+	if runtime.ProjectHarnessExists(project, name) {
+		// A redeploy updates the harness in place — the flow AWS documents
+		// for changing a deployed project harness: the scaffold spinloop
+		// generated is rewritten from the resolved configuration, and
+		// 'agentcore deploy' reconciles the change (the harness keeps its
+		// identity and gains a version). The CLI offers no flag-driven
+		// in-project update and refuses a name the project already carries,
+		// so the scaffold is written here; the registry entry is untouched.
+		// The scaffold is spinloop's generated artifact, never hand-edited.
+		fmt.Printf("The project already carries harness %q — rewriting its scaffold in place.\n", name)
+		if err := writeHarnessScaffold(project, opts); err != nil {
+			return err
+		}
+	} else {
+		// The first deploy: the CLI creates the registry entry and the
+		// scaffold, validating the configuration as it goes.
+		args, err := runtime.AddHarnessArgs(opts)
+		if err != nil {
+			return err
+		}
+		if err := runRuntimeStep(project, args, nil); err != nil {
+			return err
+		}
 	}
 	if err := runRuntimeStep(project, []string{"deploy"}, nil); err != nil {
 		return err

@@ -124,20 +124,22 @@ on stdin — or, where the provider already exists, refresh its secret with
 `agentcore identity api-key-credential-provider update --name
 <harness>-gateway --api-key -`. The provider's name is the harness name with
 underscores replaced by hyphens, plus `-gateway`, so it fits the Harness
-resource's ARN pattern. Where the project already carries a harness of the
-same name, the command SHALL replace it before adding: the existing harness
-is removed from the project via the CLI (`agentcore remove harness --name
-<name>`) and its scaffolded `app/<name>/` directory cleared — the CLI
-refuses to re-add a name the project carries, and the scaffold it leaves
-behind blocks the fresh add — so a redeploy runs bare, off the edited
-configuration. The command SHALL then run `agentcore add harness`
+resource's ARN pattern. Where the project does not yet carry a harness of
+the same name, the command SHALL run `agentcore add harness`
 in the project with the harness name, the lite_llm model config
 (`{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>/v1",
 "apiKeyArn":"<provider-arn>"}`), the memory config (`--memory
 {"mode":"managed"}` when `on`, `--memory {"mode":"disabled"}` when
 `off`), the system prompt and any optional skills and limits — the CLI writes
 `app/<name>/harness.yaml` + `system-prompt.md` and registers the harness in
-`agentcore.json`. The command SHALL then run `agentcore deploy` in the
+`agentcore.json`. Where the project already carries a harness of the same
+name, the command SHALL update it in place instead — the flow AWS documents
+for changing a deployed project harness: the scaffold spinloop generated
+(`app/<name>/harness.yaml`, and `system-prompt.md` where the deploy resolved
+a system prompt) is rewritten from the resolved configuration, carrying a
+header marking it as managed by spinloop and not to be edited; the registry
+entry in `agentcore.json` is untouched; the CLI is never asked to add or
+remove the harness. The command SHALL then run `agentcore deploy` in the
 project. The command SHALL report the deployed
 harness's name, the gateway it carries, how the dispatcher invokes it, and
 the harness's ARN where available.
@@ -174,13 +176,21 @@ the harness's ARN where available.
 - **THEN** the provider is refreshed via the CLI's update, the harness is
   added carrying its ARN, and no create is made
 
-#### Scenario: A redeploy replaces an existing harness
+#### Scenario: A redeploy updates an existing harness in place
 
 - **WHEN** the user runs `spinloop runtime deploy` and the project already
   carries a harness of the same name
-- **THEN** the existing harness is removed from the project via the CLI, its
-  `app/<name>/` scaffold is cleared, and the harness is added afresh with the
-  resolved configuration and redeployed
+- **THEN** the scaffold spinloop generated (`app/<name>/harness.yaml`, and
+  `system-prompt.md` where the deploy resolved a system prompt) is rewritten
+  from the resolved configuration, the harness's registry entry in
+  `agentcore.json` is untouched, the CLI is never asked to add or remove the
+  harness, and `agentcore deploy` reconciles the change
+
+#### Scenario: The regenerated scaffold is marked as managed
+
+- **WHEN** a redeploy rewrites `app/<name>/harness.yaml`
+- **THEN** the scaffold carries a header marking it as managed by spinloop,
+  regenerated on every deploy, and not to be edited
 
 #### Scenario: The memory setting is carried by the harness
 

@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // ProjectMarkers is the set of paths that mark a directory as an AgentCore
@@ -154,6 +156,86 @@ func AddHarnessArgs(opts AddHarnessOptions) ([]string, error) {
 	return args, nil
 }
 
+// litellmProxyPrefix is the prefix the AgentCore CLI puts on a lite_llm
+// harness's model id when it scaffolds app/<name>/harness.yaml — the model
+// the gateway's litellm proxy serves. A redeploy writes the scaffold itself
+// (the CLI offers no flag-driven in-project update), so it carries the
+// prefix the CLI's own scaffolder would.
+const litellmProxyPrefix = "litellm_proxy/"
+
+// scaffoldHeader opens the app/<name>/harness.yaml a redeploy writes: the
+// file is spinloop's generated artifact, regenerated from spinloop's
+// harness.yaml on every deploy, and not the place a change is made.
+const scaffoldHeader = `# This file is managed by spinloop — 'spinloop runtime deploy' regenerates it
+# from spinloop's harness.yaml on every deploy. Do not edit: changes here are
+# overwritten by the next deploy. Edit spinloop's harness.yaml (or pass the
+# matching flag to 'spinloop runtime deploy') and redeploy instead.
+#
+# Harness configuration: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/harness.html
+`
+
+// HarnessYAML writes the app/<name>/harness.yaml scaffold a redeploy updates
+// in place — the file 'agentcore add harness' scaffolds on a first deploy,
+// written here from the deploy's resolved configuration because the CLI
+// offers no flag-driven in-project update and refuses a name the project
+// already carries. The shape mirrors the CLI's scaffold: the nested API
+// field names (model.liteLlmModelConfig, not the flat --model JSON), the
+// litellm_proxy/ prefix on the model id, the memory configuration in its
+// API form (managedMemoryConfiguration / disabled, not the --memory flag's
+// mode union), and the defaults the CLI's template carries (tools,
+// allowedTools, truncation, environment, tags) so a redeployed scaffold
+// behaves as a freshly added one. The per-invocation limits appear only
+// when the deploy resolved them, as the CLI's scaffold does.
+func HarnessYAML(opts AddHarnessOptions) (string, error) {
+	var skills any = []any{}
+	if opts.Skills != "" {
+		if err := json.Unmarshal([]byte(opts.Skills), &skills); err != nil {
+			return "", fmt.Errorf("--skills must be a JSON array of skill sources: %v", err)
+		}
+	}
+	// The memory configuration in its API form: the service-managed memory
+	// the CLI scaffolds by default, or disabled for a stateless harness.
+	mode, err := memoryMode(opts.Memory)
+	if err != nil {
+		return "", err
+	}
+	memory := any(map[string]any{"managedMemoryConfiguration": map[string]any{}})
+	if mode == "disabled" {
+		memory = map[string]any{"disabled": map[string]any{}}
+	}
+	doc := map[string]any{
+		"name": opts.Name,
+		"model": map[string]any{
+			"liteLlmModelConfig": map[string]any{
+				"modelId":   litellmProxyPrefix + opts.Model,
+				"apiKeyArn": opts.CredentialArn,
+				"apiBase":   opts.GatewayURL,
+			},
+		},
+		"tools":                []any{},
+		"allowedTools":         []any{"*"},
+		"skills":               skills,
+		"memory":               memory,
+		"truncation":           map[string]any{"strategy": "sliding_window"},
+		"environmentVariables": map[string]any{},
+		"tags":                 map[string]any{},
+	}
+	if opts.MaxIterations > 0 {
+		doc["maxIterations"] = opts.MaxIterations
+	}
+	if opts.MaxTokens > 0 {
+		doc["maxTokens"] = opts.MaxTokens
+	}
+	if opts.TimeoutSeconds > 0 {
+		doc["timeoutSeconds"] = opts.TimeoutSeconds
+	}
+	body, err := yaml.Marshal(doc)
+	if err != nil {
+		return "", fmt.Errorf("writing the harness scaffold: %v", err)
+	}
+	return scaffoldHeader + string(body), nil
+}
+
 // MemoryConfigJSON maps the --memory flag's value to the CLI's memory
 // configuration JSON: "on" (or empty, the default) is the service-managed
 // memory the CLI scaffolds by default — the harness persists its turns and
@@ -163,11 +245,24 @@ func AddHarnessArgs(opts AddHarnessOptions) ([]string, error) {
 // existing, disabled — so the values it carries are mode keys, not the
 // configuration names an older CLI took.
 func MemoryConfigJSON(memory string) (string, error) {
+	mode, err := memoryMode(memory)
+	if err != nil {
+		return "", err
+	}
+	return `{"mode":"` + mode + `"}`, nil
+}
+
+// memoryMode resolves the --memory flag's value to the CLI's memory mode
+// key — "managed" (the service-managed memory, the default) or "disabled"
+// (stateless). The flag takes on and off; the CLI's configuration is a
+// tagged union on mode, so the values it carries are mode keys, not the
+// configuration names an older CLI took.
+func memoryMode(memory string) (string, error) {
 	switch memory {
 	case "", "on":
-		return `{"mode":"managed"}`, nil
+		return "managed", nil
 	case "off":
-		return `{"mode":"disabled"}`, nil
+		return "disabled", nil
 	default:
 		return "", fmt.Errorf("--memory must be on or off (on: the service-managed memory, off: no memory)")
 	}

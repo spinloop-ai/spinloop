@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestValidateProject_RequiresDir(t *testing.T) {
@@ -180,6 +182,73 @@ func TestMemoryConfigJSON(t *testing.T) {
 	}
 	if _, err := MemoryConfigJSON("maybe"); err == nil {
 		t.Error("MemoryConfigJSON with an invalid value should fail")
+	}
+}
+
+// TestHarnessYAML pins the scaffold a redeploy rewrites in place: the CLI's
+// nested API shape (model.liteLlmModelConfig with the litellm_proxy/ prefix,
+// the memory configuration in its API form), the CLI template's defaults,
+// the spinloop-managed header, and the per-invocation limits appearing only
+// when the deploy resolved them.
+func TestHarnessYAML(t *testing.T) {
+	yamlText, err := HarnessYAML(AddHarnessOptions{
+		Name:          "strands",
+		Model:         "qwen3.6-27b",
+		GatewayURL:    "https://gw.example.com/v1",
+		CredentialArn: "arn:aws:bedrock-agentcore:us-east-1:111122223333:token-vault/default/apikeycredentialprovider/strands-gateway",
+		Memory:        "on",
+		Skills:        `[{"name":"a"}]`,
+	})
+	if err != nil {
+		t.Fatalf("HarnessYAML: %v", err)
+	}
+	if !strings.Contains(yamlText, "managed by spinloop") {
+		t.Errorf("the scaffold should carry the spinloop-managed header:\n%s", yamlText)
+	}
+	if !strings.Contains(yamlText, "litellm_proxy/qwen3.6-27b") {
+		t.Errorf("the model id should carry the litellm proxy prefix:\n%s", yamlText)
+	}
+	if !strings.Contains(yamlText, "managedMemoryConfiguration") {
+		t.Errorf("memory on should write the managed memory configuration:\n%s", yamlText)
+	}
+	if strings.Contains(yamlText, "maxIterations") {
+		t.Errorf("limits the deploy did not resolve should not appear:\n%s", yamlText)
+	}
+	// The YAML parses back to the shape the harness API expects.
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(yamlText), &doc); err != nil {
+		t.Fatalf("the scaffold should be valid YAML: %v\n%s", err, yamlText)
+	}
+	model, _ := doc["model"].(map[string]any)
+	lite, _ := model["liteLlmModelConfig"].(map[string]any)
+	if lite["modelId"] != "litellm_proxy/qwen3.6-27b" {
+		t.Errorf("modelId = %v", lite["modelId"])
+	}
+	if lite["apiBase"] != "https://gw.example.com/v1" {
+		t.Errorf("apiBase = %v", lite["apiBase"])
+	}
+
+	// Memory off writes the disabled form; limits appear when resolved.
+	yamlText, err = HarnessYAML(AddHarnessOptions{
+		Name:           "strands",
+		Model:          "m",
+		GatewayURL:     "https://gw.example.com/v1",
+		CredentialArn:  "arn:aws:bedrock-agentcore:us-east-1:111122223333:token-vault/default/apikeycredentialprovider/p",
+		Memory:         "off",
+		MaxIterations:  25,
+		MaxTokens:      4096,
+		TimeoutSeconds: 600,
+	})
+	if err != nil {
+		t.Fatalf("HarnessYAML: %v", err)
+	}
+	if !strings.Contains(yamlText, "disabled") {
+		t.Errorf("memory off should write the disabled memory configuration:\n%s", yamlText)
+	}
+	for _, want := range []string{"maxIterations: 25", "maxTokens: 4096", "timeoutSeconds: 600"} {
+		if !strings.Contains(yamlText, want) {
+			t.Errorf("the scaffold should carry %q:\n%s", want, yamlText)
+		}
 	}
 }
 
