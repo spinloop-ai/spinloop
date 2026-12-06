@@ -31,11 +31,12 @@ the title bar's "reading Xm ago".
 
 ### Modified Capabilities
 
-- `work-board`: the requirement "The board keeps the run's company" gains
-  the rule that where an API call fails, the board shows the failure in red,
-  worded the way the API states it, until the API answers again — with a
-  scenario for a failing read being shown in red and the red going when the
-  API answers again.
+- `work-board`: gains a requirement — where the work list API answers a
+  read with a failure, the board shows the failure in red, worded the way
+  the API states it, from the failing read until the API answers again —
+  with scenarios for a failing read being shown in red, the red standing
+  from the first failing read, and the red going when the API answers
+  again.
 
 ## Impact
 
