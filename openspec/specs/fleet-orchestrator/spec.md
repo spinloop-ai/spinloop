@@ -31,8 +31,8 @@ address of a fleet's gateway and the path of its work items file.
 #### Scenario: A fleet file names the gateway
 
 - **WHEN** the operator runs the command naming no gateway, and the fleet
-  file — the one the fleet flag names, or the file in the working
-  directory — names a gateway in its section
+  file — the one the fleet flag or `SPINLOOP_FLEET` names, or the file in the
+  working directory — names a gateway in its section
 - **THEN** the command works against that gateway, authenticating under the
   section's token variable where the token flag was not given, the token's
   value read from the environment first, then the `.env` beside the file
@@ -43,9 +43,9 @@ address of a fleet's gateway and the path of its work items file.
 
 The behaviour described here SHALL apply. The gateway's address comes from
 an explicit flag, or — where no flag is given — from the `gateway` section
-of a fleet file, the one an explicit fleet flag names or the file in the
-working directory; the flag, where given, wins. The items file is a flag
-with a default of `./work.yaml` in the working directory.
+of a fleet file, the one an explicit fleet flag or `SPINLOOP_FLEET` names or
+the file in the working directory; the flag, where given, wins. The items
+file is a flag with a default of `./work.yaml` in the working directory.
 
 
 
