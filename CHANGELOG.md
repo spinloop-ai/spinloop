@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.59.0] - 2026-12-06
+### Added
+- feat(cloud): suggest the gateway deploy after bootstrap
+- feat(fleet): read SPINLOOP_FLEET wherever --fleet is taken (#331)
+- feat(work): give the work list API its own environment pair
+- feat(work): show a failed work board read in red (#330)
+
+### Changed
+- docs: relicense to Apache-2.0, slim README to an introduction (#324)
+
+### Fixed
+- fix(dashboard): hide the gateway pane's init-phase lifecycle lines
+- fix(gateway): deliver the token as a managed file (#329)
+- fix(test): wait for the crash recovery's state write (#336)
+- fix(work): show an ended item's log on the work board (#334)
+
 ## [1.58.0] - 2026-12-05
 ### Added
 - feat(fleet): read gateway logs via spinloop logs --node gateway (#327)
