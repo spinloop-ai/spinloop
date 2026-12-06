@@ -28,3 +28,12 @@
 ## 5. Integration
 
 - [x] 5.1 Run the full suite (`go test ./... -cover`) and confirm the total stays ≥ 80%; verify the suite passes.
+
+## 6. One harness.yaml drives the deploy and the dispatch
+
+- [x] 6.1 Rename the orchestrator's `--dispatch-agentcore` flag and the harness.yaml `dispatch-agentcore` field to `--dispatch-agentcore-project` / `dispatch-agentcore-project`; update completions, error messages and tests; verify with `go test ./cmd/spinloop/...`.
+- [x] 6.2 Extend the harness.yaml schema with the agentcore deploy fields — `model`, `memory`, `instructions`, `skills`, `max-iterations`, `max-tokens`, `timeout-seconds` — read by `spinloop runtime deploy` and ignored by the orchestrator; verify with `go test ./internal/orchestrator/...`.
+- [x] 6.3 Make `spinloop runtime deploy` read harness.yaml (`--harness-config`, else `./harness.yaml`), resolving field by field — flag, then the file, then the default — so a bare deploy runs off the file alone; verify with unit tests (fake CLI).
+- [x] 6.4 Make `spinloop runtime init` create harness.yaml — refusing an existing file unless `--force` — carrying commented examples of the bare, docker and agentcore options, and printing the getting-started instructions; verify with unit tests.
+- [x] 6.5 Update the docs (`docs/commands/runtime.md`, `docs/commands/orchestrator.md`), `AGENTS.md`, and the openspec deltas (`agent-dispatch`, `runtime-deploy`); verify the documented commands run as written.
+- [x] 6.6 Drop the change's stale `strands-harness` delta — the capability's main spec (`openspec/specs/strands-harness/spec.md`) was written on this branch and is a superset of the delta (which also predated the lucinate wording and the rejects-providers requirement), so the delta would have made the archive refuse; verify with `openspec validate --strict`.

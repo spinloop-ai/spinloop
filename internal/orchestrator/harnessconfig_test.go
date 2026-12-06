@@ -104,6 +104,33 @@ func TestLoadHarnessConfig_AnAbsoluteBaseDirIsUnchanged(t *testing.T) {
 	}
 }
 
+// The agentcore deploy's fields ride in the same file: the project and
+// the harness name the dispatch reads, and the deploy configuration
+// `spinloop runtime deploy` reads and the orchestrator never consults.
+func TestLoadHarnessConfig_AgentcoreDeployFields(t *testing.T) {
+	dir := t.TempDir()
+	itemsPath := filepath.Join(dir, "work.yaml")
+	body := "dispatch-agentcore-project: ./proj\ndispatch-agentcore-harness: my-harness\n" +
+		"model: qwen3.6-27b\nmemory: off\ninstructions: be kind\nskills: '[]'\n" +
+		"max-iterations: 15\nmax-tokens: 20000\ntimeout-seconds: 300\n"
+	if err := os.WriteFile(filepath.Join(dir, "harness.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hc, err := LoadHarnessConfig("", itemsPath)
+	if err != nil {
+		t.Fatalf("LoadHarnessConfig: %v", err)
+	}
+	if hc.DispatchAgentcoreProject != "./proj" || hc.DispatchAgentcoreHarness != "my-harness" {
+		t.Errorf("the agentcore dispatch fields should be read, got %+v", hc)
+	}
+	if hc.Model != "qwen3.6-27b" || hc.Memory != "off" || hc.Instructions != "be kind" || hc.Skills != "[]" {
+		t.Errorf("the agentcore deploy fields should be read, got %+v", hc)
+	}
+	if hc.MaxIterations != 15 || hc.MaxTokens != 20000 || hc.TimeoutSeconds != 300 {
+		t.Errorf("the per-invocation limits should be read, got %+v", hc)
+	}
+}
+
 func TestResolveItemDir(t *testing.T) {
 	for _, tc := range []struct {
 		name, baseDir, dir, want string

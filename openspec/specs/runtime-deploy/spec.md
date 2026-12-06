@@ -16,7 +16,8 @@ name one of its subcommands, SHALL show the group's help or fail with the
 unknown-command error naming its subcommands — it SHALL NOT deploy anything.
 Its subcommands SHALL be:
 
-- `init` — print the instructions for getting started.
+- `init` — create harness.yaml and print the instructions for getting
+  started.
 - `deploy` — deploy the strands harness into an existing AgentCore project.
 
 #### Scenario: A bare runtime shows help and deploys nothing
@@ -26,24 +27,46 @@ Its subcommands SHALL be:
 
 ### Requirement: runtime init
 
-`spinloop runtime init` SHALL print the instructions for getting started
-with the runtime backend — the AgentCore CLI commands to run (install the
-CLI, create an empty project scaffold, deploy the fleet gateway the harness
-carries as its model endpoint, check the deployment), the deploy that puts the
-harness in the project, and the orchestrator command that runs items on the
-deployed harness. The command SHALL NOT create anything, deploy anything, or
-invoke the CLI: it SHALL print and exit.
+`spinloop runtime init` SHALL create `harness.yaml` in the working
+directory — the config both `spinloop runtime deploy` and
+`spinloop orchestrator` read: the harness the agents run with, how an
+admitted item's agent runs, and what the deploy puts on the AgentCore
+harness — carrying commented examples of the harness options (`bare`,
+`docker`, `agentcore`), and SHALL then print the instructions for getting
+started with the runtime backend: the AgentCore CLI commands to run
+(install the CLI, create an empty project scaffold), the fleet gateway the
+harness carries as its model endpoint, the deploy that puts the harness in
+the project, and the orchestrator command that runs items on the deployed
+harness. A `harness.yaml` that already exists SHALL be refused, naming
+`--force`; `--force` SHALL replace it. The command SHALL NOT deploy
+anything or invoke the AgentCore CLI.
 
-#### Scenario: init prints the instructions
+#### Scenario: init creates harness.yaml and prints the instructions
+
+- **WHEN** the user runs `spinloop runtime init` in a directory with no
+  harness.yaml
+- **THEN** harness.yaml is created — parsing as a harness.yaml, with the
+  agentcore flow active and the other options commented examples — and the
+  instructions are printed, naming the CLI commands to run, the gateway
+  deploy, the harness deploy, and the dispatch
+
+#### Scenario: An existing harness.yaml is refused
+
+- **WHEN** the user runs `spinloop runtime init` and harness.yaml already
+  exists
+- **THEN** the command fails naming `--force`, and the existing file is
+  left untouched
+
+#### Scenario: --force replaces an existing harness.yaml
+
+- **WHEN** the user runs `spinloop runtime init --force` and harness.yaml
+  already exists
+- **THEN** harness.yaml is replaced with the template
+
+#### Scenario: init deploys nothing
 
 - **WHEN** the user runs `spinloop runtime init`
-- **THEN** the instructions are printed, naming the CLI commands to run,
-  the gateway deploy, the harness deploy, and the dispatch
-
-#### Scenario: init creates nothing
-
-- **WHEN** the user runs `spinloop runtime init`
-- **THEN** nothing is created, deployed or invoked
+- **THEN** nothing is deployed and the AgentCore CLI is never invoked
 
 ### Requirement: runtime deploy
 
@@ -51,31 +74,45 @@ invoke the CLI: it SHALL print and exit.
 existing AgentCore project, via the AgentCore CLI. The deployed harness
 carries the fleet's gateway as its model endpoint — the gateway serves the
 model the harness asks for and routes it to the node the fleet declares —
-not a model of its own. The command SHALL take:
+not a model of its own.
 
-- `--project <dir>` (required) — the existing AgentCore project to deploy
-  into. The command SHALL validate the directory exists and is an AgentCore
-  project (it carries `agentcore/agentcore.json` or `pyproject.toml`); a
-  missing or non-project directory SHALL fail the command before anything
-  is written or deployed.
-- `--name <harness-name>` (required) — the name of the harness to add to the
-  project.
+The deploy's configuration SHALL be resolved field by field from
+`harness.yaml` — the file `--harness-config` names, else `./harness.yaml` —
+a directory with no harness.yaml proceeding on the flags alone. An explicit
+flag SHALL win over the file's field. The command SHALL take:
+
+- `--project <dir>` — the existing AgentCore project to deploy into.
+  Required unless harness.yaml's `dispatch-agentcore-project` names it. The
+  command SHALL validate the directory exists and is an AgentCore project
+  (it carries `agentcore/agentcore.json` or `pyproject.toml`); a missing or
+  non-project directory SHALL fail the command before anything is written or
+  deployed.
+- `--name <harness-name>` — the name of the harness to add to the project.
+  Required unless harness.yaml's `dispatch-agentcore-harness` names it.
 - `--fleet <path>` (default `./fleet.yaml`) — the fleet file whose gateway
   the harness carries. The file SHALL name a `gateway` section with a URL
   carrying a scheme; a file that does not SHALL fail the command naming the
   fix.
-- `--model <alias>` (required) — the model alias the harness asks the
-  gateway for — the served name of the model the fleet serves.
-- `--instructions <text>` (optional) — the system prompt the harness carries.
-- `--memory on|off` (optional, default `on`) — the harness's agent memory.
-  `on` uses the service-managed memory — `{"managedMemoryConfiguration":{}}`,
-  the configuration the CLI scaffolds by default; `off` disables it —
+- `--model <alias>` — the model alias the harness asks the gateway for — the
+  served name of the model the fleet serves. Required unless harness.yaml's
+  `model` names it.
+- `--instructions <text>` (optional) — the system prompt the harness
+  carries; harness.yaml's `instructions` where the flag is not given.
+- `--memory on|off` (optional) — the harness's agent memory. `on` uses the
+  service-managed memory — `{"managedMemoryConfiguration":{}}`, the
+  configuration the CLI scaffolds by default; `off` disables it —
   `{"disabled":{}}`, so the harness runs stateless. A value other than `on`
-  or `off` SHALL fail the command naming the two values.
+  or `off` SHALL fail the command naming the two values. harness.yaml's
+  `memory` where the flag is not given, `on` where neither says.
 - `--skills <json>` (optional) — a JSON string of skill sources the harness
-  carries, passed through to the CLI.
+  carries, passed through to the CLI; harness.yaml's `skills` where the flag
+  is not given.
 - `--max-iterations <n>` / `--max-tokens <n>` / `--timeout-seconds <n>`
-  (optional) — the per-invocation limits the harness carries.
+  (optional) — the per-invocation limits the harness carries; harness.yaml's
+  `max-iterations`, `max-tokens` and `timeout-seconds` where the flags are
+  not given.
+- `--harness-config <path>` — the harness.yaml to read (default:
+  `./harness.yaml`, where one exists).
 
 The command SHALL load the fleet file, resolve the gateway's URL and token —
 the variable the section names, read from the environment first, then the
@@ -108,6 +145,22 @@ the harness's ARN where available.
   the project's harness is added via the CLI with the lite_llm model config
   carrying the gateway's address and the provider's ARN, and `agentcore
   deploy` runs in the project
+
+#### Scenario: The deploy reads harness.yaml where the flags do not
+
+- **WHEN** the user runs `spinloop runtime deploy` with no project, name or
+  model given, and harness.yaml — the file `--harness-config` names, else
+  `./harness.yaml` — carries `dispatch-agentcore-project`,
+  `dispatch-agentcore-harness` and `model`
+- **THEN** the deploy runs against the file's project, under the file's
+  harness name, carrying the file's model — and the file's memory,
+  instructions, skills and limits, where it carries them
+
+#### Scenario: An explicit flag wins over harness.yaml
+
+- **WHEN** the user runs `spinloop runtime deploy` with a flag harness.yaml
+  also carries a field for
+- **THEN** the flag's value is used, field by field
 
 #### Scenario: An existing credential provider is refreshed, not created
 
