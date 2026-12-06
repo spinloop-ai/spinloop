@@ -1108,6 +1108,77 @@ func TestWorkBoard_DetailOfAnEndedItemShowsItsKeptOutput(t *testing.T) {
 	if cmd := m.startTailRound(); cmd != nil {
 		t.Error("the tail kept polling the ended item after its one fetch")
 	}
+	// A reading that still shows the item ended owes the tail nothing:
+	// the stop stands.
+	wbRound(t, m)
+	if cmd := m.startTailRound(); cmd != nil {
+		t.Error("a reading that still shows the item ended resumed the tail")
+	}
+}
+
+func TestWorkBoard_AFailedFinalPollLeavesTheTailOwed(t *testing.T) {
+	a := newWBAPI(t, []orchestrator.ItemView{wbItem("bust", orchestrator.StateFailed)}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbKeys(t, m, "right", "right", "right", "enter") // the detail's round is in flight
+	// The API faults the ended item's poll: the pane carries the fault,
+	// and the tail stays owed — a failed poll ends nothing, the board
+	// keeping asking until the API answers again.
+	m.Update(workBoardTailMsg{gen: m.detailGen, err: errBoardTest, final: true})
+	if !strings.Contains(wbPlain(m.View()), "the API went quiet") {
+		t.Error("the ended item's pane carried no fault")
+	}
+	if m.tailDone {
+		t.Error("a failed poll ended the tail")
+	}
+	if cmd := m.startTailRound(); cmd == nil {
+		t.Fatal("the tail did not stay owed after the failed poll")
+	}
+}
+
+// The tail rides the tick: with a detail open, one tick drives one poll
+// and reschedules itself — the loop the program runs, driven by hand.
+// The tick's timer is the test's own, short, so the batch's reschedule
+// half is callable too.
+func TestWorkBoard_TailTickDrivesTheOpenDetail(t *testing.T) {
+	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateRunning)},
+		map[string]string{"crank": "first line\n"})
+	m := newWBTestModel(t, a)
+	// The test model fixes the cadences at an hour; the tick's timer is
+	// shortened here, after, so the batch's reschedule half is callable.
+	defer setVar(&workBoardTailInterval, 10*time.Millisecond)()
+	wbRound(t, m)
+	wbAct(t, m, "right", "enter")
+	a.setLog("crank", "first line\nsecond line\n")
+	before := a.callCount("GET /v1/items/crank/log")
+	_, cmd := m.Update(workBoardTailTickMsg{})
+	if cmd == nil {
+		t.Fatal("the tick with a detail open started nothing")
+	}
+	msg := cmd()
+	batch, ok := msg.(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("the tick answered %T, want the reschedule and the round", msg)
+	}
+	// The batch carries the tick's own reschedule and the round; each is
+	// run and folded in as the program would, the reschedule's short timer
+	// costing a beat rather than the test model's hour.
+	var landed bool
+	for _, c := range batch {
+		if tail, ok := c().(workBoardTailMsg); ok {
+			landed = true
+			m.Update(tail)
+		}
+	}
+	if !landed {
+		t.Fatal("the tick drove no poll")
+	}
+	if n := a.callCount("GET /v1/items/crank/log"); n != before+1 {
+		t.Errorf("the log was fetched %d time(s) more, want exactly one", n-before)
+	}
+	if view := wbPlain(m.View()); !strings.Contains(view, "second line") {
+		t.Errorf("the tick's poll did not land in the pane:\n%s", view)
+	}
 }
 
 func TestWorkBoard_DetailOfAnEndedItemWithNoOutputIsQuiet(t *testing.T) {
