@@ -215,7 +215,8 @@ also takes `--fleet` and `--api-token`; the show takes `--fleet`,
 `--api-token` and `--verbose`. The destroy removes exactly the gateway stack — no
 environment, instance, control-plane function or other stack — and is a
 no-op when the stack is not deployed. The `logs` signpost takes `--fleet`
-alone, to name the fleet file in the command it points at.
+alone, to name the fleet file in the command it points at — `SPINLOOP_FLEET`
+counts where the flag is absent.
 
 ## Reading the gateway's logs
 
