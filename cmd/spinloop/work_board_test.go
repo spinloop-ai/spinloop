@@ -1029,12 +1029,7 @@ func TestWorkBoard_DetailTailsAndStops(t *testing.T) {
 		map[string]string{"crank": "first line\n"})
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
-	wbKeys(t, m, "right", "enter") // openDetail starts the first round itself
-
-	// A first fetch shows what is there; an empty pane is a note, not a
-	// fault. The answer below is the one openDetail's started round is
-	// answering with — injected as the program would deliver it.
-	m.Update(workBoardTailMsg{gen: m.detailGen, log: "first line\n"})
+	wbAct(t, m, "right", "enter") // openDetail's own round is landed: the log so far
 	if !strings.Contains(wbPlain(m.View()), "first line") {
 		t.Error("the tail did not show the kept output")
 	}
@@ -1049,11 +1044,22 @@ func TestWorkBoard_DetailTailsAndStops(t *testing.T) {
 	if !strings.Contains(view, "second line") || strings.Count(view, "first line") != 1 {
 		t.Errorf("the tail did not append the suffix once:\n%s", view)
 	}
-	// The item ends: the tail stops, whatever the last poll brought standing.
+	// The item ends: the reading sees it, and the tail owes one final
+	// poll — the one that can carry what no earlier poll saw — and stops
+	// on it.
 	a.mu.Lock()
 	a.items[0].State = orchestrator.StateDone
 	a.mu.Unlock()
 	wbRound(t, m)
+	a.setLog("crank", "first line\nsecond line\nthe last line\n")
+	msg = m.startTailRound()
+	if msg == nil {
+		t.Fatal("the tail did not fetch the ended item's final output")
+	}
+	m.Update(msg())
+	if view := wbPlain(m.View()); !strings.Contains(view, "the last line") {
+		t.Errorf("the final poll's output did not land:\n%s", view)
+	}
 	if cmd := m.startTailRound(); cmd != nil {
 		t.Error("the tail kept polling an ended item")
 	}
@@ -1083,6 +1089,96 @@ func TestWorkBoard_DetailOfAnItemWithNoLogIsEmptyNotAFault(t *testing.T) {
 	view = wbPlain(m.View())
 	if !strings.Contains(view, "no longer in the list") {
 		t.Errorf("gone item left no note:\n%s", view)
+	}
+}
+
+func TestWorkBoard_DetailOfAnEndedItemShowsItsKeptOutput(t *testing.T) {
+	a := newWBAPI(t, []orchestrator.ItemView{wbItem("bust", orchestrator.StateFailed)},
+		map[string]string{"bust": "Error: no node could serve the model\n"})
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbAct(t, m, "right", "right", "right", "enter") // the Failed column's one card
+	view := wbPlain(m.View())
+	if !strings.Contains(view, "no node could serve the model") {
+		t.Errorf("an ended item's detail waited on a log that never came:\n%s", view)
+	}
+	if strings.Contains(view, "waiting for the log") {
+		t.Error("the pane still waits on the log")
+	}
+	if cmd := m.startTailRound(); cmd != nil {
+		t.Error("the tail kept polling the ended item after its one fetch")
+	}
+}
+
+func TestWorkBoard_DetailOfAnEndedItemWithNoOutputIsQuiet(t *testing.T) {
+	a := newWBAPI(t, []orchestrator.ItemView{wbItem("solo", orchestrator.StateDone)}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbAct(t, m, "right", "right", "enter") // the Done column's one card
+	view := wbPlain(m.View())
+	if !strings.Contains(view, "no kept output yet") {
+		t.Errorf("the ended item with no output carried no note:\n%s", view)
+	}
+	if strings.Contains(view, "waiting for the log") {
+		t.Error("the pane still waits on a log that never comes")
+	}
+	if cmd := m.startTailRound(); cmd != nil {
+		t.Error("the tail kept polling the ended item")
+	}
+}
+
+func TestWorkBoard_APollIssuedBeforeTheEndNeverEndsTheTail(t *testing.T) {
+	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateRunning)},
+		map[string]string{"crank": "first line\n"})
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbAct(t, m, "right", "enter")
+	// The poll goes out while the item still reads running; the item ends
+	// and the reading sees it before the poll lands.
+	msg := m.startTailRound()
+	if msg == nil {
+		t.Fatal("the tail did not poll")
+	}
+	a.mu.Lock()
+	a.items[0].State = orchestrator.StateDone
+	a.mu.Unlock()
+	wbRound(t, m)
+	m.Update(msg())
+	if m.tailDone {
+		t.Error("a poll issued before the end ended the tail on its own")
+	}
+	// The tail owes one more poll, issued after the end was seen: it
+	// brings the whole log — the lines the earlier poll could not have
+	// seen — and the tail stops on it.
+	cmd := m.startTailRound()
+	if cmd == nil {
+		t.Fatal("the tail did not poll once more after the end was seen")
+	}
+	a.setLog("crank", "first line\nthe last line\n")
+	m.Update(cmd())
+	if view := wbPlain(m.View()); !strings.Contains(view, "the last line") {
+		t.Errorf("the final output did not land:\n%s", view)
+	}
+	if cmd := m.startTailRound(); cmd != nil {
+		t.Error("the tail kept polling an ended item")
+	}
+}
+
+func TestWorkBoard_RetryRestartsTheEndedItemTail(t *testing.T) {
+	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateFailed)},
+		map[string]string{"crank": "the first spell's log\n"})
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbAct(t, m, "right", "right", "right", "enter")
+	// The item is retried — from another board, say — and the reading
+	// brings it back to the backlog: the tail owes polling again.
+	a.mu.Lock()
+	a.items[0].State = orchestrator.StateBacklog
+	a.items[0].Why = ""
+	a.mu.Unlock()
+	wbRound(t, m)
+	if cmd := m.startTailRound(); cmd == nil {
+		t.Fatal("the retried item's tail stayed ended")
 	}
 }
 
