@@ -924,6 +924,119 @@ func TestDashGatewayLifecycleEventsToggle(t *testing.T) {
 	}
 }
 
+// The hidden lifecycle lines must not evict the gateway's own output: the
+// retention window is worked out per stream, so the gateway's lines
+// accumulate while the events are hidden even when the runtime writes far
+// more lifecycle lines than the pane can hold — and the toggle still reveals
+// the lifecycle lines the unfiltered buffer holds.
+func TestDashGatewayHiddenEventsDoNotEvictGatewayLines(t *testing.T) {
+	origProbe := probeGatewayStack
+	probeGatewayStack = func(ctx context.Context) (string, error) {
+		return "/cloud-vm-llm/lambda/gateway", nil
+	}
+	defer func() { probeGatewayStack = origProbe }()
+	calls := 0
+	origFetch := fetchGatewayLogsFn
+	fetchGatewayLogsFn = func(ctx context.Context, region, group string, limit int, start time.Time) (cloud.LogResult, error) {
+		calls++
+		return cloud.LogResult{Events: []cloud.LogEvent{
+			{Timestamp: time.Now(), Source: cloud.LogSourceGateway, Message: fmt.Sprintf("gateway line %d", calls), ID: fmt.Sprintf("app-%d", calls)},
+			{Timestamp: time.Now(), Source: cloud.LogSourceGateway, Message: fmt.Sprintf("START RequestId: req-%d", calls), ID: fmt.Sprintf("start-%d", calls)},
+			{Timestamp: time.Now(), Source: cloud.LogSourceGateway, Message: fmt.Sprintf("END RequestId: req-%d", calls), ID: fmt.Sprintf("end-%d", calls)},
+			{Timestamp: time.Now(), Source: cloud.LogSourceGateway, Message: fmt.Sprintf("REPORT RequestId: req-%d\tDuration: 1 ms", calls), ID: fmt.Sprintf("report-%d", calls)},
+		}}, nil
+	}
+	defer func() { fetchGatewayLogsFn = origFetch }()
+
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		cursor:  0,
+		width:   80, height: 10, // avail = 10 - 5 - 3 = 2: less than a round's lifecycle lines
+	}
+	cmd := m.openGatewayDetail()
+	msg := runOpenedLogRound(t, cmd)
+	m2, _ := m.Update(msg)
+	mm := m2.(*dashModel)
+	// The first round: three lifecycle lines against a two-line pane. The
+	// gateway's own line must survive the round it arrived in.
+	view := mm.View()
+	if !strings.Contains(view, "gateway line 1") {
+		t.Errorf("the hidden lifecycle lines evicted the gateway's own line:\n%s", view)
+	}
+	// A second round: the gateway's lines accumulate — the hidden lines do
+	// not evict them, and both the pane can hold are shown.
+	mm.detailLog.busy = false
+	cmd2 := mm.startGatewayLogRound()
+	msg2, ok := cmd2().(dashGatewayLogMsg)
+	if !ok {
+		t.Fatalf("second round answered %T, want dashGatewayLogMsg", msg2)
+	}
+	m3, _ := mm.Update(msg2)
+	mm = m3.(*dashModel)
+	view = mm.View()
+	if !strings.Contains(view, "gateway line 1") || !strings.Contains(view, "gateway line 2") {
+		t.Errorf("the gateway's lines did not accumulate while the events were hidden:\n%s", view)
+	}
+	// The toggle still reveals the lifecycle lines the unfiltered buffer
+	// holds — the last two of the stream, which are the second round's
+	// END and REPORT.
+	m4, _ := mm.Update(dashKey("e"))
+	mm = m4.(*dashModel)
+	view = mm.View()
+	if !strings.Contains(view, "END RequestId: req-2") || !strings.Contains(view, "REPORT RequestId: req-2") {
+		t.Errorf("e did not show the lifecycle lines the buffer holds:\n%s", view)
+	}
+}
+
+// A round whose every event is a lambda lifecycle line leaves the pane saying
+// it is waiting — the gateway's own output has not arrived, even though the
+// log itself is: the pane reads the filtered stream, and the waiting line
+// stands in for the empty one rather than the pane blanking out.
+func TestDashGatewayLifecycleOnlyRoundSaysWaiting(t *testing.T) {
+	origProbe := probeGatewayStack
+	probeGatewayStack = func(ctx context.Context) (string, error) {
+		return "/cloud-vm-llm/lambda/gateway", nil
+	}
+	defer func() { probeGatewayStack = origProbe }()
+	origFetch := fetchGatewayLogsFn
+	fetchGatewayLogsFn = func(ctx context.Context, region, group string, limit int, start time.Time) (cloud.LogResult, error) {
+		return cloud.LogResult{Events: []cloud.LogEvent{
+			{Timestamp: time.Now(), Source: cloud.LogSourceGateway, Message: "START RequestId: abc Version: $LATEST", ID: "1"},
+			{Timestamp: time.Now().Add(time.Millisecond), Source: cloud.LogSourceGateway, Message: "REPORT RequestId: abc\tDuration: 1.46 ms\tMemory Size: 512 MB", ID: "2"},
+		}}, nil
+	}
+	defer func() { fetchGatewayLogsFn = origFetch }()
+
+	m := &dashModel{
+		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
+		results: []fleet.NodeResult{{Name: "a"}},
+		actions: make([]dashAction, 1),
+		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", token: "", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		cursor:  0,
+		width:   80, height: 24,
+	}
+	cmd := m.openGatewayDetail()
+	msg := runOpenedLogRound(t, cmd)
+	m2, _ := m.Update(msg)
+	mm := m2.(*dashModel)
+	if !mm.gw.cloudDeployed {
+		t.Fatal("the round did not fold: the probe's answer is missing")
+	}
+	if mm.gw.shownLog != "" {
+		t.Errorf("a lifecycle-only round folded into the filtered stream: %q", mm.gw.shownLog)
+	}
+	view := mm.View()
+	if !strings.Contains(view, "waiting for the log") {
+		t.Errorf("the pane does not say it is waiting:\n%s", view)
+	}
+	if strings.Contains(view, "START RequestId") || strings.Contains(view, "REPORT RequestId") {
+		t.Errorf("the lifecycle lines are shown despite the toggle being off:\n%s", view)
+	}
+}
+
 // The filter keeps an app line that happens to start with a lifecycle word:
 // each family is told apart from one by the fields the runtime writes with it —
 // the request's id on the per-invocation lines, the measured field on the
@@ -954,31 +1067,23 @@ func TestLambdaLifecycleLine(t *testing.T) {
 			t.Errorf("lambdaLifecycleLine(%q) = %v, want %v", tc.line, got, tc.want)
 		}
 	}
-	lines := []string{
-		"START RequestId: abc Version: $LATEST",
-		"INIT_START Runtime Version: provided:al2.v143 Runtime Version ARN: arn:aws:lambda:us-east-1::runtime:abc",
-		"gateway serving request",
-		"REPORT RequestId: abc\tDuration: 1.46 ms",
-		"gateway line two",
-	}
-	got := dropLambdaLifecycleLines(lines)
-	if len(got) != 2 || got[0] != "gateway serving request" || got[1] != "gateway line two" {
-		t.Errorf("dropLambdaLifecycleLines = %q", got)
-	}
 }
 
 // The gateway's pane trims to the rows the pane can hold — the same bound
 // the node pane applies — so a long session never grows an unbounded buffer.
+// Both buffers carry the lines here: every line is the gateway's own, so
+// the card's filtered stream is the pane's stream.
 func TestDashGatewayLogTrimsToPane(t *testing.T) {
+	lines := "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n"
 	m := &dashModel{
 		entries: []dashEntry{{name: "a", kind: fleet.KindDaemon, node: newFakeDashNode("stopped")}},
 		results: []fleet.NodeResult{{Name: "a"}},
 		actions: make([]dashAction, 1),
-		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", cursor: cloud.NewFollowCursor(cloud.FollowOverlap)},
+		gw:      &dashGateway{name: "gw", url: "http://127.0.0.1:9999", cursor: cloud.NewFollowCursor(cloud.FollowOverlap), shownLog: lines},
 		cursor:  0,
 		width:   80, height: 10, // avail = 10 - 5 - 3 = 2
 		detail:    true,
-		detailLog: detailLogPane{content: "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n"},
+		detailLog: detailLogPane{content: lines},
 	}
 	view := m.View()
 	if strings.Contains(view, "l1\n") || strings.Contains(view, "l2\n") || strings.Contains(view, "l8\n") {
