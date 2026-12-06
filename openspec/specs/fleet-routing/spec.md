@@ -511,8 +511,8 @@ that says so.
 
 A launch whose effective fleet file — one given by `--fleet`/`-f` or by
 `SPINLOOP_FLEET`, or the `./fleet.yaml` in the working directory where the worn
-Spinloop was not named explicitly — declares a `gateway` section SHALL route at that gateway
-the way a launch routes at an endpoint: the section's address SHALL be
+Spinloop was not named explicitly — declares a `gateway` section SHALL route at
+that gateway as a launch routes at an endpoint: the section's address SHALL be
 written as the applied provider's base URL, with the OpenAI-compatible
 prefix appended when it carries no path, and SHALL be placed in the launched
 agent's environment as `OPENAI_BASE_URL`.

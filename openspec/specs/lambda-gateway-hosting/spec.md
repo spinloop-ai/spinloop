@@ -11,15 +11,12 @@ no extra infrastructure beyond the control plane the fleet already runs on.
 ### Requirement: Deploying the gateway to Lambda
 
 
-The CLI SHALL provide `spinloop gateway deploy`, which SHALL name the fleet
-file to serve by `--fleet <path>` or by `SPINLOOP_FLEET`, build the gateway for
-the Lambda runtime, stage the function ZIP with the fleet file and every
-Spinloop source it names baked in, deploy the gateway stack through the
-existing `remote/` CDK project, and print the Function URL to name in the fleet
-file's gateway section. The deploy SHALL NOT create any Elastic IP, EC2
-instance or environment, and SHALL NOT start an AMI bake. With neither the flag
-nor the variable, the deploy SHALL fail naming both ways to give the file,
-before anything is built.
+The CLI SHALL provide `spinloop gateway deploy`, naming the fleet file to
+serve by `--fleet <path>` or `SPINLOOP_FLEET`, building the gateway for the
+Lambda runtime, staging the function ZIP with the fleet file and every
+Spinloop source it names baked in, deploying the gateway stack through the
+existing `remote/` CDK project, and printing the Function URL to name in the
+fleet file's gateway section.
 
 
 #### Scenario: A successful deploy yields the gateway
@@ -42,6 +39,14 @@ before anything is built.
 - **WHEN** the user runs `spinloop gateway deploy` with no `--fleet` and
   `SPINLOOP_FLEET` naming a file
 - **THEN** that file is the one staged and served
+
+### Requirement: The gateway deploy creates no compute and no bake
+
+
+The gateway deploy SHALL NOT create any Elastic IP, EC2 instance or
+environment, and SHALL NOT start an AMI bake: the gateway stack is the whole
+of what it builds. With neither `--fleet` nor `SPINLOOP_FLEET`, it SHALL fail
+naming both ways to give the fleet file, before anything is built.
 
 #### Scenario: Neither flag nor variable fails naming both
 

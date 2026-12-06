@@ -644,17 +644,8 @@ credentials are missing or expired SHALL fail as it does on any other path.
 The `SPINLOOP_FLEET` environment variable SHALL name the fleet file for every
 command that takes a `--fleet` flag but was given none. It SHALL rank below an
 explicit `--fleet`/`-f` flag and above the working directory's `./fleet.yaml`,
-so a command given the flag is unaffected, and the variable changes which
-fleet file the command acts on — it never changes whether a fleet is required.
-
-The variable SHALL count as naming the fleet file explicitly, the way
-`SPINLOOP_ALIAS`'s Spinloop is: it SHALL beat a `fleet.yaml` discovered in the
-working directory, and `--node` SHALL narrow within the file it names, with no
-fall-through to the control plane — only a discovered `fleet.yaml` answers to
-the plane. A command that would fail for want of a fleet SHALL name the
-variable among the ways to give one.
-
-An empty or unset `SPINLOOP_FLEET` SHALL have no effect.
+and it never changes whether a fleet is required. An empty or unset
+`SPINLOOP_FLEET` SHALL have no effect.
 
 #### Scenario: The variable names the fleet
 
@@ -669,6 +660,21 @@ An empty or unset `SPINLOOP_FLEET` SHALL have no effect.
 - **THEN** `./other.yaml` is the fleet the command acts on, and the variable is
   ignored
 
+#### Scenario: Unset changes nothing
+
+- **WHEN** `SPINLOOP_FLEET` is unset or empty and a command that acts on a
+  fleet runs with no `--fleet`
+- **THEN** the working directory's `fleet.yaml` is used, exactly as before
+
+### Requirement: The fleet variable counts as naming the fleet
+
+`SPINLOOP_FLEET` SHALL count as naming the fleet file explicitly, the way
+`SPINLOOP_ALIAS`'s Spinloop is: it SHALL beat a `fleet.yaml` discovered in the
+working directory, and `--node` SHALL narrow within the file it names, with no
+fall-through to the control plane — only a discovered `fleet.yaml` answers to
+the plane. A command that would fail for want of a fleet SHALL name the
+variable among the ways to give one.
+
 #### Scenario: The variable counts as a stated fleet for --node
 
 - **WHEN** `SPINLOOP_FLEET=./cluster.yaml` is set and the command runs with
@@ -677,23 +683,16 @@ An empty or unset `SPINLOOP_FLEET` SHALL have no effect.
 - **THEN** the command fails naming `./cluster.yaml` and its known nodes, and
   does not resolve `ghost` on the plane
 
-#### Scenario: Unset changes nothing
-
-- **WHEN** `SPINLOOP_FLEET` is unset or empty and a command that acts on a
-  fleet runs with no `--fleet`
-- **THEN** the working directory's `fleet.yaml` is used, exactly as before
-
 ### Requirement: Resolution of fleet and node targets
 
 
 Every command that acts on a fleet — the `spinloop fleet` group, and the
 top-level verbs that read one — SHALL resolve the fleet the same way, from
-the flags and the environment given: `--node <name>` names a single cloud node
+the flags and environment given: `--node <name>` names a single cloud node
 on the plane the caller's credentials and region resolve, `--fleet <path>`
 names a fleet file, `SPINLOOP_FLEET` names one where the flag is absent, and
 with neither the fleet file is `./fleet.yaml` in the working directory. One
-rule serves every such command, so a target means the same thing wherever it
-is given.
+rule serves every such command.
 
 
 #### Scenario: Default resolution
