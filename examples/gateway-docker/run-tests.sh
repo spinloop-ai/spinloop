@@ -635,18 +635,27 @@ test_orchestrator_works_the_backlog() {
   mkdir -p "${sandbox}/bin" "${sandbox}/home" "${sandbox}/work/a" \
     "${sandbox}/work/b" "${sandbox}/work/c"
 
-  # The agent: record what it was launched with and its key, then take its
-  # time, so two items are in flight at once and a third must wait. It also
-  # makes one real call at the gateway, addressed the way its own config
-  # tells it: the round trip this run must prove.
+  # The agent: record what it was launched with and the key its own config
+  # names, then take its time, so two items are in flight at once and a third
+  # must wait. It also makes one real call at the gateway, addressed the way
+  # its own config tells it: the round trip this run must prove.
   cat > "${sandbox}/bin/opencode" <<'STUB'
 #!/usr/bin/env bash
-echo "key=${OPENAI_API_KEY:-<unset>}" > key.txt
 echo "$@" > args.txt
+# The key the agent's own config names, read the way opencode reads it: a
+# {file:…} reference is the file itself, so the round trip below proves the
+# managed token file, not merely the environment.
+ref="$(sed -n 's/.*"apiKey"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+  "${XDG_CONFIG_HOME}/opencode/opencode.json" 2>/dev/null | head -1)"
+key="${OPENAI_API_KEY:-<unset>}"
+case "${ref}" in
+  \{file:\}*}) key="$(cat "${ref:6:${#ref}-7}" 2>/dev/null)" ;;
+esac
+echo "key=${key}" > key.txt
 base="$(sed -n 's/.*"baseURL"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
   "${XDG_CONFIG_HOME}/opencode/opencode.json" 2>/dev/null | head -1)"
-if [ -n "${base}" ] && [ -n "${OPENAI_API_KEY}" ]; then
-  curl -fsS -X POST -H "Authorization: Bearer ${OPENAI_API_KEY}" \
+if [ -n "${base}" ] && [ -n "${key}" ] && [ "${key}" != "<unset>" ]; then
+  curl -fsS -X POST -H "Authorization: Bearer ${key}" \
     -H 'Content-Type: application/json' \
     -d '{"model":"fake-model","messages":[{"role":"user","content":"hi"}]}' \
     "${base%/}/chat/completions" > reply.txt 2>reply.err
@@ -705,9 +714,10 @@ EOF
   assert_equals "the items ended done" "$(state_count done)" "3"
   assert_equals "the fleet's total held the in-flight count" "${max_inflight}" "2"
   assert_contains "the tagged item took the node carrying its tag" \
-    "$(cat "${sandbox}/work/a/workspace/args.txt")" "spinloop-orchestrator-node-a"
-  assert_contains "an untagged item ran too" \
-    "$(cat "${sandbox}/work/b/workspace/args.txt")" "spinloop-orchestrator-"
+    "$(grep -A7 '"a": {' "${HERE}/.orch-sandbox/work.yaml.state.json")" \
+    '"node": "node-a"'
+  assert_contains "the dispatch's provider is keyed by the gateway, not the node" \
+    "$(cat "${sandbox}/work/b/workspace/args.txt")" "gateway-1-2-7-0-0-1-4000/"
   assert_contains "the agent was given the gateway's token as its key" \
     "$(cat "${sandbox}/work/a/workspace/key.txt")" "key=${GATEWAY_TOKEN}"
   assert_contains "the agent's inference reached the gateway, at the address its config named" \

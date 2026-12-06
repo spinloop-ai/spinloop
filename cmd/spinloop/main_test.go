@@ -698,25 +698,6 @@ func TestFetchGatewayModels_Malformed(t *testing.T) {
 	}
 }
 
-// TestGatewayProviderKey covers the slugging used to key a gateway-routed
-// selection's provider block: lowercased, non-alphanumerics collapsed to a
-// single hyphen, and a sensible fallback when the label slugs to nothing.
-func TestGatewayProviderKey(t *testing.T) {
-	cases := []struct{ label, want string }{
-		{"localhost:4000", "gateway-localhost-4000"},
-		{"remote-llms", "gateway-remote-llms"},
-		{"Remote LLMs", "gateway-remote-llms"},
-		{"127.0.0.1:4000", "gateway-127-0-0-1-4000"},
-		{"---", "gateway"},
-		{"", "gateway"},
-	}
-	for _, c := range cases {
-		if got := gatewayProviderKey(c.label); got != c.want {
-			t.Errorf("gatewayProviderKey(%q) = %q, want %q", c.label, got, c.want)
-		}
-	}
-}
-
 func TestCmdInitProviders_DefaultPath(t *testing.T) {
 	dir := t.TempDir()
 	old, err := os.Getwd()

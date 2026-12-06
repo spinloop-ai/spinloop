@@ -50,7 +50,7 @@ func TestDispatch_WrapperRunsStartupThenHarnessThenShutdown(t *testing.T) {
 	bin := stubAgent(t)
 
 	h := &fakeHarness{name: "opencode", bin: bin}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", false).
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false).
 		WithHarnessConfig(HarnessConfig{Startup: "echo from-startup", Shutdown: "echo from-shutdown"})
 
 	logPath := filepath.Join(work, "a.log")
@@ -90,7 +90,7 @@ func TestDispatch_AFailingStartupScriptFailsBeforeTheHarnessRuns(t *testing.T) {
 	bin := stubAgent(t)
 
 	h := &fakeHarness{name: "opencode", bin: bin}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", false).
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false).
 		WithHarnessConfig(HarnessConfig{Startup: "exit 3", Shutdown: "echo from-shutdown"})
 
 	logPath := filepath.Join(work, "a.log")
@@ -133,7 +133,7 @@ func TestDispatch_AbortRunsShutdownAfterStoppingTheHarness(t *testing.T) {
 	}
 
 	h := &fakeHarness{name: "opencode", bin: bin}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", false).
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false).
 		WithHarnessConfig(HarnessConfig{Shutdown: "echo from-shutdown"})
 
 	logPath := filepath.Join(work, "a.log")

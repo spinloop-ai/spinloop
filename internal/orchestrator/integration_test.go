@@ -134,7 +134,7 @@ func liveConfig(t *testing.T, gw *httptest.Server, itemsPath, agent string, crea
 		Gateway:    gw.URL,
 		ItemsPath:  itemsPath,
 		Topologist: NewGatewayTopologist(gw.URL, integrationToken),
-		Dispatcher: NewDispatcher(&fakeHarness{name: "opencode", bin: agent}, gw.URL, integrationToken, createItemDirs),
+		Dispatcher: NewDispatcher(&fakeHarness{name: "opencode", bin: agent}, gw.URL, "it-gw", integrationToken, createItemDirs),
 		Tick:       10 * time.Millisecond,
 	}
 }
@@ -255,8 +255,11 @@ func TestIntegration_ItemsTakeTheNodeTheFleetShapes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(args), "spinloop-orchestrator-both") || !strings.Contains(string(args), "org/both-model") {
+		if !strings.Contains(string(args), "gateway-it-gw/org/both-model") {
 			t.Errorf("the item should have run against the node carrying both tags, got: %s", args)
+		}
+		if st := readState(t, itemsPath).Items["a"]; st.Node != "both" {
+			t.Errorf("the item should have been matched to the node carrying both tags, got node %q", st.Node)
 		}
 	})
 
@@ -289,8 +292,11 @@ func TestIntegration_ItemsTakeTheNodeTheFleetShapes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(args), "spinloop-orchestrator-run") || !strings.Contains(string(args), "org/run-model") {
+		if !strings.Contains(string(args), "gateway-it-gw/org/run-model") {
 			t.Errorf("the item should have run against the running node, got: %s", args)
+		}
+		if st := readState(t, itemsPath).Items["a"]; st.Node != "run" {
+			t.Errorf("the item should have been matched to the running node, got node %q", st.Node)
 		}
 	})
 

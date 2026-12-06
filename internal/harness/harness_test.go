@@ -718,3 +718,104 @@ func TestOpencodeApplyNamesTheStoredKeyFile(t *testing.T) {
 		t.Errorf("config should reference the key file and not hold the key:\n%s", config)
 	}
 }
+
+// TestOpencodeApplyWithManagedTokenFile checks that a selection carrying a
+// managed token file — a gateway whose token spinloop holds — renders the
+// block's key as a reference to that file rather than to the key variable, so
+// a config loader started without the token still reads it, and that the note
+// names the file. The token's value must appear nowhere.
+func TestOpencodeApplyWithManagedTokenFile(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	cat, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := Lookup("opencode")
+	tokenPath := "/spinloop-test/gateway-tokens/gateway-gw-example"
+	sel := spinloop.Selection{
+		Provider:   "openai-compatible",
+		Model:      "m1",
+		BaseURL:    "https://gw.example/v1",
+		APIKeyFile: tokenPath,
+	}
+	resolve := func(name string) string {
+		if name == "OPENAI_API_KEY" {
+			return "sekret"
+		}
+		return ""
+	}
+	sum, err := h.Apply(cat.Providers["openai-compatible"], sel, 0, 0, true, resolve)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	config, err := os.ReadFile(sum.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(config), catalog.FileRef(tokenPath)) {
+		t.Errorf("config should reference the managed token file:\n%s", config)
+	}
+	if strings.Contains(string(config), "sekret") || strings.Contains(string(config), "{env:OPENAI_API_KEY}") {
+		t.Errorf("config should hold neither the token nor the variable reference:\n%s", config)
+	}
+	want := "API key read from " + tokenPath + " when opencode runs."
+	if !strings.Contains(strings.Join(sum.Notes, "\n"), want) {
+		t.Errorf("notes = %q, want %q", sum.Notes, want)
+	}
+}
+
+// TestPiAndLucinateIgnoreManagedTokenFile checks that the harnesses which
+// resolve their key in the launched agent's own process ignore the field:
+// neither config carries a file reference, Pi keeping its "$ENV_VAR"
+// interpolation and lucinate its keyless connection.
+func TestPiAndLucinateIgnoreManagedTokenFile(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+
+	cat, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(name string) string {
+		if name == "OPENAI_API_KEY" {
+			return "sekret"
+		}
+		return ""
+	}
+	sel := spinloop.Selection{
+		Provider:   "openai-compatible",
+		Model:      "m1",
+		BaseURL:    "https://gw.example/v1",
+		APIKeyFile: "/spinloop-test/gateway-tokens/gateway-gw-example",
+	}
+
+	pi, _ := Lookup("pi")
+	piSum, err := pi.Apply(cat.Providers["openai-compatible"], sel, 0, 0, true, resolve)
+	if err != nil {
+		t.Fatalf("pi Apply: %v", err)
+	}
+	piConfig, err := os.ReadFile(piSum.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(piConfig), "{file:") {
+		t.Errorf("pi config should carry no file reference:\n%s", piConfig)
+	}
+	if !strings.Contains(string(piConfig), "$OPENAI_API_KEY") {
+		t.Errorf("pi config should keep the environment interpolation:\n%s", piConfig)
+	}
+
+	luc, _ := Lookup("lucinate")
+	lucSum, err := luc.Apply(cat.Providers["openai-compatible"], sel, 0, 0, true, resolve)
+	if err != nil {
+		t.Fatalf("lucinate Apply: %v", err)
+	}
+	lucConfig, err := os.ReadFile(lucSum.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(lucConfig), "{file:") {
+		t.Errorf("lucinate config should carry no file reference:\n%s", lucConfig)
+	}
+}

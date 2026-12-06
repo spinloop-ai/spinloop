@@ -50,7 +50,7 @@ func testDockerHarness(t *testing.T) harness.Harness {
 func testDockerLauncher(t *testing.T, h harness.Harness, image string) (*dockerLauncher, *dockerRunRecorder, string) {
 	t.Helper()
 	work := t.TempDir()
-	l := NewDockerLauncher(h, "http://gateway:4000", "the-token", image, false)
+	l := NewDockerLauncher(h, "http://gateway:4000", "gw", "the-token", image, false)
 	rec := &dockerRunRecorder{}
 	l.run = rec.run
 	return l, rec, work
@@ -83,8 +83,17 @@ func TestDockerLaunch_RendersAScopedConfigPerItem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("item a's config should be on disk: %v", err)
 	}
-	if !strings.Contains(string(dataA), "spinloop-orchestrator-n") {
-		t.Errorf("the rendered config should carry the node's provider, got %s", dataA)
+	if !strings.Contains(string(dataA), "gateway-gw") {
+		t.Errorf("the rendered config should carry the gateway's provider, got %s", dataA)
+	}
+	// The container's own opencode resolves an environment reference — its
+	// service inherits the container environment carrying the token — so the
+	// docker config keeps the variable's reference and carries no file one.
+	if !strings.Contains(string(dataA), "{env:OPENAI_API_KEY}") {
+		t.Errorf("the rendered config should reference the key variable, got %s", dataA)
+	}
+	if strings.Contains(string(dataA), "{file:") {
+		t.Errorf("the rendered config should carry no file reference, got %s", dataA)
 	}
 	if _, err := os.Stat(filepath.Join(ItemConfigDir(dirB), "opencode.json")); err != nil {
 		t.Errorf("item b's config should be on disk: %v", err)
@@ -182,7 +191,7 @@ func TestDockerLaunch_BuildsTheExpectedInvocation(t *testing.T) {
 		"-e OPENAI_API_KEY=the-token",
 		"-e FOO=bar",
 		"spinloop/agent:test",
-		"opencode run -m spinloop-orchestrator-gpu-1/org/model --auto fix it",
+		"opencode run -m gateway-gw/org/model --auto fix it",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("the invocation should carry %q, got:\n%s", want, joined)
@@ -209,7 +218,7 @@ func TestDockerLaunch_BuildsTheExpectedInvocation(t *testing.T) {
 func TestDockerLaunch_ALoopbackGatewayReachesTheContainerViaDockerInternal(t *testing.T) {
 	h := testDockerHarness(t)
 	work := t.TempDir()
-	l := NewDockerLauncher(h, "http://localhost:4000", "the-token", "spinloop/agent:test", false)
+	l := NewDockerLauncher(h, "http://localhost:4000", "gw", "the-token", "spinloop/agent:test", false)
 	rec := &dockerRunRecorder{}
 	l.run = rec.run
 

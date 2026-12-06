@@ -9,6 +9,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/spinloop-ai/spinloop/internal/catalog"
+	"github.com/spinloop-ai/spinloop/internal/config"
+	"github.com/spinloop-ai/spinloop/internal/fleet"
 )
 
 // codeFleetDir writes a fleet file and a Spinloop into a temp dir and moves
@@ -254,7 +258,7 @@ func newModelsGatewayWithSizes(t *testing.T, wantToken string, sizeFor func(stri
 // config under for a gateway with no explicit gateway.name: mirrors
 // GatewayConfig.Label() falling back to the address's host.
 func gatewayKeyForTest(gw *httptest.Server) string {
-	return gatewayProviderKey(strings.TrimPrefix(gw.URL, "http://"))
+	return fleet.GatewayProviderKey(strings.TrimPrefix(gw.URL, "http://"))
 }
 
 // No Spinloop given, no directory to find one beside, the fleet file names a
@@ -330,6 +334,90 @@ func TestCodeFleetNoSpinloopUsesGatewayModels(t *testing.T) {
 	host := strings.TrimPrefix(gw.URL, "http://")
 	if name, _ := entry["name"].(string); name != "Gateway ("+host+")" {
 		t.Errorf("name = %q, want it to read like the gateway label pattern (e.g. %q)", name, "Gateway ("+host+")")
+	}
+}
+
+// A gateway-routed launch delivers the gateway token as a managed token file:
+// the block's apiKey references the file by path — the config loader reads it
+// itself, whatever the environment of the process doing the loading — the file
+// exists owner-only holding the token, and removing the block takes the file
+// with it.
+func TestCodeFleetGatewayTokenIsAManagedFile(t *testing.T) {
+	home := isolateConfig(t)
+	gw := newModelsGateway(t, "gw-token", []string{"m1"})
+	t.Setenv("GATEWAY_TOKEN", "gw-token")
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("OPENAI_BASE_URL", "")
+	argsFile := filepath.Join(t.TempDir(), "args")
+	envFile := filepath.Join(t.TempDir(), "env")
+	stubHarnessBinaryWithEnv(t, argsFile, envFile)
+
+	codeFleetDir(t,
+		"nodes:\n  - name: dead\n    host: 127.0.0.1\n    port: 1\ngateway:\n  url: "+gw.URL+"\n  tokenEnv: GATEWAY_TOKEN\n",
+		"")
+	captureStdout(t, func() {
+		if err := cmdCode([]string{"--fleet", "fleet.yaml"}); err != nil {
+			t.Fatalf("cmdCode: %v", err)
+		}
+	})
+	configPath := filepath.Join(home, ".config", "opencode", "opencode.json")
+	cfgBytes, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("the harness config was not written: %v", err)
+	}
+	if strings.Contains(string(cfgBytes), "gw-token") {
+		t.Errorf("the token's value must not appear in the harness config:\n%s", cfgBytes)
+	}
+	wantKey := gatewayKeyForTest(gw)
+	tokenPath, err := config.GatewayTokenPath(wantKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(cfgBytes, &root); err != nil {
+		t.Fatalf("opencode.json not valid JSON: %v", err)
+	}
+	provider, _ := root["provider"].(map[string]any)
+	entry, ok := provider[wantKey].(map[string]any)
+	if !ok {
+		t.Fatalf("provider %q not found in %v", wantKey, provider)
+	}
+	opts, _ := entry["options"].(map[string]any)
+	if apiKey, _ := opts["apiKey"].(string); apiKey != catalog.FileRef(tokenPath) {
+		t.Errorf("apiKey = %q, want the token file reference %q", apiKey, catalog.FileRef(tokenPath))
+	}
+	data, err := os.ReadFile(tokenPath)
+	if err != nil {
+		t.Fatalf("the token file was not written: %v", err)
+	}
+	if string(data) != "gw-token" {
+		t.Errorf("token file contents = %q, want %q", data, "gw-token")
+	}
+	if fi, err := os.Stat(tokenPath); err != nil {
+		t.Fatal(err)
+	} else if fi.Mode().Perm() != 0o600 {
+		t.Errorf("token file mode = %v, want 0600", fi.Mode().Perm())
+	}
+
+	// Removing the block takes the token file with it.
+	captureStdout(t, func() {
+		if _, err := rootExec(t, "harness", "remove", "-p", wantKey); err != nil {
+			t.Fatalf("harness remove: %v", err)
+		}
+	})
+	if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
+		t.Errorf("the token file should be removed with the block (stat err = %v)", err)
+	}
+	cfgBytes, err = os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(cfgBytes, &root); err != nil {
+		t.Fatalf("opencode.json not valid JSON after removal: %v", err)
+	}
+	provider, _ = root["provider"].(map[string]any)
+	if _, ok := provider[wantKey]; ok {
+		t.Errorf("provider %q should be gone after removal", wantKey)
 	}
 }
 

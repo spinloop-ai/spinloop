@@ -198,10 +198,24 @@ An admitted item is launched as the harness's non-interactive single-task
 form — `opencode run` or `pi --print` — in the item's workspace directory
 (`<dir>/workspace/`, see [What it keeps](#what-it-keeps)). The model it
 runs against is the gateway and the chosen node: the node's model, under a
-provider the orchestrator writes into the harness config for the run, with the
-gateway's OpenAI-compatible address as the base URL — its address plus `/v1`
-where it names none — and the gateway's token as the key. A
-harness with no single-task form — lucinate — is refused at startup, naming it.
+provider the orchestrator writes into the harness config for the run, keyed
+and named by the gateway — "Gateway (<label>)", the fleet file's `gateway`
+`name` where it gives one, the gateway's address otherwise, the same shape a
+gateway-routed launch configures — with the gateway's OpenAI-compatible
+address as the base URL, its address plus `/v1` where it names none. The
+gateway's token is the key, delivered as a managed token file: the
+orchestrator writes it owner-only (`0600`) under spinloop's config directory
+and the provider block references it by path, so the harness reads the token
+itself when it loads its config, whatever the environment of the process
+doing the loading — opencode's background service, typically, was started
+without the token, and an environment reference would resolve to nothing.
+The file's life is the block's: rewritten whenever the block is written,
+removed when `spinloop harness remove` takes the block with it. The docker
+backend reaches the token differently — through the container's own
+environment, which its config resolves there — and the Pi harness, which
+resolves its key in the launched agent's own process, keeps the environment
+reference and the variable in the agent's environment. A harness with no
+single-task form — lucinate — is refused at startup, naming it.
 
 opencode's launch carries `--auto`: with no terminal for a permission prompt
 to reach, one otherwise blocks the item forever, or is auto-rejected off a
