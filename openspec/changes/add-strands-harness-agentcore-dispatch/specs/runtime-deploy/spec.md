@@ -99,9 +99,9 @@ flag SHALL win over the file's field. The command SHALL take:
 - `--instructions <text>` (optional) — the system prompt the harness
   carries; harness.yaml's `instructions` where the flag is not given.
 - `--memory on|off` (optional) — the harness's agent memory. `on` uses the
-  service-managed memory — `{"managedMemoryConfiguration":{}}`, the
+  service-managed memory — `{"mode":"managed"}`, the
   configuration the CLI scaffolds by default; `off` disables it —
-  `{"disabled":{}}`, so the harness runs stateless. A value other than `on`
+  `{"mode":"disabled"}`, so the harness runs stateless. A value other than `on`
   or `off` SHALL fail the command naming the two values. harness.yaml's
   `memory` where the flag is not given, `on` where neither says.
 - `--skills <json>` (optional) — a JSON string of skill sources the harness
@@ -128,7 +128,7 @@ resource's ARN pattern. The command SHALL then run `agentcore add harness`
 in the project with the harness name, the lite_llm model config
 (`{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>/v1",
 "apiKeyArn":"<provider-arn>"}`), the memory config (`--memory
-{"managedMemoryConfiguration":{}}` when `on`, `--memory {"disabled":{}}` when
+{"mode":"managed"}` when `on`, `--memory {"mode":"disabled"}` when
 `off`), the system prompt and any optional skills and limits — the CLI writes
 `app/<name>/harness.yaml` + `system-prompt.md` and registers the harness in
 `agentcore.json`. The command SHALL then run `agentcore deploy` in the
@@ -171,9 +171,9 @@ the harness's ARN where available.
 #### Scenario: The memory setting is carried by the harness
 
 - **WHEN** the user runs `spinloop runtime deploy` with `--memory off`
-- **THEN** the harness is added carrying `--memory {"disabled":{}}`, so it
+- **THEN** the harness is added carrying `--memory {"mode":"disabled"}`, so it
   runs stateless; with `--memory on` (or no `--memory`) the harness is added
-  carrying `--memory {"managedMemoryConfiguration":{}}`
+  carrying `--memory {"mode":"managed"}`
 
 #### Scenario: An invalid memory value fails before anything is written
 

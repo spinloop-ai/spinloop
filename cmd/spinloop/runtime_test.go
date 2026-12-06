@@ -149,7 +149,7 @@ func TestRuntimeDeploy_HappyPath(t *testing.T) {
 	if !strings.Contains(add, `"apiKeyArn":"arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"`) {
 		t.Errorf("add invocation should carry the credential provider ARN: %q", add)
 	}
-	if !strings.Contains(add, `--memory {"managedMemoryConfiguration":{}}`) {
+	if !strings.Contains(add, `--memory {"mode":"managed"}`) {
 		t.Errorf("add invocation should carry the managed memory config by default: %q", add)
 	}
 	if strings.Contains(add, "--api-key") {
@@ -366,10 +366,10 @@ func TestRuntimeDeploy_MemoryOff(t *testing.T) {
 		t.Fatalf("CLI invocations = %d, want 4: %v", len(*calls), *calls)
 	}
 	add := strings.Join((*calls)[2].Args, " ")
-	if !strings.Contains(add, `--memory {"disabled":{}}`) {
+	if !strings.Contains(add, `--memory {"mode":"disabled"}`) {
 		t.Errorf("add invocation should carry the disabled memory config: %q", add)
 	}
-	if strings.Contains(add, "managedMemoryConfiguration") {
+	if strings.Contains(add, `"mode":"managed"`) {
 		t.Errorf("add invocation should not carry the managed memory config: %q", add)
 	}
 }
@@ -511,7 +511,7 @@ func TestRuntimeDeploy_HarnessYamlCarriesDeployConfig(t *testing.T) {
 	})
 	joined := strings.Join((*calls)[2].Args, " ")
 	for _, want := range []string{
-		`--memory {"disabled":{}}`,
+		`--memory {"mode":"disabled"}`,
 		"--system-prompt be kind",
 		"--skills []",
 		"--max-iterations 15",
