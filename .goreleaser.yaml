@@ -38,7 +38,7 @@ brews:
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     homepage: "https://github.com/spinloop-ai/spinloop"
     description: "Configure opencode provider catalogues"
-    license: "MIT"
+    license: "Apache-2.0"
     # Publish into Formula/ — Homebrew ignores root-level .rb files once a tap
     # has a Formula directory (the shared tap already has one for other casks).
     directory: Formula
