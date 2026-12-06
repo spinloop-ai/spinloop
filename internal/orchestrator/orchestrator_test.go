@@ -15,9 +15,25 @@ import (
 	"time"
 
 	"github.com/spinloop-ai/spinloop/internal/catalog"
+	"github.com/spinloop-ai/spinloop/internal/config"
 	"github.com/spinloop-ai/spinloop/internal/harness"
 	"github.com/spinloop-ai/spinloop/internal/spinloop"
 )
+
+// TestMain points spinloop's own config directory — where the dispatcher's
+// managed gateway token files live — at a temp dir for the whole package run,
+// so no test writes to the host's config.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "spinloop-orchestrator-config")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Setenv(config.DirEnvVar, dir)
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
 
 // --- fixtures ---------------------------------------------------------------
 
@@ -684,7 +700,7 @@ func TestDispatch_RunsTheAgentOneShotInTheItemsWorkspaceDirectory(t *testing.T) 
 	bin := stubAgent(t)
 
 	h := &fakeHarness{name: "opencode", bin: bin}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", false)
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	child, err := d.Launch(
 		Item{ID: "a", Instructions: "fix the parser", Dir: work},
 		runningNode("gpu-a", "org/model", nil),
@@ -709,7 +725,7 @@ func TestDispatch_RunsTheAgentOneShotInTheItemsWorkspaceDirectory(t *testing.T) 
 		"cwd:" + canonical,
 		"arg:run",
 		"arg:-m",
-		"arg:spinloop-orchestrator-gpu-a/org/model",
+		"arg:gateway-gw/org/model",
 		"arg:--auto",
 		"arg:fix the parser",
 		"key:the-token",
@@ -729,8 +745,21 @@ func TestDispatch_RunsTheAgentOneShotInTheItemsWorkspaceDirectory(t *testing.T) 
 		t.Fatalf("one apply per launch, got %d", len(h.applied))
 	}
 	ap := h.applied[0]
-	if ap.sel.Provider != "spinloop-orchestrator-gpu-a" {
-		t.Errorf("the provider block is keyed per node, got %q", ap.sel.Provider)
+	if ap.sel.Provider != "gateway-gw" {
+		t.Errorf("the provider block is keyed by the gateway, got %q", ap.sel.Provider)
+	}
+	if ap.sel.DisplayName != "Gateway (gw)" {
+		t.Errorf("the provider block is named for the gateway, got %q", ap.sel.DisplayName)
+	}
+	if ap.sel.APIKeyFile == "" {
+		t.Error("the selection should carry the managed token file's path")
+	} else {
+		data, err := os.ReadFile(ap.sel.APIKeyFile)
+		if err != nil {
+			t.Errorf("the token file should be on disk: %v", err)
+		} else if string(data) != "the-token" {
+			t.Errorf("the token file holds %q, want the gateway's token", data)
+		}
 	}
 	if ap.sel.Model != "org/model" || ap.sel.BaseURL != "http://gateway:4000/v1" {
 		t.Errorf("the selection names the node's model and the gateway's OpenAI-compatible address, got %+v", ap.sel)
@@ -749,7 +778,7 @@ func TestDispatch_TheKeptLogIsAlsoCopiedToTheItemsOwnDirectory(t *testing.T) {
 	bin := stubAgent(t)
 
 	h := &fakeHarness{name: "opencode", bin: bin}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", false)
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	logPath := filepath.Join(work, "a.log")
 	child, err := d.Launch(
 		Item{ID: "a", Instructions: "fix the parser", Dir: work},
@@ -788,7 +817,7 @@ func TestDispatch_ABaseDirResolvesTheItemsRelativeDirectory(t *testing.T) {
 	bin := stubAgent(t)
 
 	h := &fakeHarness{name: "opencode", bin: bin}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", false).WithBaseDir(base)
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false).WithBaseDir(base)
 	child, err := d.Launch(
 		Item{ID: "a", Instructions: "fix the parser", Dir: "parser"},
 		runningNode("gpu-a", "org/model", nil),
@@ -821,7 +850,7 @@ func TestDispatch_ABaseDirLeavesAnAbsoluteItemDirUnaffected(t *testing.T) {
 	bin := stubAgent(t)
 
 	h := &fakeHarness{name: "opencode", bin: bin}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", false).WithBaseDir(base)
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false).WithBaseDir(base)
 	child, err := d.Launch(
 		Item{ID: "a", Instructions: "fix the parser", Dir: work},
 		runningNode("gpu-a", "org/model", nil),
@@ -861,7 +890,7 @@ func TestDispatch_TheChildsPWDVariableCarriesTheItemsWorkspaceDirectory(t *testi
 	bin := stubAgent(t)
 
 	h := &fakeHarness{name: "opencode", bin: bin}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", false)
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	child, err := d.Launch(
 		Item{ID: "a", Instructions: "fix the parser", Dir: itemDir},
 		runningNode("gpu-a", "org/model", nil),
@@ -884,7 +913,7 @@ func TestDispatch_TheChildsPWDVariableCarriesTheItemsWorkspaceDirectory(t *testi
 
 func TestDispatch_MissingDirectoryFailsNamingTheItem(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: stubAgent(t)}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", false)
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	_, err := d.Launch(
 		Item{ID: "ghost", Instructions: "do", Dir: "/nonexistent/dir"},
 		runningNode("n", "org/m", nil),
@@ -910,7 +939,7 @@ func TestDispatch_AMissingDirectoryIsCreatedWhereTheCommandSaysTo(t *testing.T) 
 	bin := stubAgent(t)
 
 	h := &fakeHarness{name: "opencode", bin: bin}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", true)
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", true)
 	child, err := d.Launch(
 		Item{ID: "a", Instructions: "do", Dir: missing},
 		runningNode("n", "org/m", nil),
@@ -945,7 +974,7 @@ func TestDispatch_ADirectoryItCannotCreateFailsNamingTheItem(t *testing.T) {
 	bin := stubAgent(t)
 
 	h := &fakeHarness{name: "opencode", bin: bin}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", true)
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", true)
 	_, err := d.Launch(
 		Item{ID: "a", Instructions: "do", Dir: filepath.Join(takeThePath, "dir")},
 		runningNode("n", "org/m", nil),
@@ -961,7 +990,7 @@ func TestDispatch_ADirectoryItCannotCreateFailsNamingTheItem(t *testing.T) {
 
 func TestDispatch_AHarnessWithoutASingleTaskFormFailsNamingIt(t *testing.T) {
 	h := &fakeHarness{name: "lucinate", bin: stubAgent(t)}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", false)
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	_, err := d.Launch(
 		Item{ID: "a", Instructions: "do", Dir: t.TempDir()},
 		runningNode("n", "org/m", nil),
@@ -977,7 +1006,7 @@ func TestDispatch_AHarnessWithoutASingleTaskFormFailsNamingIt(t *testing.T) {
 
 func TestDispatch_ANodeWithNoModelFailsNamingIt(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: stubAgent(t)}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", false)
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	_, err := d.Launch(
 		Item{ID: "a", Instructions: "do", Dir: t.TempDir()},
 		stoppedNode("n", "", nil),
@@ -1019,7 +1048,7 @@ func loopRun(t *testing.T, cfg Config, cond func(stateFile) bool) error {
 func testConfig(t *testing.T, topo *fakeTopo, h *fakeHarness, rec *launchRecorder, content string) (Config, string) {
 	t.Helper()
 	path := writeItems(t, content)
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", false)
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	d.start = rec.start
 	return Config{
 		Gateway:    "http://gateway:4000",
@@ -1356,7 +1385,7 @@ func TestLoop_ACleanInterruptRequeuesItsItems(t *testing.T) {
 	rec2 := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
 		return newFakeChild(nil, nil), nil
 	}}
-	d2 := NewDispatcher(h, "http://gateway:4000", "the-token", false)
+	d2 := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	d2.start = rec2.start
 	cfg2 := Config{
 		Gateway:    cfg.Gateway,
@@ -1390,7 +1419,7 @@ func TestLoop_ARestartDoesNotRerunACrashedItem(t *testing.T) {
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
 		return newFakeChild(nil, nil), nil
 	}}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", false)
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	d.start = rec.start
 	cfg := Config{
 		Gateway:    "http://gateway:4000",

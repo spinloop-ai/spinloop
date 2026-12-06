@@ -277,7 +277,7 @@ func applySelection(sel spinloop.Selection, h harness.Harness, spinloopPath, nod
 		// always the generic "OpenAI-compatible" here, which carries no
 		// gateway in its text at all, so a user searching a harness's model
 		// picker for "gateway" would find nothing.
-		sel.Provider = gatewayProviderKey(gatewayLabel)
+		sel.Provider = fleet.GatewayProviderKey(gatewayLabel)
 		sel.DisplayName = catalog.CloudProviderLabel("Gateway", gatewayLabel)
 	}
 
@@ -1012,6 +1012,12 @@ func removeSelection(sel spinloop.Selection, h harness.Harness, spinloopPath, no
 		fmt.Printf("Nothing to remove for provider %q in %s.\n", sel.Provider, configFile)
 		return nil
 	}
+	// A managed token file's life is the block's: the block is gone, so any
+	// token file written for its key goes with it. A key that never had one
+	// — every provider but a gateway's — removes nothing and errors nothing.
+	if err := config.RemoveGatewayToken(sel.Provider); err != nil {
+		return err
+	}
 	fmt.Printf("Updated %s\n\n", configFile)
 	if len(modelKeys) == 0 {
 		fmt.Printf("Removed provider %q.\n", sel.Provider)
@@ -1554,6 +1560,29 @@ func applyRoutedSpinloop(sel spinloop.Selection, path string, providers string, 
 			}
 		}
 	}
+	// The block this launch writes points at the gateway, so its key rides
+	// along as a managed token file rather than an environment reference:
+	// opencode resolves a reference in the environment of whichever process
+	// loads its config — its background service, typically, started without
+	// the token — and reads the file itself instead. The file's key is the
+	// block's own: the gateway's where the selection routes by the gateway
+	// alone, the selection's provider otherwise — the key applySelection
+	// below writes the block under. The file's life is the block's: removal
+	// takes it with the block (see removeSelection).
+	if choice != nil && choice.Gateway {
+		tokenKey := sel.Provider
+		if gatewayLabel != "" {
+			tokenKey = fleet.GatewayProviderKey(gatewayLabel)
+		}
+		tokenPath, terr := config.GatewayTokenPath(tokenKey)
+		if terr != nil {
+			return spinloop.Selection{}, "", nil, nil, terr
+		}
+		if terr := config.WriteGatewayToken(tokenKey, choice.APIKey); terr != nil {
+			return spinloop.Selection{}, "", nil, nil, terr
+		}
+		sel.APIKeyFile = tokenPath
+	}
 	if err := applySelection(sel, h, path, cloudTarget, gatewayLabel, resolve); err != nil {
 		return spinloop.Selection{}, "", nil, nil, err
 	}
@@ -1602,39 +1631,6 @@ func fetchGatewayModels(ctx context.Context, baseURL, token string) ([]spinloop.
 		}
 	}
 	return models, nil
-}
-
-// gatewayProviderKey is the provider key a gateway-routed selection with no
-// model of its own is written under: "gateway-" plus the label slugified, so
-// "localhost:4000" becomes "gateway-localhost-4000" and a hand-picked
-// gateway.name reads almost verbatim. Every gateway a fleet might name gets
-// its own key this way, rather than colliding under the catalogue's shared
-// "openai-compatible" id.
-func gatewayProviderKey(label string) string {
-	if slug := slugify(label); slug != "" {
-		return "gateway-" + slug
-	}
-	return "gateway"
-}
-
-// slugify lowercases s and collapses anything that is not a letter or digit
-// into a single hyphen, trimming one from the end — enough to turn a gateway
-// address or a hand-picked name into a safe provider-key segment.
-func slugify(s string) string {
-	var b strings.Builder
-	lastHyphen := true // suppresses a leading hyphen
-	for _, r := range strings.ToLower(s) {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
-			b.WriteRune(r)
-			lastHyphen = false
-			continue
-		}
-		if !lastHyphen {
-			b.WriteByte('-')
-			lastHyphen = true
-		}
-	}
-	return strings.TrimRight(b.String(), "-")
 }
 
 // fleetLaunchResolver extends a lookup with the engine key of the node a launch

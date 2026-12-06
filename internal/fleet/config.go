@@ -387,6 +387,40 @@ func (g GatewayConfig) Label() string {
 	return g.URL
 }
 
+// GatewayProviderKey is the provider key a gateway-routed selection is
+// written under: "gateway-" plus the label slugified, so "localhost:4000"
+// becomes "gateway-localhost-4000" and a hand-picked gateway.name reads
+// almost verbatim. Every gateway a fleet might name gets its own key this
+// way, rather than colliding under the catalogue's shared "openai-compatible"
+// id. A gateway-routed launch and an orchestrator dispatch against the same
+// gateway derive the same key this way, and so write the same provider block.
+func GatewayProviderKey(label string) string {
+	if slug := slugify(label); slug != "" {
+		return "gateway-" + slug
+	}
+	return "gateway"
+}
+
+// slugify lowercases s and collapses anything that is not a letter or digit
+// into a single hyphen, trimming one from the end — enough to turn a gateway
+// address or a hand-picked name into a safe provider-key segment.
+func slugify(s string) string {
+	var b strings.Builder
+	lastHyphen := true // suppresses a leading hyphen
+	for _, r := range strings.ToLower(s) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+			lastHyphen = false
+			continue
+		}
+		if !lastHyphen {
+			b.WriteByte('-')
+			lastHyphen = true
+		}
+	}
+	return strings.TrimRight(b.String(), "-")
+}
+
 // GatewaySection returns the file's gateway section, with its token variable
 // defaulted, and whether the file names a gateway at all.
 func (c *Config) GatewaySection() (GatewayConfig, bool) {

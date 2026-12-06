@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/spinloop-ai/spinloop/internal/catalog"
+	"github.com/spinloop-ai/spinloop/internal/config"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/harness"
 	"github.com/spinloop-ai/spinloop/internal/spinloop"
@@ -19,14 +20,6 @@ import (
 // writes under: the generic OpenAI-compatible endpoint, whose base URL the
 // selection gives and whose key variable the token is resolved under.
 const plumbingProvider = "openai-compatible"
-
-// providerKey is the key a node's provider block is written under in the
-// harness config: one per node, so a block is only ever touched by
-// dispatches matched to its node, and a dispatch never rewrites another
-// node's block out from under a running agent.
-func providerKey(node Node) string {
-	return "spinloop-orchestrator-" + node.Name
-}
 
 // HasOneShotForm reports whether the harness has a single-task form the
 // orchestrator can run: the command's startup check, so a harness the
@@ -78,14 +71,15 @@ type Launcher interface {
 }
 
 // dispatchConfig is what every launcher backend needs to resolve a launch
-// plan: the harness, the gateway a launch's inference points at, the
-// token the harness's own bearer needs, whether a missing item directory
-// is created rather than failing the item, and the base an item's own
-// relative directory resolves against.
+// plan: the harness, the gateway a launch's inference points at and the label
+// it is keyed and named under, the token the harness's own bearer needs,
+// whether a missing item directory is created rather than failing the item,
+// and the base an item's own relative directory resolves against.
 type dispatchConfig struct {
-	h       harness.Harness
-	gateway string // the gateway's address
-	token   string // the gateway's token, resolved by the caller
+	h            harness.Harness
+	gateway      string // the gateway's address
+	gatewayLabel string // the gateway's label: the fleet file's gateway name, else its address
+	token        string // the gateway's token, resolved by the caller
 
 	// createItemDirs makes a missing item directory get created rather than
 	// failing the item.
@@ -156,16 +150,22 @@ func (cfg dispatchConfig) resolvePlan(item Item, node Node) (launchPlan, error) 
 	if p == nil {
 		return launchPlan{}, fmt.Errorf("the catalogue names no %q provider for the dispatch", plumbingProvider)
 	}
+	// The block is keyed and named by the gateway, not by the node the item
+	// matched to: the block's base URL is the gateway's, so a per-node key
+	// would name the block after something it does not point at, and leave
+	// one orphan block per node behind. The node still decides what the agent
+	// asks for — its model — and the gateway routes.
+	key := fleet.GatewayProviderKey(cfg.gatewayLabel)
 	sel := spinloop.Selection{
-		Provider: providerKey(node),
+		Provider: key,
 		Model:    model,
 		// The agent's address for the gateway is the OpenAI-compatible
 		// prefix the way a gateway-routed launch gives it: a gateway at
 		// http://gw:4000 is handed to the agent as http://gw:4000/v1.
 		BaseURL:     fleet.EndpointBaseURL(cfg.gateway),
-		DisplayName: "Spinloop fleet (" + node.Name + ")",
+		DisplayName: catalog.CloudProviderLabel("Gateway", cfg.gatewayLabel),
 	}
-	return launchPlan{dir: dir, args: form(providerKey(node), model, item.Instructions), provider: p, sel: sel}, nil
+	return launchPlan{dir: dir, args: form(key, model, item.Instructions), provider: p, sel: sel}, nil
 }
 
 // sortedEnvPairs returns m as NAME=VALUE pairs in a stable, sorted order —
@@ -195,7 +195,7 @@ func (cfg dispatchConfig) providerEnv(plan launchPlan) []string {
 	return append(out, sortedEnvPairs(cfg.harnessConfig.Env)...)
 }
 
-// Dispatcher is the bare-process Launcher: it applies the node's provider
+// Dispatcher is the bare-process Launcher: it applies the gateway's provider
 // into the harness's own host config, and runs the active harness in its
 // single-task form in the item's workspace directory (see
 // ItemWorkspaceDir), the agent's output kept per item beside the items
@@ -210,10 +210,11 @@ type Dispatcher struct {
 }
 
 // NewDispatcher builds a dispatcher for the active harness, pointed at the
-// gateway, holding the token its caller presents. Where createItemDirs is
-// set, a missing item directory is created rather than failing the item.
-func NewDispatcher(h harness.Harness, gateway, token string, createItemDirs bool) *Dispatcher {
-	d := &Dispatcher{dispatchConfig: dispatchConfig{h: h, gateway: gateway, token: token, createItemDirs: createItemDirs}}
+// gateway and keyed under its label, holding the token its caller presents.
+// Where createItemDirs is set, a missing item directory is created rather than
+// failing the item.
+func NewDispatcher(h harness.Harness, gateway, gatewayLabel, token string, createItemDirs bool) *Dispatcher {
+	d := &Dispatcher{dispatchConfig: dispatchConfig{h: h, gateway: gateway, gatewayLabel: gatewayLabel, token: token, createItemDirs: createItemDirs}}
 	d.start = startChild
 	return d
 }
@@ -243,21 +244,39 @@ func (d *Dispatcher) Launch(item Item, node Node, logPath string) (Child, error)
 	if err != nil {
 		return nil, err
 	}
+	// The block references the gateway's token as a managed token file, not
+	// as an environment reference: opencode resolves a reference in the
+	// environment of whichever process loads its config — its background
+	// service, typically, started without the token — and reads the file
+	// itself instead. The file is written before the apply that references
+	// it, keyed as the block itself is, so it survives the process and the
+	// run: the block outlives both.
+	tokenKey := fleet.GatewayProviderKey(d.gatewayLabel)
+	tokenPath, terr := config.GatewayTokenPath(tokenKey)
+	if terr != nil {
+		return nil, terr
+	}
+	if terr := config.WriteGatewayToken(tokenKey, d.token); terr != nil {
+		return nil, fmt.Errorf("writing the gateway token file for item %q: %v", item.ID, terr)
+	}
+	plan.sel.APIKeyFile = tokenPath
 	resolve := func(name string) string {
-		// The config carries the variable's name, never the token's value:
-		// the value reaches the agent through its environment.
+		// The config carries a reference — the token file's path, via the
+		// field above — never the token's value: the value reaches the agent
+		// through the file the reference names (and through its environment,
+		// for the harnesses that resolve a variable there).
 		if name == plan.provider.APIKeyEnv {
 			return d.token
 		}
 		return os.Getenv(name)
 	}
 	// Under the lock, with the exec inside it: the next dispatch's apply
-	// must not rewrite this node's block before this agent has read it.
+	// must not rewrite this gateway's block before this agent has read it.
 	d.mu.Lock()
 	_, err = d.h.Apply(plan.provider, plan.sel, 0, 0, false, resolve)
 	d.mu.Unlock()
 	if err != nil {
-		return nil, fmt.Errorf("applying node %s's provider for item %q: %v", node.Name, item.ID, err)
+		return nil, fmt.Errorf("applying the gateway's provider for item %q: %v", item.ID, err)
 	}
 
 	var env []string

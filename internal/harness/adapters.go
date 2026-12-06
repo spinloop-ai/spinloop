@@ -73,6 +73,22 @@ func opencodeBlock(p *catalog.Provider, sel spinloop.Selection, contextWindow, o
 		}
 		block["models"] = models
 	}
+	// A selection carrying a managed token file — a gateway whose token
+	// spinloop holds on the caller's behalf — references it by path rather
+	// than by the key variable: opencode reads the file itself when it loads
+	// the config, whatever the environment of the process doing the loading —
+	// its background service, typically, was started without the token. The
+	// other harnesses resolve their key variable in the launched agent's own
+	// process, which the dispatch carries the token in, so they ignore the
+	// field and keep the variable's reference.
+	if sel.APIKeyFile != "" {
+		options, _ := block["options"].(map[string]any)
+		if options == nil {
+			options = map[string]any{}
+		}
+		options["apiKey"] = catalog.FileRef(sel.APIKeyFile)
+		block["options"] = options
+	}
 	return block, defaultModel, nil
 }
 

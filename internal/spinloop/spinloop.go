@@ -90,6 +90,16 @@ type Selection struct {
 	// format holds more than one model per provider uses it to populate its
 	// model list instead of leaving one empty.
 	DiscoveredModels []DiscoveredModel
+	// APIKeyFile is set at apply time, like DisplayName and
+	// DiscoveredModels, never parsed from a Spinloop file: the path of a
+	// spinloop-managed token file holding the endpoint's bearer token, where
+	// spinloop holds the token on the caller's behalf (a fleet's gateway,
+	// typically). The opencode harness renders the block's key as a reference
+	// to the file rather than to an environment variable, so a config loader
+	// started without the token still reads it; the other harnesses ignore
+	// the field and keep the environment-variable reference. Empty when there
+	// is no managed token file.
+	APIKeyFile string
 }
 
 // DiscoveredModel is one model the gateway reported, beside the context size

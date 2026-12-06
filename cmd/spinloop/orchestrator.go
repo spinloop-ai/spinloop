@@ -78,11 +78,11 @@ without a separate call to spinloop work list.`,
 			if err != nil {
 				return err
 			}
-			gateway, tokenVar, err := orchestratorGateway(c, gatewayAddr, fleetPath, tokenEnv)
+			gateway, gatewayLabel, token, err := orchestratorGateway(c, gatewayAddr, fleetPath, tokenEnv)
 			if err != nil {
 				return err
 			}
-			return runOrchestratorCommand(gateway, itemsPath, tokenVar, harnessName, c.Flags().Changed("harness"), logLevel, createItemDirs, listenAddr, apiToken, apiTokenFile, dispatchBackend, c.Flags().Changed("dispatch"), dispatchImage, harnessConfigPath)
+			return runOrchestratorCommand(gateway, gatewayLabel, itemsPath, token, harnessName, c.Flags().Changed("harness"), logLevel, createItemDirs, listenAddr, apiToken, apiTokenFile, dispatchBackend, c.Flags().Changed("dispatch"), dispatchImage, harnessConfigPath)
 		},
 	}
 
@@ -113,20 +113,24 @@ without a separate call to spinloop work list.`,
 // cmdOrchestrator runs the command through the tree — the seam the suite calls.
 func cmdOrchestrator(args []string) error { return execCmd(orchestratorCmd(), args) }
 
-// orchestratorGateway resolves the gateway the run works against and its
-// bearer token: an explicit --gateway wins outright, its token read from the
-// variable the token flag names; where it is not given, the fleet file — the
-// one --fleet names, or ./fleet.yaml — must name a gateway in its section,
-// and the token's variable is the flag's where the flag was given, the
-// section's otherwise, the value read the way the file reads one: the
-// environment first, then the .env beside the file.
-func orchestratorGateway(c *cobra.Command, gatewayAddr, fleetPath, tokenEnv string) (string, string, error) {
+// orchestratorGateway resolves the gateway the run works against, its label,
+// and its bearer token: an explicit --gateway wins outright, its token read
+// from the variable the token flag names and its label the address's own, the
+// way a fleet file's section labels an unnamed gateway; where it is not given,
+// the fleet file — the one --fleet names, or ./fleet.yaml — must name a
+// gateway in its section, and the token's variable is the flag's where the
+// flag was given, the section's otherwise, the value read the way the file
+// reads one: the environment first, then the .env beside the file. The label
+// — the section's name where it gives one, the address otherwise — keys and
+// names the provider block every dispatch writes, the same way a gateway-routed
+// launch does.
+func orchestratorGateway(c *cobra.Command, gatewayAddr, fleetPath, tokenEnv string) (string, string, string, error) {
 	if gatewayAddr != "" {
 		token := os.Getenv(tokenEnv)
 		if token == "" {
-			return "", "", fmt.Errorf("the gateway %s needs its bearer token in %s, which is not set", gatewayAddr, tokenEnv)
+			return "", "", "", fmt.Errorf("the gateway %s needs its bearer token in %s, which is not set", gatewayAddr, tokenEnv)
 		}
-		return gatewayAddr, token, nil
+		return gatewayAddr, fleet.GatewayConfig{URL: gatewayAddr}.Label(), token, nil
 	}
 	path := fleetPath
 	if path == "" {
@@ -134,11 +138,11 @@ func orchestratorGateway(c *cobra.Command, gatewayAddr, fleetPath, tokenEnv stri
 	}
 	cfg, err := fleet.Resolve(fleetPath)
 	if err != nil {
-		return "", "", fmt.Errorf("no gateway named: set --gateway, or keep a fleet file with a gateway section — %v", err)
+		return "", "", "", fmt.Errorf("no gateway named: set --gateway, or keep a fleet file with a gateway section — %v", err)
 	}
 	gw, ok := cfg.GatewaySection()
 	if !ok {
-		return "", "", fmt.Errorf("no gateway named: the fleet file %s has no gateway section — set --gateway, or give it one", path)
+		return "", "", "", fmt.Errorf("no gateway named: the fleet file %s has no gateway section — set --gateway, or give it one", path)
 	}
 	tokenVar := gw.TokenEnv
 	if c.Flags().Changed("token-env") {
@@ -146,9 +150,9 @@ func orchestratorGateway(c *cobra.Command, gatewayAddr, fleetPath, tokenEnv stri
 	}
 	token, err := cfg.GatewayToken(tokenVar)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	return gw.URL, token, nil
+	return gw.URL, gw.Label(), token, nil
 }
 
 // orchestratorListenAddr resolves the address the work list API listens on:
@@ -170,7 +174,7 @@ func orchestratorListenAddr(listen string, listenExplicit, loopback bool) (strin
 // and then the work list API standing before the run's first pass, the way
 // the gateway has its handler in before a signal can arrive, held until the
 // signal ends the run and the server goes down with it.
-func runOrchestratorCommand(gatewayAddr, itemsPath, token, harnessName string, harnessChanged bool, logLevel string, createItemDirs bool, listenAddr, apiToken, apiTokenFile, dispatchBackend string, dispatchChanged bool, dispatchImage, harnessConfigPath string) error {
+func runOrchestratorCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName string, harnessChanged bool, logLevel string, createItemDirs bool, listenAddr, apiToken, apiTokenFile, dispatchBackend string, dispatchChanged bool, dispatchImage, harnessConfigPath string) error {
 	hc, err := orchestrator.LoadHarnessConfig(harnessConfigPath, itemsPath)
 	if err != nil {
 		return err
@@ -222,7 +226,7 @@ func runOrchestratorCommand(gatewayAddr, itemsPath, token, harnessName string, h
 	var dispatch orchestrator.Launcher
 	switch backend {
 	case "", "bare":
-		dispatch = orchestrator.NewDispatcher(h, gatewayAddr, token, createItemDirs).WithHarnessConfig(hc).WithBaseDir(hc.BaseDir)
+		dispatch = orchestrator.NewDispatcher(h, gatewayAddr, gatewayLabel, token, createItemDirs).WithHarnessConfig(hc).WithBaseDir(hc.BaseDir)
 	case "docker":
 		if err := orchestrator.CheckDockerReachable(); err != nil {
 			return err
@@ -231,7 +235,7 @@ func runOrchestratorCommand(gatewayAddr, itemsPath, token, harnessName string, h
 		if image == "" {
 			image = orchestrator.DefaultDockerImage(version)
 		}
-		dispatch = orchestrator.NewDockerLauncher(h, gatewayAddr, token, image, createItemDirs).WithHarnessConfig(hc).WithBaseDir(hc.BaseDir)
+		dispatch = orchestrator.NewDockerLauncher(h, gatewayAddr, gatewayLabel, token, image, createItemDirs).WithHarnessConfig(hc).WithBaseDir(hc.BaseDir)
 	default:
 		return fmt.Errorf("unknown %s %q: expected bare or docker", backendSource, backend)
 	}

@@ -135,6 +135,19 @@ func TestParse(t *testing.T) {
 	}
 }
 
+// TestParse_LeavesAPIKeyFileEmpty pins the machine-local field down: no
+// Spinloop instruction names APIKeyFile, so parsing always leaves it empty —
+// it is filled at apply time, like DisplayName and DiscoveredModels.
+func TestParse_LeavesAPIKeyFileEmpty(t *testing.T) {
+	got, err := Parse([]byte("PROVIDER openai-compatible\nMODEL m\nBASEURL https://gw.example/v1\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.APIKeyFile != "" {
+		t.Errorf("Parse set APIKeyFile = %q, want empty", got.APIKeyFile)
+	}
+}
+
 func TestParse_Errors(t *testing.T) {
 	cases := map[string]string{
 		"missing provider":           "MODEL llama3.2\n",

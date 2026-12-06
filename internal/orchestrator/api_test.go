@@ -830,7 +830,7 @@ func TestWorkList_ARetriedItemIsAdmittedAgain(t *testing.T) {
 		}
 		return newFakeChild(nil, nil), nil
 	}}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", false)
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	d.start = rec.start
 	dir := t.TempDir()
 	path := writeItems(t, itemsFile(itemSpec{id: "a", dir: dir}))
@@ -886,7 +886,7 @@ func TestWorkList_TheLoopAndTheAPIShareOneState(t *testing.T) {
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
 		return newFakeChild(nil, nil), nil
 	}}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", false)
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	d.start = rec.start
 	dir := t.TempDir()
 	path := writeItems(t, itemsFile(itemSpec{id: "a", dir: dir}))
@@ -1018,7 +1018,7 @@ func TestAPI_TheRunsChangesReachTheRun(t *testing.T) {
 		}
 		return newFakeChild(nil, nil), nil
 	}}
-	d := NewDispatcher(h, "http://gateway:4000", "the-token", false)
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	d.start = rec.start
 	dir := t.TempDir()
 	path := writeItems(t, itemsFile(itemSpec{id: "a", dir: dir}))

@@ -126,12 +126,13 @@ type dockerLauncher struct {
 }
 
 // NewDockerLauncher builds a docker launcher for the active harness,
-// pointed at the gateway and the agent image, holding the token its
-// caller presents. Where createItemDirs is set, a missing item directory
-// is created rather than failing the item, the same as the bare backend.
-func NewDockerLauncher(h harness.Harness, gateway, token, image string, createItemDirs bool) *dockerLauncher {
+// pointed at the gateway and the agent image and keyed under the gateway's
+// label, holding the token its caller presents. Where createItemDirs is
+// set, a missing item directory is created rather than failing the item,
+// the same as the bare backend.
+func NewDockerLauncher(h harness.Harness, gateway, gatewayLabel, token, image string, createItemDirs bool) *dockerLauncher {
 	l := &dockerLauncher{
-		dispatchConfig: dispatchConfig{h: h, gateway: gateway, token: token, createItemDirs: createItemDirs},
+		dispatchConfig: dispatchConfig{h: h, gateway: gateway, gatewayLabel: gatewayLabel, token: token, createItemDirs: createItemDirs},
 		image:          image,
 	}
 	l.run = runDockerContainer
