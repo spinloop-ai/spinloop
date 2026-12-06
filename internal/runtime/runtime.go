@@ -134,12 +134,15 @@ func AddHarnessArgs(opts AddHarnessOptions) ([]string, error) {
 // memory the CLI scaffolds by default — the harness persists its turns and
 // retrieves context across invocations — "off" disables memory, so the
 // harness runs stateless. Anything else is rejected, naming the two values.
+// The CLI's memory configuration is a tagged union on "mode" — managed,
+// existing, disabled — so the values it carries are mode keys, not the
+// configuration names an older CLI took.
 func MemoryConfigJSON(memory string) (string, error) {
 	switch memory {
 	case "", "on":
-		return `{"managedMemoryConfiguration":{}}`, nil
+		return `{"mode":"managed"}`, nil
 	case "off":
-		return `{"disabled":{}}`, nil
+		return `{"mode":"disabled"}`, nil
 	default:
 		return "", fmt.Errorf("--memory must be on or off (on: the service-managed memory, off: no memory)")
 	}

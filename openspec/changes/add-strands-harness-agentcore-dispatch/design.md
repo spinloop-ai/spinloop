@@ -202,9 +202,9 @@ spinloop runtime deploy --project <dir> --name <harness-name> \
 - `--instructions` (optional): the system prompt the harness carries;
   harness.yaml's `instructions` where the flag is not given.
 - `--memory on|off` (optional): the harness's agent memory.
-  `on` is `{"managedMemoryConfiguration":{}}` — the service-managed memory
+  `on` is `{"mode":"managed"}` — the service-managed memory
   the CLI scaffolds by default, so the harness persists its turns and
-  retrieves context across invocations; `off` is `{"disabled":{}}`, so the
+  retrieves context across invocations; `off` is `{"mode":"disabled"}`, so the
   harness runs stateless. Passed to the CLI's `--memory` flag. harness.yaml's
   `memory` where the flag is not given, `on` where neither says.
 - `--skills` (optional): a JSON string of skill sources (git/s3/awsSkills)
@@ -251,7 +251,7 @@ The command:
    project. The CLI writes `app/<name>/harness.yaml` + `system-prompt.md`
    and registers the harness in `agentcore.json`. The harness carries the
    credential provider's ARN directly — a resource address, not a secret —
-   so no key is piped to the add invocation. The `--memory` value is the memory setting: `on` (the default) is `{"managedMemoryConfiguration":{}}`, `off` is `{"disabled":{}}`.
+   so no key is piped to the add invocation. The `--memory` value is the memory setting: `on` (the default) is `{"mode":"managed"}`, `off` is `{"mode":"disabled"}`.
 5. Runs `agentcore deploy` in the project (the CLI packages and provisions
    the harness).
 6. Reports the deployed harness's name, the gateway it carries, how the

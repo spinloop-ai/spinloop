@@ -68,7 +68,7 @@ func TestAddHarnessArgs_Minimal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddHarnessArgs: %v", err)
 	}
-	want := []string{"add", "harness", "--name", "strands", "--model", `{"provider":"lite_llm","modelId":"qwen3.6-27b","apiBase":"https://abc123.lambda-url.us-east-1.on.aws","apiKeyArn":"arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"}`, "--memory", `{"managedMemoryConfiguration":{}}`}
+	want := []string{"add", "harness", "--name", "strands", "--model", `{"provider":"lite_llm","modelId":"qwen3.6-27b","apiBase":"https://abc123.lambda-url.us-east-1.on.aws","apiKeyArn":"arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"}`, "--memory", `{"mode":"managed"}`}
 	if strings.Join(args, " ") != strings.Join(want, " ") {
 		t.Errorf("args = %v, want %v", args, want)
 	}
@@ -80,10 +80,10 @@ func TestAddHarnessArgs_MemoryOff(t *testing.T) {
 		t.Fatalf("AddHarnessArgs: %v", err)
 	}
 	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, `--memory {"disabled":{}}`) {
+	if !strings.Contains(joined, `--memory {"mode":"disabled"}`) {
 		t.Errorf("args should carry the disabled memory config: %s", joined)
 	}
-	if strings.Contains(joined, "managedMemoryConfiguration") {
+	if strings.Contains(joined, `"mode":"managed"`) {
 		t.Errorf("args should not carry the managed memory config: %s", joined)
 	}
 }
@@ -117,7 +117,7 @@ func TestAddHarnessArgs_Everything(t *testing.T) {
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"--name strands",
-		"--memory {\"managedMemoryConfiguration\":{}}",
+		"--memory {\"mode\":\"managed\"}",
 		"--system-prompt You are a helpful assistant.",
 		"--skills",
 		"--max-iterations 15",
@@ -137,7 +137,7 @@ func TestMemoryConfigJSON(t *testing.T) {
 			t.Errorf("MemoryConfigJSON(%q): %v", memory, err)
 			continue
 		}
-		if got != `{"managedMemoryConfiguration":{}}` {
+		if got != `{"mode":"managed"}` {
 			t.Errorf("MemoryConfigJSON(%q) = %q", memory, got)
 		}
 	}
@@ -145,7 +145,7 @@ func TestMemoryConfigJSON(t *testing.T) {
 	if err != nil {
 		t.Errorf("MemoryConfigJSON(off): %v", err)
 	}
-	if got != `{"disabled":{}}` {
+	if got != `{"mode":"disabled"}` {
 		t.Errorf("MemoryConfigJSON(off) = %q", got)
 	}
 	if _, err := MemoryConfigJSON("maybe"); err == nil {

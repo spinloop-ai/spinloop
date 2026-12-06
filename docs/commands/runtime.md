@@ -109,8 +109,8 @@ fields. One file, both commands.
    `agentcore/agentcore.json`. The harness carries the credential provider's
    ARN directly — a resource address, not a secret — so no key is piped to
    the add invocation. The `--memory` value is the memory setting above: `on`
-   (the default) is `{"managedMemoryConfiguration":{}}`, the service-managed
-   memory the CLI scaffolds by default; `off` is `{"disabled":{}}`, so the
+   (the default) is `{"mode":"managed"}`, the service-managed
+   memory the CLI scaffolds by default; `off` is `{"mode":"disabled"}`, so the
    harness runs stateless.
 5. Runs `agentcore deploy`, which packages and provisions the harness.
 6. Reports the harness name, the gateway it carries, how to dispatch through
