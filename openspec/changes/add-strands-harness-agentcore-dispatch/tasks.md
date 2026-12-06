@@ -1,0 +1,30 @@
+# Tasks
+
+## 1. The strands wrapper harness
+
+- [x] 1.1 Add `internal/strands` — the wrapper generator: builds the TypeScript wrapper file for a provider selection (model, plumbing — the base URL for a custom endpoint), renders it fresh per apply, never carries credentials, and validates the generated file parses; verify with unit tests (`go test ./internal/strands/...`) covering the local (custom endpoint) and deployed (Bedrock) variants.
+- [x] 1.2 Register the `strands` harness in `internal/harness` (adapter: Name/Command/ConfigPath/Apply/Remove/State + `RenderProviderConfig`), mirroring the opencode/pi pattern; verify with `go test ./internal/harness/...`.
+- [x] 1.3 Add the one-shot form `strands` → `strands --print --agent <wrapper> <instructions>` to the orchestrator's one-shot table; verify with `go test ./internal/orchestrator/...`.
+- [x] 1.4 Add the docker backend support: render the wrapper fresh and mount it at `/item/config/agent.ts`, with the launch args built with the container path; add the strands CLI (`ARG STRANDS_VERSION`) to `images/agent/Dockerfile`; verify with `go test ./internal/orchestrator/...` (docker launcher test).
+
+## 2. The agentcore dispatch backend
+
+- [x] 2.1 Add the `agentcore` backend (`internal/orchestrator/dispatch_agentcore.go`): `agentcore invoke --harness <name> --prompt <instructions>` with `cwd` = the project directory, the project configured by `--dispatch-agentcore` (flag) or harness.yaml's `dispatch-agentcore` field, the harness name by `--dispatch-agentcore-harness` (flag) or harness.yaml's `dispatch-agentcore-harness` field, the CLI's output kept as the item's log; verify with `go test ./internal/orchestrator/...` (backend unit tests with a fake CLI).
+- [x] 2.2 Wire the backend into `runOrchestratorCommand` (flag > harness.yaml > bare; the project and harness name validated before any item is worked) and into harness.yaml (`dispatch-agentcore` / `dispatch-agentcore-harness` fields) and completions; verify with `go test ./cmd/spinloop/...`.
+
+## 3. The agentcore deploy command
+
+- [x] 3.1 Add `spinloop agentcore` — a command group (bare invocation shows help, deploys nothing) with a `deploy` subcommand; verify with `go test ./cmd/spinloop/...`.
+- [x] 3.2 Implement `deploy`: validate `--project` (exists, is an AgentCore project), `--name` and `--model` (required), `--fleet` (a fleet file naming a gateway section); resolve the gateway's URL and token (the section's variable, the environment first then the `.env` beside the file); create (or refresh) the API key credential provider the gateway's token lives in via `agentcore identity api-key-credential-provider create|update --name <harness>-gateway --api-key -`, the token piped to the CLI on stdin; run `agentcore add harness --name <name> --model '{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>/v1","apiKeyArn":"<provider-arn>"}' --memory <json> [--system-prompt <instructions>] [--skills <json>] [--max-iterations N] [--max-tokens N] [--timeout-seconds N]` in the project; run `agentcore deploy`; report the deployed harness's name, the gateway it carries, how the dispatcher invokes it, and its ARN where available; verify with unit tests (fake CLI).
+- [x] 3.3 Verify the command never creates a project, never passes credentials to the CLI, and never writes credentials into the project; verify with unit tests.
+- [x] 3.4 Add `--memory on|off` (default `on`) to `deploy`, mapping to the CLI's memory config — `on` is `{"managedMemoryConfiguration":{}}`, `off` is `{"disabled":{}}` — rejecting any other value before any AWS call is made; verify with unit tests.
+
+## 4. Docs and completion
+
+- [x] 4.1 Document the strands harness and the `agentcore` backend/command in `docs/` (a harness page or section, the dispatch flag, the deploy command); verify the documented commands run as written.
+- [x] 4.2 Add completions (`--dispatch agentcore`, the agentcore command group, `--dispatch-agentcore`, `--dispatch-agentcore-harness`); verify with `go test ./cmd/spinloop/...`.
+- [x] 4.3 Update `AGENTS.md` (the harness set, the dispatch backends, the new command) and `openspec/specs/harness-management` + `openspec/specs/agent-dispatch` (the delta sync); verify the specs match the implementation.
+
+## 5. Integration
+
+- [x] 5.1 Run the full suite (`go test ./... -cover`) and confirm the total stays ≥ 80%; verify the suite passes.

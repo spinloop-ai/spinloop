@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/spinloop-ai/spinloop/internal/harness"
+	"github.com/spinloop-ai/spinloop/internal/strands"
 )
 
 // dockerHarnessRedirect is how a dispatchable harness's own config
@@ -20,7 +21,7 @@ import (
 // under the docker backend; lucinate has neither an entry here nor a
 // one-shot form, so it never reaches this table at all.
 type dockerHarnessRedirect struct {
-	envVar string // overrides the harness's own default config directory
+	envVar string // overrides the harness's own default config directory; empty means no env-var redirect
 	file   string // the harness's config file, relative to envVar's value
 }
 
@@ -31,6 +32,11 @@ var dockerHarnessRedirects = map[string]dockerHarnessRedirect{
 	// Pi reads $PI_CODING_AGENT_DIR/models.json ahead of
 	// $HOME/.pi/agent/models.json.
 	"pi": {envVar: "PI_CODING_AGENT_DIR", file: "models.json"},
+	// strands has no env-var redirect: the wrapper is an --agent path, so
+	// the launcher rewrites that arg to the container path instead (see
+	// the launch below). The file is the wrapper, mounted at a fixed
+	// container path.
+	"strands": {envVar: "", file: "agent.ts"},
 }
 
 // dockerItemRoot is where one launch's own directory tree lands inside the
@@ -206,6 +212,12 @@ func (l *dockerLauncher) Launch(item Item, node Node, logPath string) (Child, er
 	}
 
 	bin, runArgs, wrapEnv := wrapCommand(l.h.Command(), plan.args, l.harnessConfig)
+	if l.h.Name() == "strands" {
+		// The wrapper is mounted at a fixed container path; the args the
+		// one-shot form built point at the host's own path, so rewrite
+		// the --agent argument to the container path.
+		runArgs = strands.WithAgentPath(runArgs, dockerConfigRoot+"/agent.ts")
+	}
 	name := dockerContainerName(item.ID)
 	args := []string{
 		"run", "--rm", "--name", name,
@@ -222,8 +234,13 @@ func (l *dockerLauncher) Launch(item Item, node Node, logPath string) (Child, er
 		"-v", absConfigFile + ":" + dockerConfigRoot + "/" + redirect.file,
 		// Redirects the harness's own config resolution to dockerConfigRoot
 		// rather than the image's fixed $HOME, so the file mount above lands
-		// where the harness actually looks.
-		"-e", redirect.envVar + "=" + dockerConfigRoot,
+		// where the harness actually looks. A harness with no env-var
+		// redirect (strands) takes no such argument — its --agent path is
+		// rewritten above instead.
+		// (The string is built only when the harness has one.)
+	}
+	if redirect.envVar != "" {
+		args = append(args, "-e", redirect.envVar+"="+dockerConfigRoot)
 	}
 	for _, e := range l.providerEnv(plan) {
 		args = append(args, "-e", e)

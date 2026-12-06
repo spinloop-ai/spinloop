@@ -8,13 +8,14 @@ time.
 
 ## Which harness
 
-Three are supported, each read from its own config file:
+Four are supported, each read from its own config file:
 
 | Harness | Config file spinloop merges into |
 | ------- | -------------------------------- |
 | opencode (the default) | `${XDG_CONFIG_HOME:-~/.config}/opencode/opencode.json` |
 | Pi | `~/.pi/agent/models.json` |
 | lucinate | `~/.lucinate/connections.json` |
+| strands | `${XDG_CONFIG_HOME:-~/.config}/spinloop/strands/<provider>.agent.ts` — one generated TypeScript wrapper per provider |
 
 The harness is chosen at runtime, never baked into a `Spinloop` file, so the
 same selection works for any of them. Every command resolves it in this order:

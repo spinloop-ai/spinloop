@@ -84,3 +84,30 @@ func TestGatewayTopologist_AReplyThatIsNotARecord(t *testing.T) {
 		t.Errorf("the failure should name the gateway, got %v", err)
 	}
 }
+
+func TestGatewayTopologist_AGatewayURLWithATrailingSlash(t *testing.T) {
+	// The fleet file may carry the gateway's URL with a trailing slash; the
+	// read must still ask the topology endpoint, not a doubled path that
+	// nothing serves.
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		if r.URL.Path != "/v1/fleet" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `{"wake":true,"nodes":[]}`)
+	}))
+	defer srv.Close()
+
+	topo, err := NewGatewayTopologist(srv.URL+"/", "the-token").Topology(context.Background())
+	if err != nil {
+		t.Fatalf("the read should succeed against a trailing-slash gateway URL: %v", err)
+	}
+	if gotPath != "/v1/fleet" {
+		t.Errorf("the read should ask the topology endpoint, got %q", gotPath)
+	}
+	if !topo.Wake {
+		t.Errorf("the reply's wake setting should ride through, got %+v", topo)
+	}
+}

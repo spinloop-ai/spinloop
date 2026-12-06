@@ -85,6 +85,7 @@ nav:
       - spinloop fleet: commands/fleet.md
       - spinloop gateway: commands/gateway.md
       - spinloop orchestrator: commands/orchestrator.md
+      - spinloop runtime: commands/runtime.md
       - spinloop work: commands/work.md
       - spinloop completion: commands/completion.md
     - Environment variables: env-vars.md

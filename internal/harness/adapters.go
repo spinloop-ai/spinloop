@@ -12,6 +12,7 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/opencode"
 	"github.com/spinloop-ai/spinloop/internal/pi"
 	"github.com/spinloop-ai/spinloop/internal/spinloop"
+	"github.com/spinloop-ai/spinloop/internal/strands"
 )
 
 // modelKey returns the model identifier a harness keys a selection by: the
@@ -378,4 +379,70 @@ func missingKeyWarning(p *catalog.Provider, baseURL string, resolve func(string)
 	return fmt.Sprintf(
 		"Warning: no API key was set, but %s is not a local address, so requests will "+
 			"probably be rejected. Set %s and apply again.", baseURL, p.APIKeyEnv)
+}
+
+// strandsHarness configures the Strands harness via generated TypeScript
+// wrapper files — one per provider, under the spinloop config directory's
+// strands/ subdirectory. The wrapper builds the agent the harness launches;
+// the file carries the model and the plumbing the selection carries (the
+// base URL for a custom endpoint), never credentials.
+type strandsHarness struct{}
+
+func (strandsHarness) Name() string { return "strands" }
+
+func (strandsHarness) Command() string { return "strands" }
+
+func (strandsHarness) ConfigPath() (string, error) { return strands.Dir() }
+
+// Apply generates the wrapper for the selection and writes it — the same
+// bytes RenderProviderConfig renders, minus the temp-file round-trip. The
+// wrapper carries no default model, so Summary.DefaultModel is empty.
+func (strandsHarness) Apply(p *catalog.Provider, sel spinloop.Selection, contextWindow, outputTokens int, setDefaultModel bool, resolve func(string) string) (Summary, error) {
+	path, err := strands.Write(sel, p, resolve)
+	if err != nil {
+		return Summary{}, err
+	}
+	baseURL := strands.ResolveBaseURL(sel, p, resolve)
+
+	var notes []string
+	if warning := missingKeyWarning(p, baseURL, resolve); warning != "" {
+		notes = append(notes, warning)
+	} else if p.APIKeyEnv != "" {
+		notes = append(notes, fmt.Sprintf("API key read from %s when strands runs.", p.APIKeyEnv))
+	}
+	if baseURL != "" {
+		notes = append(notes, fmt.Sprintf("Base URL: %s", baseURL))
+	}
+	notes = append(notes, "Run 'strands' from any directory to use the configuration.")
+	return Summary{ConfigPath: path, Notes: notes}, nil
+}
+
+func (strandsHarness) Remove(providerID string, modelKeys []string) (int, error) {
+	removed, err := strands.Remove(providerID)
+	if err != nil {
+		return 0, err
+	}
+	if !removed {
+		return 0, nil
+	}
+	return 1, nil
+}
+
+func (strandsHarness) State() (map[string]ProviderState, string, error) {
+	states, err := strands.State()
+	if err != nil {
+		return nil, "", err
+	}
+	out := make(map[string]ProviderState, len(states))
+	for id, st := range states {
+		out[id] = ProviderState{ModelKeys: st.ModelKeys, BaseURL: st.BaseURL}
+	}
+	return out, "", nil
+}
+
+// RenderProviderConfig builds the wrapper Apply would and returns its bytes —
+// the same bytes, minus the temp-file round-trip the docker backend's
+// per-launch mount needs.
+func (strandsHarness) RenderProviderConfig(p *catalog.Provider, sel spinloop.Selection, resolve func(string) string) ([]byte, error) {
+	return strands.Render(sel, p, resolve)
 }
