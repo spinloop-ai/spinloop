@@ -32,7 +32,7 @@ resource use, its token and request counters, and the release the node is
 running. One block per node, queried concurrently.
 
 The target is a cloud node on the control plane (--node), a fleet file
-(--fleet), or
+(--fleet or SPINLOOP_FLEET), or
 the fleet.yaml in the working directory. A node that cannot be reached is
 reported rather than omitted, and never fails the command.
 
@@ -52,7 +52,7 @@ cost at all.`,
 			if err := validateMetricsFormat(format); err != nil {
 				return err
 			}
-			cfg, err := resolveFleetTarget(c.Context(), fleetTarget{nodeName: nodeName, fleetPath: path})
+			cfg, err := resolveFleetTarget(c.Context(), fleetTarget{nodeName: nodeName, fleetPath: resolvedFleetFile()})
 			if err != nil {
 				return err
 			}

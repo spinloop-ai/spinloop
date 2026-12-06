@@ -24,6 +24,7 @@ that node's own log.
 | --- | --- |
 | `--node <name>` (`-n`) | that node of the fleet in force; with no fleet named, a cloud node on the control plane when none holds the name |
 | `--fleet <path>` | that fleet file |
+| `SPINLOOP_FLEET` | that fleet file, where the flag is absent |
 | neither | the `fleet.yaml` in the working directory |
 
 **`--fleet` has no `-f` here.** `-f` is `--follow`, as it is on every other
@@ -45,7 +46,8 @@ spinloop logs --node gateway --fleet ./fleet.yaml
 spinloop logs --node gateway -f        # follow it
 ```
 
-- The fleet resolves as it does for any target — `--fleet`, or the
+- The fleet resolves as it does for any target — `--fleet` or
+  `SPINLOOP_FLEET`, or the
   `fleet.yaml` in the working directory — and the name never falls through to
   the control plane. A file naming no `gateway` section fails naming the
   missing section.

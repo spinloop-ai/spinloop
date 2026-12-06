@@ -121,7 +121,8 @@ The provider's display name is qualified by the node too — `llama.cpp
 distinctly from a local engine of the same kind in a harness model picker.
 
 A launch's `--node` means whichever target is in force: beside a fleet (the
-`--fleet` flag, or the `./fleet.yaml` in force when the Spinloop is not named)
+`--fleet` flag or `SPINLOOP_FLEET`, or the `./fleet.yaml` in force when the
+Spinloop is not named)
 it pins the selection to that fleet's node of the name; with no fleet, it is
 a cloud node on the control plane.
 
@@ -142,11 +143,12 @@ running `spinloop daemon`, and `spinloop harness open` can pick one for you.
 Which fleet file a launch routes through is a launch concern, not a Spinloop
 field:
 
-- `spinloop harness open --fleet <path>` names it explicitly.
-- Without the flag, a Spinloop you did not name — the default `./Spinloop`,
+- `spinloop harness open --fleet <path>` names it explicitly — as does
+  `SPINLOOP_FLEET`, for a shell that works one fleet all day.
+- Without either, a Spinloop you did not name — the default `./Spinloop`,
   worn by a valueless `--spinloop` — takes the `fleet.yaml` in the working
   directory. A Spinloop you did name — a path, a `--spinloop` value, or the
-  alias `SPINLOOP_ALIAS` names — routes only by flag.
+  alias `SPINLOOP_ALIAS` names — routes only by flag or variable.
 
 ```dockerfile
 # Spinloop

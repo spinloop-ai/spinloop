@@ -78,7 +78,7 @@ without a separate call to spinloop work list.`,
 			if err != nil {
 				return err
 			}
-			gateway, gatewayLabel, token, err := orchestratorGateway(c, gatewayAddr, fleetPath, tokenEnv)
+			gateway, gatewayLabel, token, err := orchestratorGateway(c, gatewayAddr, resolvedFleetFile(), tokenEnv)
 			if err != nil {
 				return err
 			}
@@ -117,13 +117,13 @@ func cmdOrchestrator(args []string) error { return execCmd(orchestratorCmd(), ar
 // and its bearer token: an explicit --gateway wins outright, its token read
 // from the variable the token flag names and its label the address's own, the
 // way a fleet file's section labels an unnamed gateway; where it is not given,
-// the fleet file — the one --fleet names, or ./fleet.yaml — must name a
-// gateway in its section, and the token's variable is the flag's where the
-// flag was given, the section's otherwise, the value read the way the file
-// reads one: the environment first, then the .env beside the file. The label
-// — the section's name where it gives one, the address otherwise — keys and
-// names the provider block every dispatch writes, the same way a gateway-routed
-// launch does.
+// the fleet file — the one --fleet or SPINLOOP_FLEET names, or ./fleet.yaml —
+// must name a gateway in its section, and the token's variable is the flag's
+// where the flag was given, the section's otherwise, the value read the way
+// the file reads one: the environment first, then the .env beside the file.
+// The label — the section's name where it gives one, the address otherwise —
+// keys and names the provider block every dispatch writes, the same way a
+// gateway-routed launch does.
 func orchestratorGateway(c *cobra.Command, gatewayAddr, fleetPath, tokenEnv string) (string, string, string, error) {
 	if gatewayAddr != "" {
 		token := os.Getenv(tokenEnv)

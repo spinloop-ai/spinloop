@@ -19,6 +19,10 @@ that names a [gateway](../fleet-file.md#gateway) needs no Spinloop at all — th
 resolves the model per request — so `spinloop code --fleet ./fleet.yaml` is a
 complete launch on a machine holding nothing but the fleet file.
 
+A shell that works one fleet all day can set `SPINLOOP_FLEET` instead of
+repeating the flag on every launch: `--fleet` beats the variable, and the
+variable beats a `fleet.yaml` in the working directory.
+
 Every flag and argument `code` accepts is [`harness open`'s](harness.md#spinloop-harness-open),
 so run `spinloop harness open --help` for the full list, or read that page for
 the Spinloop, `--node`, and fleet behaviour in detail.

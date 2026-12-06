@@ -35,7 +35,26 @@ func cmdFleet(args []string) error {
 }
 
 // fleetFileFlag is the --fleet flag's help, shared by every fleet subcommand.
-const fleetFileUsage = "path to the fleet file (default ./fleet.yaml)"
+const fleetFileUsage = "path to the fleet file (default: $SPINLOOP_FLEET, then ./fleet.yaml)"
+
+// fleetFileEnv is the environment variable that names the fleet file when no
+// command was given --fleet: every command that takes the flag honours it, at
+// the resolution cliViper already gives a flag with an env counterpart.
+const fleetFileEnv = "SPINLOOP_FLEET"
+
+// resolvedFleetFile is the fleet file the running command acts on, from the
+// flag, the environment, or neither: --fleet/-f when given, else SPINLOOP_FLEET
+// when set, else "" — in which case the caller falls back to the working
+// directory's ./fleet.yaml exactly as before. It reads through the CLI layer's
+// one Viper instance (cli_viper.go), whose bindings resolve() rebuilt for this
+// command at the top of RunE, so the precedence is pflag-changed > env > flag
+// default through one mechanism — never an os.Getenv at the call site. The
+// variable counts as naming the file explicitly (design D1 of the
+// add-spinloop-fleet-env change): a caller that receives a non-empty path here
+// treats it as the flag's value would be.
+func resolvedFleetFile() string {
+	return cliViper.GetString("fleet")
+}
 
 // renderFleetStatus writes the status table: node, state, what it serves, and
 // the reason when a node did not answer.
@@ -319,7 +338,7 @@ func fleetStartCmd() *cobra.Command {
 		SilenceUsage:  true,
 		RunE: func(c *cobra.Command, args []string) error {
 			resolve(c)
-			cfg, err := resolveFleetTarget(c.Context(), fleetTarget{nodeName: nodeName, fleetPath: path})
+			cfg, err := resolveFleetTarget(c.Context(), fleetTarget{nodeName: nodeName, fleetPath: resolvedFleetFile()})
 			if err != nil {
 				return err
 			}
@@ -353,7 +372,7 @@ func fleetStopCmd() *cobra.Command {
 		SilenceUsage:  true,
 		RunE: func(c *cobra.Command, args []string) error {
 			resolve(c)
-			cfg, err := resolveFleetTarget(c.Context(), fleetTarget{nodeName: nodeName, fleetPath: path})
+			cfg, err := resolveFleetTarget(c.Context(), fleetTarget{nodeName: nodeName, fleetPath: resolvedFleetFile()})
 			if err != nil {
 				return err
 			}
@@ -497,7 +516,7 @@ derivation, consent, and registration behaviour as "spinloop cloud deploy".`,
 		SilenceUsage:  true,
 		RunE: func(c *cobra.Command, args []string) error {
 			resolve(c)
-			return runFleetDeploy(c.Context(), fleetTarget{nodeName: nodeName, fleetPath: path}, all, args, deployOpts{
+			return runFleetDeploy(c.Context(), fleetTarget{nodeName: nodeName, fleetPath: resolvedFleetFile()}, all, args, deployOpts{
 				dryRun:          dryRun,
 				overwrite:       overwrite,
 				reseed:          reseed,
@@ -812,7 +831,7 @@ func fleetRouteCmd() *cobra.Command {
 		SilenceUsage:  true,
 		RunE: func(c *cobra.Command, args []string) error {
 			resolve(c)
-			return runFleetRoute(c.Context(), path, node, prefer, args)
+			return runFleetRoute(c.Context(), resolvedFleetFile(), node, prefer, args)
 		},
 	}
 	fs := c.Flags()
@@ -841,13 +860,13 @@ func runFleetRoute(ctx context.Context, path, node, prefer string, args []string
 		return err
 	}
 
-	// The fleet file: --fleet/-f when given, otherwise the fleet.yaml in the
-	// working directory when the Spinloop was not named explicitly — no
-	// positional and no SPINLOOP_ALIAS, the default Spinloop standing in for
-	// the user. A named Spinloop routes only by flag, as a launch does.
-	// A --node does not suppress discovery, as it does not for a launch:
-	// where a fleet is in force the flag is a pin into it, and it names a
-	// cloud node on the plane only where none is.
+	// The fleet file: --fleet/-f when given, otherwise SPINLOOP_FLEET,
+	// otherwise the fleet.yaml in the working directory when the Spinloop was
+	// not named explicitly — no positional and no SPINLOOP_ALIAS, the default
+	// Spinloop standing in for the user. A named Spinloop routes only by flag
+	// or variable, as a launch does. A --node does not suppress discovery, as
+	// it does not for a launch: where a fleet is in force the flag is a pin
+	// into it, and it names a cloud node on the plane only where none is.
 	target := path
 	if target == "" && spinloopPath == "" && !spinloopAliasInForce() {
 		if _, err := os.Stat(fleet.DefaultFile); err == nil {
@@ -856,7 +875,7 @@ func runFleetRoute(ctx context.Context, path, node, prefer string, args []string
 	}
 	if node == "" && target == "" {
 		return fmt.Errorf(
-			"no fleet to route %s through: pass --fleet <path> or --node <name> to say which fleet to route through",
+			"no fleet to route %s through: pass --fleet <path>, set SPINLOOP_FLEET, or pass --node <name> to say which fleet to route through",
 			resolvedPath)
 	}
 	var cfg *fleet.Config

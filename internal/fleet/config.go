@@ -453,7 +453,7 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf(
-				"no fleet at %s: create one listing your nodes, or name a target — --fleet <path> for a file, --node <name> for a cloud node on the control plane", path)
+				"no fleet at %s: create one listing your nodes, or name a target — --fleet <path> or SPINLOOP_FLEET for a file, --node <name> for a cloud node on the control plane", path)
 		}
 		return nil, err
 	}

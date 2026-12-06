@@ -66,10 +66,10 @@ the board.
 
 ## Which target
 
-The three ways every command that acts on a fleet takes one — `--node <name>`,
-`--fleet <path>`, or the working directory's `fleet.yaml`. Beside a fleet,
-`--node` narrows the board to that node alone; a name a *discovered* fleet
-lacks opens a cloud node as a board of one panel, which
+The four ways every command that acts on a fleet takes one — `--node <name>`,
+`--fleet <path>`, `SPINLOOP_FLEET`, or the working directory's `fleet.yaml`.
+Beside a fleet, `--node` narrows the board to that node alone; a name a
+*discovered* fleet lacks opens a cloud node as a board of one panel, which
 needs no
 fleet file at all.
 

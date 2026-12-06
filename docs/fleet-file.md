@@ -40,8 +40,11 @@ gateway:                       # optional; where a spinloop gateway serves this 
 The file is found the way a `Spinloop` is: `./fleet.yaml` in the working
 directory, or `--fleet <path>` — short `-f` on every `spinloop fleet`
 subcommand except `fleet logs`, where `-f` is the follow flag and the fleet
-file takes the long form only. A missing file fails, naming the expected path
-and how to create one.
+file takes the long form only — or `SPINLOOP_FLEET` where the flag is absent.
+The flag beats the variable, and the variable beats the working directory's
+file: it counts as naming the fleet explicitly, the way `SPINLOOP_ALIAS`
+names the Spinloop, so `--node` narrows within the file it names. A missing
+file fails, naming the expected path and how to create one.
 
 ## Fields
 

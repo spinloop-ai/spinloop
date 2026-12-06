@@ -240,12 +240,12 @@ func planeNodeNames() []string {
 }
 
 // compNodeNames completes a --node value: the node names of the fleet in force
-// on the command line — the --fleet value where given, else ./fleet.yaml when one
-// sits in the working directory — followed by the cloud nodes the resolved plane
-// holds. The fleet leads because a command acting on a fleet acts on its nodes.
-// An unreadable fleet yields just the plane's nodes, and an unreachable
-// plane just the fleet's: completion must never fail, and either source may
-// simply be absent.
+// on the command line — the --fleet value where given, else SPINLOOP_FLEET,
+// else ./fleet.yaml when one sits in the working directory — followed by the
+// cloud nodes the resolved plane holds. The fleet leads because a command
+// acting on a fleet acts on its nodes. An unreadable fleet yields just the
+// plane's nodes, and an unreachable plane just the fleet's: completion must
+// never fail, and either source may simply be absent.
 func compNodeNames(args []string) ([]string, cobra.ShellCompDirective) {
 	var names []string
 	seen := map[string]bool{}
@@ -267,6 +267,12 @@ func compNodeNames(args []string) ([]string, cobra.ShellCompDirective) {
 		case strings.HasPrefix(w, "--fleet="):
 			target = strings.TrimPrefix(w, "--fleet=")
 		}
+	}
+	if target == "" {
+		// SPINLOOP_FLEET next, through a fresh instance: completion runs
+		// without resolve(), and the shared cliViper may hold a stale --fleet
+		// binding from a command that ran earlier in this process.
+		target = newCLIViper().GetString("fleet")
 	}
 	if target == "" {
 		if _, err := os.Stat(fleet.DefaultFile); err == nil {

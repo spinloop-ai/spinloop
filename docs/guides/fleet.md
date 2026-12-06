@@ -17,7 +17,8 @@ spinloop fleet stop gpu-box    # stop one or more nodes' engines
 ```
 
 `status` and `dashboard` are top-level verbs — they take the same target
-(`./fleet.yaml`, `--fleet <path>`, or `--node <name>` for one cloud node as a
+(`./fleet.yaml`, `--fleet <path>`, `SPINLOOP_FLEET`, or `--node <name>` for
+one cloud node as a
 fleet of one), and the `fleet` subcommands drive the nodes: `start`, `stop`,
 `deploy`, `route`, `metrics`, and `logs`.
 
@@ -45,7 +46,8 @@ A `kind: cloud` node is a [cloud node](cloud.md) on the control plane:
 its `name` is the node's name there, no `host` is needed, and it is
 reached through
 its control plane. The file is found the way a `Spinloop` is — `./fleet.yaml`
-in the working directory, or `--fleet <path>`.
+in the working directory, `--fleet <path>`, or `SPINLOOP_FLEET` for a shell
+that works one fleet all day.
 
 The daemon's port is not the engine's: a node's `host` and `port` name its
 *daemon*, and the daemon reports where its *engine* answers, so most nodes

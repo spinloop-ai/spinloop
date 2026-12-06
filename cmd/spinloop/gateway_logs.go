@@ -192,7 +192,7 @@ can be run verbatim.`,
 		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, _ []string) error {
 			resolve(c)
-			return gatewayLogsSignpost(fleetPath)
+			return gatewayLogsSignpost(resolvedFleetFile())
 		},
 	}
 	c.Flags().StringVarP(&fleetPath, "fleet", "f", "", fleetFileUsage)
@@ -202,7 +202,8 @@ can be run verbatim.`,
 
 // gatewayLogsSignpost words the pointer: the command that reads the
 // gateway's logs, and the fleet file in play — the given --fleet value, or
-// the working directory's default when none is given.
+// SPINLOOP_FLEET where the flag was absent, or the working directory's
+// default when neither is given.
 func gatewayLogsSignpost(fleetPath string) error {
 	inPlay := fleetPath
 	if inPlay == "" {

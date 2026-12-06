@@ -157,12 +157,16 @@ func TestGatewayDeploy_RequiresAFleetFile(t *testing.T) {
 	isolateConfig(t)
 	stubAWSEnv(t)
 	stubGatewaySeams(t)
+	t.Setenv("SPINLOOP_FLEET", "")
 	err := cmdGateway([]string{"deploy", "--dry-run"})
 	if err == nil {
 		t.Fatal("deploy without --fleet should fail")
 	}
 	if !strings.Contains(err.Error(), "--fleet") {
 		t.Errorf("error should name --fleet, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "SPINLOOP_FLEET") {
+		t.Errorf("error should name SPINLOOP_FLEET, got: %v", err)
 	}
 }
 
