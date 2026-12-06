@@ -58,9 +58,10 @@ restart's recovery recording a left-running item failed.
 Where the item's own directory copy of the log exists, the notes made while
 the run works the item SHALL be appended to it too, so the two stay in step;
 the restart's recovery note is appended to the canonical log beside the items
-file, the one the work list API and `work logs` read. A note that cannot be
-written SHALL NOT change the item's recorded outcome: it is logged to the
-run's own log, and the run goes on.
+file, the one the work list API and `work logs` read, best-effort, before the
+run's own log exists. A note that cannot be written SHALL NOT change the
+item's recorded outcome or stop the run: where the run is logging, the
+failure is carried in the run's own log.
 
 #### Scenario: The item's own copy stays in step
 
@@ -72,4 +73,37 @@ run's own log, and the run goes on.
 
 - **WHEN** appending a note fails
 - **THEN** the item's recorded outcome is unchanged, and the run's own log
-  carries the failure
+  carries the failure where the run is logging
+
+### Requirement: A dispatch under a session carries its session ID
+
+Where the active harness's one-shot form runs under a session, the run SHALL
+mint a session ID for the launch and dispatch under it — one per launch, so
+a retry runs as a new session — and the launch's note SHALL carry it. A
+dispatch to such a harness SHALL NOT run without its session ID. Today
+opencode's form is the one that runs under a session: `opencode run
+--session <id>`, which creates the session if it does not exist, so the
+operator can open the item's own session afterwards.
+
+#### Scenario: An opencode launch runs under its session
+
+- **WHEN** the active harness is opencode and an item is dispatched
+- **THEN** the launch carries the session ID the run minted, and the
+  launch's note carries that ID
+
+#### Scenario: A retry runs as a new session
+
+- **WHEN** an item launched once has ended and is launched again
+- **THEN** the second launch carries a session ID of its own
+
+#### Scenario: A harness that takes no session dispatches as before
+
+- **WHEN** the active harness's one-shot form takes no session
+- **THEN** the launch carries no session ID, and the launch's note names
+  none
+
+#### Scenario: A session that cannot be minted fails the launch
+
+- **WHEN** minting the session ID for a launch under a session fails
+- **THEN** the item is failed, naming the item and the cause, and no agent
+  is launched

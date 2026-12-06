@@ -28,6 +28,8 @@ and ended) and the run's slog lines. The state change points are:
 
 - Every state change above is appended to the item's kept log as one
   prefixed, timestamped line, interleaved with the agent's own output.
+- A dispatch under a session — opencode today — always carries the
+  orchestrator-minted session ID, and the launch's note names it.
 - The item's own directory copy stays in step for the notes made while the
   run works the item.
 - Notes are strictly best-effort: no note's failure changes an item's
@@ -48,13 +50,35 @@ and ended) and the run's slog lines. The state change points are:
   The `spinloop: ` prefix is what tells the run's lines from the agent's in
   the same file; the timestamp orders the interleave, since the agent's own
   output carries no timestamps of its own. Messages mirror the record's own
-  fields, in the run log's lowercase voice: `running on <node>`,
-  `failed to launch: <cause>`, `done`, `failed: <why>`,
-  `aborted, back in the backlog`, `retried, back in the backlog`,
-  `interrupted, back in the backlog`, and for recovery the record's own why:
-  `failed: the orchestrator stopped while it was running`. Alternative
-  rejected: a bare `spinloop: ` line with no timestamp — an interleaved log
-  without times leaves the reader guessing which lines surround an event.
+  fields, in the run log's lowercase voice: `running on <node>` — carrying
+  `, session <id>` where the launch ran under one — `failed to launch:
+  <cause>`, `done`, `failed: <why>`, `aborted, back in the backlog`,
+  `retried, back in the backlog`, `interrupted, back in the backlog`, and for
+  recovery the record's own why: `failed: the orchestrator stopped while it
+  was running`. Alternative rejected: a bare `spinloop: ` line with no
+  timestamp — an interleaved log without times leaves the reader guessing
+  which lines surround an event.
+- **The run mints the session ID; the dispatch table says which harnesses
+  run under one.** opencode's `--session <id>` creates the session if it does
+  not exist, so the orchestrator mints the ID — `ses_` plus random hex, the
+  prefix and character set opencode's own session schema validates — hands it
+  to the one-shot form builder, and the launcher returns it so the run notes
+  it on the launch line. One per launch: a retry runs as a new session, so
+  the record of what ran when stays clean. The mechanism is harness-agnostic
+  in the table — an entry takes the session ID and says whether it runs under
+  one — so the strands harness, when it arrives, adopts the same seam; the
+  agentcore backend is a dispatch backend rather than a one-shot form and is
+  untouched. Alternatives rejected: capturing a harness-generated ID from the
+  agent's output (nothing prints one before the run, and the note needs it at
+  launch); a stable ID per item (a retry would continue the prior session,
+  and the log's sessions would no longer name the launches). A launch under a
+  session whose ID cannot be minted fails the item, naming it — the dispatch
+  never runs without its session.
+- **`Launcher.Launch` returns the session ID** — `(Child, string, error)`,
+  empty where the harness takes none: the run notes what the launch knows.
+  Alternative rejected: an optional `SessionID()` interface on the `Child` —
+  the log-copy and wrapper wrappers would each have to forward it, and the ID
+  is a fact of the launch, not of the process.
 - **One append helper, in `internal/orchestrator` beside the log paths
   (`state.go`).** It formats the line and appends it — `O_APPEND|O_CREATE`,
   `0600`, like every other file the state keeps — to each path it is given,
@@ -106,6 +130,13 @@ and ended) and the run's slog lines. The state change points are:
 - [A note append on a full or read-only disk fails] → best-effort by design:
   the failure is logged to the run's own log and the item's outcome stands,
   the way a failing shutdown script already does not change an item.
+- [The one-shot table changes shape on both sides when the strands harness
+  lands] → that work gives the form builders an error return; the reconciliation
+  carries both — the session ID rides the same seam, and strands' entry opts
+  into it the way opencode's does.
+- [opencode's session schema could tighten beyond the `ses_` prefix] → the
+  mint follows its current shape (`ses_` plus random hex); a tightening would
+  be met the same way any harness plumbing change is — in the table entry.
 
 ## Migration Plan
 

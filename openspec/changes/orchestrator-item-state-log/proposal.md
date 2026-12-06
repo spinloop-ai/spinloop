@@ -15,12 +15,23 @@ next to the log the operator actually reads.
   to that item's kept log, prefixed with `spinloop: ` and a timestamp, so the
   lines interleave readably with the agent's own output and are never mistaken
   for it:
-  - the item launched, on the node it matched to;
+  - the item launched, on the node it matched to — and, for a harness that
+    runs under a session (today, opencode's `--session`), the session ID the
+    run minted for the launch;
   - the item failed to launch, with the cause;
   - the item ended — done, or failed with its reason;
   - the item aborted, retried, or put back in the backlog by a clean
     interrupt;
   - the item recorded failed by a restart's recovery of a left-running item.
+- A dispatch to a harness whose one-shot form runs under a session — today,
+  opencode — always carries the session ID the orchestrator mints for it:
+  `opencode run --session <id>`, which creates the session if it does not
+  exist, so the operator can open the item's own session afterwards. The ID
+  follows opencode's own shape (`ses_` and the character set its schema
+  validates), one per launch, so a retry runs as a new session. The mechanism
+  sits in the dispatch table, harness-agnostic: a harness that cannot take a
+  session — Pi today — dispatches and notes as before, and a harness that can
+  (the strands harness, when it arrives) adopts the same seam.
 - The note goes to the canonical log beside the items file (`work logs` and
   the work list API read it), and — where the item's own directory copy
   `<dir>/log` exists — to that copy too, so the two stay in step.
@@ -43,8 +54,12 @@ next to the log the operator actually reads.
 
 - `internal/orchestrator` — `worklist.go` (the launch, finish, abort, retry
   and interrupt paths note the change), `state.go` (the restart recovery
-  notes it; the append helper lives here beside the log paths).
-- No change to the docker backend: the notes are appended by the work list
-  around whichever launcher ran the item, so both backends carry them.
+  notes it; the append helper lives here beside the log paths),
+  `dispatch.go` (the one-shot table carries the session seam; the launcher
+  returns the session ID it dispatched under).
+- No change to the docker backend beyond the shared table: the session ID
+  rides the same plan, and the notes are appended by the work list around
+  whichever launcher ran the item, so both backends carry them.
 - Docs: `docs/commands/orchestrator.md` and `docs/guides/work-items.md`
-  describe the kept log and the item's own copy; they gain the notes.
+  describe the kept log and the item's own copy; they gain the notes and the
+  session ID an opencode dispatch runs under.
