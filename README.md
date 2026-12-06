@@ -4,7 +4,7 @@
 
 <p align="center">
   Spin up your agent loop.<br>
-  <em>Your own software factory, running on models you control.</em>
+  <em>Your own software factory, running on inference you control.</em>
 </p>
 
 <p align="center">
