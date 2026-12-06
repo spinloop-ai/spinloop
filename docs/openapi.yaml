@@ -28,8 +28,8 @@ info:
     `spinloop serve --api` the engine is foreground-managed, so start always
     fails as already-running and stopping the engine ends serve itself.
   license:
-    name: MIT
-    identifier: MIT
+    name: Apache-2.0
+    identifier: Apache-2.0
   version: "1"
 
 servers:
