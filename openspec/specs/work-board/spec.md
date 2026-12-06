@@ -10,7 +10,6 @@ work list API the one-shot work commands use.
 
 ### Requirement: The board is a full-screen view of the run's work
 
-
 `spinloop work board` SHALL open an interactive, full-screen view of the
 work list the named API holds. Everything the board draws and does — every
 column, card, action and refusal — SHALL come from the work list API: the
@@ -18,7 +17,6 @@ board SHALL NOT read or write the items file, the state, or the logs
 directly, and SHALL NOT take any lock beside them. With no terminal to draw
 on it SHALL refuse before drawing anything, naming `spinloop work list` as
 the command that carries the same information into a pipe.
-
 
 #### Scenario: The board opens on the run
 
@@ -42,7 +40,6 @@ the command that carries the same information into a pipe.
 
 ### Requirement: Columns are states and cards are items
 
-
 The board SHALL draw exactly four columns, standing in this order —
 Backlog, Running, Done, Failed — and every item the list carries SHALL
 appear as a card in exactly the one column its state names; an item the run
@@ -50,7 +47,6 @@ records not at all is backlog. Within a column the cards SHALL stand in the
 order the API listed them, and each column heading SHALL name itself and
 count its cards. A column fuller than the screen is tall SHALL show the
 selected card's neighbourhood rather than drop cards silently.
-
 
 #### Scenario: Every item stands in its state's column
 
@@ -73,7 +69,6 @@ selected card's neighbourhood rather than drop cards silently.
 
 ### Requirement: The card tells the item's situation
 
-
 Each card SHALL show its item's id and its instructions, clipped to the
 card's width rather than wrapped, and its priority where the item has one.
 A running card SHALL also show the node it runs on and the time since it
@@ -81,7 +76,6 @@ started, counted up as it is watched. A card's state SHALL be told by the
 colour that reports it — the amber of running, the green of done, the red
 of failed — as the work list colours the same state, and never by the
 brand accent.
-
 
 #### Scenario: Long instructions are clipped, not wrapped
 
@@ -354,14 +348,12 @@ place until the form closes.
 
 ### Requirement: The board keeps the run's company
 
-
 While the board stands open it SHALL re-read the work list at a fixed
 cadence, and `r` SHALL ask for a read at once. Where an API call fails,
 the board SHALL NOT exit: it shall keep drawing its last reading, marked
 with its age and no longer presented as the present state of anything, and
 keep asking until the API answers again. The operator's interrupt, or quit,
 SHALL end the board cleanly, restoring the terminal.
-
 
 #### Scenario: A dropped API does not drop the board
 
@@ -380,3 +372,26 @@ SHALL end the board cleanly, restoring the terminal.
 - **WHEN** the operator quits the board
 - **THEN** the command ends cleanly and the terminal is the terminal that
   was there before
+
+### Requirement: The board shows a failing read in red
+
+Where the work list API answers a read with a failure, the board SHALL
+show the failure on screen in red — the colour that reports failure —
+worded the way the API states it, from the failing read until the API
+answers again, while it keeps drawing its last reading and keeps
+re-reading.
+
+#### Scenario: A failing read is shown in red
+
+- **WHEN** the work list API answers a read with a failure — a refused
+  token, a stopped orchestrator
+- **THEN** the board shows the failure in red, worded the way the API
+  states it, while it keeps drawing, and the red goes once the API
+  answers again
+
+#### Scenario: The red stands from the first failing read
+
+- **WHEN** the board is opened against an API that refuses it, before any
+  read has succeeded
+- **THEN** the failure stands on screen at once, without waiting for the
+  reading to age, and the board keeps drawing

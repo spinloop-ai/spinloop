@@ -211,8 +211,9 @@ what the cursor stands on:
 - `r` reads again at once; `q` or `Ctrl+C` leaves.
 
 When the API goes quiet the board does not go with it: it keeps
-drawing its last reading and marks the title bar with its age until a
-good read returns.
+drawing its last reading, marks the title bar with its age, and shows
+the failure itself in red, in the API's own words, until a good read
+returns.
 
 The board needs an interactive terminal. Piped or redirected, it
 refuses and names `spinloop work list` as the command for the same

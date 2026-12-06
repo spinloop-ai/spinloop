@@ -45,6 +45,9 @@ func (m workBoardModel) View() string {
 	widths := workBoardColWidths(w, m.narrow())
 
 	parts := []string{dashTitleBar("work board", m.titleDetail(now), w)}
+	if m.readErr != "" {
+		parts = append(parts, m.failureLine(w))
+	}
 	colsH := 1 + m.visibleCards()*workBoardCardStep
 	narrow := m.narrow()
 	var blocks [][]string
@@ -92,6 +95,16 @@ func (m workBoardModel) readingAge(now time.Time) string {
 	return formatDuration(int(age.Seconds())) + " ago"
 }
 
+// failureLine is the board's account of its own failing reads: the failure's
+// own words in the red that reports failure, on its own row under the title
+// bar, from the failing read until the API answers again. It is one clipped
+// row at every terminal width — a long failure clips inside its own row, the
+// way a card's instructions clip inside the card — so it never reshapes the
+// frame and is never clipped away by busier chrome.
+func (m workBoardModel) failureLine(w int) string {
+	return dashClip(ansiRed+"✗ "+m.readErr+ansiReset, w)
+}
+
 // narrow is the one-column-per-screen mode: below the point where four
 // columns are legible, the cursor's column stands alone at full width
 // rather than four unreadable strips.
@@ -121,11 +134,22 @@ func workBoardColWidths(w int, narrow bool) []int {
 // visibleCards is how many cards a column shows between the column
 // headers and the footer.
 func (m workBoardModel) visibleCards() int {
-	r := (m.effHeight() - workBoardFixedH) / workBoardCardStep
+	r := (m.effHeight() - m.fixedHeight()) / workBoardCardStep
 	if r < 1 {
 		return 1
 	}
 	return r
+}
+
+// fixedHeight is the frame's fixed rows — the title bar, the column header
+// row and the footer — plus the failure line's row while a read stands
+// failed, so the columns spend exactly the rows the frame has and a card is
+// never pushed past the footer by a row the chrome owes.
+func (m workBoardModel) fixedHeight() int {
+	if m.readErr != "" {
+		return workBoardFixedH + 1
+	}
+	return workBoardFixedH
 }
 
 // columnBlock is one column: its header, then the window of cards the
