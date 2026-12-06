@@ -4,19 +4,12 @@
 
 ### Requirement: The gateway's default model
 
-The gateway SHALL have a default model — the model a completion request is
-answered with when it names none — resolved from `--default-model` when it is
-given, otherwise from the served fleet file's `gateway` section's
-`defaultModel` where it names one, and otherwise from none. The default
-applies only to a request naming no model — no `model` field, or an empty
-one; a request naming a model is routed exactly as it is today. A request
-answered with the default SHALL be routed to the node serving it the way a
-request naming it is: a running node preferred over a wake, a node already
-loading it waited for within the wake timeout, and the failure that names the
-nodes and what they could serve when nothing can serve it, start nothing. The
-request's body SHALL reach the engine with its `model` field set to the
-default, and the gateway's log line for the request SHALL record that the
-model was the gateway's default rather than the request's.
+The gateway SHALL have a default model — the model a completion request
+naming no model is answered with — resolved from `--default-model` when
+given, else from the served fleet file's `gateway` section's `defaultModel`,
+else none. Such a request SHALL be routed the way a request naming the
+default is, its body SHALL reach the engine with the `model` field set to
+it, and the log line SHALL record that the model was the gateway's default.
 
 #### Scenario: A request naming no model is answered with the default
 
@@ -63,14 +56,12 @@ model was the gateway's default rather than the request's.
 ### Requirement: A request naming
 
 A request naming no model SHALL be refused saying so, not routed at a guess,
-unless the gateway has a default model — one `--default-model` or the served
-fleet file's `gateway` section declares — in which case it SHALL be answered
-with that default the way the default-model requirement describes. A node
-whose daemon reports the engine not ready SHALL NOT be selected: the state
-turns running when the engine's process exists, which is before the weights
-are fetched and loaded, and during that window nothing is listening on the
-engine's port. A node whose daemon reports no readiness at all SHALL NOT be
-disqualified: the absence of a reading is not evidence of not-readiness.
+unless the gateway has a default model. A node whose daemon reports the
+engine not ready SHALL NOT be selected: the state turns running when the
+engine's process exists, which is before the weights are fetched and loaded,
+and during that window nothing is listening on the engine's port. A node
+whose daemon reports no readiness at all SHALL NOT be disqualified: the
+absence of a reading is not evidence of not-readiness.
 
 #### Scenario: Each cloud node is reached with its own plane key
 

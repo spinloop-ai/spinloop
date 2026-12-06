@@ -77,6 +77,12 @@ type Options struct {
 	// accepts; a larger one is answered 413. Zero or less uses
 	// DefaultMaxRequestBytes.
 	MaxRequestBytes int64
+	// DefaultModel is the model a completion request naming no model is
+	// answered with — the fleet file's gateway section's `defaultModel`, or
+	// --default-model, as the command that builds the handler resolved it.
+	// Empty means no default: a request naming no model is refused, as the
+	// gateway has always refused it.
+	DefaultModel string
 	// Version is the spinloop binary's build-time version string, reported in
 	// the /health response. Empty means "dev", the binary's default.
 	Version string
@@ -93,6 +99,7 @@ type Handler struct {
 	now    func() time.Time
 
 	maxRequestBytes int64
+	defaultModel    string
 	version         string
 
 	mu         sync.Mutex
@@ -130,7 +137,7 @@ func New(cfg *fleet.Config, token string, opts Options) *Handler {
 	if version == "" {
 		version = "dev"
 	}
-	return &Handler{cfg: cfg, token: token, cfgFor: opts.ConfigFor, log: log, now: now, maxRequestBytes: maxBytes, version: version}
+	return &Handler{cfg: cfg, token: token, cfgFor: opts.ConfigFor, log: log, now: now, maxRequestBytes: maxBytes, defaultModel: opts.DefaultModel, version: version}
 }
 
 // Listen opens the gateway's listener, applying the daemon's exposure rule:
@@ -470,7 +477,10 @@ func (h *Handler) reading(ctx context.Context) []fleet.NodeResult {
 }
 
 // handleCompletion routes a completion request to the node serving its model,
-// waking one when nothing is and the fleet file allows it.
+// waking one when nothing is and the fleet file allows it. A request naming no
+// model is answered with the gateway's default model when one is in force —
+// routed the way a request naming it would be — and refused saying so when
+// none is.
 func (h *Handler) handleCompletion(w http.ResponseWriter, r *http.Request) {
 	model, body, err := requestModel(w, r, h.maxRequestBytes)
 	if err != nil {
@@ -484,10 +494,19 @@ func (h *Handler) handleCompletion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	defaulted := false
 	if model == "" {
-		writeError(w, http.StatusBadRequest, fmt.Errorf(
-			"the request names no model: completion requests need a `model` field"))
-		return
+		if h.defaultModel == "" {
+			writeError(w, http.StatusBadRequest, fmt.Errorf(
+				"the request names no model: completion requests need a `model` field"))
+			return
+		}
+		// The default is answered with the way a request naming it is: the
+		// body's model field is filled, so the engine sees the model it is
+		// being asked for, and everything below routes on it unchanged.
+		model = h.defaultModel
+		defaulted = true
+		body = fillModelField(body, model)
 	}
 	ctx := r.Context()
 	prefer, err := h.cfg.Preference("")
@@ -515,8 +534,36 @@ func (h *Handler) handleCompletion(w http.ResponseWriter, r *http.Request) {
 	h.log.Info("routed",
 		slog.String("model", model),
 		slog.String("node", choice.Node.Name),
-		slog.Bool("woken", choice.Woken))
+		slog.Bool("woken", choice.Woken),
+		slog.Bool("defaulted", defaulted))
 	h.proxy(w, r, body, choice)
+}
+
+// fillModelField sets the model field of a request body the gateway is
+// answering with its default model — the one alteration the default makes to a
+// request, and the one exception to the body reaching the engine unmodified.
+// An empty body becomes one carrying nothing else; a body requestModel proved
+// a JSON object (or empty) has its model key set, and nothing else in it
+// altered. A body that parsed as JSON null becomes a fresh object, the same as
+// an empty one.
+func fillModelField(body []byte, model string) []byte {
+	var fields map[string]any
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := json.Unmarshal(body, &fields); err != nil {
+			fields = nil
+		}
+	}
+	if fields == nil {
+		fields = map[string]any{}
+	}
+	fields["model"] = model
+	out, err := json.Marshal(fields)
+	if err != nil {
+		// Unreachable for a body that is a JSON object or empty: a string
+		// marshals. The body as it came is the safer answer if it ever is not.
+		return body
+	}
+	return out
 }
 
 // requestModel pulls the model field out of a completion request and returns

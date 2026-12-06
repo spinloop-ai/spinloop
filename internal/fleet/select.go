@@ -157,6 +157,11 @@ type Choice struct {
 	// here so a caller with only the Choice — not the section it came from —
 	// can still label a harness it configures with no model of its own.
 	Label string
+	// GatewayDefaultModel is the model a launch through this gateway should
+	// take as the harness's default model: the fleet file's gateway section's
+	// `defaultModel`, carried here the way the token variable is. Empty when
+	// the section names none, leaving the launch with no default to set.
+	GatewayDefaultModel string
 }
 
 // candidate pairs a node's file entry with what it answered, keeping the

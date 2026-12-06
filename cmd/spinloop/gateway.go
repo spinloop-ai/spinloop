@@ -26,7 +26,7 @@ import (
 )
 
 func gatewayCmd() *cobra.Command {
-	var fleetPath, listen, apiToken, apiTokenFile string
+	var fleetPath, listen, apiToken, apiTokenFile, defaultModel string
 	var wakeTimeout time.Duration
 	var maxRequestBytes int64
 	var loopback bool
@@ -65,9 +65,9 @@ subcommand points there.`,
 				// so it takes the raw flag value, never resolvedFleetFile():
 				// the function's environment is the stack's, not the
 				// operator's shell, and SPINLOOP_FLEET must not reach it.
-				return runGatewayLambda(fleetPath, apiToken, apiTokenFile, wakeTimeout, maxRequestBytes)
+				return runGatewayLambda(fleetPath, apiToken, apiTokenFile, wakeTimeout, maxRequestBytes, defaultModel)
 			}
-			return runGatewayCommand(resolvedFleetFile(), listen, apiToken, apiTokenFile, wakeTimeout, maxRequestBytes, loopback, c.Flags())
+			return runGatewayCommand(resolvedFleetFile(), listen, apiToken, apiTokenFile, wakeTimeout, maxRequestBytes, loopback, defaultModel, c.Flags())
 		},
 	}
 	c.AddCommand(gatewayDeployCmd(), gatewayShowCmd(), gatewayDestroyCmd(), gatewayLogsCmd())
@@ -79,6 +79,7 @@ subcommand points there.`,
 	fs.StringVar(&apiToken, "api-token", "", "the gateway's bearer token")
 	fs.DurationVar(&wakeTimeout, "wake-timeout", 0, "how long to wait for a woken engine to answer")
 	fs.Int64Var(&maxRequestBytes, "max-request-bytes", gateway.DefaultMaxRequestBytes, "the largest completion request body to accept, in bytes")
+	fs.StringVar(&defaultModel, "default-model", "", "the model to answer a completion request with when it names none (default: the fleet file's gateway section)")
 	compRegister(c, "fleet", compFiles)
 	return c
 }
@@ -86,12 +87,27 @@ subcommand points there.`,
 // cmdGateway runs the command through the tree — the seam the suite calls.
 func cmdGateway(args []string) error { return execCmd(gatewayCmd(), args) }
 
+// gatewayDefaultModel resolves the default model a gateway serves under: the
+// --default-model value when given, else the served fleet file's gateway
+// section's `defaultModel` where it names one, and otherwise none. The flag
+// wins over the file the way --prefer wins over the file's preference: the
+// command line is the answer for this run, the file the fleet's standing one.
+func gatewayDefaultModel(flag string, cfg *fleet.Config) string {
+	if flag != "" {
+		return flag
+	}
+	if cfg != nil && cfg.Gateway != nil {
+		return cfg.Gateway.DefaultModel
+	}
+	return ""
+}
+
 // buildGatewayHandler resolves the fleet file and the gateway's token, checks
 // the file's token references the way a startup must, and builds the handler.
 // Everything that can fail without serving fails here, before anything listens
 // or serves — the foreground command, the Lambda host and their tests all share
 // it, so a failure reads the same whichever way the gateway is served.
-func buildGatewayHandler(fleetPath, apiToken, apiTokenFile string, maxRequestBytes int64) (*gateway.Handler, string, *fleet.Config, error) {
+func buildGatewayHandler(fleetPath, apiToken, apiTokenFile string, maxRequestBytes int64, defaultModel string) (*gateway.Handler, string, *fleet.Config, error) {
 	cfg, err := fleet.Resolve(fleetPath)
 	if err != nil {
 		return nil, "", nil, err
@@ -130,13 +146,13 @@ func buildGatewayHandler(fleetPath, apiToken, apiTokenFile string, maxRequestByt
 	cfgFor := func(entry fleet.NodeConfig) (inference.DeployConfig, error) {
 		return nodeDeployConfig(cfg, entry)
 	}
-	h := gateway.New(cfg, token, gateway.Options{ConfigFor: cfgFor, Log: logger, MaxRequestBytes: maxRequestBytes, Version: version})
+	h := gateway.New(cfg, token, gateway.Options{ConfigFor: cfgFor, Log: logger, MaxRequestBytes: maxRequestBytes, DefaultModel: gatewayDefaultModel(defaultModel, cfg), Version: version})
 	return h, token, cfg, nil
 }
 
 // runGatewayCommand is the body of `spinloop gateway`: the server, and the
 // signal handling that shuts it down cleanly.
-func runGatewayCommand(fleetPath, listen, apiToken, apiTokenFile string, wakeTimeout time.Duration, maxRequestBytes int64, loopback bool, flags *pflag.FlagSet) error {
+func runGatewayCommand(fleetPath, listen, apiToken, apiTokenFile string, wakeTimeout time.Duration, maxRequestBytes int64, loopback bool, defaultModel string, flags *pflag.FlagSet) error {
 	// Whether --listen was typed at all, not whether it differs from the
 	// default: --listen :4000 --loopback is still a conflict, and a
 	// compare-against-default check would let it pass.
@@ -157,7 +173,7 @@ func runGatewayCommand(fleetPath, listen, apiToken, apiTokenFile string, wakeTim
 	if maxRequestBytes < 1 {
 		return fmt.Errorf("--max-request-bytes must be at least 1, got %d", maxRequestBytes)
 	}
-	srv, ln, err := newGatewayServer(fleetPath, listen, apiToken, apiTokenFile, maxRequestBytes)
+	srv, ln, err := newGatewayServer(fleetPath, listen, apiToken, apiTokenFile, maxRequestBytes, defaultModel)
 	if err != nil {
 		return err
 	}
@@ -222,8 +238,8 @@ func nodeDeployConfig(cfg *fleet.Config, entry fleet.NodeConfig) (inference.Depl
 // file's token references the way a startup must, opens the listener, and
 // prints the address a fleet file's gateway section names. Everything that can
 // fail without serving fails here, before a listener exists.
-func newGatewayServer(fleetPath, listen, apiToken, apiTokenFile string, maxRequestBytes int64) (*http.Server, net.Listener, error) {
-	h, token, cfg, err := buildGatewayHandler(fleetPath, apiToken, apiTokenFile, maxRequestBytes)
+func newGatewayServer(fleetPath, listen, apiToken, apiTokenFile string, maxRequestBytes int64, defaultModel string) (*http.Server, net.Listener, error) {
+	h, token, cfg, err := buildGatewayHandler(fleetPath, apiToken, apiTokenFile, maxRequestBytes, defaultModel)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -233,7 +249,14 @@ func newGatewayServer(fleetPath, listen, apiToken, apiTokenFile string, maxReque
 	}
 
 	fmt.Printf("Gateway for %s is listening on %s\n", cfg.Path, ln.Addr().String())
-	fmt.Printf("Name %s in the fleet file's gateway section\n\n", fleetURL(ln.Addr().String()))
+	fmt.Printf("Name %s in the fleet file's gateway section\n", fleetURL(ln.Addr().String()))
+	// A default model in force is worth naming at startup: it is the answer a
+	// request naming no model gets, and an operator should see what that is
+	// without sending one to find out.
+	if dm := gatewayDefaultModel(defaultModel, cfg); dm != "" {
+		fmt.Printf("Default model %s: requests naming no model are answered with it\n", dm)
+	}
+	fmt.Println()
 	return &http.Server{Handler: h}, ln, nil
 }
 
@@ -256,7 +279,7 @@ const lambdaFleetPathDefault = "/var/task/config/fleet.yaml"
 // built exactly as the foreground path builds it — the same startup checks,
 // the same failures, the same fleet resolution — and then blocks in the
 // adapter: it never returns, and the wake timeout it applied never resets.
-func runGatewayLambda(fleetPath, apiToken, apiTokenFile string, wakeTimeout time.Duration, maxRequestBytes int64) error {
+func runGatewayLambda(fleetPath, apiToken, apiTokenFile string, wakeTimeout time.Duration, maxRequestBytes int64, defaultModel string) error {
 	if maxRequestBytes < 1 {
 		return fmt.Errorf("--max-request-bytes must be at least 1, got %d", maxRequestBytes)
 	}
@@ -277,7 +300,7 @@ func runGatewayLambda(fleetPath, apiToken, apiTokenFile string, wakeTimeout time
 			fleetPath = lambdaFleetPathDefault
 		}
 	}
-	h, _, _, err := buildGatewayHandler(fleetPath, apiToken, apiTokenFile, maxRequestBytes)
+	h, _, _, err := buildGatewayHandler(fleetPath, apiToken, apiTokenFile, maxRequestBytes, defaultModel)
 	if err != nil {
 		return err
 	}

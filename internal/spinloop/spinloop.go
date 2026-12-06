@@ -100,6 +100,13 @@ type Selection struct {
 	// the field and keep the environment-variable reference. Empty when there
 	// is no managed token file.
 	APIKeyFile string
+	// DefaultModel is set at apply time, like DiscoveredModels, never parsed
+	// from a Spinloop file: the model a gateway-routed launch should take as
+	// the harness's default model, when the fleet file's gateway section
+	// declares one and the gateway reports serving it. The harness's own
+	// MODEL instruction — the selection's Model or Alias — wins: this is
+	// what a selection with no model of its own gets.
+	DefaultModel string
 }
 
 // DiscoveredModel is one model the gateway reported, beside the context size

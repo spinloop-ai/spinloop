@@ -267,7 +267,10 @@ A gateway resolves the model per request, so a launch through one needs no
 Spinloop at all when the fleet file names one: with none given and none
 beside the file, it configures opencode or Pi with a generic OpenAI-compatible
 provider at the gateway's address, its models populated from the gateway's own
-`GET /v1/models`, and no default model — labelled and keyed by the section's
+`GET /v1/models`, and no default model — unless the section declares a
+`defaultModel` the gateway reports, which becomes the harness's default model
+(see [The default model](#the-default-model)). Either way the provider is
+labelled and keyed by the section's
 `name` (or its address when none is given), so it reads distinctly in a model
 picker and a second gateway does not overwrite this one. Each model the
 gateway reports a size for is configured with that size as its context window
@@ -282,12 +285,13 @@ default. A model the gateway reports no size for is listed unlimited. See
 | ---- | ------- |
 | `GET /health` | That the gateway is up, and the gateway's build-time version. It touches no node on purpose — it is how you tell the gateway down from the fleet down, and how `spinloop gateway show` reads the version without SSH access. |
 | `GET /v1/models` | The OpenAI list of what a request can reach: what the running nodes report (the served name when a node reports one, else the model id), and, for a stopped node [waking can reach](#waking-a-node), the model it would start with — its own Spinloop source for a `kind: daemon` node, its own stats reply for a `kind: cloud` one. Each item carries the context size the gateway knows for that model — the running node's own report, or the size the config a stopped node would start with declares — where it knows one; an extra field, which OpenAI-compatible clients ignore. Duplicates once. Nothing reachable is an empty list, not an error. |
-| `POST /v1/chat/completions` | Routed to the node serving the request's `model`, the way a launch routes. |
+| `POST /v1/chat/completions` | Routed to the node serving the request's `model` — or the [default model](#the-default-model) when it names none — the way a launch routes. |
 | `POST /v1/completions` | The same, for the completions endpoint. |
 | `GET /v1/fleet` | The fleet's [topology](#the-fleets-topology) — what a [`spinloop orchestrator`](orchestrator.md) reads to work its backlog. |
 
-A request naming no `model` is refused saying so, and a path the gateway does
-not serve is refused with a `404` naming the ones it does.
+A request naming no `model` is refused saying so unless a default model is in
+force — see [The default model](#the-default-model) — and a path the gateway
+does not serve is refused with a `404` naming the ones it does.
 
 The list is what a request can reach, so it is bounded by what the gateway can
 start: a running node contributes only what it reports — a running engine is
@@ -323,6 +327,35 @@ gateway reads the key again and, if it has changed, sends the same request once
 more to the same node. Otherwise the reply the engine gives is the reply the
 caller gets: the gateway never retries another node, and an upstream failure
 reaches the caller as an error naming the node.
+
+### The default model
+
+A gateway can have a **default model** — the model a completion request
+naming no model is answered with. It comes from `--default-model` when that
+is given, otherwise from the served fleet file's
+[`gateway` section's](../fleet-file.md#gateway) `defaultModel`, and otherwise
+from none — a model-less request is then refused saying so, as it always has
+been.
+
+A request answered with the default is routed the way a request naming it is:
+a running node serving it wins, a cold one is [woken](#waking-a-node) the same
+way, a node already loading it is waited for, and the failure that names the
+nodes and what they could serve when nothing can serve it starts nothing. The
+one alteration the default makes to the request is its body's `model` field,
+set to the default — everything else reaches the engine unmodified — and the
+gateway's routed log line records that the model was the gateway's default
+rather than the request's.
+
+The startup banner names the default in force, so an operator sees what a
+model-less request will be answered with without sending one to find out:
+
+```
+Default model qwen3-27b: requests naming no model are answered with it
+```
+
+A launch routed through the gateway takes the same declaration as the
+harness's default model when the gateway reports serving it — see
+[Pointing an agent at it](#pointing-an-agent-at-it).
 
 ### The fleet's topology
 
@@ -417,6 +450,7 @@ on a shared machine wants, and the reason the token is not optional there.
 | `--api-token` | The gateway's bearer token |
 | `--wake-timeout` | How long to wait for a woken engine to answer (default 5m) |
 | `--max-request-bytes` | The largest completion request body to accept, in bytes (default 67108864, 64 MiB); a larger one is answered `413` |
+| `--default-model` | The model to answer a completion request with when it names none; the fleet file's `gateway` section's `defaultModel` when absent — see [The default model](#the-default-model) |
 
 ## See also
 

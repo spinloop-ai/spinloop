@@ -8,14 +8,9 @@ A launch routed through a fleet SHALL NOT require a Spinloop when the
 effective fleet file declares a `gateway` section. A gateway resolves the
 model per request rather than by matching a node against one, so there is no
 model for a Spinloop to name; requiring one would ask for a file whose
-contents the launch then ignores. Where the section names a `defaultModel`,
-the launch SHALL configure the harness with that model as its default model —
-so the agent runs against it out of the box — when the gateway reports the
-model among the ones its `GET /v1/models` lists; where the gateway reports no
-such model, or reports no list at all, the launch SHALL warn and leave the
-harness's default model unset, as it does today. A selection that names a
-model or an alias of its own keeps it: the section's default sets no default
-over an explicit one.
+contents the launch then ignores. The section's `defaultModel` becomes the
+harness's default when the gateway reports it; an unreported one warns and
+leaves none. A selection with its own model keeps it.
 
 #### Scenario: No Spinloop, a gateway routes anyway
 

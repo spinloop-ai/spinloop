@@ -844,6 +844,53 @@ gateway:
 	}
 }
 
+// A section naming a defaultModel parses it, for the gateway that serves the
+// file and the launch routed at it to read.
+func TestGatewaySectionDefaultModel(t *testing.T) {
+	path := writeFleet(t, `
+nodes:
+  - name: studio
+    host: studio.local
+gateway:
+  url: https://gw.example.com
+  defaultModel: qwen3
+`, "")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw, ok := cfg.GatewaySection()
+	if !ok {
+		t.Fatal("a file with a gateway section should report one")
+	}
+	if gw.DefaultModel != "qwen3" {
+		t.Errorf("defaultModel = %q, want %q", gw.DefaultModel, "qwen3")
+	}
+}
+
+// A section naming no defaultModel leaves it empty: the gateway refuses a
+// request naming no model, as it always has.
+func TestGatewaySectionNoDefaultModel(t *testing.T) {
+	path := writeFleet(t, `
+nodes:
+  - name: studio
+    host: studio.local
+gateway:
+  url: https://gw.example.com
+`, "")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw, ok := cfg.GatewaySection()
+	if !ok {
+		t.Fatal("a file with a gateway section should report one")
+	}
+	if gw.DefaultModel != "" {
+		t.Errorf("defaultModel = %q, want empty when the section names none", gw.DefaultModel)
+	}
+}
+
 // The gateway's token resolves the way the file's tokens do: the
 // environment first, then the .env beside the file.
 func TestGatewayToken(t *testing.T) {

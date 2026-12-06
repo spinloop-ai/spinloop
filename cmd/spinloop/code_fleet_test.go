@@ -337,6 +337,134 @@ func TestCodeFleetNoSpinloopUsesGatewayModels(t *testing.T) {
 	}
 }
 
+// A fleet file whose gateway section declares a defaultModel the gateway
+// reports: the launch takes it as the harness's default model, beside the
+// model list, and the agent launches against the gateway.
+func TestCodeFleetGatewayDefaultModelBecomesTheHarnessDefault(t *testing.T) {
+	home := isolateConfig(t)
+	gw := newModelsGateway(t, "gw-token", []string{"m1", "m2"})
+	t.Setenv("GATEWAY_TOKEN", "gw-token")
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("OPENAI_BASE_URL", "")
+	argsFile := filepath.Join(t.TempDir(), "args")
+	envFile := filepath.Join(t.TempDir(), "env")
+	stubHarnessBinaryWithEnv(t, argsFile, envFile)
+
+	codeFleetDir(t,
+		"nodes:\n  - name: dead\n    host: 127.0.0.1\n    port: 1\ngateway:\n  url: "+gw.URL+"\n  tokenEnv: GATEWAY_TOKEN\n  defaultModel: m2\n",
+		"")
+	captureStdout(t, func() {
+		if err := cmdCode([]string{"--fleet", "fleet.yaml"}); err != nil {
+			t.Fatalf("cmdCode: %v", err)
+		}
+	})
+	if _, err := os.ReadFile(argsFile); err != nil {
+		t.Fatalf("the harness was not launched: %v", err)
+	}
+	envData, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(envData), "BASE="+gw.URL+"/v1") {
+		t.Errorf("the agent should launch against the gateway, got:\n%s", envData)
+	}
+	config, err := os.ReadFile(filepath.Join(home, ".config", "opencode", "opencode.json"))
+	if err != nil {
+		t.Fatalf("the harness config was not written: %v", err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(config, &root); err != nil {
+		t.Fatalf("opencode.json not valid JSON: %v", err)
+	}
+	want := gatewayKeyForTest(gw) + "/m2"
+	if model, _ := root["model"].(string); model != want {
+		t.Errorf("model = %q, want the reported default %q", root["model"], want)
+	}
+	provider, _ := root["provider"].(map[string]any)
+	entry, _ := provider[gatewayKeyForTest(gw)].(map[string]any)
+	models, _ := entry["models"].(map[string]any)
+	for _, id := range []string{"m1", "m2"} {
+		if _, ok := models[id]; !ok {
+			t.Errorf("discovered model %q missing from provider.models: %v", id, models)
+		}
+	}
+}
+
+// A defaultModel the gateway does not report: the launch warns, naming the
+// model and what the gateway reports, and leaves the harness's default model
+// unset — the launch itself proceeds.
+func TestCodeFleetGatewayDefaultModelUnreportedWarns(t *testing.T) {
+	home := isolateConfig(t)
+	gw := newModelsGateway(t, "gw-token", []string{"m1", "m2"})
+	t.Setenv("GATEWAY_TOKEN", "gw-token")
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("OPENAI_BASE_URL", "")
+	argsFile := filepath.Join(t.TempDir(), "args")
+	stubHarnessBinary(t, "opencode", argsFile)
+
+	codeFleetDir(t,
+		"nodes:\n  - name: dead\n    host: 127.0.0.1\n    port: 1\ngateway:\n  url: "+gw.URL+"\n  tokenEnv: GATEWAY_TOKEN\n  defaultModel: nope\n",
+		"")
+	stderr := captureStderr(t, func() {
+		captureStdout(t, func() {
+			if err := cmdCode([]string{"--fleet", "fleet.yaml"}); err != nil {
+				t.Fatalf("cmdCode: %v", err)
+			}
+		})
+	})
+	if !strings.Contains(stderr, `defaultModel "nope"`) || !strings.Contains(stderr, "left unset") {
+		t.Errorf("the warning should name the model and that none was set, got:\n%s", stderr)
+	}
+	if _, err := os.ReadFile(argsFile); err != nil {
+		t.Fatalf("the launch should still proceed: %v", err)
+	}
+	config, err := os.ReadFile(filepath.Join(home, ".config", "opencode", "opencode.json"))
+	if err != nil {
+		t.Fatalf("the harness config was not written: %v", err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(config, &root); err != nil {
+		t.Fatalf("opencode.json not valid JSON: %v", err)
+	}
+	if v, ok := root["model"]; ok {
+		t.Errorf("an unreported default should set no default model, got: %v", v)
+	}
+}
+
+// A Spinloop naming its own model keeps it: the gateway's defaultModel never
+// overrides the model the launch names.
+func TestCodeFleetSpinloopModelKeptOverGatewayDefault(t *testing.T) {
+	home := isolateConfig(t)
+	gw := newModelsGateway(t, "gw-token", []string{"m1", "m2"})
+	t.Setenv("GATEWAY_TOKEN", "gw-token")
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("OPENAI_BASE_URL", "")
+	argsFile := filepath.Join(t.TempDir(), "args")
+	stubHarnessBinary(t, "opencode", argsFile)
+
+	codeFleetDir(t,
+		"nodes:\n  - name: dead\n    host: 127.0.0.1\n    port: 1\ngateway:\n  url: "+gw.URL+"\n  tokenEnv: GATEWAY_TOKEN\n  defaultModel: m2\n",
+		"PROVIDER llamacpp\nMODEL qwen3-27b\n")
+	captureStderr(t, func() {
+		captureStdout(t, func() {
+			if err := cmdCode([]string{"-O"}); err != nil {
+				t.Fatalf("cmdCode: %v", err)
+			}
+		})
+	})
+	config, err := os.ReadFile(filepath.Join(home, ".config", "opencode", "opencode.json"))
+	if err != nil {
+		t.Fatalf("the harness config was not written: %v", err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(config, &root); err != nil {
+		t.Fatalf("opencode.json not valid JSON: %v", err)
+	}
+	if model, _ := root["model"].(string); model != "llamacpp/qwen3-27b" {
+		t.Errorf("model = %q, want the Spinloop's own llamacpp/qwen3-27b", root["model"])
+	}
+}
+
 // A gateway-routed launch delivers the gateway token as a managed token file:
 // the block's apiKey references the file by path — the config loader reads it
 // itself, whatever the environment of the process doing the loading — the file

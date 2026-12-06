@@ -6,13 +6,10 @@
 
 A fleet file's `gateway` section MAY declare `defaultModel`, the model the
 fleet's gateway answers a completion request with when the request names no
-model. It belongs to the section for the reason `url` does: it describes how
-this fleet's gateway serves, and both the gateway that holds the file and a
-launch routed at the gateway read it from there. A section declaring no
-`defaultModel` leaves the gateway's behaviour exactly as it is: a request
-naming no model is refused. The declaration SHALL name a model the way the
-gateway lists it — a served name or a model id — and holds no secret, so
-nothing about the file's other disciplines changes.
+model — read by the gateway that holds the file and by a launch routed at
+the gateway alike. A section naming no `defaultModel` leaves the gateway's
+behaviour exactly as it is. The declaration SHALL name a model the way the
+gateway lists it, and holds no secret.
 
 #### Scenario: A section names a default model
 
