@@ -21,19 +21,19 @@ the polite signal first, then, where the grace runs out, the hard end.
 
 ### Requirement: The token the provider needs SHALL reach
 
-The token the provider needs SHALL reach the agent in a form the agent's own
-config loader resolves — never in the assumption that the process loading
-the agent's config shares the dispatch's environment. Under the docker
-backend the token SHALL reach the container through its environment, which
-the container's own harness config resolves there. Under the bare backend
-the token SHALL reach the agent through the provider block's reference to
-the managed token file (see the provider catalogue), so a harness config
-loaded by a process started without the token — opencode's background
-service, typically — still authenticates. Stopping the item SHALL stop the
-container: the polite signal first, then, where the grace runs out, the
-hard end. A docker failure — the daemon unreachable, the image missing, the
-container refusing to start — SHALL fail the item alone, naming the item and
-the cause, the rest of the backlog going on.
+The token the provider needs SHALL reach the agent in a form the config
+loader resolves: through the container's environment under the docker
+backend, and through the provider block's reference to the managed token
+file under the bare backend (see the provider catalogue). Stopping the item
+SHALL stop the container: the polite signal first, then, where the grace
+runs out, the hard end. A docker failure SHALL fail the item alone, naming
+the item and the cause, the rest of the backlog going on.
+
+#### Scenario: The container resolves the token in its own environment
+
+- **WHEN** an item is launched under the docker backend
+- **THEN** the token reaches the container through its environment, which
+  the container's own harness config resolves there
 
 #### Scenario: A docker failure fails the item alone
 
@@ -54,13 +54,11 @@ the cause, the rest of the backlog going on.
 ### Requirement: The dispatch block SHALL be keyed and named by the gateway
 
 The provider block a dispatch writes SHALL be keyed and named by the
-gateway, not by the node the item matched to: its display name SHALL lead
-with "Gateway", followed by the gateway's `name` where the fleet file's
-`gateway` section gives one, or the gateway's address otherwise — the same
-shape and key a launch routed through the same gateway is configured under,
-so a second gateway gets its own block and no dispatch leaves a per-node
-block behind. The block's model SHALL remain the matched node's model: the
-node decides what the agent asks for, and the gateway routes.
+gateway, not by the node the item matched to, under the same key and display
+shape a launch routed through the same gateway is configured under, so a
+second gateway gets its own block and no dispatch leaves a per-node block
+behind. The block's model SHALL remain the matched node's model: the node
+decides what the agent asks for, and the gateway routes.
 
 #### Scenario: A dispatch is configured under its gateway
 

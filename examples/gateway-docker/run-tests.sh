@@ -717,7 +717,7 @@ EOF
     "$(grep -A7 '"a": {' "${HERE}/.orch-sandbox/work.yaml.state.json")" \
     '"node": "node-a"'
   assert_contains "the dispatch's provider is keyed by the gateway, not the node" \
-    "$(cat "${sandbox}/work/b/workspace/args.txt")" "gateway-1-2-7-0-0-1-4000/"
+    "$(cat "${sandbox}/work/b/workspace/args.txt")" "gateway-127-0-0-1-4000/"
   assert_contains "the agent was given the gateway's token as its key" \
     "$(cat "${sandbox}/work/a/workspace/key.txt")" "key=${GATEWAY_TOKEN}"
   assert_contains "the agent's inference reached the gateway, at the address its config named" \

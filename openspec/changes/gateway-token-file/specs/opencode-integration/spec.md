@@ -4,16 +4,13 @@
 
 ### Requirement: Secrets and file permissions
 
-The API key SHALL be written to the provider block's options as a reference
-opencode substitutes when it reads the config — the environment-variable
-reference in opencode's `{env:VAR}` form, naming the provider's key
-variable, except where spinloop supplies a token file for the endpoint,
-where the block instead references that file by its path in opencode's
-file-reference form (see the provider catalogue's managed token file
-requirement) — never the resolved secret, so the secret is never written to
-the harness config. The environment reference SHALL be written even when the
-variable is currently unset, because opencode substitutes it when it reads
-the config, so the key may be set after the Spinloop is applied.
+The API key SHALL be written to the provider block as a reference opencode
+substitutes when it reads the config — never the resolved secret, so no
+secret is written to disk. Where spinloop supplies a token file for the
+endpoint the reference is that file's path (see the provider catalogue);
+otherwise the provider's key variable in opencode's `{env:VAR}` form. The
+reference SHALL be written even when the variable is currently unset, so the
+key may be set after the Spinloop is applied.
 
 #### Scenario: The key is referenced, not embedded
 
