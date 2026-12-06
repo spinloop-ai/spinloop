@@ -52,10 +52,13 @@ The gateway's detail view shows the same facts, and streams the gateway's log
 when it is deployed on the cloud plane — the same log group the deployed
 function writes, read through the control plane. New lines appear on the
 detail view's own tick; `f` pauses and resumes the follow, `w` turns wrapping
-off and back on, and `e` shows or hides the lambda START/END/REPORT
-lifecycle lines, which the runtime writes for every invocation and which are
-hidden by default — the pane is meant for the gateway's own output, and the
-footer names the toggle and its state. The pane trims to what the frame can
+off and back on, and `e` shows or hides the lambda lifecycle lines — the
+START/END/REPORT lines the runtime writes for every invocation, and the
+INIT_START, INIT_RUNTIME_DONE, INIT_REPORT, RESTORE_START,
+RESTORE_RUNTIME_DONE and RESTORE_REPORT lines it writes when an execution
+environment initialises or restores — which are hidden by default: the pane
+is meant for the gateway's own output, and the footer names the toggle and
+its state. The pane trims to what the frame can
 show, the same bound the node detail view applies, and wraps long lines the
 same way — tabs in a line expand to the columns the terminal draws them in.
 A gateway running in the foreground has no log group to stream: the view says

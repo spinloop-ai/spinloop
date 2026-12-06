@@ -830,9 +830,10 @@ func TestDashGatewayLifecycleEventsHiddenByDefault(t *testing.T) {
 	origFetch := fetchGatewayLogsFn
 	fetchGatewayLogsFn = func(ctx context.Context, region, group string, limit int, start time.Time) (cloud.LogResult, error) {
 		return cloud.LogResult{Events: []cloud.LogEvent{
-			{Timestamp: time.Now(), Source: cloud.LogSourceGateway, Message: "START RequestId: abc Version: $LATEST", ID: "1"},
-			{Timestamp: time.Now().Add(time.Millisecond), Source: cloud.LogSourceGateway, Message: "gateway serving request", ID: "2"},
-			{Timestamp: time.Now().Add(time.Millisecond), Source: cloud.LogSourceGateway, Message: "REPORT RequestId: abc\tDuration: 1.46 ms\tMemory Size: 512 MB", ID: "3"},
+			{Timestamp: time.Now(), Source: cloud.LogSourceGateway, Message: "INIT_START Runtime Version: provided:al2.v143 Runtime Version ARN: arn:aws:lambda:us-east-1::runtime:abc", ID: "1"},
+			{Timestamp: time.Now().Add(time.Millisecond), Source: cloud.LogSourceGateway, Message: "START RequestId: abc Version: $LATEST", ID: "2"},
+			{Timestamp: time.Now().Add(time.Millisecond), Source: cloud.LogSourceGateway, Message: "gateway serving request", ID: "3"},
+			{Timestamp: time.Now().Add(time.Millisecond), Source: cloud.LogSourceGateway, Message: "REPORT RequestId: abc\tDuration: 1.46 ms\tMemory Size: 512 MB", ID: "4"},
 		}}, nil
 	}
 	defer func() { fetchGatewayLogsFn = origFetch }()
@@ -853,7 +854,7 @@ func TestDashGatewayLifecycleEventsHiddenByDefault(t *testing.T) {
 	if !strings.Contains(view, "gateway serving request") {
 		t.Errorf("the pane does not show the gateway's own line:\n%s", view)
 	}
-	if strings.Contains(view, "START RequestId") || strings.Contains(view, "REPORT RequestId") {
+	if strings.Contains(view, "START RequestId") || strings.Contains(view, "REPORT RequestId") || strings.Contains(view, "INIT_START") {
 		t.Errorf("the lifecycle lines are shown by default:\n%s", view)
 	}
 	if !strings.Contains(view, "e events off") {
@@ -924,7 +925,10 @@ func TestDashGatewayLifecycleEventsToggle(t *testing.T) {
 }
 
 // The filter keeps an app line that happens to start with a lifecycle word:
-// the RequestId requirement is what tells the two apart.
+// each family is told apart from one by the fields the runtime writes with it —
+// the request's id on the per-invocation lines, the measured field on the
+// environment lines. The crash and timeout lines are not lifecycle lines and
+// stay visible — they are the only signal that the function died.
 func TestLambdaLifecycleLine(t *testing.T) {
 	cases := []struct {
 		line string
@@ -933,7 +937,15 @@ func TestLambdaLifecycleLine(t *testing.T) {
 		{"START RequestId: abc Version: $LATEST", true},
 		{"END RequestId: abc", true},
 		{"REPORT RequestId: abc\tDuration: 1.46 ms\tMemory Size: 512 MB", true},
+		{"INIT_START Runtime Version: provided:al2.v143 Runtime Version ARN: arn:aws:lambda:us-east-1::runtime:abc", true},
+		{"INIT_RUNTIME_DONE Status: success", true},
+		{"INIT_REPORT Init Duration: 8.77 ms Phase: init Status: error Error Type: Runtime.ExitError", true},
+		{"RESTORE_START Runtime Version: provided:al2023.v2 Runtime Version ARN: arn:aws:lambda:us-east-1::runtime:def", true},
+		{"RESTORE_RUNTIME_DONE Status: success", true},
+		{"RESTORE_REPORT Restore Duration: 1236.04 ms Status: timeout", true},
 		{"START processing the request", false},
+		{"INIT_START processing the request", false},
+		{"RequestId: abc Error: Runtime exited without providing a reason", false},
 		{"gateway serving request", false},
 		{"", false},
 	}
@@ -944,6 +956,7 @@ func TestLambdaLifecycleLine(t *testing.T) {
 	}
 	lines := []string{
 		"START RequestId: abc Version: $LATEST",
+		"INIT_START Runtime Version: provided:al2.v143 Runtime Version ARN: arn:aws:lambda:us-east-1::runtime:abc",
 		"gateway serving request",
 		"REPORT RequestId: abc\tDuration: 1.46 ms",
 		"gateway line two",
