@@ -197,7 +197,8 @@ The fleet-file path is best-effort like the version line: an unanswering
 gateway omits the lines with the reason noted on stderr, and the address is
 always printed.
 
-The fleet file is `--fleet`, default `./fleet.yaml`; the section's token is
+The fleet file is `--fleet` or `SPINLOOP_FLEET`, default `./fleet.yaml`; the
+section's token is
 resolved from the `tokenEnv` it names, the way the dashboard resolves it.
 A fleet file with no gateway section fails naming the file and the section
 to add; a missing file fails naming the expected path.
@@ -214,7 +215,8 @@ also takes `--fleet` and `--api-token`; the show takes `--fleet`,
 `--api-token` and `--verbose`. The destroy removes exactly the gateway stack — no
 environment, instance, control-plane function or other stack — and is a
 no-op when the stack is not deployed. The `logs` signpost takes `--fleet`
-alone, to name the fleet file in the command it points at.
+alone, to name the fleet file in the command it points at — `SPINLOOP_FLEET`
+counts where the flag is absent.
 
 ## Reading the gateway's logs
 
@@ -408,7 +410,7 @@ on a shared machine wants, and the reason the token is not optional there.
 
 | Flag | Meaning |
 | ---- | ------- |
-| `-f`, `--fleet` | The fleet file to serve (default `./fleet.yaml`) |
+| `-f`, `--fleet` | The fleet file to serve (default `SPINLOOP_FLEET`, then `./fleet.yaml`) |
 | `--listen` | The address to listen on (default `:4000`) |
 | `-l`, `--loopback` | Bind to loopback on the default port (`127.0.0.1:4000`); needs no token |
 | `--api-token-file` | Read the gateway's bearer token from this file |

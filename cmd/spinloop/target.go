@@ -17,9 +17,10 @@ import (
 )
 
 // nodeFlagTargetUsage is the --node flag's help on every fleet subcommand.
-// Beside a fleet — named by --fleet or discovered in the working directory —
-// the name picks the one node of it the command acts on. With no fleet in
-// force the name is the whole target: one cloud node on the plane.
+// Beside a fleet — named by --fleet or SPINLOOP_FLEET, or discovered in the
+// working directory — the name picks the one node of it the command acts on.
+// With no fleet in force the name is the whole target: one cloud node on the
+// plane.
 const nodeFlagTargetUsage = "act on this node alone: one node of the fleet in force, or a cloud node on the control plane when no fleet holds the name"
 
 // fleetTarget is what a command's flags say about which fleet to act on.
@@ -30,7 +31,8 @@ type fleetTarget struct {
 	// fleet.yaml — or, with no fleet holding it, a cloud node on the plane
 	// to act on as a fleet of one.
 	nodeName string
-	// fleetPath names a fleet file to act on.
+	// fleetPath names a fleet file to act on — the --fleet value, or
+	// SPINLOOP_FLEET where the flag is absent (resolvedFleetFile).
 	fleetPath string
 }
 
@@ -40,10 +42,11 @@ type fleetTarget struct {
 // fleet of one. Commands then act on only the --node's node, via
 // narrowedTarget.
 //
-// A --fleet file answers for the node named beside it: a name the file does
-// not hold fails naming the file and its nodes. Only a fleet *discovered*
-// in the working directory falls through to the plane — a file that
-// happens to be there is not a statement of intent, and a flag is.
+// A stated fleet file — a --fleet flag or SPINLOOP_FLEET — answers for the
+// node named beside it: a name the file does not hold fails naming the file
+// and its nodes. Only a fleet *discovered* in the working directory falls
+// through to the plane — a file that happens to be there is not a statement
+// of intent, and a flag or a variable the operator set is.
 func resolveFleetTarget(ctx context.Context, t fleetTarget) (*fleet.Config, error) {
 	if t.nodeName != "" && t.fleetPath == "" {
 		// A discovered fleet beats the plane — that is what a name beside
@@ -93,7 +96,7 @@ func resolveFleetTarget(ctx context.Context, t fleetTarget) (*fleet.Config, erro
 			}
 		}
 		return nil, fmt.Errorf(
-			"node %q is no node of %s (its nodes: %s): name one of them, or drop --fleet and name a cloud node deployed on the control plane",
+			"node %q is no node of %s (its nodes: %s): name one of them, or drop --fleet or SPINLOOP_FLEET and name a cloud node deployed on the control plane",
 			t.nodeName, t.fleetPath, strings.Join(cfg.Names(), ", "))
 	}
 	return cfg, nil

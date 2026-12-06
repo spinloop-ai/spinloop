@@ -509,10 +509,10 @@ that says so.
 
 ### Requirement: A fleet file naming a gateway routes the launch at it
 
-A launch whose effective fleet file — one given by `--fleet`/`-f`, or the
-`./fleet.yaml` in the working directory where the worn Spinloop was not
-named explicitly — declares a `gateway` section SHALL route at that gateway
-the way a launch routes at an endpoint: the section's address SHALL be
+A launch whose effective fleet file — one given by `--fleet`/`-f` or by
+`SPINLOOP_FLEET`, or the `./fleet.yaml` in the working directory where the worn
+Spinloop was not named explicitly — declares a `gateway` section SHALL route at
+that gateway as a launch routes at an endpoint: the section's address SHALL be
 written as the applied provider's base URL, with the OpenAI-compatible
 prefix appended when it carries no path, and SHALL be placed in the launched
 agent's environment as `OPENAI_BASE_URL`.
@@ -589,7 +589,8 @@ contents the launch then ignores.
 ### Requirement: Where the fleet file names no gateway
 
 Where the fleet file names no gateway, a launch with no Spinloop SHALL fail
-before launching, saying that `--fleet` needs a Spinloop because it is the
+before launching, saying that `--fleet` or `SPINLOOP_FLEET` needs a Spinloop
+because it is the
 Spinloop's model that decides which node can serve you: a node can only be
 matched by the model a Spinloop names. Where the named fleet file cannot be
 read at all, the failure SHALL name that file rather than the missing
@@ -631,8 +632,8 @@ harness's view of the model is the window the engine actually serves.
 
 - **WHEN** the user runs `spinloop code --fleet ./fleet.yaml` in a directory
   holding no Spinloop, and that fleet file names no gateway
-- **THEN** the launch fails saying `--fleet` needs a Spinloop, and no harness
-  is launched
+- **THEN** the launch fails saying `--fleet` or `SPINLOOP_FLEET` needs a
+  Spinloop, and no harness is launched
 
 ### Requirement: Where the gateway reports no context size
 
@@ -698,12 +699,12 @@ all.
 ### Requirement: A launch routed through a fleet or pinned to a node
 
 `spinloop harness` SHALL route a worn Spinloop through a fleet when `--fleet
-<path>` — or its `-f <path>` short form — is given, and, when the worn
-Spinloop was not named explicitly, through a `./fleet.yaml` in the working
-directory. A worn Spinloop is named explicitly when the user gives its path
-— a leading positional argument or a `--spinloop`/`-O` value — or when
-`SPINLOOP_ALIAS` is set; a valueless `--spinloop` wears the default Spinloop
-and is not named.
+<path>` — or its `-f <path>` short form — is given, or when `SPINLOOP_FLEET` is
+set, and, when the worn Spinloop was not named explicitly, through a
+`./fleet.yaml` in the working directory. A worn Spinloop is named explicitly
+when the user gives its path — a leading positional argument or a
+`--spinloop`/`-O` value — or when `SPINLOOP_ALIAS` is set; a valueless
+`--spinloop` wears the default Spinloop and is not named.
 
 #### Scenario: A running node becomes the agent's endpoint
 
@@ -725,7 +726,7 @@ and is not named.
 
 An explicitly named Spinloop SHALL NOT pick up a fleet file from the working
 directory on its own: the user pointed at that file deliberately, and
-routing happens only when `--fleet` is also given.
+routing happens only when `--fleet` or `SPINLOOP_FLEET` is also given.
 
 #### Scenario: The short form overrides the directory's fleet file
 
@@ -737,9 +738,18 @@ routing happens only when `--fleet` is also given.
 #### Scenario: No fleet file in force leaves the launch local
 
 - **WHEN** the user runs `spinloop harness -O` in a directory holding a
-  `Spinloop` and no `fleet.yaml`, passing no `--fleet`
+  `Spinloop` and no `fleet.yaml`, passing no `--fleet` and setting no
+  `SPINLOOP_FLEET`
 - **THEN** no fleet file is read, no node is contacted, and the launch behaves
   as it did before
+
+#### Scenario: The environment routes an explicitly named Spinloop
+
+- **WHEN** `SPINLOOP_FLEET=./cluster.yaml` is set and the user runs
+  `spinloop harness ./elsewhere/Spinloop` in a directory holding a different
+  `fleet.yaml`
+- **THEN** the nodes in `./cluster.yaml` are the candidates, and the
+  directory's `fleet.yaml` is not read
 
 ### Requirement: The behaviour described here SHALL apply. A launch
 
@@ -764,18 +774,19 @@ otherwise fails saying the Spinloop is what decides which node can serve.
 
 ### Requirement: Where a Spinloop is worn and neither
 
-Where a Spinloop is worn and neither a flag nor a directory `./fleet.yaml`
-is in force, the launch SHALL behave exactly as it does without routing.
-Routing SHALL choose one node and give the launched agent that node's engine
-as its OpenAI-compatible endpoint: the chosen base URL SHALL be written as
-the applied provider's base URL, in the same place an environment's address
-is written, and SHALL also be placed in the launched agent's environment as
-`OPENAI_BASE_URL`.
+Where a Spinloop is worn and neither a flag, nor `SPINLOOP_FLEET`, nor a
+directory `./fleet.yaml` is in force, the launch SHALL behave exactly as it
+does without routing. Routing SHALL choose one node and give the launched agent
+that node's engine as its OpenAI-compatible endpoint: the chosen base URL SHALL
+be written as the applied provider's base URL, in the same place an
+environment's address is written, and SHALL also be placed in the launched
+agent's environment as `OPENAI_BASE_URL`.
 
 #### Scenario: An aliased Spinloop does not route
 
 - **WHEN** `SPINLOOP_ALIAS` is set and the user runs `spinloop harness -O` in
-  a directory holding a `fleet.yaml`, passing no `--fleet`
+  a directory holding a `fleet.yaml`, passing no `--fleet` and setting no
+  `SPINLOOP_FLEET`
 - **THEN** no fleet file is read, and the launch applies the aliased Spinloop
   locally
 
@@ -803,9 +814,9 @@ fleet, rather than silently selecting a node whose address it then discards.
 ### Requirement: A launch given `--node <name>` — or
 
 A launch given `--node <name>` — or its `-n <name>` short form — alongside a
-fleet, whether the directory's `fleet.yaml` or a `--fleet` flag, SHALL pin
-the selection to that fleet's node of that name, as above: naming a node and
-the fleet it belongs to is one answer, not a conflict.
+fleet, whether the directory's `fleet.yaml`, a `--fleet` flag, or
+`SPINLOOP_FLEET`, SHALL pin the selection to that fleet's node of that name, as
+above: naming a node and the fleet it belongs to is one answer, not a conflict.
 
 #### Scenario: --node with a fleet pins that fleet's node
 

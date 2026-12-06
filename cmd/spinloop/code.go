@@ -57,6 +57,13 @@ func openLaunchCmd(use, short, long string) *cobra.Command {
 			if fs.Changed("help") {
 				return c.Help()
 			}
+			// SPINLOOP_FLEET names the fleet file when the line gave no
+			// --fleet: the body's own parse has run by here, so the CLI
+			// layer's binding answers the flag's value when it was given and
+			// the variable otherwise. The value arrives as the flag's value
+			// would, and everything downstream — fleetFile(), the gateway
+			// route, the --node pin — is unchanged.
+			route.fleetPath = resolvedFleetFile()
 			// Checked before anything is applied, so a mistyped directory
 			// leaves the harness config as it was.
 			dir, err := launchWorkDir(workDir)
@@ -69,9 +76,10 @@ func openLaunchCmd(use, short, long string) *cobra.Command {
 				return err
 			}
 			// A named Spinloop — the flag's value, a leading positional, or the
-			// alias SPINLOOP_ALIAS names — travels to its fleet only by flag, so
-			// a fleet.yaml in the working directory is not picked up for it. A
-			// valueless --spinloop wears the default Spinloop and is not named.
+			// alias SPINLOOP_ALIAS names — travels to its fleet only by flag or
+			// SPINLOOP_FLEET, so a fleet.yaml in the working directory is not
+			// picked up for it. A valueless --spinloop wears the default
+			// Spinloop and is not named.
 			route.spinloopNamed = spinloopPath.path != "" || spinloopAliasInForce()
 
 			// A .env beside the applied Spinloop is where its keys live, so the
@@ -101,11 +109,11 @@ func openLaunchCmd(use, short, long string) *cobra.Command {
 					return err
 				}
 			} else if route.fleetPath != "" || route.node != "" {
-				// No Spinloop, but a fleet was named — by flag, or by --node
-				// landing on the working directory's fleet.yaml. A gateway
-				// resolves the model per request, so a fleet that names one
-				// needs no Spinloop; a fleet that does not still does, and
-				// this says so.
+				// No Spinloop, but a fleet was named — by flag or
+				// SPINLOOP_FLEET, or by --node landing on the working
+				// directory's fleet.yaml. A gateway resolves the model per
+				// request, so a fleet that names one needs no Spinloop; a
+				// fleet that does not still does, and this says so.
 				var err error
 				sel, envDir, cloudResp, choice, err = applyFromGateway(providers, h, route)
 				if err != nil {
@@ -125,7 +133,7 @@ func openLaunchCmd(use, short, long string) *cobra.Command {
 	fs.StringVar(&providers, "providers", "", "path to a providers.yaml override")
 	fs.StringVarP(&route.node, "node", "n", "", "route to this node: with a fleet in force, pin the launch to that fleet node (its name keys the provider, its API key is fetched and injected), or a cloud node on the control plane when no fleet holds the name")
 	compRegister(c, "node", compNodes)
-	fs.StringVarP(&route.fleetPath, "fleet", "f", "", "route through this fleet file (default: ./fleet.yaml, when the Spinloop is not named)")
+	fs.StringVarP(&route.fleetPath, "fleet", "f", "", "route through this fleet file (default: $SPINLOOP_FLEET, then ./fleet.yaml, when the Spinloop is not named)")
 	fs.StringVar(&route.prefer, "prefer", "", "rank fleet nodes by `idle` or `active` (overrides the fleet file)")
 	fs.BoolVar(&route.noWake, "no-wake", false, "fail rather than starting an engine on an idle fleet node")
 	fs.DurationVar(&route.wakeTimeout, "wake-timeout", 0, "how long to wait for a woken node's engine")

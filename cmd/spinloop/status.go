@@ -25,7 +25,7 @@ daemon running it. One row per node, queried concurrently, so the command
 takes as long as the slowest node rather than all of them added up.
 
 The target is a cloud node on the control plane (--node), a fleet file
-(--fleet), or
+(--fleet or SPINLOOP_FLEET), or
 the fleet.yaml in the working directory. A node that cannot be reached is a
 row saying so, not a failure: one unreachable machine never blanks the rest.
 
@@ -40,7 +40,7 @@ applies to every node.`,
 			if err := applyReadSpinloopEnv(spinloopPath); err != nil {
 				return err
 			}
-			cfg, err := resolveFleetTarget(c.Context(), fleetTarget{nodeName: nodeName, fleetPath: path})
+			cfg, err := resolveFleetTarget(c.Context(), fleetTarget{nodeName: nodeName, fleetPath: resolvedFleetFile()})
 			if err != nil {
 				return err
 			}

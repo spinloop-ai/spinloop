@@ -40,7 +40,7 @@ card streams — not an engine's output. A gateway that is not cloud-deployed
 has no log to stream, and the read says so.
 
 The target is a cloud node on the control plane (--node), a fleet file
-(--fleet), or
+(--fleet or SPINLOOP_FLEET), or
 the fleet.yaml in the working directory. --fleet has no -f here: that is
 --follow's short form, and a flag cannot carry two meanings on one command
 line.
@@ -59,7 +59,7 @@ anything: it is the window the tail is read from.`,
 				return err
 			}
 			q := fleet.LogQuery{Source: source, Since: since, Instance: instance}
-			return runLogs(fleetTarget{nodeName: nodeName, fleetPath: path}, q, follow, limit, format, args)
+			return runLogs(fleetTarget{nodeName: nodeName, fleetPath: resolvedFleetFile()}, q, follow, limit, format, args)
 		},
 	}
 	fs := c.Flags()

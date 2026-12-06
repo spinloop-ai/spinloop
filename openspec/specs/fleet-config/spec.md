@@ -639,16 +639,60 @@ credentials are missing or expired SHALL fail as it does on any other path.
 - **THEN** no adjacent `.env` is read, because the target names no file to sit
   beside
 
+### Requirement: Naming the fleet file in the environment
+
+The `SPINLOOP_FLEET` environment variable SHALL name the fleet file for every
+command that takes a `--fleet` flag but was given none. It SHALL rank below an
+explicit `--fleet`/`-f` flag and above the working directory's `./fleet.yaml`,
+and it never changes whether a fleet is required. An empty or unset
+`SPINLOOP_FLEET` SHALL have no effect.
+
+#### Scenario: The variable names the fleet
+
+- **WHEN** `SPINLOOP_FLEET=./cluster.yaml` is set and a command that acts on a
+  fleet runs with no `--fleet`, in a directory holding a different `fleet.yaml`
+- **THEN** `./cluster.yaml` is the fleet the command acts on
+
+#### Scenario: The flag beats the variable
+
+- **WHEN** `SPINLOOP_FLEET=./cluster.yaml` is set and the command is given
+  `--fleet ./other.yaml`
+- **THEN** `./other.yaml` is the fleet the command acts on, and the variable is
+  ignored
+
+#### Scenario: Unset changes nothing
+
+- **WHEN** `SPINLOOP_FLEET` is unset or empty and a command that acts on a
+  fleet runs with no `--fleet`
+- **THEN** the working directory's `fleet.yaml` is used, exactly as before
+
+### Requirement: The fleet variable counts as naming the fleet
+
+`SPINLOOP_FLEET` SHALL count as naming the fleet file explicitly, the way
+`SPINLOOP_ALIAS`'s Spinloop is: it SHALL beat a `fleet.yaml` discovered in the
+working directory, and `--node` SHALL narrow within the file it names, with no
+fall-through to the control plane — only a discovered `fleet.yaml` answers to
+the plane. A command that would fail for want of a fleet SHALL name the
+variable among the ways to give one.
+
+#### Scenario: The variable counts as a stated fleet for --node
+
+- **WHEN** `SPINLOOP_FLEET=./cluster.yaml` is set and the command runs with
+  `--node ghost`, a name `./cluster.yaml` does not hold, while the resolved
+  plane holds a node named `ghost`
+- **THEN** the command fails naming `./cluster.yaml` and its known nodes, and
+  does not resolve `ghost` on the plane
+
 ### Requirement: Resolution of fleet and node targets
 
 
 Every command that acts on a fleet — the `spinloop fleet` group, and the
 top-level verbs that read one — SHALL resolve the fleet the same way, from
-the flags given: `--node <name>` names a single cloud node on the plane the
-caller's credentials and region resolve, `--fleet <path>` names a fleet
-file, and with neither the fleet file is `./fleet.yaml` in the working
-directory. One rule serves every such command, so a target means the same
-thing wherever it is given.
+the flags and environment given: `--node <name>` names a single cloud node
+on the plane the caller's credentials and region resolve, `--fleet <path>`
+names a fleet file, `SPINLOOP_FLEET` names one where the flag is absent, and
+with neither the fleet file is `./fleet.yaml` in the working directory. One
+rule serves every such command.
 
 
 #### Scenario: Default resolution
@@ -674,9 +718,10 @@ thing wherever it is given.
 ### Requirement: Where no target resolves — no `--node`
 
 
-Where no target resolves — no `--node`, no `--fleet`, and no fleet file at
-the expected path — the command SHALL fail naming every way to give one: the
-expected path, `--fleet <path>`, and `--node <name>`. It SHALL NOT look for
+Where no target resolves — no `--node`, no `--fleet`, no `SPINLOOP_FLEET`, and
+no fleet file at the expected path — the command SHALL fail naming every way
+to give one: the expected path, `--fleet <path>`, `SPINLOOP_FLEET`, and
+`--node <name>`. It SHALL NOT look for
 an engine on the machine it is running on. A local engine is already shown
 by the command that runs it, and a machine whose engines are to be read this
 way names them in a fleet file like any other.
@@ -818,9 +863,9 @@ form so that `-n` means one thing across the whole surface.
 #### Scenario: No target at all names every way to give one
 
 - **WHEN** a command that acts on a fleet runs with no `--node`, no `--fleet`,
-  and no fleet file at the expected path
-- **THEN** it fails naming the expected path, `--fleet <path>` and
-  `--node <name>`, and contacts nothing
+  no `SPINLOOP_FLEET`, and no fleet file at the expected path
+- **THEN** it fails naming the expected path, `--fleet <path>`, `SPINLOOP_FLEET`
+  and `--node <name>`, and contacts nothing
 
 #### Scenario: No engine on this machine is looked for
 

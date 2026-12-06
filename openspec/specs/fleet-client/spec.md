@@ -803,8 +803,9 @@ When no node would be chosen, it SHALL report each node's state and the
 reason it was passed over, and SHALL name what would happen on a real
 launch: which node would be woken, or that none could serve it. The Spinloop
 and the fleet file SHALL resolve as they do for a launch: the Spinloop path
-defaults to `./Spinloop`, the fleet file comes from `--fleet`/`-f`, and a
-Spinloop the user did not name explicitly picks up a `./fleet.yaml` in the
+defaults to `./Spinloop`, the fleet file comes from `--fleet`/`-f` or from
+`SPINLOOP_FLEET`, and a Spinloop the user did not name explicitly picks up a
+`./fleet.yaml` in the
 working directory.
 
 
@@ -829,16 +830,18 @@ working directory.
 It SHALL accept `--prefer` and `--node` as a launch does, and SHALL name the
 activity preference in force — comparing the two preferences on a live fleet
 is the cheapest way to decide which one a fleet should be run with. With no
-fleet file in force, the command SHALL fail naming `--fleet`.
+fleet file in force, the command SHALL fail naming `--fleet` and
+`SPINLOOP_FLEET`.
 
 
 
 #### Scenario: No fleet file names the flag
 
 - **WHEN** `spinloop fleet route` runs on an explicitly named Spinloop in a
-  directory holding no `fleet.yaml`, passing no `--fleet`
+  directory holding no `fleet.yaml`, passing no `--fleet` and setting no
+  `SPINLOOP_FLEET`
 - **THEN** it fails saying there is no fleet file to route through, and names
-  `--fleet`
+  `--fleet` and `SPINLOOP_FLEET`
 
 ### Requirement: Fleet dashboard
 

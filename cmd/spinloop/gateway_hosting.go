@@ -113,11 +113,11 @@ to name in the fleet file's gateway section.`,
 		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, _ []string) error {
 			resolve(c)
-			return runGatewayDeploy(fleetPath, apiToken, ref, dir, region, dryRun, assumeYes, pkgMgr)
+			return runGatewayDeploy(resolvedFleetFile(), apiToken, ref, dir, region, dryRun, assumeYes, pkgMgr)
 		},
 	}
 	fs := c.Flags()
-	fs.StringVarP(&fleetPath, "fleet", "f", "", "path to the fleet file to serve (required)")
+	fs.StringVarP(&fleetPath, "fleet", "f", "", "path to the fleet file to serve (required unless SPINLOOP_FLEET is set)")
 	fs.StringVar(&apiToken, "api-token", "", "the gateway's bearer token (default: SPINLOOP_API_TOKEN)")
 	fs.StringVar(&ref, "ref", "", "git ref of remote/ to download (default: matches this binary)")
 	fs.StringVar(&dir, "dir", "", "where to place the downloaded remote/ sources")
@@ -198,7 +198,7 @@ version and node names that gateway reports, with no AWS needed.`,
 		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, _ []string) error {
 			resolve(c)
-			return runGatewayShow(region, verbose, fleetPath, apiToken)
+			return runGatewayShow(region, verbose, resolvedFleetFile(), apiToken)
 		},
 	}
 	fs := c.Flags()
@@ -422,7 +422,7 @@ func resolveGatewayToken(flagValue string) (string, error) {
 // runGatewayDeploy is the body of `spinloop gateway deploy`.
 func runGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun, assumeYes bool, pkgMgr string) error {
 	if fleetPath == "" {
-		return fmt.Errorf("pass --fleet <path> to name the fleet file to serve")
+		return fmt.Errorf("pass --fleet <path>, or set SPINLOOP_FLEET, to name the fleet file to serve")
 	}
 
 	// The fleet file is read and validated up front: the plan names what the

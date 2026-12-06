@@ -1414,7 +1414,7 @@ func applyFromGateway(providers string, h harness.Harness, route routeOptions) (
 		// so only a nameless launch fails here.
 		if route.node == "" {
 			return fail(fmt.Errorf(
-				"--fleet needs a Spinloop: it is the Spinloop's model that decides which node can serve you"))
+				"--fleet or SPINLOOP_FLEET needs a Spinloop: it is the Spinloop's model that decides which node can serve you"))
 		}
 	}
 	return applyRoutedSpinloop(spinloop.Selection{Provider: gatewayProviderID}, "", providers, h, route, false)

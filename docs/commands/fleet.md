@@ -28,12 +28,13 @@ against it, so the machine you are sitting at needs no engine of its own.
 
 ## Which fleet a command acts on
 
-Every `spinloop fleet` command takes its target one of three ways:
+Every `spinloop fleet` command takes its target one of four ways:
 
 | | target |
 | --- | --- |
 | `--node <name>` (`-n`, except on `deploy`) | a node of the fleet in force, narrowing the command to it — or, with no fleet named, a cloud node on the control plane as a fleet of one |
 | `--fleet <path>` (`-f`, except on `logs`) | that fleet file |
+| `SPINLOOP_FLEET` | that fleet file, where the flag is absent |
 | neither | the `fleet.yaml` in the working directory |
 
 `--fleet` names the fleet and `--node` names the node within it: beside a
@@ -100,7 +101,8 @@ nodes:
 ```
 
 The file is found the way a `Spinloop` is: `./fleet.yaml` in the working
-directory, or `--fleet <path>`. The full format reference — every field, a
+directory, `--fleet <path>`, or `SPINLOOP_FLEET` where the flag is absent.
+The full format reference — every field, a
 node's [Spinloop source](../fleet-file.md#a-nodes-spinloop-source),
 [cloud nodes](../fleet-file.md#cloud-nodes),
 [`prefer`](../fleet-file.md#spreading-or-consolidating) and
@@ -419,10 +421,12 @@ spinloop code --fleet fleet.yaml --node gpu-box   # the launch's steering flags
 A fleet file that names a [gateway](../fleet-file.md#gateway) points the agent there, so the
 address lives in the file rather than in every Spinloop.
 
-The fleet comes from `--fleet`/`-f`, or from the `fleet.yaml` in the working
+The fleet comes from `--fleet`/`-f` or `SPINLOOP_FLEET`, or from the
+`fleet.yaml` in the working
 directory when the Spinloop was not named explicitly. A Spinloop you give the
-path of travels to its fleet only by flag — so `spinloop code -O=./x/Spinloop`
-needs `--fleet` to route, while a bare `spinloop code -O` beside a `fleet.yaml`
+path of travels to its fleet only by flag or variable — so
+`spinloop code -O=./x/Spinloop`
+needs `--fleet` (or `SPINLOOP_FLEET`) to route, while a bare `spinloop code -O` beside a `fleet.yaml`
 picks it up.
 
 Routing is the launch's routing: at the gateway where the file names one,
@@ -523,7 +527,7 @@ deploy`](cloud.md), applied per node.
 
 | Flag | Meaning |
 | ---- | ------- |
-| `-f`, `--fleet <path>` | The fleet file (default `./fleet.yaml`) — `logs` takes it long-form only, since `-f` is its follow flag |
+| `-f`, `--fleet <path>` | The fleet file (default `SPINLOOP_FLEET`, then `./fleet.yaml`) — `logs` takes it long-form only, since `-f` is its follow flag |
 | `--all` | `start`/`stop`/`deploy`: act on every node (or every `kind: cloud` node, for `deploy`) instead of named ones |
 | `-n`, `--node <name>` | narrow the command to one node of the fleet — on `start`/`stop` it stands in for the node name, on `route` it reports that node rather than choosing one; including `deploy`, where it replaced `-n`'s old dry-run meaning |
 | `--prefer` | `route` only: rank by `idle` or `active`, overriding the file |

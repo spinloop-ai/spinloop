@@ -56,7 +56,7 @@ metrics --watch instead.`,
 			if err := applyReadSpinloopEnv(spinloopPath); err != nil {
 				return err
 			}
-			return runFleetDashboard(fleetTarget{nodeName: nodeName, fleetPath: path})
+			return runFleetDashboard(fleetTarget{nodeName: nodeName, fleetPath: resolvedFleetFile()})
 		},
 	}
 	fs := c.Flags()

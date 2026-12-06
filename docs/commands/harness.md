@@ -114,7 +114,7 @@ control plane.
 | `-O`, `--spinloop` | Apply this Spinloop before launching (bare: `./Spinloop`) |
 | `-n`, `--node` | The node the agent talks to: with a fleet in force, pins the launch to that fleet node; with none, a [cloud node](cloud.md) on the control plane to launch against — and with no Spinloop applied, configures the harness from what is deployed there |
 | `--providers` | Path to a custom catalogue, for the applied Spinloop |
-| `-f`, `--fleet` | Route through this fleet file (default: `./fleet.yaml`, when the Spinloop is not named) |
+| `-f`, `--fleet` | Route through this fleet file (default: `SPINLOOP_FLEET`, then `./fleet.yaml`, when the Spinloop is not named) |
 | `--node` | Pin the launch to one fleet node |
 | `--prefer` | Rank fleet nodes by `idle` or `active` (overrides the fleet file) |
 | `--no-wake` | Fail rather than starting an engine on an idle fleet node |
@@ -143,10 +143,11 @@ the flag's value.
 
 A fleet file sends the agent to a machine on your network instead of a local
 engine. Which one a launch routes through is a launch concern, not a Spinloop
-field: `--fleet <path>` names it explicitly, and without the flag a Spinloop you
+field: `--fleet <path>` names it explicitly — as does `SPINLOOP_FLEET`, for a
+shell that works one fleet all day — and without either a Spinloop you
 did not name — the default `./Spinloop`, worn by a valueless `-O` — takes the
 `fleet.yaml` in the working directory. A Spinloop you did name — a path, a `-O`
-value, or the alias `SPINLOOP_ALIAS` names — routes only by flag. See
+value, or the alias `SPINLOOP_ALIAS` names — routes only by flag or variable. See
 [fleet files](../spinloop-file.md#running-the-model-on-another-machine-you-own).
 
 ```sh

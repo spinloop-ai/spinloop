@@ -126,7 +126,7 @@ func TestCodeNodeWithGatewaylessFleetWantsSpinloop(t *testing.T) {
 	t.Chdir(t.TempDir()) // no fleet.yaml in force: only the flag brings one
 
 	err := cmdCode([]string{"--fleet", fleetPath})
-	if err == nil || !strings.Contains(err.Error(), "--fleet needs a Spinloop") {
+	if err == nil || !strings.Contains(err.Error(), "--fleet or SPINLOOP_FLEET needs a Spinloop") {
 		t.Fatalf("a bare --fleet with no gateway should ask for a Spinloop, got %v", err)
 	}
 }

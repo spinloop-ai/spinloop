@@ -594,8 +594,8 @@ func TestCodeFleetNeedsASpinloopWithNodesOnlyFleet(t *testing.T) {
 		if err == nil {
 			t.Fatal("a launch with no Spinloop and no gateway should fail")
 		}
-		if !strings.Contains(err.Error(), "--fleet needs a Spinloop") {
-			t.Errorf("the failure should say --fleet needs a Spinloop, got:\n%v", err)
+		if !strings.Contains(err.Error(), "--fleet or SPINLOOP_FLEET needs a Spinloop") {
+			t.Errorf("the failure should say --fleet or SPINLOOP_FLEET needs a Spinloop, got:\n%v", err)
 		}
 	})
 	if _, err := os.ReadFile(argsFile); err == nil {

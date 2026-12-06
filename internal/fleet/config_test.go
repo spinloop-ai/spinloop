@@ -29,6 +29,20 @@ func writeFleet(t *testing.T, body string, dotEnv string) string {
 	return path
 }
 
+// A missing fleet file names every way to give one: the flag, the variable,
+// and the node.
+func TestLoadMissingFileNamesEveryWayToGiveAFleet(t *testing.T) {
+	_, err := Load(filepath.Join(t.TempDir(), "no-such-fleet.yaml"))
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	for _, want := range []string{"no fleet at", "--fleet", "SPINLOOP_FLEET", "--node"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+}
+
 func TestLoadMultiNode(t *testing.T) {
 	path := writeFleet(t, `
 nodes:

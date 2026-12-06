@@ -81,7 +81,7 @@ The binary lives under `cmd/`; domain logic is split into `internal/` packages s
 
 ## Invariants to keep
 
-opencode merges stay idempotent and never drop unrelated config or comments; Pi and lucinate merges preserve sibling entries and unknown fields; no harness ever writes a resolved secret to disk; config files that may hold a key are written `0600`; the harness never appears in a Spinloop, and neither does an alias — both are machine-local; spinloop's own `config.json` is only ever written read-modify-write; `__complete` never returns an error and never writes to stderr, whatever the state of the config or catalogue.
+opencode merges stay idempotent and never drop unrelated config or comments; Pi and lucinate merges preserve sibling entries and unknown fields; no harness ever writes a resolved secret to disk; config files that may hold a key are written `0600`; the harness never appears in a Spinloop, and neither does an alias — both are machine-local; `SPINLOOP_FLEET` names the fleet file machine-local too, ranking below `--fleet` and above the working directory's `fleet.yaml` (every `--fleet` surface resolves through `resolvedFleetFile()` in `cmd/spinloop/fleet.go`, the Lambda gateway excepted — it serves `SPINLOOP_FLEET_PATH`'s file); spinloop's own `config.json` is only ever written read-modify-write; `__complete` never returns an error and never writes to stderr, whatever the state of the config or catalogue.
 
 ## Workflow
 

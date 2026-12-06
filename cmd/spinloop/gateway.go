@@ -34,11 +34,11 @@ func gatewayCmd() *cobra.Command {
 		Use:   "gateway",
 		Short: "serve the fleet under one OpenAI-compatible endpoint",
 		Long: `runs in the foreground, the way spinloop serve does: it holds the
-fleet file it serves (a --fleet path, or ./fleet.yaml), answers
-/v1/models and completion requests by choosing a node with the fleet's
-own selector, and wakes a node when nothing is serving what a request
-asks for, holding the request until the engine answers. It needs the
-same environment a machine running spinloop fleet start would: the
+fleet file it serves (a --fleet path, SPINLOOP_FLEET, or ./fleet.yaml),
+answers /v1/models and completion requests by choosing a node with the
+fleet's own selector, and wakes a node when nothing is serving what a
+request asks for, holding the request until the engine answers. It needs
+the same environment a machine running spinloop fleet start would: the
 tokens the fleet file names, set here or in the .env beside it.
 
 A fleet file points an agent at it with a gateway section that names its
@@ -60,9 +60,14 @@ subcommand points there.`,
 		RunE: func(c *cobra.Command, args []string) error {
 			resolve(c)
 			if isLambda() {
+				// The hosted function resolves its fleet file through its own
+				// chain — SPINLOOP_FLEET_PATH, then the ZIP-baked default —
+				// so it takes the raw flag value, never resolvedFleetFile():
+				// the function's environment is the stack's, not the
+				// operator's shell, and SPINLOOP_FLEET must not reach it.
 				return runGatewayLambda(fleetPath, apiToken, apiTokenFile, wakeTimeout, maxRequestBytes)
 			}
-			return runGatewayCommand(fleetPath, listen, apiToken, apiTokenFile, wakeTimeout, maxRequestBytes, loopback, c.Flags())
+			return runGatewayCommand(resolvedFleetFile(), listen, apiToken, apiTokenFile, wakeTimeout, maxRequestBytes, loopback, c.Flags())
 		},
 	}
 	c.AddCommand(gatewayDeployCmd(), gatewayShowCmd(), gatewayDestroyCmd(), gatewayLogsCmd())

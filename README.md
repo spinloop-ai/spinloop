@@ -576,8 +576,9 @@ thing for: which machine is doing nothing?
 A fleet is also where `spinloop harness open` sends the agent: a launch routed
 through a fleet file picks a node and launches against its engine, so the
 machine you are sitting at needs no addresses of its own. The fleet file comes
-from `--fleet`, or from the `./fleet.yaml` in the working directory when the
-Spinloop is not named:
+from `--fleet` — or `SPINLOOP_FLEET`, for a shell that works one fleet all day
+— or from the `./fleet.yaml` in the working directory when the Spinloop is not
+named:
 
 ```sh
 spinloop harness open -O -f f.yaml  # valueless -O wears ./Spinloop; routes through f.yaml

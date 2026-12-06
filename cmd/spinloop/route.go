@@ -20,7 +20,8 @@ import (
 // routeOptions is what the launch flags say about routing. They are inert
 // unless something names a fleet.
 type routeOptions struct {
-	// fleetPath is the fleet file to route through when given.
+	// fleetPath is the fleet file to route through when given — by --fleet,
+	// or by SPINLOOP_FLEET where the flag is absent (resolvedFleetFile).
 	fleetPath string
 	// spinloopNamed says the worn Spinloop was named by the user — a
 	// positional argument, a --spinloop value, or SPINLOOP_ALIAS — so a
@@ -39,11 +40,12 @@ type routeOptions struct {
 	wakeTimeout time.Duration
 }
 
-// fleetFile is the fleet file a launch routes through: the flag's path when
-// given, otherwise the fleet.yaml in the working directory when the worn
-// Spinloop was not named explicitly — a named Spinloop travels to its fleet
-// only by flag, and a working directory with no fleet.yaml gives no fleet at
-// all. Both sources are working-directory paths.
+// fleetFile is the fleet file a launch routes through: the path --fleet or
+// SPINLOOP_FLEET gives when one is given, otherwise the fleet.yaml in the
+// working directory when the worn Spinloop was not named explicitly — a named
+// Spinloop travels to its fleet only by flag or variable, and a working
+// directory with no fleet.yaml gives no fleet at all. Both sources are
+// working-directory paths.
 func (o routeOptions) fleetFile() string {
 	if o.fleetPath != "" {
 		return o.fleetPath

@@ -24,7 +24,8 @@ listener, the gateway's server pattern: an address and a token, and loopback
 the bind that needs neither beyond the machine.
 
 Where no `--gateway` is given, it reads the [fleet file](fleet.md) — the one
-`--fleet` names, or `./fleet.yaml` — for the gateway's address and the
+`--fleet` or `SPINLOOP_FLEET` names, or `./fleet.yaml` — for the gateway's
+address and the
 section's token variable, and nothing else: the gateway is the run's only view
 of the fleet, and it holds no node token and no engine key. What it holds is
 one credential — the gateway's bearer token, from the environment variable
@@ -336,7 +337,7 @@ the order they ran: startup's, then the harness's, then shutdown's.
 | Flag | Meaning |
 | ---- | ------- |
 | `--gateway <address>` | The fleet's gateway; where not given, the fleet file's gateway section supplies it. The topology, and the agents' inference, both go through it |
-| `-f`, `--fleet <path>` | The fleet file to find the gateway in, where `--gateway` is not given (default `./fleet.yaml`) |
+| `-f`, `--fleet <path>` | The fleet file to find the gateway in, where `--gateway` is not given (default `SPINLOOP_FLEET`, then `./fleet.yaml`) |
 | `--items <path>` | The work items file (default `./work.yaml`) |
 | `--create-item-dirs` | Create an item's working directory if it does not exist (default off) |
 | `--token-env <variable>` | The environment variable holding the gateway's bearer token (default `OPENAI_API_KEY`, or the fleet file's section where the gateway comes from it and no flag is given; the value, on that path, also from the `.env` beside the file) |

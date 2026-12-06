@@ -240,6 +240,79 @@ func TestFleetCommandsCompleteNodes(t *testing.T) {
 	})
 }
 
+// SPINLOOP_FLEET feeds the --node completion between the line's explicit
+// --fleet and the working directory's file: the variable's fleet's nodes are
+// offered ahead of the plane's, and the directory's file is not read.
+func TestNodeCompletionReadsTheFleetVariable(t *testing.T) {
+	stubPlane(t, nil, "prod", "staging")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, filepath.Join(dir, fleet.DefaultFile), "nodes:\n  - name: gpu-a\n    host: a.local\n")
+	mustWrite(t, filepath.Join(dir, "cluster.yaml"), "nodes:\n  - name: gpu-z\n    host: z.local\n")
+	t.Setenv("SPINLOOP_FLEET", filepath.Join(dir, "cluster.yaml"))
+
+	t.Run("the variable's fleet leads", func(t *testing.T) {
+		got, _ := complete(t, "fleet", "start", "--node", "")
+		var sawZ, sawA bool
+		for _, c := range got {
+			switch c {
+			case "gpu-z":
+				sawZ = true
+			case "gpu-a":
+				sawA = true
+			}
+		}
+		if !sawZ {
+			t.Errorf("--node with SPINLOOP_FLEET set did not offer the variable's fleet's gpu-z (got %v)", got)
+		}
+		if sawA {
+			t.Errorf("--node with SPINLOOP_FLEET set offered the directory fleet's gpu-a (got %v)", got)
+		}
+		for _, plane := range []string{"prod", "staging"} {
+			found := false
+			for _, c := range got {
+				if c == plane {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("--node with SPINLOOP_FLEET set did not offer the plane's %q (got %v)", plane, got)
+			}
+		}
+	})
+
+	t.Run("an explicit --fleet beats it", func(t *testing.T) {
+		other := filepath.Join(dir, "other.yaml")
+		mustWrite(t, other, "nodes:\n  - name: gpu-y\n    host: y.local\n")
+		got, _ := complete(t, "fleet", "start", "--fleet", other, "--node", "")
+		var sawY, sawZ bool
+		for _, c := range got {
+			switch c {
+			case "gpu-y":
+				sawY = true
+			case "gpu-z":
+				sawZ = true
+			}
+		}
+		if !sawY {
+			t.Errorf("--node after --fleet other.yaml did not offer gpu-y (got %v)", got)
+		}
+		if sawZ {
+			t.Errorf("--node after --fleet other.yaml offered the variable's fleet's gpu-z (got %v)", got)
+		}
+	})
+
+	t.Run("a variable naming a file that cannot be read completes on", func(t *testing.T) {
+		t.Setenv("SPINLOOP_FLEET", filepath.Join(dir, "no-such-fleet.yaml"))
+		got, _ := complete(t, "fleet", "start", "--node", "")
+		for _, c := range got {
+			if c == "gpu-z" || c == "gpu-a" {
+				t.Errorf("an unreadable fleet should offer no fleet nodes, got %q in %v", c, got)
+			}
+		}
+	})
+}
+
 // The whole claim of a fleet of one: the same cloud node named by --node and
 // named by a one-node fleet file produces the same output, so what a command
 // prints does not depend on how its target was named.

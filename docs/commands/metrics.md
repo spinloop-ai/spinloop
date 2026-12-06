@@ -13,19 +13,20 @@ spinloop metrics --cost               # add what each priceable node has spent
 
 ## Which target
 
-The three ways every command that reads engines takes one:
+The four ways every command that reads engines takes one:
 
 | | target |
 | --- | --- |
 | `--node <name>` (`-n`) | that node of the fleet in force; with no fleet named, a cloud node on the control plane when none holds the name |
 | `--fleet <path>` (`-f`) | that fleet file |
+| `SPINLOOP_FLEET` | that fleet file, where the flag is absent |
 | neither | the `fleet.yaml` in the working directory |
 
 `--fleet` names the fleet and `--node` the node within it, so the pair
 narrows the read to that node alone — and a name the named file lacks fails
 naming it and its nodes. Beside a *discovered* `fleet.yaml`, a name the file
-lacks falls back to a cloud node of that name. With none of the
-three resolvable the command fails naming all of them.
+lacks falls back to a cloud node of that name. With none of them resolvable
+the command fails naming all of them.
 
 ## Formats
 

@@ -418,10 +418,11 @@ func fleetCmd() *cobra.Command {
 		Use:   "fleet",
 		Short: "observe and drive the engines in a fleet file",
 		Long: `observes and drives the engines named in a fleet file (fleet.yaml by
-default; --fleet names another). Observation is fleet-wide (status, metrics,
-logs, and dashboard — the live tiled view); start and stop take one or more
-node names, or --all for the whole fleet, and with neither they list the
-fleet and touch nothing; deploy provisions kind: cloud nodes on the
+default; --fleet or SPINLOOP_FLEET names another). Observation is fleet-wide
+(status, metrics, logs, and dashboard — the live tiled view); start and stop
+take one or more node names, or --all for the whole fleet, and with neither
+they list the fleet and touch nothing; deploy provisions kind: cloud nodes on
+the
 control plane the same way. A node that fails is a rendered row, never an
 error — only a problem with the fleet file itself fails a command.`,
 		Args:          groupArgs,
