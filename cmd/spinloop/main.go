@@ -97,7 +97,7 @@ func run(args []string) error {
 	// so the subcommand would never run and the gateway would print the help
 	// text instead of serving.
 	if isLambda() {
-		return runGatewayLambda("", "", "", 0, gateway.DefaultMaxRequestBytes)
+		return runGatewayLambda("", "", "", 0, gateway.DefaultMaxRequestBytes, "")
 	}
 	root := newRootCmd()
 	root.SetArgs(args)
@@ -1557,6 +1557,26 @@ func applyRoutedSpinloop(sel spinloop.Selection, path string, providers string, 
 				fmt.Fprintf(os.Stderr, "Warning: could not list the gateway's models (%v). The harness will show none until it is applied again.\n", mErr)
 			} else {
 				sel.DiscoveredModels = ids
+				// The fleet file's gateway section may declare a default
+				// model. It becomes the harness's default model when the
+				// gateway reports serving it; a default the gateway does
+				// not report is warned about and left unset — setting it
+				// would point the agent at a model no request would be
+				// routed to, and the launch still proceeds.
+				if dm := choice.GatewayDefaultModel; dm != "" {
+					reported := false
+					for _, m := range ids {
+						if m.ID == dm {
+							reported = true
+							break
+						}
+					}
+					if reported {
+						sel.DefaultModel = dm
+					} else {
+						fmt.Fprintf(os.Stderr, "Warning: the fleet's gateway section names defaultModel %q, but %s reports no such model; the harness's default model is left unset.\n", dm, choice.BaseURL)
+					}
+				}
 			}
 		}
 	}

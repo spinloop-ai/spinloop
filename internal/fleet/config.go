@@ -371,6 +371,14 @@ type GatewayConfig struct {
 	// model of its own to name it by — see Label. Optional: it exists only
 	// to read better than the address-derived default in a model picker.
 	Name string `yaml:"name"`
+	// DefaultModel is the model the fleet's gateway answers a completion
+	// request with when the request names none: a model name as the gateway
+	// lists it — a served name or a model id. Both the gateway that holds the
+	// file and a launch routed at it read the declaration from here, and
+	// `spinloop gateway --default-model` overrides it. Empty means no default
+	// is declared, and a request naming no model is refused as it always has
+	// been.
+	DefaultModel string `yaml:"defaultModel"`
 }
 
 // Label names this gateway for display and for keying a harness's provider

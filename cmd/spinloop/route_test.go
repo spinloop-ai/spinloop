@@ -352,6 +352,50 @@ func TestRouteToFileNamingAGateway(t *testing.T) {
 	}
 }
 
+// The gateway choice carries the section's defaultModel, the way it carries
+// the token variable: the launch has only the Choice to go on.
+func TestRouteToFileNamingAGatewayCarriesTheDefaultModel(t *testing.T) {
+	fleetPath := gatewayFleetFile(t,
+		"gateway:\n  url: http://gw.internal:4000\n  tokenEnv: GW_TOKEN\n  defaultModel: qwen3\n")
+	spinloopDir := routedSpinloop(t, "qwen3-27b")
+	sel, path, err := readSpinloop("test", spinloopDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captureStderr(t, func() {
+		c, err := routeThroughFleet(sel, path, routeOptions{fleetPath: fleetPath})
+		if err != nil {
+			t.Fatalf("a file naming a gateway should route at it: %v", err)
+		}
+		if !c.Gateway {
+			t.Fatalf("the choice should mark itself as a gateway, got %+v", c)
+		}
+		if c.GatewayDefaultModel != "qwen3" {
+			t.Errorf("the choice should carry the section's default model, got %q", c.GatewayDefaultModel)
+		}
+	})
+}
+
+// A section naming no defaultModel leaves the choice with none to set.
+func TestRouteToFileNamingAGatewayWithNoDefaultModel(t *testing.T) {
+	fleetPath := gatewayFleetFile(t,
+		"gateway:\n  url: http://gw.internal:4000\n  tokenEnv: GW_TOKEN\n")
+	spinloopDir := routedSpinloop(t, "qwen3-27b")
+	sel, path, err := readSpinloop("test", spinloopDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captureStderr(t, func() {
+		c, err := routeThroughFleet(sel, path, routeOptions{fleetPath: fleetPath})
+		if err != nil {
+			t.Fatalf("a file naming a gateway should route at it: %v", err)
+		}
+		if c.GatewayDefaultModel != "" {
+			t.Errorf("a section naming no default model should carry none, got %q", c.GatewayDefaultModel)
+		}
+	})
+}
+
 // A section url carrying a path is used as given.
 func TestRouteToFileNamingAGatewayWithAPath(t *testing.T) {
 	fleetPath := gatewayFleetFile(t,

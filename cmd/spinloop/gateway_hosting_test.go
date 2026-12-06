@@ -719,7 +719,7 @@ func TestGatewayDeploy_ApiTokenFlagWins(t *testing.T) {
 // runGatewayLambda rejects an unusable --max-request-bytes before touching
 // the fleet file.
 func TestGatewayLambdaRejectsABadMaxRequestBytes(t *testing.T) {
-	if err := runGatewayLambda("", "tok", "", 0, 0); err == nil {
+	if err := runGatewayLambda("", "tok", "", 0, 0, ""); err == nil {
 		t.Fatal("a zero --max-request-bytes should fail")
 	} else if !strings.Contains(err.Error(), "--max-request-bytes") {
 		t.Errorf("error should name the flag, got: %v", err)

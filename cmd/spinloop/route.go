@@ -87,11 +87,12 @@ func routeThroughFleet(sel spinloop.Selection, spinloopPath string, opts routeOp
 	// it through the same chain, under the variable the section names.
 	if gw, ok := cfg.GatewaySection(); ok {
 		choice := &fleet.Choice{
-			Gateway:         true,
-			BaseURL:         fleet.EndpointBaseURL(gw.URL),
-			GatewayTokenEnv: gw.TokenEnv,
-			Label:           gw.Label(),
-			Reason:          "the fleet file names a gateway",
+			Gateway:             true,
+			BaseURL:             fleet.EndpointBaseURL(gw.URL),
+			GatewayTokenEnv:     gw.TokenEnv,
+			Label:               gw.Label(),
+			GatewayDefaultModel: gw.DefaultModel,
+			Reason:              "the fleet file names a gateway",
 		}
 		announceChoice(choice)
 		return choice, nil

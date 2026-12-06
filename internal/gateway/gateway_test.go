@@ -949,6 +949,191 @@ func TestRequestNamesNoModel(t *testing.T) {
 	}
 }
 
+// --- the default model ------------------------------------------------------
+
+// A request naming no model is answered with the gateway's default model:
+// routed to the node serving it, with the body's model field filled.
+func TestDefaultModelAnswersARequestNamingNoModel(t *testing.T) {
+	node := newFakeNode(t, string(daemon.StateRunning), "org/default")
+	cfg := fleetOf(t, []string{"box"}, node)
+	h := New(cfg, "", Options{DefaultModel: "org/default"})
+
+	resp, body := post(t, h, "", `{"messages":[]}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("HTTP %d, body %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, "hello") {
+		t.Errorf("the engine's reply did not reach the caller: %s", body)
+	}
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	if !strings.Contains(node.engineGotBody, `"model":"org/default"`) {
+		t.Errorf("the engine's body was not filled with the default: %s", node.engineGotBody)
+	}
+	if !strings.Contains(node.engineGotBody, `"messages":[]`) {
+		t.Errorf("the rest of the body was altered: %s", node.engineGotBody)
+	}
+}
+
+// An empty body is a request naming no model too: answered with the default,
+// and the engine receives a body carrying nothing else.
+func TestDefaultModelAnswersAnEmptyBody(t *testing.T) {
+	node := newFakeNode(t, string(daemon.StateRunning), "org/default")
+	cfg := fleetOf(t, []string{"box"}, node)
+	h := New(cfg, "", Options{DefaultModel: "org/default"})
+
+	resp, body := post(t, h, "", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("HTTP %d, body %s", resp.StatusCode, body)
+	}
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	if node.engineGotBody != `{"model":"org/default"}` {
+		t.Errorf("the engine should receive a body carrying the model alone, got %s", node.engineGotBody)
+	}
+}
+
+// An empty model field is a request naming no model too: answered with the
+// default, not refused.
+func TestDefaultModelAnswersAnEmptyModelField(t *testing.T) {
+	node := newFakeNode(t, string(daemon.StateRunning), "org/default")
+	cfg := fleetOf(t, []string{"box"}, node)
+	h := New(cfg, "", Options{DefaultModel: "org/default"})
+
+	resp, body := post(t, h, "", `{"model":"","messages":[]}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("HTTP %d, body %s", resp.StatusCode, body)
+	}
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	if !strings.Contains(node.engineGotBody, `"model":"org/default"`) {
+		t.Errorf("the engine's body was not filled with the default: %s", node.engineGotBody)
+	}
+	if !strings.Contains(node.engineGotBody, `"messages":[]`) {
+		t.Errorf("the rest of the body was altered: %s", node.engineGotBody)
+	}
+}
+
+// A request naming a model is untouched by the default: routed as it always
+// was, and its body reaches the engine byte for byte.
+func TestNamedModelIsUntouchedByTheDefault(t *testing.T) {
+	node := newFakeNode(t, string(daemon.StateRunning), "org/named")
+	cfg := fleetOf(t, []string{"box"}, node)
+	h := New(cfg, "", Options{DefaultModel: "org/default"})
+
+	const req = `{"model":"org/named","messages":[{"role":"user","content":"hi"}]}`
+	resp, body := post(t, h, "", req)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("HTTP %d, body %s", resp.StatusCode, body)
+	}
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	if node.engineGotBody != req {
+		t.Errorf("the engine read %q, want the request byte for byte", node.engineGotBody)
+	}
+}
+
+// fillModelField sets the model field and nothing else: an empty or null body
+// becomes a model-bearing object, an object has its model key set.
+func TestFillModelField(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"empty body", "", `{"model":"m"}`},
+		{"null body", `null`, `{"model":"m"}`},
+		{"object without a model", `{"messages":[]}`, `{"messages":[],"model":"m"}`},
+		{"object with an empty model", `{"model":"","messages":[]}`, `{"messages":[],"model":"m"}`},
+		{"object naming a model", `{"model":"other"}`, `{"model":"m"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := string(fillModelField([]byte(tc.body), "m")); got != tc.want {
+				t.Errorf("fillModelField(%q) = %s, want %s", tc.body, got, tc.want)
+			}
+		})
+	}
+}
+
+// The routed log line records whether the model was the gateway's default or
+// the request's own.
+func TestRoutedLogRecordsTheDefault(t *testing.T) {
+	var buf bytes.Buffer
+	node := newFakeNode(t, string(daemon.StateRunning), "org/default")
+	cfg := fleetOf(t, []string{"box"}, node)
+	h := New(cfg, "", Options{DefaultModel: "org/default", Log: slog.New(slog.NewTextHandler(&buf, nil))})
+
+	post(t, h, "", `{"messages":[]}`)
+	post(t, h, "", `{"model":"org/default"}`)
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want two routed lines, got %d:\n%s", len(lines), buf.String())
+	}
+	if !strings.Contains(lines[0], `defaulted=true`) || !strings.Contains(lines[0], `model=org/default`) {
+		t.Errorf("the defaulted request's line should record the default: %s", lines[0])
+	}
+	if !strings.Contains(lines[1], `defaulted=false`) {
+		t.Errorf("the named request's line should record the model as the request's: %s", lines[1])
+	}
+}
+
+// A cold request for the default wakes a node whose source describes it, the
+// way a request naming it would.
+func TestColdRequestWakesForTheDefaultModel(t *testing.T) {
+	node := newFakeNode(t, string(daemon.StateIdle), "")
+	node.engineDelay = 50 * time.Millisecond
+	cfg := fleetOf(t, []string{"box"}, node)
+	h := New(cfg, "", Options{
+		DefaultModel: "org/default",
+		ConfigFor: cfgForOf(t,
+			map[string]inference.DeployConfig{"box": {Runner: "llamacpp", ModelID: "org/default", ServedModelName: "org/default"}},
+			nil),
+	})
+
+	resp, body := post(t, h, "", `{"messages":[]}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("HTTP %d, body %s", resp.StatusCode, body)
+	}
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	if node.started != 1 {
+		t.Fatalf("node started %d times, want once", node.started)
+	}
+	if node.pushed == nil || node.pushed.ModelID != "org/default" {
+		t.Errorf("the node's own config did not reach it: %+v", node.pushed)
+	}
+	if !strings.Contains(node.engineGotBody, `"model":"org/default"`) {
+		t.Errorf("the engine's body was not filled with the default: %s", node.engineGotBody)
+	}
+}
+
+// A default nothing can serve fails the way a named model does: the refusal
+// names what the node could serve, and nothing is started.
+func TestDefaultNothingCanServeNamesTheRefusal(t *testing.T) {
+	node := newFakeNode(t, string(daemon.StateIdle), "")
+	cfg := fleetOf(t, []string{"box"}, node)
+	h := New(cfg, "", Options{
+		DefaultModel: "org/default",
+		ConfigFor: cfgForOf(t,
+			map[string]inference.DeployConfig{"box": {Runner: "llamacpp", ModelID: "org/other"}},
+			nil),
+	})
+
+	resp, body := post(t, h, "", `{"messages":[]}`)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("HTTP %d, want 503: %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, "org/other") {
+		t.Errorf("the failure should name what the node could serve: %s", body)
+	}
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	if node.started != 0 {
+		t.Error("nothing is started when nothing can serve the default")
+	}
+}
+
 func TestStreamedReplyPassesThrough(t *testing.T) {
 	node := newFakeNode(t, string(daemon.StateRunning), "org/wanted")
 	cfg := fleetOf(t, []string{"box"}, node)

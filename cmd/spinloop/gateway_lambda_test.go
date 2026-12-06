@@ -75,7 +75,7 @@ func TestLambdaHealthServesThroughTheAdapter(t *testing.T) {
 	fleetFileIn(t, dir, "nodes:\n  - name: n\n    host: 127.0.0.1\n    port: 14242\n")
 	t.Chdir(dir)
 
-	h, _, _, err := buildGatewayHandler("", "", "", 0)
+	h, _, _, err := buildGatewayHandler("", "", "", 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestLambdaUnknownPathIsNamed(t *testing.T) {
 	fleetFileIn(t, dir, "nodes:\n  - name: n\n    host: 127.0.0.1\n    port: 14242\n")
 	t.Chdir(dir)
 
-	h, _, _, err := buildGatewayHandler("", "", "", 0)
+	h, _, _, err := buildGatewayHandler("", "", "", 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestLambdaRefusesATokenlessCaller(t *testing.T) {
 	fleetFileIn(t, dir, "nodes:\n  - name: n\n    host: 127.0.0.1\n    port: 14242\n")
 	t.Chdir(dir)
 
-	h, _, _, err := buildGatewayHandler("", "", "", 0)
+	h, _, _, err := buildGatewayHandler("", "", "", 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestLambdaStreamedCompletionPassesThrough(t *testing.T) {
 	fleetFileIn(t, dir, fmt.Sprintf("nodes:\n  - name: gpu-box\n    host: %s\n    port: %s\n", nodeHost, nodePort))
 	t.Chdir(dir)
 
-	h, _, _, err := buildGatewayHandler("", "", "", 0)
+	h, _, _, err := buildGatewayHandler("", "", "", 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestLambdaStreamedCompletionPassesThrough(t *testing.T) {
 // path does, before anything is served.
 func TestLambdaFailsWithoutAFleetFile(t *testing.T) {
 	t.Chdir(t.TempDir())
-	_, _, _, err := buildGatewayHandler("", "", "", 0)
+	_, _, _, err := buildGatewayHandler("", "", "", 0, "")
 	if err == nil {
 		t.Fatal("a gateway with no fleet file should fail")
 	}
@@ -207,7 +207,7 @@ func TestLambdaFailsOnAnUnsetTokenVariable(t *testing.T) {
 	fleetFileIn(t, dir, "nodes:\n  - name: gated\n    host: 127.0.0.1\n    port: 14242\n    tokenEnv: GW_NODE_TOKEN_UNSET\n")
 	t.Chdir(dir)
 
-	_, _, _, err := buildGatewayHandler("", "", "", 0)
+	_, _, _, err := buildGatewayHandler("", "", "", 0, "")
 	if err == nil {
 		t.Fatal("an unset token variable should fail the gateway at startup")
 	}
