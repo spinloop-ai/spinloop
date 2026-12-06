@@ -6,12 +6,9 @@
 
 The pane SHALL hide the lambda lifecycle lines the runtime writes by default,
 showing the gateway's own output: the START/END/REPORT lines written for each
-invocation, and the environment-lifecycle lines written when an execution
-environment initialises or restores — INIT_START, INIT_RUNTIME_DONE,
-INIT_REPORT, RESTORE_START, RESTORE_RUNTIME_DONE and RESTORE_REPORT. An app
-line that merely begins with one of those words but is not a lifecycle line
-SHALL NOT be hidden. An override key SHALL show the lifecycle lines and hide
-them again, and the footer SHALL name the toggle and its state.
+invocation, and the init- and restore-phase lines written when an execution
+environment initialises or restores. An override key SHALL show the lifecycle
+lines and hide them again, and the footer SHALL name the toggle and its state.
 
 #### Scenario: The lifecycle lines are hidden by default
 
@@ -19,11 +16,12 @@ them again, and the footer SHALL name the toggle and its state.
 - **THEN** the pane shows the gateway's own output, and the lambda lifecycle
   lines the runtime wrote are hidden
 
-#### Scenario: An init-phase lifecycle line is hidden
+#### Scenario: An init- or restore-phase lifecycle line is hidden
 
-- **WHEN** the function's log holds an init-phase lifecycle line — an
-  INIT_START, INIT_RUNTIME_DONE, INIT_REPORT or RESTORE_REPORT line the
-  runtime wrote when an execution environment initialised
+- **WHEN** the function's log holds an init- or restore-phase lifecycle line —
+  an INIT_START, INIT_RUNTIME_DONE, INIT_REPORT, RESTORE_START,
+  RESTORE_RUNTIME_DONE or RESTORE_REPORT line the runtime wrote when an
+  execution environment initialised or restored
 - **THEN** the pane hides it along with the per-invocation lines
 
 #### Scenario: An app line that is not a lifecycle line is kept
