@@ -206,6 +206,7 @@ type workBoardModel struct {
 	detailSeen string                // the whole log as last fetched, for the suffix
 	detailLog  string                // the tailed lines, trimmed to the pane
 	detailNote string                // why the pane is empty
+	tailDone   bool                  // the tail is over: the item has ended or gone, and the poll that landed after it has brought the log's whole
 
 	formOpen bool
 	formAsk  bool // the discard question stands in front of the form
@@ -257,12 +258,15 @@ type workBoardActionMsg struct {
 }
 
 // workBoardTailMsg is one completed poll of the item in view's log. gen
-// ties it to the detail view that started it.
+// ties it to the detail view that started it. final marks a poll issued
+// after the reading had already seen the item ended or gone: whatever it
+// brings is the log's whole, so its landing is where the tail may end.
 type workBoardTailMsg struct {
-	gen  int
-	log  string
-	gone bool // the item left the list: its log 404s, and the tail ends
-	err  error
+	gen   int
+	log   string
+	gone  bool // the item left the list: its log 404s, and the tail ends
+	err   error
+	final bool
 }
 
 func workBoardTickCmd() tea.Cmd {
@@ -384,6 +388,16 @@ func (m *workBoardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil // the view closed, or reopened on another item
 		}
 		m.applyTail(msg)
+		// The tail's end is judged after the round, the way `work logs
+		// -f` judges it: a poll issued after the reading saw the item
+		// end has brought the log's whole, and a 404 is the list's own
+		// answer that the item is gone. A poll issued before the end was
+		// seen never ends the tail on its own — one more follows, issued
+		// after it, and that one ends it. A failed poll ends nothing: the
+		// board keeps asking until the API answers again.
+		if msg.gone || (msg.final && msg.err == nil && m.tailOver()) {
+			m.tailDone = true
+		}
 	case tea.KeyMsg:
 		return m.updateKey(msg)
 	}
@@ -791,29 +805,48 @@ func (m *workBoardModel) openDetail(v orchestrator.ItemView) tea.Cmd {
 	m.detailSeen = ""
 	m.detailLog = ""
 	m.detailNote = ""
-	return tea.Batch(workBoardTailTickCmd(), m.startTailRound())
+	m.tailDone = false
+	// The call rides the batch first — as an action's does — so a test
+	// landing the keys' command lands the round, and the tick's repaint
+	// chain follows.
+	return tea.Batch(m.startTailRound(), workBoardTailTickCmd())
 }
 
 // startTailRound polls the item in view's kept output once. The API
 // answers with the whole kept log, so the round fetches it and applyTail
-// appends only what is new — the same trick `work logs -f` plays.
+// appends only what is new — the same trick `work logs -f` plays, down to
+// its order: the poll goes out first, and the end is judged from the
+// answer that lands. The round is never gated on the item's state here —
+// gating it is what left an ended item's pane waiting on a log that never
+// came: a poll issued once the reading has seen the item ended or gone
+// carries its final output, an ended item's whole log or a gone item's
+// 404.
 func (m *workBoardModel) startTailRound() tea.Cmd {
-	if m.detailBusy || m.detailItem.ID == "" {
+	if m.detailBusy || m.detailItem.ID == "" || m.tailDone {
 		return nil
-	}
-	if v := m.itemByID(m.detailItem.ID); v != nil && v.State != orchestrator.StateBacklog && v.State != orchestrator.StateRunning {
-		return nil // the item ended: whatever the last round brought is the whole log
 	}
 	m.detailBusy = true
 	gen := m.detailGen
+	final := m.tailOver()
 	base, token, id := m.base, m.token, m.detailItem.ID
 	return func() tea.Msg {
 		log, err := workLogFetch(base, token, id)
 		if err != nil {
-			return workBoardTailMsg{gen: gen, gone: workItemGone(err), err: err}
+			return workBoardTailMsg{gen: gen, gone: workItemGone(err), err: err, final: final}
 		}
-		return workBoardTailMsg{gen: gen, log: log}
+		return workBoardTailMsg{gen: gen, log: log, final: final}
 	}
+}
+
+// tailOver reports whether the latest reading has already seen the item in
+// view ended or gone from the list — the state a tail stops on, judged
+// once the poll that lands after it has brought the log's whole.
+func (m *workBoardModel) tailOver() bool {
+	v := m.itemByID(m.detailItem.ID)
+	if v == nil {
+		return true // gone from the list: its log is gone with it
+	}
+	return v.State != orchestrator.StateBacklog && v.State != orchestrator.StateRunning
 }
 
 // applyTail folds one poll into the pane: the suffix beyond what was last
@@ -857,12 +890,17 @@ func (m *workBoardModel) itemByID(id string) *orchestrator.ItemView {
 
 // retainDetail keeps the view current with the reading: the item's own
 // fields refresh where it is still listed; where it has left the list the
-// view keeps what it had, and its tail ends on its own terms.
+// view keeps what it had, and its tail ends on its own terms. A reading
+// that shows an item back in a live state — a retry, from this board or
+// another — ends an ended tail's silence, so the tail owes polling again.
 func (m *workBoardModel) retainDetail() {
 	if !m.detail {
 		return
 	}
 	if v := m.itemByID(m.detailItem.ID); v != nil {
+		if v.State == orchestrator.StateBacklog || v.State == orchestrator.StateRunning {
+			m.tailDone = false
+		}
 		m.detailItem = *v
 	}
 }
