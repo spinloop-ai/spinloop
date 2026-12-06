@@ -17,19 +17,20 @@ spinloop work priority --url http://127.0.0.1:4010 fix-parser 10
 spinloop work board --url http://127.0.0.1:4010
 ```
 
-Each subcommand takes `--url`, the API's base address — the one the
-orchestrator prints at its start — and presents the API's token as a bearer on
-every call it makes. The token comes from `--api-token`, else
-`--api-token-file`, else the `SPINLOOP_API_TOKEN` environment; two of the flags
-at once is a refusal naming both, and a loopback API needs none.
+Each subcommand takes the API's address from `--url` — the one the
+orchestrator prints at its start — else the `SPINLOOP_WORK_API_URL` environment,
+and presents the API's token as a bearer on every call it makes. The token
+comes from `--api-token`, else `--api-token-file`, else the `SPINLOOP_WORK_API_TOKEN`
+environment; two of the flags at once is a refusal naming both, and a loopback
+API needs none.
 
 The run's view of the items is the source of truth: the commands call the API
 and report its answer. The API applies the items file's validation on an
 item's fields, and it holds the file, the state, and the records the commands
 would otherwise work — so a refusal reads the way the API states it. A command
-that names no `--url` fails before it calls the API, naming the flag, and a
-command that cannot reach the API fails naming the address — the cue to start
-the run, or to fix the reach.
+that names no address fails before it calls the API, naming `--url` and
+`SPINLOOP_WORK_API_URL`, and a command that cannot reach the API fails naming the
+address — the cue to start the run, or to fix the reach.
 
 ## Adding an item
 
@@ -244,8 +245,10 @@ work into a pipe.
 | `--priority <n>` | The item's priority, higher first — `add` |
 | `-f`, `--follow` | Keep printing new output as it arrives — `logs` |
 
-Where neither token flag is given, the token comes from the
-`SPINLOOP_API_TOKEN` environment, and a loopback API needs none at all.
+Where `--url` is not given, the address comes from the `SPINLOOP_WORK_API_URL`
+environment — the flag beating the environment where both are given. Where
+neither token flag is given, the token comes from the `SPINLOOP_WORK_API_TOKEN`
+environment, and a loopback API needs none at all.
 
 ## See also
 

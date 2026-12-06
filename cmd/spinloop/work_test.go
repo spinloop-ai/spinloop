@@ -100,6 +100,42 @@ func TestWorkRequest_AnAnswerWithoutAMessageNamesTheStatus(t *testing.T) {
 	}
 }
 
+func TestWorkTarget_TheAddressComesFromTheEnvironment(t *testing.T) {
+	t.Setenv(workAPIURLEnv, "http://127.0.0.1:4010")
+	base, token, err := workTarget("work list", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base != "http://127.0.0.1:4010" {
+		t.Errorf("the environment's address is the API the command calls: %q", base)
+	}
+	if token != "" {
+		t.Errorf("no token, no bearer: %q", token)
+	}
+}
+
+func TestWorkTarget_TheFlagWinsOverTheEnvironment(t *testing.T) {
+	t.Setenv(workAPIURLEnv, "http://from-env")
+	base, _, err := workTarget("work list", "http://from-flag", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base != "http://from-flag" {
+		t.Errorf("--url wins over the environment: %q", base)
+	}
+}
+
+func TestWorkTarget_NoAddressNamesBothSources(t *testing.T) {
+	t.Setenv(workAPIURLEnv, "")
+	base, token, err := workTarget("work add", "", "", "")
+	if err == nil || !strings.Contains(err.Error(), "--url") || !strings.Contains(err.Error(), workAPIURLEnv) {
+		t.Errorf("no address, the failure names both sources: %v", err)
+	}
+	if base != "" || token != "" {
+		t.Errorf("no address, no API: %q %q", base, token)
+	}
+}
+
 func TestWorkAdd_SendsTheFieldsAndReportsTheAdd(t *testing.T) {
 	base, got := workAPIStub(t, http.StatusCreated, map[string]any{"object": "item", "id": "b"})
 	out, err := runWork(t, "add", "--url", base,
@@ -244,9 +280,10 @@ func TestWorkRetry_NeedsOneIDAndAnAddress(t *testing.T) {
 	if _, err := runWork(t, "retry", "a", "b", "--url", "http://127.0.0.1:1"); err == nil {
 		t.Error("retry with two ids is refused")
 	}
+	t.Setenv(workAPIURLEnv, "")
 	_, err := runWork(t, "retry", "a")
-	if err == nil || !strings.Contains(err.Error(), "--url") {
-		t.Errorf("retry with no address names the flag: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "--url") || !strings.Contains(err.Error(), workAPIURLEnv) {
+		t.Errorf("retry with no address names the flag and the environment: %v", err)
 	}
 }
 
@@ -426,10 +463,11 @@ func TestWorkPriority_NeedsAnIDAndANumber(t *testing.T) {
 }
 
 func TestWorkPriority_NoURLFailsBeforeTheCall(t *testing.T) {
+	t.Setenv(workAPIURLEnv, "")
 	_, got := workAPIStub(t, http.StatusOK, map[string]any{"ok": true})
 	_, err := runWork(t, "priority", "a", "5")
-	if err == nil || !strings.Contains(err.Error(), "--url") {
-		t.Errorf("no --url, the command fails naming the flag: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "--url") || !strings.Contains(err.Error(), workAPIURLEnv) {
+		t.Errorf("no address, the command fails naming the flag and the environment: %v", err)
 	}
 	if got.method != "" {
 		t.Errorf("no address, no call: the stub saw %s %s", got.method, got.path)
@@ -437,10 +475,11 @@ func TestWorkPriority_NoURLFailsBeforeTheCall(t *testing.T) {
 }
 
 func TestWork_NoURLFailsBeforeTheCall(t *testing.T) {
+	t.Setenv(workAPIURLEnv, "")
 	_, got := workAPIStub(t, http.StatusOK, map[string]any{"ok": true})
 	_, err := runWork(t, "add", "--id", "a", "--instructions", "do", "--dir", ".")
-	if err == nil || !strings.Contains(err.Error(), "--url") {
-		t.Errorf("no --url, the command fails naming the flag: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "--url") || !strings.Contains(err.Error(), workAPIURLEnv) {
+		t.Errorf("no address, the command fails naming the flag and the environment: %v", err)
 	}
 	if got.method != "" {
 		t.Errorf("no address, no call: the stub saw %s %s", got.method, got.path)
@@ -457,7 +496,7 @@ func TestWork_TwoTokenFlagsAtOnceIsARefusal(t *testing.T) {
 
 func TestWork_TheTokenComesFromTheEnvironment(t *testing.T) {
 	base, got := workAPIStub(t, http.StatusOK, map[string]any{"object": "list", "data": []any{}})
-	t.Setenv(daemon.TokenEnvVar, "sekret")
+	t.Setenv(orchestrator.TokenEnvVar, "sekret")
 	if _, err := runWork(t, "list", "--url", base); err != nil {
 		t.Fatal(err)
 	}
@@ -466,9 +505,80 @@ func TestWork_TheTokenComesFromTheEnvironment(t *testing.T) {
 	}
 }
 
+// The work list API's token is its own variable: the daemon control API's
+// SPINLOOP_API_TOKEN no longer feeds it, so a run that sets only the daemon's
+// variable leaves the work commands unauthenticated.
+func TestWork_TheDaemonsTokenVariableNoLongerFeedsTheWorkFamily(t *testing.T) {
+	base, got := workAPIStub(t, http.StatusOK, map[string]any{"object": "list", "data": []any{}})
+	t.Setenv(daemon.TokenEnvVar, "the-daemons-token")
+	t.Setenv(orchestrator.TokenEnvVar, "")
+	if _, err := runWork(t, "list", "--url", base); err != nil {
+		t.Fatal(err)
+	}
+	if got.bearer != "" {
+		t.Errorf("the daemon's token variable must not feed the work family: %q", got.bearer)
+	}
+}
+
+func TestWork_TheAddressComesFromTheEnvironment(t *testing.T) {
+	base, got := workAPIStub(t, http.StatusOK, map[string]any{"object": "list", "data": []any{}})
+	t.Setenv(workAPIURLEnv, base)
+	if _, err := runWork(t, "list"); err != nil {
+		t.Fatal(err)
+	}
+	if got.method != "GET" || got.path != "/v1/items" {
+		t.Errorf("the command calls the API the environment names: %s %s", got.method, got.path)
+	}
+}
+
+func TestWork_TheFlagBeatsTheEnvironmentsAddress(t *testing.T) {
+	envBase, envGot := workAPIStub(t, http.StatusOK, map[string]any{"object": "list", "data": []any{}})
+	flagBase, flagGot := workAPIStub(t, http.StatusOK, map[string]any{"ok": true})
+	t.Setenv(workAPIURLEnv, envBase)
+	if _, err := runWork(t, "list", "--url", flagBase); err != nil {
+		t.Fatal(err)
+	}
+	if flagGot.method != "GET" || envGot.method != "" {
+		t.Errorf("with --url given the environment's API is not called: env %s, flag %s",
+			envGot.method, flagGot.method)
+	}
+}
+
+func TestWork_TheAddReachesTheEnvironmentsAPI(t *testing.T) {
+	base, got := workAPIStub(t, http.StatusCreated, map[string]any{"object": "item", "id": "b"})
+	t.Setenv(workAPIURLEnv, base)
+	out, err := runWork(t, "add", "--id", "b", "--instructions", "do b", "--dir", ".")
+	if err != nil {
+		t.Fatalf("the add: %v (out %s)", err, out)
+	}
+	if !strings.Contains(out, `item "b" added`) {
+		t.Errorf("the add reports the item: %s", out)
+	}
+	if got.method != "POST" || got.path != "/v1/items" {
+		t.Errorf("the item goes to the API the environment names: %s %s", got.method, got.path)
+	}
+}
+
+func TestWork_AddressAndTokenBothFromTheEnvironment(t *testing.T) {
+	// The whole point of the fallback: a script sets the two variables and
+	// runs the commands with no flags at all.
+	base, got := workAPIStub(t, http.StatusOK, map[string]any{"object": "list", "data": []any{}})
+	t.Setenv(workAPIURLEnv, base)
+	t.Setenv(orchestrator.TokenEnvVar, "sekret")
+	if _, err := runWork(t, "list"); err != nil {
+		t.Fatal(err)
+	}
+	if got.method != "GET" || got.path != "/v1/items" {
+		t.Errorf("the command calls the API the environment names: %s %s", got.method, got.path)
+	}
+	if got.bearer != "Bearer sekret" {
+		t.Errorf("the environment's token goes as the bearer: %q", got.bearer)
+	}
+}
+
 func TestWork_TheTokenComesFromTheFile(t *testing.T) {
 	base, got := workAPIStub(t, http.StatusOK, map[string]any{"object": "list", "data": []any{}})
-	t.Setenv(daemon.TokenEnvVar, "")
+	t.Setenv(orchestrator.TokenEnvVar, "")
 	path := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(path, []byte("filetok\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -484,7 +594,7 @@ func TestWork_TheTokenComesFromTheFile(t *testing.T) {
 func TestWork_TheRefusedBearerIsReported(t *testing.T) {
 	base, _ := workAPIStub(t, http.StatusUnauthorized,
 		workAPIErrorReply("missing or invalid bearer token"))
-	t.Setenv(daemon.TokenEnvVar, "")
+	t.Setenv(orchestrator.TokenEnvVar, "")
 	_, err := runWork(t, "list", "--url", base)
 	if err == nil || !strings.Contains(err.Error(), "missing or invalid bearer token") {
 		t.Errorf("the API's refusal is the command's error: %v", err)

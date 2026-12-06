@@ -342,7 +342,7 @@ func TestCmdOrchestrator_LoopbackConflictsWithAnExplicitListen(t *testing.T) {
 func TestCmdOrchestrator_RefusesATokenlessNonLoopbackBind(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "the-token")
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	t.Setenv(orchestrator.TokenEnvVar, "")
 	dir := t.TempDir()
 	t.Chdir(dir)
 	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
@@ -350,15 +350,16 @@ func TestCmdOrchestrator_RefusesATokenlessNonLoopbackBind(t *testing.T) {
 	if err == nil {
 		t.Fatal("a tokenless non-loopback bind should be refused")
 	}
-	for _, want := range []string{"0.0.0.0:4010", "--api-token-file", "SPINLOOP_API_TOKEN", "--api-token"} {
+	for _, want := range []string{"0.0.0.0:4010", "--api-token-file", orchestrator.TokenEnvVar, "--api-token"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal should name %q, got %v", want, err)
 		}
 	}
 }
 
-// The API's token is resolved the daemon's way: the environment variable, a
-// file, or the literal flag, two of which at once is a conflict.
+// The API's token is resolved the daemon's way — the environment variable, a
+// file, or the literal flag, two of which at once is a conflict — but over the
+// work list API's own environment variable, not the daemon's.
 func TestCmdOrchestrator_TheAPITokenIsResolvedTheDaemonsWay(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "the-token")
@@ -367,17 +368,17 @@ func TestCmdOrchestrator_TheAPITokenIsResolvedTheDaemonsWay(t *testing.T) {
 	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
 
 	// The environment: a non-loopback bind with it gets past the refusal,
-	// and the run ends on the gateway, not the token.
-	// Every interface on a free port, so the bind cannot collide with an
-	// orchestrator already serving the default port on this machine.
-	t.Setenv("SPINLOOP_API_TOKEN", "the-api-token")
+	// and the run ends on the gateway, not the token. Every interface on a
+	// free port, so the bind cannot collide with an orchestrator already
+	// serving the default port on this machine.
+	t.Setenv(orchestrator.TokenEnvVar, "the-api-token")
 	err := cmdOrchestrator([]string{"--gateway", "http://127.0.0.1:1", "--listen", ":0"})
 	if err == nil || !strings.Contains(err.Error(), "http://127.0.0.1:1") {
 		t.Fatalf("a token from the environment should get past the refusal, got %v", err)
 	}
 
 	// A file: likewise.
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	t.Setenv(orchestrator.TokenEnvVar, "")
 	tokenFile := filepath.Join(dir, "token")
 	mustWrite(t, tokenFile, "the-api-token\n")
 	err = cmdOrchestrator([]string{"--gateway", "http://127.0.0.1:1", "--listen", ":0", "--api-token-file", tokenFile})
@@ -406,7 +407,7 @@ func TestOrchestratorListenAddr_LoopbackTakesTheDefaultLoopbackAddress(t *testin
 func TestCmdOrchestrator_LoopbackServesTheWorkListWithoutAToken(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "the-token")
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	t.Setenv(orchestrator.TokenEnvVar, "")
 	node := newRoutableNode(t, "qwen3-27b", true, 300)
 	dir := t.TempDir()
 	fleetFileIn(t, dir, "nodes:\n"+node.entry("gpu-box"))
@@ -500,7 +501,7 @@ func TestCmdOrchestrator_LoopbackServesTheWorkListWithoutAToken(t *testing.T) {
 func TestCmdOrchestrator_StartupShowsARestartsRecoveredState(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "the-token")
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	t.Setenv(orchestrator.TokenEnvVar, "")
 	node := newRoutableNode(t, "qwen3-27b", true, 300)
 	dir := t.TempDir()
 	fleetFileIn(t, dir, "nodes:\n"+node.entry("gpu-box"))

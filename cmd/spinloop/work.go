@@ -44,12 +44,13 @@ the shell, as a client of the work list API the orchestrator serves: add an
 item, read the work, read an item's kept output, stop a running item,
 re-queue a failed item, remove an item, set an item's priority.
 
-Each subcommand takes --url, the API's base address, and presents the API's
-token — from --api-token, else --api-token-file, else the SPINLOOP_API_TOKEN
-environment — as a bearer on every call it makes. The run's view of the items
-is the source of truth: the commands call the API and report its answer, and
-a refusal reads the way the API states it. A command that names no --url
-fails before it calls the API, naming the flag.`,
+Each subcommand takes the API's address from --url, else the SPINLOOP_WORK_API_URL
+environment, and presents the API's token — from --api-token, else
+--api-token-file, else the SPINLOOP_WORK_API_TOKEN environment — as a bearer on
+every call it makes. The run's view of the items is the source of truth: the
+commands call the API and report its answer, and a refusal reads the way the
+API states it. A command that names no address fails before it calls the API,
+naming both --url and SPINLOOP_WORK_API_URL.`,
 	}
 	c.AddCommand(
 		workAddCmd(),
@@ -74,14 +75,23 @@ func workAPIFlags(fs *pflag.FlagSet, base, apiToken, apiTokenFile *string) {
 	fs.StringVar(apiTokenFile, "api-token-file", "", "the file the work list API's bearer token stands in")
 }
 
+// workAPIURLEnv names the environment variable a work command falls back to
+// for the work list API's address where --url is not given — the environment
+// counterpart the API's token carries in orchestrator.TokenEnvVar.
+const workAPIURLEnv = "SPINLOOP_WORK_API_URL"
+
 // workTarget resolves a work command's --url and token flags into the API it
-// calls: the address, required and named where absent, and the token,
-// resolved the way the daemon resolves its own.
+// calls: the address, from --url else the SPINLOOP_WORK_API_URL environment,
+// named where neither is given, and the token, resolved the way the daemon
+// resolves its own — over the work list API's own environment variable.
 func workTarget(use, base, apiToken, apiTokenFile string) (string, string, error) {
 	if base == "" {
-		return "", "", fmt.Errorf("%s needs the work list API's address: --url", use)
+		base = os.Getenv(workAPIURLEnv)
 	}
-	token, err := daemonToken(apiToken, apiTokenFile)
+	if base == "" {
+		return "", "", fmt.Errorf("%s needs the work list API's address: --url or %s", use, workAPIURLEnv)
+	}
+	token, err := apiTokenFrom(apiToken, apiTokenFile, orchestrator.TokenEnvVar)
 	if err != nil {
 		return "", "", err
 	}

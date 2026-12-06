@@ -171,13 +171,14 @@ The mutations refuse rather than force:
 Callers present the API's token as a bearer token on every request,
 `/health` included — a wrong or missing one is a `401`. The token comes from
 one of three places, the same rules the
-[daemon's](serve.md#the-control-api-api-and-spinloop-daemon) token follows,
+[daemon's](serve.md#the-control-api-api-and-spinloop-daemon) token follows —
+but over the work list API's own environment variable, not the daemon's —
 and giving two at once is an error rather than a silent precedence:
 
 | Source | Notes |
 | ------ | ----- |
 | `--api-token-file <path>` | The file's contents, trimmed. |
-| `SPINLOOP_API_TOKEN` | The environment. |
+| `SPINLOOP_WORK_API_TOKEN` | The environment — the API's own variable; the daemon's and the gateway's `SPINLOOP_API_TOKEN` is not a source of it. |
 | `--api-token <value>` | The token itself — readable by every local user through `ps`, like the daemon's. |
 
 A non-loopback listen with no token refuses to start, naming the address and

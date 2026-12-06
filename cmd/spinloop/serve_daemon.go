@@ -374,9 +374,19 @@ func daemonAPIAddr(apiAddr string, addrExplicit, loopback bool) (string, error) 
 	return apiAddr, nil
 }
 
-// daemonToken resolves the control API's bearer token. Three sources, because
-// the daemon reads no Spinloop and so no longer picks one up from an adjacent
-// `.env`: a file, the environment, or the command line.
+// daemonToken resolves the control API's bearer token: the daemon's own
+// variable over the shared resolution. The work list API and the gateway's
+// callers resolve theirs the same way, each over its own variable, through
+// apiTokenFrom.
+func daemonToken(literal, file string) (string, error) {
+	return apiTokenFrom(literal, file, daemon.TokenEnvVar)
+}
+
+// apiTokenFrom resolves an API's bearer token. Three sources, because these
+// commands read no Spinloop and so pick no token up from an adjacent `.env`:
+// a file, the environment, or the command line — the environment variable's
+// name given, the API's own: the daemon's control API, the gateway's callers
+// and the work list API each resolve over their own, and none reads another's.
 //
 // The literal flag is offered here and refused for the *engine's* key, which
 // looks inconsistent until you notice they are different kinds of secret. This
@@ -390,7 +400,7 @@ func daemonAPIAddr(apiAddr string, addrExplicit, loopback bool) (string, error) 
 // Two sources at once is a conflict rather than a precedence: a silent winner
 // between two credentials is how an afternoon disappears into a 401 against the
 // wrong value.
-func daemonToken(literal, file string) (string, error) {
+func apiTokenFrom(literal, file, envVar string) (string, error) {
 	if literal != "" && file != "" {
 		return "", fmt.Errorf("--api-token and --api-token-file both given: pass one")
 	}
@@ -408,7 +418,7 @@ func daemonToken(literal, file string) (string, error) {
 	if literal != "" {
 		return literal, nil
 	}
-	return os.Getenv(daemon.TokenEnvVar), nil
+	return os.Getenv(envVar), nil
 }
 
 // argvFromDeployConfig builds the engine command from a pushed deploy config:

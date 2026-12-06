@@ -201,7 +201,7 @@ func runOrchestratorCommand(gatewayAddr, itemsPath, token, harnessName string, h
 	if err != nil {
 		return err
 	}
-	apiTok, err := daemonToken(apiToken, apiTokenFile)
+	apiTok, err := apiTokenFrom(apiToken, apiTokenFile, orchestrator.TokenEnvVar)
 	if err != nil {
 		return err
 	}
