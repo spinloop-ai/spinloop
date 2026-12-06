@@ -61,7 +61,7 @@ type dashGateway struct {
 	cloudDeployed bool   // the stack is deployed and the group is known
 	logGroup      string // the function's log group, when cloud-deployed
 	note          string // the reason the log cannot be streamed
-	showEvents    bool   // whether the lambda START/END/REPORT lines are shown; e toggles it
+	showEvents    bool   // whether the lambda lifecycle lines are shown; e toggles it
 }
 
 // gatewayCardFor builds the card from the resolved fleet file's gateway
@@ -324,20 +324,33 @@ func (m *dashModel) gatewayLogCapacity() int {
 }
 
 // lambdaLifecycleLine reports whether a log line is a Lambda lifecycle line —
-// the START, END or REPORT line the runtime writes for each invocation —
-// noise for a gateway whose pane is meant for the gateway's own output. The
-// RequestId requirement keeps an app line that happens to start with one of
-// those words (a request's own "START processing" log) from being mistaken
-// for one.
+// the START, END and REPORT lines the runtime writes for each invocation, or
+// the INIT_START, INIT_RUNTIME_DONE, INIT_REPORT, RESTORE_START,
+// RESTORE_RUNTIME_DONE and RESTORE_REPORT lines it writes when an execution
+// environment initialises or restores — noise for a gateway whose pane is
+// meant for the gateway's own output. Each family is told apart from an app
+// line that happens to start with one of its words by the fields the runtime
+// writes with it: the per-invocation lines carry the request's id, the
+// environment lines name what they measured — the runtime version, a duration
+// or a status.
 func lambdaLifecycleLine(line string) bool {
 	fields := strings.Fields(line)
 	if len(fields) == 0 {
 		return false
 	}
-	if fields[0] != "START" && fields[0] != "END" && fields[0] != "REPORT" {
-		return false
+	switch fields[0] {
+	case "START", "END", "REPORT":
+		// The per-invocation lines carry the request's id.
+		return strings.Contains(line, "RequestId")
+	case "INIT_START", "INIT_RUNTIME_DONE", "INIT_REPORT",
+		"RESTORE_START", "RESTORE_RUNTIME_DONE", "RESTORE_REPORT":
+		// The environment lines carry no request id; the runtime names what
+		// it measured instead.
+		return strings.Contains(line, "Runtime Version") ||
+			strings.Contains(line, "Duration:") ||
+			strings.Contains(line, "Status:")
 	}
-	return strings.Contains(line, "RequestId")
+	return false
 }
 
 // dropLambdaLifecycleLines filters a pane's lines down to the gateway's own
