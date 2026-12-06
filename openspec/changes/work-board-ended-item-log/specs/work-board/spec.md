@@ -6,13 +6,11 @@
 
 While the detail stands open the command SHALL keep asking the API for the
 item's kept output and show whatever arrives, an item with no output yet
-shown as empty rather than as a fault. Once the item has ended the tail SHALL
-make one final ask, so the output written up to its end is not missed, and
-the tailing SHALL stop once that final ask has landed; once the item has
-dropped out of the list the tailing SHALL stop the same way. The detail of
-an item that has already ended SHALL show its kept output. Escape SHALL
-return to the board; while a detail stands open the board SHALL not be quit
-from, and the keys offered there are only those that do something there.
+shown as empty rather than as a fault. Once the item has ended or dropped
+out of the list, the tailing SHALL stop once one final ask lands; an ended
+item's detail shows its kept output. Escape SHALL return to the board;
+while a detail stands open the board SHALL not be quit from, and the keys
+offered there are only those that do something there.
 
 #### Scenario: The way back is Escape
 
