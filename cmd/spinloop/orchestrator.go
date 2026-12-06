@@ -33,7 +33,7 @@ func orchestratorCmd() *cobra.Command {
 	var listen, apiToken, apiTokenFile string
 	var loopback bool
 	var dispatchBackend, dispatchImage, harnessConfigPath string
-	var dispatchAgentcore, dispatchAgentcoreHarness string
+	var dispatchAgentcoreProject, dispatchAgentcoreHarness string
 	c := &cobra.Command{
 		Use:   "orchestrator",
 		Short: "work a backlog of items against the fleet, at the fleet's pace",
@@ -84,7 +84,7 @@ without a separate call to spinloop work list.`,
 			if err != nil {
 				return err
 			}
-			return runOrchestratorCommand(gateway, itemsPath, tokenVar, harnessName, c.Flags().Changed("harness"), logLevel, createItemDirs, listenAddr, apiToken, apiTokenFile, dispatchBackend, c.Flags().Changed("dispatch"), dispatchImage, harnessConfigPath, dispatchAgentcore, c.Flags().Changed("dispatch-agentcore"), dispatchAgentcoreHarness, c.Flags().Changed("dispatch-agentcore-harness"))
+			return runOrchestratorCommand(gateway, itemsPath, tokenVar, harnessName, c.Flags().Changed("harness"), logLevel, createItemDirs, listenAddr, apiToken, apiTokenFile, dispatchBackend, c.Flags().Changed("dispatch"), dispatchImage, harnessConfigPath, dispatchAgentcoreProject, c.Flags().Changed("dispatch-agentcore-project"), dispatchAgentcoreHarness, c.Flags().Changed("dispatch-agentcore-harness"))
 		},
 	}
 
@@ -103,7 +103,7 @@ without a separate call to spinloop work list.`,
 	fs.StringVar(&apiToken, "api-token", "", "the work list API's bearer token")
 	fs.StringVar(&dispatchBackend, "dispatch", "bare", "how an admitted item's agent runs: bare (a host process), docker (a container) or agentcore (a deployed AgentCore harness)")
 	fs.StringVar(&dispatchImage, "dispatch-image", "", "the agent image the docker backend runs (default: ghcr.io/spinloop-ai/agent:<spinloop's version>); only meaningful with --dispatch docker")
-	fs.StringVar(&dispatchAgentcore, "dispatch-agentcore", "", "the AgentCore project the agentcore backend invokes; only meaningful with --dispatch agentcore")
+	fs.StringVar(&dispatchAgentcoreProject, "dispatch-agentcore-project", "", "the AgentCore project the agentcore backend invokes — the project spinloop runtime deploy deploys into; only meaningful with --dispatch agentcore")
 	fs.StringVar(&dispatchAgentcoreHarness, "dispatch-agentcore-harness", "", "the harness the agentcore backend invokes (the name it was deployed under); only meaningful with --dispatch agentcore")
 	fs.StringVar(&harnessConfigPath, "harness-config", "", "the harness.yaml to read (default: harness.yaml beside the items file, where one exists)")
 	compRegister(c, "items", compFiles)
@@ -111,7 +111,7 @@ without a separate call to spinloop work list.`,
 	compRegister(c, "log-level", compLogLevel)
 	compRegister(c, "dispatch", compDispatchBackends)
 	compRegister(c, "harness-config", compFiles)
-	compRegister(c, "dispatch-agentcore", compFiles)
+	compRegister(c, "dispatch-agentcore-project", compFiles)
 	return c
 }
 
@@ -175,7 +175,7 @@ func orchestratorListenAddr(listen string, listenExplicit, loopback bool) (strin
 // and then the work list API standing before the run's first pass, the way
 // the gateway has its handler in before a signal can arrive, held until the
 // signal ends the run and the server goes down with it.
-func runOrchestratorCommand(gatewayAddr, itemsPath, token, harnessName string, harnessChanged bool, logLevel string, createItemDirs bool, listenAddr, apiToken, apiTokenFile, dispatchBackend string, dispatchChanged bool, dispatchImage, harnessConfigPath, dispatchAgentcore string, dispatchAgentcoreChanged bool, dispatchAgentcoreHarness string, dispatchAgentcoreHarnessChanged bool) error {
+func runOrchestratorCommand(gatewayAddr, itemsPath, token, harnessName string, harnessChanged bool, logLevel string, createItemDirs bool, listenAddr, apiToken, apiTokenFile, dispatchBackend string, dispatchChanged bool, dispatchImage, harnessConfigPath, dispatchAgentcoreProject string, dispatchAgentcoreProjectChanged bool, dispatchAgentcoreHarness string, dispatchAgentcoreHarnessChanged bool) error {
 	hc, err := orchestrator.LoadHarnessConfig(harnessConfigPath, itemsPath)
 	if err != nil {
 		return err
@@ -224,12 +224,12 @@ func runOrchestratorCommand(gatewayAddr, itemsPath, token, harnessName string, h
 		backend, backendSource = hc.Dispatch, "harness.yaml's dispatch"
 	}
 
-	// --dispatch-agentcore, and --dispatch-agentcore-harness, win outright;
-	// harness.yaml's own fields are the run's choice where the flag is not
-	// given.
-	agentcoreProject := dispatchAgentcore
-	if !dispatchAgentcoreChanged && hc.DispatchAgentcore != "" {
-		agentcoreProject = hc.DispatchAgentcore
+	// --dispatch-agentcore-project, and --dispatch-agentcore-harness, win
+	// outright; harness.yaml's own fields are the run's choice where the
+	// flag is not given.
+	agentcoreProject := dispatchAgentcoreProject
+	if !dispatchAgentcoreProjectChanged && hc.DispatchAgentcoreProject != "" {
+		agentcoreProject = hc.DispatchAgentcoreProject
 	}
 	agentcoreHarness := dispatchAgentcoreHarness
 	if !dispatchAgentcoreHarnessChanged && hc.DispatchAgentcoreHarness != "" {
@@ -251,7 +251,7 @@ func runOrchestratorCommand(gatewayAddr, itemsPath, token, harnessName string, h
 		dispatch = orchestrator.NewDockerLauncher(h, gatewayAddr, token, image, createItemDirs).WithHarnessConfig(hc).WithBaseDir(hc.BaseDir)
 	case "agentcore":
 		if agentcoreProject == "" {
-			return fmt.Errorf("the agentcore backend needs a project: set --dispatch-agentcore, or carry dispatch-agentcore in harness.yaml")
+			return fmt.Errorf("the agentcore backend needs a project: set --dispatch-agentcore-project, or carry dispatch-agentcore-project in harness.yaml")
 		}
 		if err := runtime.ValidateProject(agentcoreProject); err != nil {
 			return fmt.Errorf("the agentcore backend's project: %v", err)

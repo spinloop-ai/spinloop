@@ -27,8 +27,8 @@ var ProjectMarkers = []string{
 
 // ValidateProject checks that dir exists and is an AgentCore project. The
 // caller names the flag that supplies dir — the deploy command's --project,
-// the orchestrator's --dispatch-agentcore — where the directory itself is
-// required.
+// the orchestrator's --dispatch-agentcore-project — where the directory
+// itself is required.
 func ValidateProject(dir string) error {
 	if dir == "" {
 		return fmt.Errorf("the AgentCore project is required")

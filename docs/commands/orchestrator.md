@@ -246,7 +246,8 @@ whole run — not per node, not per item:
 - **`agentcore`** — a deployed Bedrock AgentCore harness, invoked through
   the AgentCore CLI (`agentcore invoke --harness <name> --prompt <instructions>`),
   with the project directory as the CLI's working directory. It needs two
-  things: the project — `--dispatch-agentcore` or `dispatch-agentcore` in
+  things: the project — `--dispatch-agentcore-project` or
+  `dispatch-agentcore-project` in
   [`harness.yaml`](#harnessyaml-environment-and-lifecycle-scripts) — and
   the harness to invoke — `--dispatch-agentcore-harness` or
   `dispatch-agentcore-harness` in the same file. The AgentCore CLI is
@@ -269,8 +270,8 @@ name the backend, with `dispatch:` — useful for keeping the choice with
 the rest of an item's environment rather than in a wrapper script that
 adds the flag. An explicit `--dispatch` on the command line wins over it.
 The agentcore backend's project and harness flags behave the same way: an
-explicit `--dispatch-agentcore`/`--dispatch-agentcore-harness` wins over
-the file's own fields.
+explicit `--dispatch-agentcore-project`/`--dispatch-agentcore-harness` wins
+over the file's own fields.
 
 Stopping an item — an abort, or the run's own clean interrupt — stops
 either the same way: the polite signal first, then, where the grace runs
@@ -301,13 +302,16 @@ shutdown: |
 - **`dispatch`** — the backend the run uses, `bare`, `docker` or `agentcore`,
   the way `--dispatch` does. An explicit `--dispatch` wins over it; where
   the flag is not given, this is the run's choice.
-- **`dispatch-agentcore`** — the AgentCore project the `agentcore` backend
-  invokes, the way `--dispatch-agentcore` does. An explicit
-  `--dispatch-agentcore` wins over it.
+- **`dispatch-agentcore-project`** — the AgentCore project the `agentcore` backend
+   invokes, the way `--dispatch-agentcore-project` does. An explicit
+   `--dispatch-agentcore-project` wins over it. The same field names the
+   project [`spinloop runtime`](runtime.md) deploys into — one file drives
+   the deploy and the dispatch.
 - **`dispatch-agentcore-harness`** — the harness the `agentcore` backend
-  invokes (the name it was deployed under), the way
-  `--dispatch-agentcore-harness` does. An explicit
-  `--dispatch-agentcore-harness` wins over it.
+   invokes (the name it was deployed under), the way
+   `--dispatch-agentcore-harness` does. An explicit
+   `--dispatch-agentcore-harness` wins over it. The same field names the
+   harness `spinloop runtime deploy` deploys under.
 - **`harness`** — the harness the run uses, the way `--harness`/`-H` does.
   An explicit `--harness` wins over it; where the flag is not given, this
   is tried before the `HARNESS` environment variable and the stored
@@ -372,7 +376,7 @@ neither applies under the agentcore backend.
 | `--log-level` | `debug`, `info`, `warn`, or `error` — overrides `SPINLOOP_LOG_LEVEL` (default `info`) |
 | `--dispatch <backend>` | How an admitted item's agent runs: `bare` (default), `docker` or `agentcore` |
 | `--dispatch-image <ref>` | The agent image the docker backend runs (default `ghcr.io/spinloop-ai/agent:<spinloop's version>`); only meaningful with `--dispatch docker` |
-| `--dispatch-agentcore <dir>` | The AgentCore project the `agentcore` backend invokes; only meaningful with `--dispatch agentcore` |
+| `--dispatch-agentcore-project <dir>` | The AgentCore project the `agentcore` backend invokes; only meaningful with `--dispatch agentcore` |
 | `--dispatch-agentcore-harness <name>` | The harness the `agentcore` backend invokes (the name it was deployed under); only meaningful with `--dispatch agentcore` |
 | `--harness-config <path>` | The `harness.yaml` to read (default: one beside the items file, where it exists) |
 

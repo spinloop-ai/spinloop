@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
+	"github.com/spinloop-ai/spinloop/internal/orchestrator"
 	"github.com/spinloop-ai/spinloop/internal/runtime"
 )
 
@@ -39,31 +40,130 @@ never creates a project or a resource of any kind.`,
 	return c
 }
 
-// runtimeInitCmd builds the `init` subcommand: the instructions for
-// getting started with the runtime backend. It creates nothing — it
-// prints and exits.
+// runtimeInitCmd builds the `init` subcommand: it creates harness.yaml —
+// the config both `spinloop runtime deploy` and the orchestrator read —
+// and prints the instructions for getting started. It deploys nothing.
 func runtimeInitCmd() *cobra.Command {
+	var force bool
 	c := &cobra.Command{
 		Use:   "init",
-		Short: "print the instructions for getting started",
-		Long: `prints the instructions for getting started with the runtime
-backend — the AgentCore CLI commands to run, then the deploy, then the
-dispatch. Nothing is created and nothing is deployed.`,
+		Short: "create harness.yaml and print the instructions for getting started",
+		Long: `creates harness.yaml in the working directory — the config both
+'spinloop runtime deploy' and 'spinloop orchestrator' read: the harness
+the agents run with, how an admitted item's agent runs, and what the
+deploy puts on the AgentCore harness — and prints the instructions for
+getting started with the runtime backend. A harness.yaml that already
+exists is refused; --force replaces it. Nothing is deployed and the
+AgentCore CLI is never invoked.`,
 		Args:              cobra.NoArgs,
 		SilenceErrors:     true,
 		SilenceUsage:      true,
 		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, _ []string) error {
-			return runRuntimeInit()
+			return runRuntimeInit(force)
 		},
 	}
+	c.Flags().BoolVar(&force, "force", false, "replace harness.yaml where one already exists")
 	return c
 }
 
-// runRuntimeInit prints the getting-started instructions. The CLI is the
-// deploy mechanism throughout — spinloop never creates a project, a
-// harness or a resource of any kind.
-func runRuntimeInit() error {
+// runtimeHarnessName is the file `spinloop runtime init` creates and
+// `spinloop runtime deploy` reads from the working directory.
+const runtimeHarnessName = "harness.yaml"
+
+// runtimeHarnessTemplate is the harness.yaml `spinloop runtime init`
+// creates: the agentcore flow active — what `spinloop runtime` is for —
+// and every other option a commented example, the way the file reads as
+// the operator's starting point.
+const runtimeHarnessTemplate = `# harness.yaml — the config 'spinloop runtime deploy' and
+# 'spinloop orchestrator' read: the harness the agents run with, how an
+# admitted item's agent runs, and what the deploy puts on the AgentCore
+# harness. An explicit flag always wins over the file.
+
+# The harness the agents run with (the orchestrator's --harness/-H).
+harness: strands
+
+# How an admitted item's agent runs: bare (a host process), docker (a
+# container) or agentcore (a deployed AgentCore harness — what
+# 'spinloop runtime deploy' prepares). An explicit --dispatch wins.
+#
+# bare:
+# dispatch: bare
+#
+# docker:
+# dispatch: docker
+#
+# agentcore:
+dispatch: agentcore
+
+# The AgentCore project the agentcore backend invokes — the directory
+# 'spinloop runtime deploy' deploys into. It must already exist: the
+# AgentCore CLI creates it ('agentcore create --name myproject
+# --template empty'); spinloop never creates one.
+dispatch-agentcore-project: ./myproject
+
+# The harness the agentcore backend invokes — the name
+# 'spinloop runtime deploy' deploys under.
+dispatch-agentcore-harness: strands
+
+# The model alias the deployed harness asks the gateway for — the served
+# name of the model your fleet serves.
+model: qwen3.6-27b
+
+# The harness's agent memory: on (the default) uses the service-managed
+# memory — the harness persists its turns and retrieves context across
+# invocations; off runs it stateless.
+# memory: on
+
+# The system prompt the deployed harness carries.
+# instructions: |
+#   You are a helpful coding agent.
+
+# A JSON string of skill sources the deployed harness carries.
+# skills: '[{"type":"awsSkills","name":"docx","s3Bucket":"my-bucket"}]'
+
+# The per-invocation limits the deployed harness carries.
+# max-iterations: 25
+# max-tokens: 4096
+# timeout-seconds: 600
+
+# --- the bare and docker backends ---
+
+# baseDir: an item's own relative dir resolves against it, in place of
+# the orchestrator's working directory; a relative baseDir resolves
+# against this file's own directory.
+# baseDir: ./items
+
+# env: variables added to every bare/docker launch. The agentcore
+# backend runs remotely and carries its own configuration, so env does
+# not apply to it.
+# env:
+#   EXAMPLE: value
+
+# startup and shutdown: shell scripts bracketing a bare/docker launch.
+# startup: |
+#   echo "starting"
+# shutdown: |
+#   echo "done"
+`
+
+// runRuntimeInit creates harness.yaml in the working directory — refusing
+// where one already exists, unless force names a replacement — and prints
+// the getting-started instructions. The CLI is the deploy mechanism
+// throughout — spinloop never creates a project, a harness or a resource
+// of any kind.
+func runRuntimeInit(force bool) error {
+	if _, err := os.Stat(runtimeHarnessName); err == nil {
+		if !force {
+			return fmt.Errorf("%s already exists — pass --force to replace it", runtimeHarnessName)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("checking %s: %v", runtimeHarnessName, err)
+	}
+	if err := os.WriteFile(runtimeHarnessName, []byte(runtimeHarnessTemplate), 0o600); err != nil {
+		return fmt.Errorf("writing %s: %v", runtimeHarnessName, err)
+	}
+	fmt.Printf("Wrote %s — the config both 'spinloop runtime deploy' and 'spinloop orchestrator' read.\n\n", runtimeHarnessName)
 	fmt.Print(`getting started with spinloop runtime:
 
   1. Install the AgentCore CLI (Node.js 20.x or newer):
@@ -73,24 +173,22 @@ func runRuntimeInit() error {
      (the default template); the name must start with a letter and
      contain only alphanumeric characters, up to 23:
        agentcore create --name myproject --template empty
-       cd myproject
 
   3. Deploy the fleet gateway — the harness's model endpoint — and name
      the Function URL it prints in the fleet file's gateway section:
        spinloop gateway deploy --fleet ./fleet.yaml
 
   4. Deploy the strands harness into the project, carrying the fleet's
-     gateway as its model endpoint:
-       spinloop runtime deploy --project . --name strands \
-         --fleet ./fleet.yaml --model <model-alias>
+     gateway as its model endpoint — harness.yaml carries the project,
+     the harness name and the model:
+       spinloop runtime deploy --fleet ./fleet.yaml
 
   5. Check the deployment:
        agentcore status --json
 
-  6. Run items on the deployed harness:
-       spinloop orchestrator --dispatch agentcore \
-         --dispatch-agentcore . \
-         --dispatch-agentcore-harness strands
+  6. Run items on the deployed harness — the orchestrator reads the
+     dispatch, the project and the harness name from harness.yaml:
+       spinloop orchestrator
 
 see 'spinloop runtime deploy --help' for the full flag set, and the
 AgentCore CLI's own docs for the create flow.
@@ -98,10 +196,26 @@ AgentCore CLI's own docs for the create flow.
 	return nil
 }
 
+// runtimeDeployFlags carries what `spinloop runtime deploy` was given:
+// the flags, each of which wins over harness.yaml's own field where the
+// flag is not given.
+type runtimeDeployFlags struct {
+	harnessConfig  string
+	project        string
+	name           string
+	fleet          string
+	model          string
+	instructions   string
+	skills         string
+	memory         string
+	maxIterations  int
+	maxTokens      int
+	timeoutSeconds int
+}
+
 // runtimeDeployCmd builds the `deploy` subcommand.
 func runtimeDeployCmd() *cobra.Command {
-	var project, name, fleetPath, model, instructions, skills, memory string
-	var maxIterations, maxTokens, timeoutSeconds int
+	var f runtimeDeployFlags
 	c := &cobra.Command{
 		Use:   "deploy",
 		Short: "deploy the strands harness onto an existing AgentCore project",
@@ -111,30 +225,39 @@ system-prompt.md, registers the harness in agentcore.json, then
 'agentcore deploy' packages and provisions it. The project is created
 first, with the AgentCore CLI; spinloop never creates a project.
 
+The deploy's configuration comes from harness.yaml — the file
+--harness-config names, else ./harness.yaml — where the flags do not:
+the project, the harness name, the model, the memory setting, the system
+prompt, the skills and the limits. An explicit flag wins over the file,
+field by field; a directory with no harness.yaml at all proceeds on the
+flags alone, as the command always has.
+
 The deployed harness carries the fleet's gateway as its model endpoint —
 the gateway serves the model the harness asks for, and routes it to the
 node the fleet declares — plus the system prompt, skills and memory
-setting this command passes it. The dispatcher runs items on it with
---dispatch agentcore (see the orchestrator's --help).`,
+setting the deploy resolves. The orchestrator runs items on it reading
+the same harness.yaml (see the orchestrator's --help).`,
 		Args:              cobra.NoArgs,
 		SilenceErrors:     true,
 		SilenceUsage:      true,
 		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, _ []string) error {
-			return runRuntimeDeploy(project, name, fleetPath, model, instructions, skills, memory, maxIterations, maxTokens, timeoutSeconds)
+			return runRuntimeDeploy(f)
 		},
 	}
 	fs := c.Flags()
-	fs.StringVar(&project, "project", "", "the existing AgentCore project to deploy into")
-	fs.StringVar(&name, "name", "", "the name of the harness to add to the project")
-	fs.StringVar(&fleetPath, "fleet", "", "the fleet file whose gateway the harness carries (default: ./fleet.yaml)")
-	fs.StringVar(&model, "model", "", "the model alias the harness asks the gateway for (the served name of the model the fleet serves)")
-	fs.StringVar(&instructions, "instructions", "", "the system prompt the harness carries")
-	fs.StringVar(&skills, "skills", "", "a JSON string of skill sources the harness carries (passed through to the CLI)")
-	fs.StringVar(&memory, "memory", "on", "the harness's agent memory: on (default) uses the service-managed memory, off disables it")
-	fs.IntVar(&maxIterations, "max-iterations", 0, "max agent loop iterations per invocation")
-	fs.IntVar(&maxTokens, "max-tokens", 0, "max total output tokens per invocation")
-	fs.IntVar(&timeoutSeconds, "timeout-seconds", 0, "max duration in seconds per invocation")
+	fs.StringVar(&f.harnessConfig, "harness-config", "", "the harness.yaml to read (default: ./harness.yaml, where one exists)")
+	fs.StringVar(&f.project, "project", "", "the existing AgentCore project to deploy into; harness.yaml's dispatch-agentcore-project where not given")
+	fs.StringVar(&f.name, "name", "", "the name of the harness to add to the project; harness.yaml's dispatch-agentcore-harness where not given")
+	fs.StringVar(&f.fleet, "fleet", "", "the fleet file whose gateway the harness carries (default: ./fleet.yaml)")
+	fs.StringVar(&f.model, "model", "", "the model alias the harness asks the gateway for (the served name of the model the fleet serves); harness.yaml's model where not given")
+	fs.StringVar(&f.instructions, "instructions", "", "the system prompt the harness carries; harness.yaml's instructions where not given")
+	fs.StringVar(&f.skills, "skills", "", "a JSON string of skill sources the harness carries (passed through to the CLI); harness.yaml's skills where not given")
+	fs.StringVar(&f.memory, "memory", "", "the harness's agent memory: on uses the service-managed memory, off disables it; harness.yaml's memory where not given, on where neither says")
+	fs.IntVar(&f.maxIterations, "max-iterations", 0, "max agent loop iterations per invocation; harness.yaml's max-iterations where not given")
+	fs.IntVar(&f.maxTokens, "max-tokens", 0, "max total output tokens per invocation; harness.yaml's max-tokens where not given")
+	fs.IntVar(&f.timeoutSeconds, "timeout-seconds", 0, "max duration in seconds per invocation; harness.yaml's timeout-seconds where not given")
+	compRegister(c, "harness-config", compFiles)
 	compRegister(c, "project", compFiles)
 	compRegister(c, "fleet", compFiles)
 	return c
@@ -259,32 +382,76 @@ func ensureCredentialProvider(project, providerName, token string) (string, erro
 	return arn, nil
 }
 
-// runRuntimeDeploy is the body of `spinloop runtime deploy`.
-func runRuntimeDeploy(project, name, fleetPath, model, instructions, skills, memory string, maxIterations, maxTokens, timeoutSeconds int) error {
+// runRuntimeDeploy is the body of `spinloop runtime deploy`. The deploy's
+// configuration is resolved field by field: an explicit flag wins, then
+// harness.yaml's own field — the file --harness-config names, else
+// ./harness.yaml — then the default. A directory with no harness.yaml at
+// all proceeds on the flags alone.
+func runRuntimeDeploy(f runtimeDeployFlags) error {
+	hc, err := orchestrator.LoadHarnessConfig(f.harnessConfig, "")
+	if err != nil {
+		return err
+	}
+	project := f.project
 	if project == "" {
-		return fmt.Errorf("--project is required (the existing AgentCore project to deploy into)")
+		project = hc.DispatchAgentcoreProject
+	}
+	if project == "" {
+		return fmt.Errorf("--project is required (the existing AgentCore project to deploy into), or carry dispatch-agentcore-project in harness.yaml")
 	}
 	if err := runtime.ValidateProject(project); err != nil {
 		return err
 	}
-	if !harnessNamePattern.MatchString(name) {
-		return fmt.Errorf("--name %q is not a valid harness name (it must start with a letter and contain letters, numbers or underscores)", name)
+	name := f.name
+	if name == "" {
+		name = hc.DispatchAgentcoreHarness
 	}
-	gatewayURL, token, err := resolveDeployGateway(fleetPath)
+	if !harnessNamePattern.MatchString(name) {
+		return fmt.Errorf("--name %q is not a valid harness name (it must start with a letter and contain letters, numbers or underscores), or carry dispatch-agentcore-harness in harness.yaml", name)
+	}
+	gatewayURL, token, err := resolveDeployGateway(f.fleet)
 	if err != nil {
 		return err
 	}
-	// Fail fast on bad flags, before any AWS call is made: the checks
-	// AddHarnessArgs applies, run early so a bad --model, --skills or
-	// --memory does not create a credential provider first.
+	// Fail fast on bad values, before any AWS call is made: the checks
+	// AddHarnessArgs applies, run early so a bad model, skills or memory
+	// does not create a credential provider first.
+	model := f.model
 	if model == "" {
-		return fmt.Errorf("--model is required (the model alias the harness asks the gateway for)")
+		model = hc.Model
+	}
+	if model == "" {
+		return fmt.Errorf("--model is required (the model alias the harness asks the gateway for), or carry model in harness.yaml")
+	}
+	skills := f.skills
+	if skills == "" {
+		skills = hc.Skills
 	}
 	if skills != "" && !json.Valid([]byte(skills)) {
 		return fmt.Errorf("--skills must be a JSON string of skill sources (the same shape harness.yaml carries)")
 	}
+	memory := f.memory
+	if memory == "" {
+		memory = hc.Memory
+	}
 	if _, err := runtime.MemoryConfigJSON(memory); err != nil {
 		return err
+	}
+	instructions := f.instructions
+	if instructions == "" {
+		instructions = hc.Instructions
+	}
+	maxIterations := f.maxIterations
+	if maxIterations == 0 {
+		maxIterations = hc.MaxIterations
+	}
+	maxTokens := f.maxTokens
+	if maxTokens == 0 {
+		maxTokens = hc.MaxTokens
+	}
+	timeoutSeconds := f.timeoutSeconds
+	if timeoutSeconds == 0 {
+		timeoutSeconds = hc.TimeoutSeconds
 	}
 	// The harness's apiBase is the gateway's OpenAI-compatible base URL —
 	// the /v1 prefix added when the file's URL names no path, the same
@@ -322,7 +489,7 @@ func runRuntimeDeploy(project, name, fleetPath, model, instructions, skills, mem
 
 	fmt.Printf("Deployed harness %q to %s.\n\n", name, project)
 	fmt.Printf("The harness carries %s as its model endpoint.\n", apiBase)
-	fmt.Printf("Dispatch items through it:\n  spinloop orchestrator --dispatch agentcore --dispatch-agentcore %s --dispatch-agentcore-harness %s\n", project, name)
+	fmt.Printf("Dispatch items through it:\n  spinloop orchestrator --dispatch agentcore --dispatch-agentcore-project %s --dispatch-agentcore-harness %s\n", project, name)
 	if arn := runtimeHarnessARN(project, name); arn != "" {
 		fmt.Printf("\nARN: %s\n", arn)
 	}

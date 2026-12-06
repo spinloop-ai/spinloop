@@ -150,9 +150,9 @@ The agentcore backend SHALL run an admitted item's harness on a deployed
 Bedrock AgentCore harness, invoked via the AgentCore CLI from the operator's
 project — the same admission and matching as any other backend, the gateway
 the run's only view of the fleet, and the item's own directory holding the
-kept log. The project is configured by `--dispatch-agentcore <dir>` (flag)
-or harness.yaml's `dispatch-agentcore` field — a flag naming a directory
-wins over the file — and the harness is configured by
+kept log. The project is configured by `--dispatch-agentcore-project <dir>`
+(flag) or harness.yaml's `dispatch-agentcore-project` field — a flag naming
+a directory wins over the file — and the harness is configured by
 `--dispatch-agentcore-harness <name>` (flag) or harness.yaml's
 `dispatch-agentcore-harness` field — a flag naming a harness wins over the
 file. A missing project, a missing harness name, or a missing AgentCore CLI
@@ -304,26 +304,28 @@ The file MAY also carry `startup` and `shutdown`, each a multiline shell script 
 
 ### Requirement: harness.yaml configures the agentcore backend
 
-harness.yaml MAY carry a `dispatch-agentcore` field naming the project
-directory the agentcore backend invokes, and a `dispatch-agentcore-harness`
-field naming the harness to invoke — the way `dispatch-image` configures the
-docker backend. An explicit `--dispatch-agentcore` flag SHALL win over the
-file, and an explicit `--dispatch-agentcore-harness` flag SHALL win over the
-file. The file MAY carry `dispatch` naming the backend, exactly the way it
-does for `bare` and `docker`.
+harness.yaml MAY carry a `dispatch-agentcore-project` field naming the
+project directory the agentcore backend invokes, and a
+`dispatch-agentcore-harness` field naming the harness to invoke — the way
+`dispatch-image` configures the docker backend. An explicit
+`--dispatch-agentcore-project` flag SHALL win over the file, and an explicit
+`--dispatch-agentcore-harness` flag SHALL win over the file. The file MAY
+carry `dispatch` naming the backend, exactly the way it does for `bare` and
+`docker`.
 
 #### Scenario: harness.yaml names the project and the harness
 
-- **WHEN** the operator runs the command with no `--dispatch-agentcore` flag
-  and no `--dispatch-agentcore-harness` flag, and harness.yaml carries both
+- **WHEN** the operator runs the command with no
+  `--dispatch-agentcore-project` flag and no `--dispatch-agentcore-harness`
+  flag, and harness.yaml carries both
 - **THEN** every item it admits runs through the agentcore backend,
   invoking the harness harness.yaml names
 
 #### Scenario: An explicit flag wins over the file
 
-- **WHEN** the operator runs the command with `--dispatch-agentcore` or
-  `--dispatch-agentcore-harness`, and harness.yaml also carries the same
-  field
+- **WHEN** the operator runs the command with
+  `--dispatch-agentcore-project` or `--dispatch-agentcore-harness`, and
+  harness.yaml also carries the same field
 - **THEN** the flag's value is used
 
 ### Requirement: The startup and shutdown scripts

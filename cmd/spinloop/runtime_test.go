@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/spinloop-ai/spinloop/internal/orchestrator"
 )
 
 // recordedCall is one `agentcore <args...>` invocation as the seam saw it:
@@ -114,9 +116,10 @@ func TestRuntimeDeploy_HappyPath(t *testing.T) {
 	calls := stubRuntimeSeams(t)
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir()) // no harness.yaml: the flags carry the deploy
 
 	stdout := captureStdout(t, func() {
-		if err := runRuntimeDeploy(dir, "strands", fleetPath, "qwen3.6-27b", "", "", "on", 0, 0, 0); err != nil {
+		if err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", fleet: fleetPath, model: "qwen3.6-27b", memory: "on"}); err != nil {
 			t.Fatalf("runRuntimeDeploy: %v", err)
 		}
 	})
@@ -167,6 +170,9 @@ func TestRuntimeDeploy_HappyPath(t *testing.T) {
 	if !strings.Contains(stdout, "https://abc123.lambda-url.us-east-1.on.aws/v1") {
 		t.Errorf("output missing the gateway the harness carries:\n%s", stdout)
 	}
+	if !strings.Contains(stdout, "--dispatch-agentcore-project "+dir) {
+		t.Errorf("output missing the dispatch guidance (project):\n%s", stdout)
+	}
 	if !strings.Contains(stdout, "--dispatch-agentcore-harness strands") {
 		t.Errorf("output missing the dispatch guidance:\n%s", stdout)
 	}
@@ -179,9 +185,15 @@ func TestRuntimeDeploy_PassesEverythingThrough(t *testing.T) {
 	calls := stubRuntimeSeams(t)
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
 
 	captureStdout(t, func() {
-		if err := runRuntimeDeploy(dir, "strands", fleetPath, "qwen3.6-27b", "You are a helpful assistant.", `[{"url":"https://github.com/anthropics/skills.git","path":"skills/docx"}]`, "on", 15, 20000, 300); err != nil {
+		if err := runRuntimeDeploy(runtimeDeployFlags{
+			project: dir, name: "strands", fleet: fleetPath, model: "qwen3.6-27b",
+			instructions: "You are a helpful assistant.",
+			skills:       `[{"url":"https://github.com/anthropics/skills.git","path":"skills/docx"}]`,
+			memory:       "on", maxIterations: 15, maxTokens: 20000, timeoutSeconds: 300,
+		}); err != nil {
 			t.Fatalf("runRuntimeDeploy: %v", err)
 		}
 	})
@@ -215,9 +227,10 @@ nodes:
 		t.Fatal(err)
 	}
 	t.Setenv("FLEET_GATEWAY_TOKEN", "the-gateway-token")
+	t.Chdir(t.TempDir())
 
 	captureStdout(t, func() {
-		if err := runRuntimeDeploy(dir, "strands", fleetPath, "qwen3.6-27b", "", "", "on", 0, 0, 0); err != nil {
+		if err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", fleet: fleetPath, model: "qwen3.6-27b", memory: "on"}); err != nil {
 			t.Fatalf("runRuntimeDeploy: %v", err)
 		}
 	})
@@ -228,14 +241,16 @@ nodes:
 }
 
 func TestRuntimeDeploy_RequiresProject(t *testing.T) {
-	if err := runRuntimeDeploy("", "strands", "", "m", "", "", "on", 0, 0, 0); err == nil {
+	t.Chdir(t.TempDir())
+	if err := runRuntimeDeploy(runtimeDeployFlags{name: "strands", model: "m", memory: "on"}); err == nil {
 		t.Error("deploy with no project should fail")
 	}
 }
 
 func TestRuntimeDeploy_RejectsNonProject(t *testing.T) {
 	dir := t.TempDir() // no agentcore markers
-	err := runRuntimeDeploy(dir, "strands", "", "m", "", "", "on", 0, 0, 0)
+	t.Chdir(t.TempDir())
+	err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", model: "m", memory: "on"})
 	if err == nil {
 		t.Fatal("deploy into a non-project directory should fail")
 	}
@@ -247,8 +262,9 @@ func TestRuntimeDeploy_RejectsNonProject(t *testing.T) {
 func TestRuntimeDeploy_RejectsBadName(t *testing.T) {
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
 	for _, name := range []string{"", "1bad", "has-dash", "with space"} {
-		if err := runRuntimeDeploy(dir, name, fleetPath, "m", "", "", "on", 0, 0, 0); err == nil {
+		if err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: name, fleet: fleetPath, model: "m", memory: "on"}); err == nil {
 			t.Errorf("name %q should be rejected", name)
 		}
 	}
@@ -257,7 +273,8 @@ func TestRuntimeDeploy_RejectsBadName(t *testing.T) {
 func TestRuntimeDeploy_RequiresModel(t *testing.T) {
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
-	err := runRuntimeDeploy(dir, "strands", fleetPath, "", "", "", "on", 0, 0, 0)
+	t.Chdir(t.TempDir())
+	err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", fleet: fleetPath, memory: "on"})
 	if err == nil {
 		t.Error("deploy without a model should fail")
 	}
@@ -273,7 +290,8 @@ func TestRuntimeDeploy_RejectsMissingGatewaySection(t *testing.T) {
 	if err := os.WriteFile(fleetPath, []byte("nodes:\n  - name: qwen\n    kind: cloud\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", "on", 0, 0, 0)
+	t.Chdir(t.TempDir())
+	err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", fleet: fleetPath, model: "m", memory: "on"})
 	if err == nil {
 		t.Fatal("deploy against a fleet file with no gateway section should fail")
 	}
@@ -285,7 +303,8 @@ func TestRuntimeDeploy_RejectsMissingGatewaySection(t *testing.T) {
 func TestRuntimeDeploy_RejectsMissingFleetFile(t *testing.T) {
 	stubRuntimeSeams(t)
 	dir := runtimeProject(t)
-	err := runRuntimeDeploy(dir, "strands", filepath.Join(t.TempDir(), "nope.yaml"), "m", "", "", "on", 0, 0, 0)
+	t.Chdir(t.TempDir())
+	err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", fleet: filepath.Join(t.TempDir(), "nope.yaml"), model: "m", memory: "on"})
 	if err == nil {
 		t.Fatal("deploy against a missing fleet file should fail")
 	}
@@ -306,7 +325,8 @@ nodes:
 	if err := os.WriteFile(fleetPath, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", "on", 0, 0, 0)
+	t.Chdir(t.TempDir())
+	err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", fleet: fleetPath, model: "m", memory: "on"})
 	if err == nil {
 		t.Fatal("deploy with an unresolvable gateway token should fail")
 	}
@@ -319,7 +339,8 @@ func TestRuntimeDeploy_RejectsBadSkills(t *testing.T) {
 	stubRuntimeSeams(t)
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
-	err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "not json", "on", 0, 0, 0)
+	t.Chdir(t.TempDir())
+	err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", fleet: fleetPath, model: "m", skills: "not json", memory: "on"})
 	if err == nil {
 		t.Error("deploy with a non-JSON skills string should fail")
 	}
@@ -332,9 +353,10 @@ func TestRuntimeDeploy_MemoryOff(t *testing.T) {
 	calls := stubRuntimeSeams(t)
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
 
 	captureStdout(t, func() {
-		if err := runRuntimeDeploy(dir, "strands", fleetPath, "qwen3.6-27b", "", "", "off", 0, 0, 0); err != nil {
+		if err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", fleet: fleetPath, model: "qwen3.6-27b", memory: "off"}); err != nil {
 			t.Fatalf("runRuntimeDeploy: %v", err)
 		}
 	})
@@ -356,7 +378,8 @@ func TestRuntimeDeploy_RejectsBadMemory(t *testing.T) {
 	calls := stubRuntimeSeams(t)
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
-	err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", "maybe", 0, 0, 0)
+	t.Chdir(t.TempDir())
+	err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", fleet: fleetPath, model: "m", memory: "maybe"})
 	if err == nil {
 		t.Error("deploy with an invalid --memory value should fail")
 	}
@@ -386,7 +409,8 @@ func TestRuntimeDeploy_CLIFailureSurfaces(t *testing.T) {
 	}
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
-	if err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", "on", 0, 0, 0); err == nil {
+	t.Chdir(t.TempDir())
+	if err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", fleet: fleetPath, model: "m", memory: "on"}); err == nil {
 		t.Error("deploy with a failing CLI should fail")
 	}
 }
@@ -405,14 +429,121 @@ func TestRuntimeDeploy_MissingARNIsNotAnError(t *testing.T) {
 	}
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
 
 	stdout := captureStdout(t, func() {
-		if err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", "on", 0, 0, 0); err != nil {
+		if err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", fleet: fleetPath, model: "m", memory: "on"}); err != nil {
 			t.Fatalf("runRuntimeDeploy: %v", err)
 		}
 	})
 	if strings.Contains(stdout, "ARN:") {
 		t.Errorf("no ARN should be reported when status is unreadable:\n%s", stdout)
+	}
+}
+
+// The deploy reads harness.yaml where the flags do not: the project, the
+// harness name and the model come from the file beside the working
+// directory, and a bare `spinloop runtime deploy` deploys from it alone.
+func TestRuntimeDeploy_ReadsHarnessYaml(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	dir := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	mustWrite(t, "harness.yaml", "dispatch: agentcore\ndispatch-agentcore-project: "+dir+"\ndispatch-agentcore-harness: strands\nmodel: qwen3.6-27b\n")
+
+	stdout := captureStdout(t, func() {
+		if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err != nil {
+			t.Fatalf("runRuntimeDeploy: %v", err)
+		}
+	})
+	if len(*calls) != 4 {
+		t.Fatalf("CLI invocations = %d, want 4: %v", len(*calls), *calls)
+	}
+	add := strings.Join((*calls)[2].Args, " ")
+	if !strings.Contains(add, "add harness --name strands") {
+		t.Errorf("the deploy should carry harness.yaml's harness name: %q", add)
+	}
+	if !strings.Contains(add, `"modelId":"qwen3.6-27b"`) {
+		t.Errorf("the deploy should carry harness.yaml's model: %q", add)
+	}
+	if !strings.Contains(stdout, "Deployed harness \"strands\"") {
+		t.Errorf("output missing the deployed-harness line:\n%s", stdout)
+	}
+}
+
+// An explicit flag wins over harness.yaml's field, field by field — the
+// way an explicit --dispatch wins over harness.yaml's dispatch:.
+func TestRuntimeDeploy_FlagsWinOverHarnessYaml(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	dir := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	mustWrite(t, "harness.yaml", "dispatch-agentcore-project: "+dir+"\ndispatch-agentcore-harness: yamlharness\nmodel: yamlmodel\n")
+
+	captureStdout(t, func() {
+		if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath, name: "flagharness", model: "flagmodel"}); err != nil {
+			t.Fatalf("runRuntimeDeploy: %v", err)
+		}
+	})
+	add := strings.Join((*calls)[2].Args, " ")
+	if !strings.Contains(add, "add harness --name flagharness") {
+		t.Errorf("an explicit --name should win over harness.yaml's: %q", add)
+	}
+	if !strings.Contains(add, `"modelId":"flagmodel"`) {
+		t.Errorf("an explicit --model should win over harness.yaml's: %q", add)
+	}
+}
+
+// harness.yaml carries the deploy's whole configuration: the memory
+// setting, the system prompt, the skills and the limits reach the
+// harness the same way the flags would.
+func TestRuntimeDeploy_HarnessYamlCarriesDeployConfig(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	dir := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	mustWrite(t, "harness.yaml", "dispatch-agentcore-project: "+dir+"\ndispatch-agentcore-harness: strands\nmodel: qwen3.6-27b\nmemory: off\ninstructions: be kind\nskills: '[]'\nmax-iterations: 15\nmax-tokens: 20000\ntimeout-seconds: 300\n")
+
+	captureStdout(t, func() {
+		if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err != nil {
+			t.Fatalf("runRuntimeDeploy: %v", err)
+		}
+	})
+	joined := strings.Join((*calls)[2].Args, " ")
+	for _, want := range []string{
+		`--memory {"disabled":{}}`,
+		"--system-prompt be kind",
+		"--skills []",
+		"--max-iterations 15",
+		"--max-tokens 20000",
+		"--timeout-seconds 300",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("add invocation missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+// --harness-config names the file to read, in place of ./harness.yaml.
+func TestRuntimeDeploy_HarnessConfigFlagNamesTheFile(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	dir := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	// A harness.yaml beside the working directory that is NOT read...
+	mustWrite(t, "harness.yaml", "dispatch-agentcore-project: not-this-one\n")
+	// ...the file --harness-config names is.
+	named := filepath.Join(t.TempDir(), "deploy.yaml")
+	mustWrite(t, named, "dispatch-agentcore-project: "+dir+"\ndispatch-agentcore-harness: strands\nmodel: qwen3.6-27b\n")
+
+	captureStdout(t, func() {
+		if err := runRuntimeDeploy(runtimeDeployFlags{harnessConfig: named, fleet: fleetPath}); err != nil {
+			t.Fatalf("runRuntimeDeploy: %v", err)
+		}
+	})
+	add := strings.Join((*calls)[2].Args, " ")
+	if !strings.Contains(add, "add harness --name strands") {
+		t.Errorf("the named harness.yaml should be read, not the default: %q", add)
 	}
 }
 
@@ -442,29 +573,109 @@ func TestRuntimeGroupDoesNotDeploy(t *testing.T) {
 	}
 }
 
-// runtime init prints the getting-started instructions and deploys nothing.
-func TestRuntimeInit_PrintsInstructions(t *testing.T) {
+// runtime init creates harness.yaml — a harness.yaml the orchestrator and
+// the deploy both read, the agentcore flow active and every other option
+// a commented example — and prints the getting-started instructions. It
+// deploys nothing and never invokes the CLI.
+func TestRuntimeInit_CreatesHarnessYaml(t *testing.T) {
 	isolateConfig(t)
 	calls := stubRuntimeSeams(t)
+	t.Chdir(t.TempDir())
 
 	out, err := rootExec(t, "runtime", "init")
 	if err != nil {
 		t.Fatalf("runtime init: %v", err)
 	}
+	data, err := os.ReadFile("harness.yaml")
+	if err != nil {
+		t.Fatalf("harness.yaml was not created: %v", err)
+	}
+	// The template is a harness.yaml both commands read: it parses, and
+	// carries the agentcore flow active.
+	hc, err := orchestrator.LoadHarnessConfig("harness.yaml", "")
+	if err != nil {
+		t.Fatalf("the template should parse as harness.yaml: %v", err)
+	}
+	if hc.Dispatch != "agentcore" || hc.Harness != "strands" {
+		t.Errorf("the template should carry the agentcore flow active, got %+v", hc)
+	}
+	if hc.DispatchAgentcoreProject == "" || hc.DispatchAgentcoreHarness == "" || hc.Model == "" {
+		t.Errorf("the template should name the project, the harness and the model, got %+v", hc)
+	}
 	for _, want := range []string{
+		"Wrote harness.yaml",
 		"npm install -g @aws/agentcore",
 		"agentcore create --name myproject --template empty",
 		"spinloop gateway deploy --fleet ./fleet.yaml",
-		"spinloop runtime deploy --project . --name strands",
-		"--fleet ./fleet.yaml",
+		"spinloop runtime deploy --fleet ./fleet.yaml",
 		"agentcore status --json",
-		"spinloop orchestrator --dispatch agentcore",
-		"--dispatch-agentcore .",
-		"--dispatch-agentcore-harness strands",
+		"spinloop orchestrator",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("runtime init missing %q:\n%s", want, out)
 		}
+	}
+	// The file carries commented examples of the other harness options,
+	// the way the operator's starting point reads.
+	for _, want := range []string{
+		"# dispatch: bare",
+		"# dispatch: docker",
+		"dispatch: agentcore",
+		"# memory:",
+		"# instructions:",
+		"# skills:",
+		"# max-iterations:",
+		"# baseDir:",
+		"# env:",
+		"# startup:",
+		"# shutdown:",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("harness.yaml missing %q:\n%s", want, string(data))
+		}
+	}
+	if len(*calls) != 0 {
+		t.Errorf("runtime init should not invoke the CLI, got %v", *calls)
+	}
+}
+
+// An harness.yaml that already exists is refused, naming --force, and
+// left untouched.
+func TestRuntimeInit_RefusesAnExistingHarnessYaml(t *testing.T) {
+	isolateConfig(t)
+	calls := stubRuntimeSeams(t)
+	t.Chdir(t.TempDir())
+	mustWrite(t, "harness.yaml", "harness: opencode\n")
+
+	if _, err := rootExec(t, "runtime", "init"); err == nil ||
+		!strings.Contains(err.Error(), "--force") {
+		t.Errorf("runtime init with an existing harness.yaml should fail naming --force, got %v", err)
+	}
+	data, err := os.ReadFile("harness.yaml")
+	if err != nil || string(data) != "harness: opencode\n" {
+		t.Errorf("the existing harness.yaml should be untouched, got %q, %v", string(data), err)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("runtime init should not invoke the CLI, got %v", *calls)
+	}
+}
+
+// --force replaces an existing harness.yaml with the template.
+func TestRuntimeInit_ForceReplaces(t *testing.T) {
+	isolateConfig(t)
+	calls := stubRuntimeSeams(t)
+	t.Chdir(t.TempDir())
+	mustWrite(t, "harness.yaml", "harness: opencode\n")
+
+	if _, err := rootExec(t, "runtime", "init", "--force"); err != nil {
+		t.Fatalf("runtime init --force: %v", err)
+	}
+	data, err := os.ReadFile("harness.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "dispatch: agentcore") {
+		t.Errorf("--force should replace harness.yaml with the template, got:\n%s", string(data))
 	}
 	if len(*calls) != 0 {
 		t.Errorf("runtime init should not invoke the CLI, got %v", *calls)
@@ -473,6 +684,7 @@ func TestRuntimeInit_PrintsInstructions(t *testing.T) {
 
 func TestRuntimeInit_RejectsPositionalArgs(t *testing.T) {
 	isolateConfig(t)
+	t.Chdir(t.TempDir())
 	if _, err := rootExec(t, "runtime", "init", "anything"); err == nil {
 		t.Error("runtime init should reject positional arguments")
 	}
@@ -485,9 +697,10 @@ func TestRuntimeDeploy_ExistingProviderIsRefreshed(t *testing.T) {
 	calls := stubRuntimeSeamsExisting(t)
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
 
 	captureStdout(t, func() {
-		if err := runRuntimeDeploy(dir, "strands", fleetPath, "qwen3.6-27b", "", "", "on", 0, 0, 0); err != nil {
+		if err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", fleet: fleetPath, model: "qwen3.6-27b", memory: "on"}); err != nil {
 			t.Fatalf("runRuntimeDeploy: %v", err)
 		}
 	})
@@ -533,7 +746,8 @@ func TestRuntimeDeploy_ProviderCreateFailureSurfaces(t *testing.T) {
 	runRuntimeStep = func(_ string, _ []string, _ []byte) error { return nil }
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
-	err := runRuntimeDeploy(dir, "strands", fleetPath, "m", "", "", "on", 0, 0, 0)
+	t.Chdir(t.TempDir())
+	err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", fleet: fleetPath, model: "m", memory: "on"})
 	if err == nil {
 		t.Fatal("deploy with a failing provider create should fail")
 	}

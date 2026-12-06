@@ -31,15 +31,31 @@ prompt) have no path today.
   stdin — so a cloud-hosted gateway serves the model the harness asks for.
   This is deliberately NOT folded into `spinloop cloud bootstrap`, which is
   scoped to the GPU control plane.
+- One `harness.yaml` drives both the deploy and the dispatch: the deploy's
+  configuration (the project, the harness name, the model, the memory
+  setting, the system prompt, the skills and the limits) resolves from the
+  same file the orchestrator reads the dispatch from — an explicit flag wins
+  over the file, field by field — so `spinloop runtime deploy` and
+  `spinloop orchestrator` both run bare off the file. `spinloop runtime
+  init` creates it (refusing an existing file unless `--force`), carrying
+  commented examples of the harness options, and prints the getting-started
+  instructions. The orchestrator's `--dispatch-agentcore` flag and the
+  harness.yaml field of the same name are renamed `--dispatch-agentcore-
+  project` / `dispatch-agentcore-project` to disambiguate them from the
+  harness name.
 
 ## Capabilities
 
 ### New Capabilities
 - `strands-harness`: the strands wrapper harness — its generated agent file,
-  one-shot form, and registered status as a harness.
-- `runtime-deploy`: the standalone `spinloop runtime deploy` command —
-  deploying the strands harness into an existing AgentCore project as a
-  managed harness.
+  one-shot form, and registered status as a harness. Its main spec
+  (`openspec/specs/strands-harness/spec.md`) was written on this branch
+  directly; the change carries no delta for it.
+- `runtime-deploy`: the standalone `spinloop runtime` command group —
+  `init` creating harness.yaml and printing the getting-started
+  instructions, `deploy` deploying the strands harness into an existing
+  AgentCore project as a managed harness, its configuration resolved from
+  harness.yaml where the flags do not.
 
 ### Modified Capabilities
 - `harness-management`: strands is a registered harness (purpose line and the

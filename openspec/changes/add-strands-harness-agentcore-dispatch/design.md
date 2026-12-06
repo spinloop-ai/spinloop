@@ -59,6 +59,9 @@ Goals:
   AgentCore project as a managed harness.
 - The orchestrator dispatches items to a deployed harness under a new
   `agentcore` backend — the same admission/matching as any other backend.
+- One `harness.yaml` drives both the deploy and the dispatch:
+  `spinloop runtime deploy` and `spinloop orchestrator` both run bare off
+  the file, and `spinloop runtime init` creates it.
 
 Non-goals:
 
@@ -145,10 +148,10 @@ agentcore invoke --harness <name> --prompt <instructions>
 ```
 
 with `cwd` = the project directory (the CLI looks the harness up from the
-project). The project is configured by `--dispatch-agentcore <dir>` (flag) or
-harness.yaml's `dispatch-agentcore` field, the way `--dispatch-image`
-configures the docker backend; the harness name is configured by
-`--dispatch-agentcore-harness <name>` (flag) or harness.yaml's
+project). The project is configured by `--dispatch-agentcore-project <dir>`
+(flag) or harness.yaml's `dispatch-agentcore-project` field, the way
+`--dispatch-image` configures the docker backend; the harness name is
+configured by `--dispatch-agentcore-harness <name>` (flag) or harness.yaml's
 `dispatch-agentcore-harness` field — the same flag-wins-over-file pattern.
 The CLI's stdout/stderr is the item's kept log.
 
@@ -178,11 +181,13 @@ spinloop runtime deploy --project <dir> --name <harness-name> \
   [--max-iterations <n>] [--max-tokens <n>] [--timeout-seconds <n>]
 ```
 
-- `--project` (required): the existing AgentCore project to deploy into.
-  Validated: the directory exists and is an agentcore project (it carries
+- `--project`: the existing AgentCore project to deploy into. Required
+  unless harness.yaml's `dispatch-agentcore-project` names it. Validated:
+  the directory exists and is an agentcore project (it carries
   `agentcore/agentcore.json` or `pyproject.toml`). The project is never
   created by spinloop.
-- `--name` (required): the harness name to add to the project.
+- `--name`: the harness name to add to the project. Required unless
+  harness.yaml's `dispatch-agentcore-harness` names it.
 - `--fleet` (default `./fleet.yaml`): the fleet file whose gateway the
   harness carries. The file must name a `gateway` section with a URL
   carrying a scheme — the address the deployed harness carries as its
@@ -191,22 +196,37 @@ spinloop runtime deploy --project <dir> --name <harness-name> \
   the section names, read from the environment first, then the `.env`
   beside the file — is piped to the CLI to create (or refresh) the
   credential provider the harness carries.
-- `--model` (required): the model alias the harness asks the gateway for —
-  the served name of the model the fleet serves (e.g. `qwen3.6-27b`).
-- `--instructions` (optional): the system prompt the harness carries.
-- `--memory on|off` (optional, default `on`): the harness's agent memory.
+- `--model`: the model alias the harness asks the gateway for — the served
+  name of the model the fleet serves (e.g. `qwen3.6-27b`). Required unless
+  harness.yaml's `model` names it.
+- `--instructions` (optional): the system prompt the harness carries;
+  harness.yaml's `instructions` where the flag is not given.
+- `--memory on|off` (optional): the harness's agent memory.
   `on` is `{"managedMemoryConfiguration":{}}` — the service-managed memory
   the CLI scaffolds by default, so the harness persists its turns and
   retrieves context across invocations; `off` is `{"disabled":{}}`, so the
-  harness runs stateless. Passed to the CLI's `--memory` flag.
+  harness runs stateless. Passed to the CLI's `--memory` flag. harness.yaml's
+  `memory` where the flag is not given, `on` where neither says.
 - `--skills` (optional): a JSON string of skill sources (git/s3/awsSkills)
-  passed through to the CLI — the same shape the harness.yaml carries.
+  passed through to the CLI — the same shape the harness.yaml carries;
+  harness.yaml's `skills` where the flag is not given.
 - `--max-iterations` / `--max-tokens` / `--timeout-seconds` (optional): the
-  per-invocation limits the harness carries.
+  per-invocation limits the harness carries; harness.yaml's own fields
+  where the flags are not given.
+- `--harness-config <path>`: the harness.yaml to read (default:
+  `./harness.yaml`, where one exists).
+
+The deploy's configuration resolves field by field: an explicit flag wins,
+then harness.yaml's own field — the file `--harness-config` names, else
+`./harness.yaml` — then the default. A directory with no harness.yaml at
+all proceeds on the flags alone, as the command always has. harness.yaml
+carries the deploy's configuration alongside the dispatch fields the
+orchestrator reads, so one file drives both commands (see D7).
 
 The command:
 
-1. Validates the project and the required flags.
+1. Resolves the configuration — flag, then harness.yaml's field, then the
+   default, field by field — and validates the project.
 2. Loads the fleet file and resolves the gateway's URL and token — the
    variable the section names, read from the environment first, then the
    `.env` beside the file — failing naming the variable where it is set
@@ -236,8 +256,8 @@ The command:
    the harness).
 6. Reports the deployed harness's name, the gateway it carries, how the
    dispatcher invokes it (`spinloop orchestrator --dispatch agentcore
-   --dispatch-agentcore <dir> --dispatch-agentcore-harness <name>`), and
-   the harness's ARN from `agentcore status` where available.
+   --dispatch-agentcore-project <dir> --dispatch-agentcore-harness <name>`),
+   and the harness's ARN from `agentcore status` where available.
 
 The command never creates a project — the operator creates it with the
 AgentCore CLI first — and never writes credentials: the managed harness
@@ -255,6 +275,45 @@ name is missing or the AgentCore CLI is absent, and fails an item alone
 list, and the kept logs are unchanged; the item's directory still holds the
 kept log and `workspace` (created but unused — nothing runs there; the agent
 runs on the deployed harness).
+
+### D7. One harness.yaml drives the deploy and the dispatch
+
+`spinloop runtime deploy` and `spinloop orchestrator` read the same
+harness.yaml: the deploy's configuration — the project, the harness name,
+the model, the memory setting, the system prompt, the skills and the
+limits — resolves from the file where the flags do not, an explicit flag
+winning field by field. The file's agentcore dispatch fields
+(`dispatch-agentcore-project`, `dispatch-agentcore-harness`) name the same
+project and harness the deploy targets, so both commands run bare off the
+file:
+
+    spinloop runtime init        # creates harness.yaml
+    spinloop runtime deploy      # deploys per harness.yaml
+    spinloop orchestrator        # dispatches per harness.yaml
+
+- **The deploy's fields ride in the orchestrator's `HarnessConfig`**: the
+  file is one schema, read through the one loader
+  (`orchestrator.LoadHarnessConfig`); the orchestrator ignores the
+  deploy-only fields and `runtime deploy` reads them through the same
+  struct, so there is one reader of the file's shape and no drift between
+  the two commands' views. `runtime deploy` passes an empty items path,
+  which reads harness.yaml from the working directory in place of beside
+  an items file.
+- **The fleet file is not a harness.yaml field**: the gateway the harness
+  carries is named by `--fleet` (default `./fleet.yaml`), the way every
+  fleet command names it — the file stays where it has always been
+  resolved.
+- **`spinloop runtime init` creates the file**: harness.yaml in the
+  working directory, refusing an existing file unless `--force` names a
+  replacement, carrying commented examples of the harness options (bare,
+  docker, agentcore) — the agentcore flow active, what `spinloop runtime`
+  is for — and then printing the getting-started instructions. init
+  deploys nothing and never invokes the CLI.
+- **The orchestrator's `--dispatch-agentcore` is renamed
+  `--dispatch-agentcore-project`**, and the harness.yaml field of the same
+  name with it: the flag names a project directory, and the old spelling
+  read like it named the harness. The rename is clean — the feature is
+  unmerged, nothing depends on the old spelling.
 
 ## Risks / Trade-offs
 

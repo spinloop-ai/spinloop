@@ -11,10 +11,14 @@ import (
 )
 
 // HarnessConfig is what an operator's harness.yaml carries: environment
-// variables added to every launch under either dispatch backend, and shell
-// scripts bracketing the harness — see the agent-dispatch spec's
+// variables added to every launch under either dispatch backend, shell
+// scripts bracketing the harness, the dispatch the run chooses, and the
+// agentcore deploy's configuration — see the agent-dispatch spec's
 // "Configuring the harness with harness.yaml" and "The startup and
-// shutdown scripts" requirements.
+// shutdown scripts" requirements, and the runtime-deploy spec for the
+// deploy fields. One file drives both `spinloop runtime deploy` and
+// `spinloop orchestrator`: an explicit flag wins over the file's field,
+// field by field.
 type HarnessConfig struct {
 	Env map[string]string `yaml:"env"`
 	// Dispatch names the backend the run uses — "bare" or "docker" — the
@@ -36,15 +40,29 @@ type HarnessConfig struct {
 	BaseDir  string `yaml:"baseDir"`
 	Startup  string `yaml:"startup"`
 	Shutdown string `yaml:"shutdown"`
-	// DispatchAgentcore is the AgentCore project directory the
-	// agentcore backend invokes — the way dispatch-image configures
-	// the docker backend. An explicit --dispatch-agentcore flag wins
-	// over it.
-	DispatchAgentcore string `yaml:"dispatch-agentcore"`
+	// DispatchAgentcoreProject is the AgentCore project directory the
+	// agentcore backend invokes — and the project `spinloop runtime
+	// deploy` deploys into — the way dispatch-image configures the docker
+	// backend. An explicit --dispatch-agentcore-project flag wins over it.
+	DispatchAgentcoreProject string `yaml:"dispatch-agentcore-project"`
 	// DispatchAgentcoreHarness is the harness the agentcore backend
-	// invokes — the way dispatch-image configures the docker backend.
-	// An explicit --dispatch-agentcore-harness flag wins over it.
+	// invokes — the name `spinloop runtime deploy` deploys under — the
+	// way dispatch-image configures the docker backend. An explicit
+	// --dispatch-agentcore-harness flag wins over it.
 	DispatchAgentcoreHarness string `yaml:"dispatch-agentcore-harness"`
+
+	// The agentcore deploy's configuration: what `spinloop runtime
+	// deploy` puts on the deployed harness. The orchestrator never reads
+	// these — the deployed harness carries its own configuration — but
+	// they live in the same file, so one harness.yaml drives the deploy
+	// and the dispatch. An explicit flag of the same name wins over each.
+	Model          string `yaml:"model"`
+	Memory         string `yaml:"memory"`
+	Instructions   string `yaml:"instructions"`
+	Skills         string `yaml:"skills"`
+	MaxIterations  int    `yaml:"max-iterations"`
+	MaxTokens      int    `yaml:"max-tokens"`
+	TimeoutSeconds int    `yaml:"timeout-seconds"`
 }
 
 // hasLifecycle reports whether hc names a startup or shutdown script — the
@@ -55,9 +73,11 @@ func (hc HarnessConfig) hasLifecycle() bool {
 }
 
 // LoadHarnessConfig reads flagPath where it is given, else harness.yaml
-// beside itemsPath; where neither is present, it returns a zero
-// HarnessConfig — every launch proceeds exactly as it would with no
-// harness.yaml at all. A present file that does not parse is an error.
+// beside itemsPath — an empty itemsPath meaning harness.yaml in the
+// working directory, which is how `spinloop runtime deploy` reads it;
+// where neither is present, it returns a zero HarnessConfig — every
+// launch proceeds exactly as it would with no harness.yaml at all. A
+// present file that does not parse is an error.
 func LoadHarnessConfig(flagPath, itemsPath string) (HarnessConfig, error) {
 	path := flagPath
 	if path == "" {
