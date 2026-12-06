@@ -163,4 +163,4 @@ provider or a harness, and what a change needs before it can be merged.
 
 ## License
 
-[MIT](LICENSE).
+[Apache-2.0](LICENSE).
