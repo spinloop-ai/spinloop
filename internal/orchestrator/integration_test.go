@@ -448,10 +448,10 @@ func TestIntegration_TheLifecycleEndsTheSpecSays(t *testing.T) {
 		go func() { done <- Run(ctx2, liveConfig(t, gw2, itemsPath, agent, false)) }()
 
 		// The restarted loop does not re-run it: the record stays failed.
-		time.Sleep(300 * time.Millisecond)
-		if st := readState(t, itemsPath).Items["a"]; st.State != StateFailed {
-			t.Fatalf("the restart should record the crashed item failed and not re-run it, got %s (%s)", st.State, st.Why)
-		}
+		// The recovery writes that record from inside the restarted run,
+		// before its loop, so poll for it rather than reading the state once
+		// after a fixed sleep a loaded machine can outlast.
+		waitFor(t, itemsPath, func(sf stateFile) bool { return sf.Items["a"].State == StateFailed })
 		cancel2()
 		if err := <-done; err != nil {
 			t.Fatalf("the clean interrupt should end the run without an error, got %v", err)
