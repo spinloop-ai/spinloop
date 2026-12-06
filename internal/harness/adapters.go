@@ -89,6 +89,18 @@ func opencodeBlock(p *catalog.Provider, sel spinloop.Selection, contextWindow, o
 		options["apiKey"] = catalog.FileRef(sel.APIKeyFile)
 		block["options"] = options
 	}
+	// The fleet's declared default model becomes opencode's default model
+	// when the selection named no model of its own: fully qualified as
+	// provider/model the way BuildProviderBlock writes one, and only when
+	// the model is in the merged list above — a default the config does not
+	// list is not one opencode can make default.
+	if defaultModel == "" && setDefaultModel && sel.DefaultModel != "" {
+		if models, ok := block["models"].(map[string]any); ok {
+			if _, exists := models[sel.DefaultModel]; exists {
+				defaultModel = sel.Provider + "/" + sel.DefaultModel
+			}
+		}
+	}
 	return block, defaultModel, nil
 }
 
@@ -228,6 +240,17 @@ func piProvider(p *catalog.Provider, sel spinloop.Selection, resolve func(string
 			}
 		}
 	}
+	// The fleet's declared default model becomes the default the note below
+	// names when the selection named no model of its own — the same key the
+	// model list carries, and only when the list carries it.
+	if defaultModel == "" && sel.DefaultModel != "" {
+		for _, m := range prov.Models {
+			if m.ID == sel.DefaultModel {
+				defaultModel = sel.DefaultModel
+				break
+			}
+		}
+	}
 	return prov, defaultModel, nil
 }
 
@@ -314,7 +337,14 @@ func (lucinateHarness) Command() string { return "lucinate" }
 func (lucinateHarness) ConfigPath() (string, error) { return lucinate.ConfigPath() }
 
 func (lucinateHarness) Apply(p *catalog.Provider, sel spinloop.Selection, contextWindow, outputTokens int, setDefaultModel bool, resolve func(string) string) (Summary, error) {
-	conn, defaultModel, err := catalog.BuildLucinateConnection(sel.Provider, p, modelKey(sel), sel.BaseURL, resolve)
+	// The fleet's declared default model is the connection's model when the
+	// selection named no model of its own — a lucinate connection carries one
+	// model, so there is no list to check it against.
+	model := modelKey(sel)
+	if model == "" && setDefaultModel {
+		model = sel.DefaultModel
+	}
+	conn, defaultModel, err := catalog.BuildLucinateConnection(sel.Provider, p, model, sel.BaseURL, resolve)
 	if err != nil {
 		return Summary{}, err
 	}

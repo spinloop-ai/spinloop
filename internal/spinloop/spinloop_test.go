@@ -280,3 +280,15 @@ func TestParse_ParamValueFromRestOfLine(t *testing.T) {
 		t.Errorf("Params = %+v, want %+v", sel.Params, want)
 	}
 }
+
+// DefaultModel is an apply-time field, like DiscoveredModels and DisplayName:
+// no Spinloop keyword sets it, so a parsed selection never carries one.
+func TestParse_NeverSetsDefaultModel(t *testing.T) {
+	sel, err := Parse([]byte("PROVIDER llamacpp\nMODEL qwen3-27b\n"))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if sel.DefaultModel != "" {
+		t.Errorf("parsing should never set DefaultModel, got %q", sel.DefaultModel)
+	}
+}

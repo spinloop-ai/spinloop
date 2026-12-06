@@ -27,7 +27,7 @@ The same gateway can be hosted on AWS Lambda instead of on a machine — see
 | ---- | ------- |
 | `GET /health` | That the gateway is up, and the gateway's build-time version — touches no node; how you tell gateway-down from fleet-down |
 | `GET /v1/models` | What a request can reach: what running nodes serve, plus what a woken stopped node would start with — each item carrying the context size the gateway knows for that model |
-| `POST /v1/chat/completions` | Routed to the node serving the request's `model` |
+| `POST /v1/chat/completions` | Routed to the node serving the request's `model` — or the default model when it names none |
 | `POST /v1/completions` | The same, for the completions endpoint |
 | `GET /v1/fleet` | The fleet's topology — what the [orchestrator](work-items.md) reads |
 
@@ -36,6 +36,29 @@ The caller's authorisation never travels past the gateway: the engine is
 reached with the key its fleet entry names, and the reply the engine gives is
 the reply the caller gets — no retry on another node; an upstream failure
 names the node.
+
+## The default model
+
+The section can declare a `defaultModel` — the model a completion request
+naming no model is answered with — and `spinloop gateway --default-model`
+overrides it for one run:
+
+```yaml
+# fleet.yaml
+gateway:
+  url: http://gateway.internal:4000
+  tokenEnv: GATEWAY_TOKEN
+  defaultModel: qwen3-27b
+```
+
+A request answered with the default is routed the way a request naming it is —
+a running node wins, a cold one is woken, nothing that cannot serve it is
+started — with the one alteration that its body's `model` field is set to the
+default. With no default declared, a model-less request is refused saying so.
+A launch routed through the gateway takes the same declaration as the
+harness's default model, when the gateway reports serving it. See
+[The default model](../commands/gateway.md#the-default-model) for the full
+behaviour.
 
 ## Waking a node
 

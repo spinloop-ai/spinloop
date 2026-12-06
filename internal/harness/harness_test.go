@@ -263,6 +263,54 @@ func TestLucinateRejectsNonOpenAIProvider(t *testing.T) {
 	}
 }
 
+// TestLucinateApplyWithGatewayDefaultModel makes the gateway-declared default
+// model the connection's model when the selection named no model of its own —
+// a lucinate connection carries one model, so it is the default.
+func TestLucinateApplyWithGatewayDefaultModel(t *testing.T) {
+	t.Setenv("LUCINATE_DATA_DIR", t.TempDir())
+
+	cat, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := Lookup("lucinate")
+	noEnv := func(string) string { return "" }
+	sel := spinloop.Selection{Provider: "openai-compatible", DefaultModel: "m2"}
+
+	sum, err := h.Apply(cat.Providers["openai-compatible"], sel, 0, 0, true, noEnv)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if sum.DefaultModel != "m2" {
+		t.Errorf("DefaultModel = %q, want m2", sum.DefaultModel)
+	}
+	states, _, err := h.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, ok := states["openai-compatible"]
+	if !ok {
+		t.Fatalf("state = %+v, want openai-compatible present", states)
+	}
+	if len(st.ModelKeys) != 1 || st.ModelKeys[0] != "m2" {
+		t.Errorf("the connection's defaultModel = %v, want [m2]", st.ModelKeys)
+	}
+
+	// With the default not to be set, the connection carries none.
+	sel2 := spinloop.Selection{Provider: "openai-compatible", DefaultModel: "m2"}
+	if _, err := h.Apply(cat.Providers["openai-compatible"], sel2, 0, 0, false, noEnv); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	states, _, err = h.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st = states["openai-compatible"]
+	if len(st.ModelKeys) != 0 {
+		t.Errorf("a launch not setting the default wrote %v, want no connection model", st.ModelKeys)
+	}
+}
+
 // TestOpencodeApplyStateRemove round-trips a selection through the opencode
 // adapter, verifying the config is written, readable, and removable.
 func TestOpencodeApplyStateRemove(t *testing.T) {
@@ -509,6 +557,70 @@ func TestOpencodeApplyWithDiscoveredModels(t *testing.T) {
 	}
 }
 
+// TestOpencodeApplyWithGatewayDefaultModel sets the gateway-declared default
+// model as opencode's top-level default model — fully qualified as
+// provider/model — when the selection named no model of its own and the model
+// is in the merged list.
+func TestOpencodeApplyWithGatewayDefaultModel(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	cat, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := Lookup("opencode")
+	noEnv := func(string) string { return "" }
+	sel := spinloop.Selection{
+		Provider:     "openai-compatible",
+		DefaultModel: "m2",
+		DiscoveredModels: []spinloop.DiscoveredModel{
+			{ID: "m1"},
+			{ID: "m2"},
+		},
+	}
+
+	sum, err := h.Apply(cat.Providers["openai-compatible"], sel, 0, 0, true, noEnv)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if sum.DefaultModel != "openai-compatible/m2" {
+		t.Errorf("DefaultModel = %q, want openai-compatible/m2", sum.DefaultModel)
+	}
+	_, def, err := h.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def != "openai-compatible/m2" {
+		t.Errorf("the config's model key = %q, want openai-compatible/m2", def)
+	}
+
+	// A default the config does not list is not one opencode can make
+	// default: nothing is set.
+	sel.DefaultModel = "nope"
+	sum, err = h.Apply(cat.Providers["openai-compatible"], sel, 0, 0, true, noEnv)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if sum.DefaultModel != "" {
+		t.Errorf("an unlisted default set DefaultModel = %q, want empty", sum.DefaultModel)
+	}
+
+	// A selection naming its own model keeps it: the default never overrides
+	// the model the launch names.
+	sel = spinloop.Selection{
+		Provider:     "openai-compatible",
+		Model:        "m1",
+		DefaultModel: "m2",
+	}
+	sum, err = h.Apply(cat.Providers["openai-compatible"], sel, 0, 0, true, noEnv)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if sum.DefaultModel != "openai-compatible/m1" {
+		t.Errorf("DefaultModel = %q, want the selection's own model", sum.DefaultModel)
+	}
+}
+
 // TestPiApplyStateRemove round-trips a selection through the Pi adapter.
 func TestPiApplyStateRemove(t *testing.T) {
 	tmp := t.TempDir()
@@ -665,6 +777,49 @@ func TestPiApplyWithDiscoveredModels(t *testing.T) {
 	}
 	if _, ok := st.Contexts["m2"]; ok {
 		t.Errorf("m2 context = %d, want no limit for an unreported model", st.Contexts["m2"])
+	}
+}
+
+// TestPiApplyWithGatewayDefaultModel names the gateway-declared default model
+// in Pi's note when the selection named no model of its own and the model is
+// in the list: Pi has no persisted default, the note is the whole of it.
+func TestPiApplyWithGatewayDefaultModel(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+
+	cat, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := Lookup("pi")
+	noEnv := func(string) string { return "" }
+	sel := spinloop.Selection{
+		Provider:     "openai-compatible",
+		DefaultModel: "m2",
+		DiscoveredModels: []spinloop.DiscoveredModel{
+			{ID: "m1"},
+			{ID: "m2"},
+		},
+	}
+
+	sum, err := h.Apply(cat.Providers["openai-compatible"], sel, 0, 0, true, noEnv)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	joined := strings.Join(sum.Notes, "\n")
+	if !strings.Contains(joined, `select "m2" in pi with /model`) {
+		t.Errorf("the note should name the default model, got %q", joined)
+	}
+
+	// A default the list does not carry is not named.
+	sel.DefaultModel = "nope"
+	sum, err = h.Apply(cat.Providers["openai-compatible"], sel, 0, 0, true, noEnv)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	joined = strings.Join(sum.Notes, "\n")
+	if strings.Contains(joined, "/model") {
+		t.Errorf("an unlisted default should not be named, got %q", joined)
 	}
 }
 

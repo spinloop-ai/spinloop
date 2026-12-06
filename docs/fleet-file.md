@@ -35,6 +35,7 @@ gateway:                       # optional; where a spinloop gateway serves this 
   url: http://gateway.internal:4000    # required in the section, with a scheme
   tokenEnv: GATEWAY_TOKEN              # optional; OPENAI_API_KEY when absent
   name: remote-llms                  # optional; labels the gateway in a model picker
+  defaultModel: qwen3-27b             # optional; answers a completion request naming no model
 ```
 
 The file is found the way a `Spinloop` is: `./fleet.yaml` in the working
@@ -81,6 +82,7 @@ file fails, naming the expected path and how to create one.
 | `url`      | yes       | The gateway's address, carrying a scheme — `http://` or `https://`                                |
 | `tokenEnv` | no        | The variable holding the gateway's token; `OPENAI_API_KEY` when absent                             |
 | `name`     | no        | The label the gateway wears in a model picker; the address's host when absent                      |
+| `defaultModel` | no     | The model a completion request naming no model is answered with; see [Gateway](#gateway)           |
 
 A gateway in the file also appears on the [`spinloop dashboard`](commands/dashboard.md) as a card, read-only, with the gateway's address, reachability and node count — and, for a gateway deployed on the cloud plane, a details view that streams its log group.
 
@@ -318,6 +320,7 @@ gateway:
   url: http://gateway.internal:4000   # required, with a scheme
   tokenEnv: GATEWAY_TOKEN             # optional; OPENAI_API_KEY when absent
   name: remote-llms                   # optional; labels the gateway (see below)
+  defaultModel: qwen3-27b             # optional; the default model (see below)
 ```
 
 A launch through such a file is pointed at the section's address — the agent's
@@ -344,6 +347,16 @@ directly; with none given, the section's address's host stands in (e.g.
 `localhost:4000`). Either way opencode and Pi show it the way a cloud
 node is shown — `Gateway (remote-llms)` rather than a bare
 `OpenAI-compatible`, the same pattern as `llama.cpp (dev-2)`.
+
+`defaultModel` names the model the gateway answers a completion request
+naming no model with — the model a launch with no model of its own takes as
+the harness's default model. The gateway serves the fleet file's declaration
+(or the one `spinloop gateway --default-model` overrides it with); a launch
+takes it as the harness's default when the gateway's model list reports it,
+and warns and sets none when it does not. A launch whose Spinloop names its
+own model keeps it: the default is what a launch with no model gets. See
+[`spinloop gateway`](commands/gateway.md) for what the gateway does with a
+request naming no model.
 
 ## Tokens
 
