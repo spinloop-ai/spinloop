@@ -805,6 +805,69 @@ func TestWorkBoard_DroppedAPIAgesTheBoardAndRecovers(t *testing.T) {
 	}
 }
 
+func TestWorkBoard_FailedReadIsShownInRed(t *testing.T) {
+	a := newWBAPI(t, []orchestrator.ItemView{wbItem("solo", orchestrator.StateBacklog)}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	healthy := len(strings.Split(m.View(), "\n"))
+
+	// The read fails: the failure stands on screen in the red that reports
+	// failure, worded the way the API states it, while the last reading
+	// keeps drawing.
+	a.failGET = true
+	wbRound(t, m)
+	view := m.View()
+	if !strings.Contains(view, ansiRed+"✗ the orchestrator is not answering"+ansiReset) {
+		t.Errorf("the failing read is not shown in red, in the API's words:\n%s", view)
+	}
+	if !strings.Contains(wbPlain(view), "solo") {
+		t.Errorf("the failing read emptied the board:\n%s", view)
+	}
+	// The failure line takes one row of the frame, and the columns spend
+	// exactly the rows it leaves.
+	if got, want := m.fixedHeight(), workBoardFixedH+1; got != want {
+		t.Errorf("fixed height with the failure standing = %d, want %d", got, want)
+	}
+	if n := len(strings.Split(view, "\n")); n != healthy+1 {
+		t.Errorf("the board drew %d lines with the failure standing, want %d:\n%s", n, healthy+1, view)
+	}
+
+	// The first good read clears it: the red and the frame's rows go with it.
+	a.failGET = false
+	wbRound(t, m)
+	view = m.View()
+	if strings.Contains(view, ansiRed+"✗") {
+		t.Error("the red survived a good read")
+	}
+	if strings.Contains(wbPlain(view), "the orchestrator is not answering") {
+		t.Error("the failure's words survived a good read")
+	}
+	if n := len(strings.Split(view, "\n")); n != healthy {
+		t.Errorf("the board drew %d lines after recovery, want %d:\n%s", n, healthy, view)
+	}
+}
+
+// The failure line is one clipped row at every terminal width: a long
+// failure clips inside its own row, keeping its red and the frame's shape,
+// rather than reshaping the frame or being dropped by it.
+func TestWorkBoard_FailureLineClipsToTheFrame(t *testing.T) {
+	a := newWBAPI(t, nil, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	a.failGET = true
+	wbRound(t, m)
+	m.width = 24 // narrow: the failure's words run longer than the frame
+	view := m.View()
+	for i, line := range strings.Split(view, "\n") {
+		if w := lipgloss.Width(line); w > 24 {
+			t.Errorf("line %d is %d columns wide, want at most 24:\n%s", i, w, view)
+		}
+	}
+	if !strings.Contains(view, ansiRed+"✗") {
+		t.Errorf("the clipped failure lost its red mark:\n%s", view)
+	}
+}
+
 func TestWorkBoard_RReadsAtOnce(t *testing.T) {
 	a := newWBAPI(t, nil, nil)
 	m := newWBTestModel(t, a)
