@@ -124,7 +124,13 @@ on stdin — or, where the provider already exists, refresh its secret with
 `agentcore identity api-key-credential-provider update --name
 <harness>-gateway --api-key -`. The provider's name is the harness name with
 underscores replaced by hyphens, plus `-gateway`, so it fits the Harness
-resource's ARN pattern. The command SHALL then run `agentcore add harness`
+resource's ARN pattern. Where the project already carries a harness of the
+same name, the command SHALL replace it before adding: the existing harness
+is removed from the project via the CLI (`agentcore remove harness --name
+<name>`) and its scaffolded `app/<name>/` directory cleared — the CLI
+refuses to re-add a name the project carries, and the scaffold it leaves
+behind blocks the fresh add — so a redeploy runs bare, off the edited
+configuration. The command SHALL then run `agentcore add harness`
 in the project with the harness name, the lite_llm model config
 (`{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>/v1",
 "apiKeyArn":"<provider-arn>"}`), the memory config (`--memory
@@ -167,6 +173,14 @@ the harness's ARN where available.
 - **WHEN** the credential provider already exists in the project
 - **THEN** the provider is refreshed via the CLI's update, the harness is
   added carrying its ARN, and no create is made
+
+#### Scenario: A redeploy replaces an existing harness
+
+- **WHEN** the user runs `spinloop runtime deploy` and the project already
+  carries a harness of the same name
+- **THEN** the existing harness is removed from the project via the CLI, its
+  `app/<name>/` scaffold is cleared, and the harness is added afresh with the
+  resolved configuration and redeployed
 
 #### Scenario: The memory setting is carried by the harness
 

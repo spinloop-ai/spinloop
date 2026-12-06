@@ -53,6 +53,36 @@ func TestValidateProject_RegistryMarker(t *testing.T) {
 	}
 }
 
+func TestProjectHarnessExists(t *testing.T) {
+	dir := t.TempDir()
+	// No registry at all: no harness — the add that follows surfaces the
+	// CLI's own error where there is one.
+	if ProjectHarnessExists(dir, "strands") {
+		t.Error("a project with no registry should read as carrying no harness")
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec := filepath.Join(dir, "agentcore", "agentcore.json")
+	// A registry that does not parse: no harness, for the same reason.
+	if err := os.WriteFile(spec, []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ProjectHarnessExists(dir, "strands") {
+		t.Error("an unparsable registry should read as carrying no harness")
+	}
+	// The registry carries the harness.
+	if err := os.WriteFile(spec, []byte(`{"name":"p","version":2,"harnesses":[{"name":"strands","path":"app/strands"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !ProjectHarnessExists(dir, "strands") {
+		t.Error("a registry carrying the harness should report it")
+	}
+	if ProjectHarnessExists(dir, "other") {
+		t.Error("a registry not carrying the name should not report it")
+	}
+}
+
 func TestValidateProject_PyprojectMarker(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "pyproject.toml"), []byte("[project]\nname = \"p\"\n"), 0o644); err != nil {

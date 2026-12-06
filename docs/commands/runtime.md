@@ -102,7 +102,14 @@ fields. One file, both commands.
    `agentcore identity api-key-credential-provider update --name <harness>-gateway --api-key -`.
    The token is piped to the CLI on stdin in both cases, and never appears
    on a command line or in the arguments.
-4. Runs `agentcore add harness --name <name> --model
+4. Replaces a harness the project already carries under the same name: the
+   CLI refuses to re-add a name the project carries, and the scaffold it
+   leaves in `app/<name>/` blocks the fresh add — so the existing harness is
+   removed from the project (`agentcore remove harness --name <name>`) and
+   its scaffold cleared before the new one is added. A redeploy therefore
+   runs bare, off the edited file; the harness's configuration is what the
+   deploy resolved, never hand edits to the scaffold.
+5. Runs `agentcore add harness --name <name> --model
    '{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>/v1","apiKeyArn":"<provider-arn>"}'
    --memory <json>` — the CLI writes `app/<name>/harness.yaml` and, where
    the deploy resolved one, `system-prompt.md`, and registers the harness in
@@ -112,8 +119,8 @@ fields. One file, both commands.
    (the default) is `{"mode":"managed"}`, the service-managed
    memory the CLI scaffolds by default; `off` is `{"mode":"disabled"}`, so the
    harness runs stateless.
-5. Runs `agentcore deploy`, which packages and provisions the harness.
-6. Reports the harness name, the gateway it carries, how to dispatch through
+6. Runs `agentcore deploy`, which packages and provisions the harness.
+7. Reports the harness name, the gateway it carries, how to dispatch through
    it, and — where `agentcore status --json` answers — the ARN of the
    deployed harness.
 

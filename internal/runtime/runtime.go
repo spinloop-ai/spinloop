@@ -48,6 +48,31 @@ func ValidateProject(dir string) error {
 	return fmt.Errorf("the directory %s is not an AgentCore project (it carries neither %s nor %s)", dir, ProjectMarkers[0], ProjectMarkers[1])
 }
 
+// ProjectHarnessExists reports whether the project's registry — the CLI's
+// agentcore.json — already carries a harness named name. An unreadable or
+// unexpected registry reads as "no harness": the add that follows surfaces
+// the CLI's own already-exists error where there is one.
+func ProjectHarnessExists(dir, name string) bool {
+	data, err := os.ReadFile(filepath.Join(dir, "agentcore", "agentcore.json"))
+	if err != nil {
+		return false
+	}
+	var doc struct {
+		Harnesses []struct {
+			Name string `json:"name"`
+		} `json:"harnesses"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return false
+	}
+	for _, h := range doc.Harnesses {
+		if h.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 // AddHarnessOptions carries the arguments `agentcore add harness` is run
 // with: the harness name, the model alias the harness asks the gateway for,
 // the gateway's OpenAI-compatible base URL — the apiBase the harness carries

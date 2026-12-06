@@ -37,3 +37,8 @@
 - [x] 6.4 Make `spinloop runtime init` create harness.yaml — refusing an existing file unless `--force` — carrying commented examples of the bare, docker and agentcore options, and printing the getting-started instructions; verify with unit tests.
 - [x] 6.5 Update the docs (`docs/commands/runtime.md`, `docs/commands/orchestrator.md`), `AGENTS.md`, and the openspec deltas (`agent-dispatch`, `runtime-deploy`); verify the documented commands run as written.
 - [x] 6.6 Drop the change's stale `strands-harness` delta — the capability's main spec (`openspec/specs/strands-harness/spec.md`) was written on this branch and is a superset of the delta (which also predated the lucinate wording and the rejects-providers requirement), so the delta would have made the archive refuse; verify with `openspec validate --strict`.
+
+## 7. Redeploy fixes (found in live use)
+
+- [x] 7.1 Carry the CLI's mode-tagged memory configuration: the installed AgentCore CLI's harness memory is a tagged union on `mode` (`managed`, `existing`, `disabled`), so `--memory on` maps to `{"mode":"managed"}` and `off` to `{"mode":"disabled"}` — the old `{"managedMemoryConfiguration":{}}` shape was read as an existing-memory reference and failed `agentcore add harness`; verified against the installed CLI's schema and unit tests.
+- [x] 7.2 Replace an existing harness on redeploy: the CLI refuses to re-add a name the project carries, and the scaffold it leaves in `app/<name>/` blocks the fresh add — so `spinloop runtime deploy` removes the existing harness from the project and clears its scaffold before adding, letting a bare redeploy run off the edited harness.yaml; verify with unit tests and the CLI's own remove/add cycle.

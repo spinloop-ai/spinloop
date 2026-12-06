@@ -181,6 +181,55 @@ func TestRuntimeDeploy_HappyPath(t *testing.T) {
 	}
 }
 
+// A redeploy replaces the harness the project already carries: the CLI
+// refuses to re-add a name the project carries, and the scaffold it leaves
+// in app/<name> blocks the fresh add — so the existing harness is removed
+// from the project and its scaffold cleared before the new one is added,
+// carrying the deploy's resolved configuration.
+func TestRuntimeDeploy_ReplacesAnExistingHarness(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	dir := runtimeProject(t)
+	// The project's registry carries the harness, and the scaffold the CLI
+	// scaffolded for it — both replaced by the redeploy.
+	mustWrite(t, filepath.Join(dir, "agentcore", "agentcore.json"), `{"name":"p","version":2,"harnesses":[{"name":"strands","path":"app/strands"}]}`)
+	if err := os.MkdirAll(filepath.Join(dir, "app", "strands"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(dir, "app", "strands", "harness.yaml"), "name: strands\n")
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+
+	stdout := captureStdout(t, func() {
+		if err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", fleet: fleetPath, model: "newmodel", memory: "on"}); err != nil {
+			t.Fatalf("runRuntimeDeploy: %v", err)
+		}
+	})
+	// get, create, remove harness, add harness, deploy.
+	if len(*calls) != 5 {
+		t.Fatalf("CLI invocations = %d, want 5 (get, create, remove, add harness, deploy): %v", len(*calls), *calls)
+	}
+	remove := strings.Join((*calls)[2].Args, " ")
+	if !strings.Contains(remove, "remove harness --name strands") {
+		t.Errorf("third invocation should remove the existing harness: %q", remove)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "app", "strands")); !os.IsNotExist(err) {
+		t.Errorf("the existing scaffold should be cleared, stat error = %v", err)
+	}
+	add := strings.Join((*calls)[3].Args, " ")
+	if !strings.Contains(add, "add harness --name strands") {
+		t.Errorf("fourth invocation should add the harness: %q", add)
+	}
+	if !strings.Contains(add, `"modelId":"newmodel"`) {
+		t.Errorf("the replacement should carry the resolved model: %q", add)
+	}
+	if !strings.Contains(stdout, "replacing it") {
+		t.Errorf("output should say the harness is being replaced:\n%s", stdout)
+	}
+	if (*calls)[4].Args[0] != "deploy" {
+		t.Errorf("fifth invocation = %v, want deploy", (*calls)[4].Args)
+	}
+}
+
 func TestRuntimeDeploy_PassesEverythingThrough(t *testing.T) {
 	calls := stubRuntimeSeams(t)
 	dir := runtimeProject(t)

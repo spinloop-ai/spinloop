@@ -244,7 +244,14 @@ The command:
    <credential>` with literal underscores — which the Harness resource's
    ARN pattern rejects; the deploy therefore creates the provider itself
    and points the harness at its ARN.
-4. Runs `agentcore add harness --name <name> --model '{"provider":"lite_llm",
+4. Replaces a harness the project already carries under the same name: the
+   CLI refuses to re-add a name the project carries, and the scaffold it
+   leaves in `app/<name>/` blocks the fresh add — so the existing harness
+   is removed from the project (`agentcore remove harness --name <name>`)
+   and its scaffold cleared before the new one is added. A redeploy
+   therefore runs bare, off the edited file; the harness's configuration
+   is what the deploy resolved, never hand edits to the scaffold.
+5. Runs `agentcore add harness --name <name> --model '{"provider":"lite_llm",
    "modelId":"<alias>","apiBase":"<gateway-url>/v1","apiKeyArn":"<provider-arn>"}'
    --memory <json> [--system-prompt <instructions>] [--skills <json>]
    [--max-iterations N] [--max-tokens N] [--timeout-seconds N]` in the
@@ -252,9 +259,9 @@ The command:
    and registers the harness in `agentcore.json`. The harness carries the
    credential provider's ARN directly — a resource address, not a secret —
    so no key is piped to the add invocation. The `--memory` value is the memory setting: `on` (the default) is `{"mode":"managed"}`, `off` is `{"mode":"disabled"}`.
-5. Runs `agentcore deploy` in the project (the CLI packages and provisions
+6. Runs `agentcore deploy` in the project (the CLI packages and provisions
    the harness).
-6. Reports the deployed harness's name, the gateway it carries, how the
+7. Reports the deployed harness's name, the gateway it carries, how the
    dispatcher invokes it (`spinloop orchestrator --dispatch agentcore
    --dispatch-agentcore-project <dir> --dispatch-agentcore-harness <name>`),
    and the harness's ARN from `agentcore status` where available.

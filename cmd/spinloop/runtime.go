@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 
 	"github.com/spf13/cobra"
@@ -464,6 +465,21 @@ func runRuntimeDeploy(f runtimeDeployFlags) error {
 	arn, err := ensureCredentialProvider(project, providerName, token)
 	if err != nil {
 		return err
+	}
+	// A redeploy replaces the harness: the CLI refuses to re-add a name the
+	// project already carries, and the scaffold it leaves in app/<name>
+	// blocks the fresh add — so the existing harness is removed from the
+	// project and its scaffold cleared before the new one is added. The
+	// harness's configuration is what the deploy resolved: flags and
+	// harness.yaml, never hand edits to the scaffold.
+	if runtime.ProjectHarnessExists(project, name) {
+		fmt.Printf("The project already carries harness %q — replacing it.\n", name)
+		if err := runRuntimeStep(project, []string{"remove", "harness", "--name", name}, nil); err != nil {
+			return fmt.Errorf("removing the existing harness %q: %v", name, err)
+		}
+		if err := os.RemoveAll(filepath.Join(project, "app", name)); err != nil {
+			return fmt.Errorf("clearing the existing harness's scaffold (app/%s): %v", name, err)
+		}
 	}
 	args, err := runtime.AddHarnessArgs(runtime.AddHarnessOptions{
 		Name:           name,
