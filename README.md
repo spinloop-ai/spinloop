@@ -9,7 +9,7 @@
 
 <p align="center">
   <code>spinloop</code> runs a fleet of LLMs on your own hardware (local, LAN,
-  Tailscale, or a cloud GPU that stops when you do) and works a backlog against
+  Tailscale, or a cloud GPU that starts/stops when you do) and works a backlog against
   it, each item delivered by an agent running against your inference fleet.
   From one file you serve a model, point any coding agent at it, or turn a
   queue of work into changes.
