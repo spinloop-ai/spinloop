@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.61.0] - 2026-12-07
+### Added
+- feat(orchestrator): note item state changes in the kept log, run session-capable launches under a minted session
+
+### Changed
+- build(deps): bump the go-dependencies group with 14 updates
+- docs: improve factory intro
+- refactor: rename orchestrator to factory across the CLI (#345)
+
+### Fixed
+- fix(cloud): read the gateway log tail, not the whole group (#335)
+
 ## [1.60.0] - 2026-12-07
 ### Added
 - feat: add the strands harness and the agentcore dispatch backend (#300)
