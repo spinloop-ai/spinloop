@@ -327,9 +327,11 @@ const GatewayLogTail = 1000
 
 // FetchGatewayLogs reads the deployed gateway's own log group — the group the
 // function's live config names — with the caller's own AWS credentials, keeping
-// the most recent limit events, oldest first. A group that does not exist is
-// an error, not a skip: the gateway is the one log source the fleet has, and a
-// read that found nothing in it is a failed read, not a quiet one.
+// the most recent limit events, oldest first. A zero start reads the tail
+// itself rather than the group's whole history; a non-zero start bounds the
+// window the way a follow's overlap or a --since does. A group that does not
+// exist is an error, not a skip: the gateway is the one log source the fleet
+// has, and a read that found nothing in it is a failed read, not a quiet one.
 func FetchGatewayLogs(ctx context.Context, region, group string, limit int, start time.Time) (LogResult, error) {
 	if group == "" {
 		return LogResult{}, fmt.Errorf("the gateway is not deployed — no log group is known")
@@ -341,16 +343,33 @@ func FetchGatewayLogs(ctx context.Context, region, group string, limit int, star
 	return fetchGatewayGroup(ctx, cloudwatchlogs.NewFromConfig(awsCfg), group, limit, start, region)
 }
 
-// fetchGatewayGroup pages one gateway log group's window, keeping the most
-// recent limit events. CloudWatch returns events oldest first with no "last N"
-// mode, so the cap is applied by trimming the front as the pages arrive: memory
-// stays bounded by limit however much the window holds, and what survives is
-// genuinely the tail. A group that does not exist is reported, not skipped.
+// gatewayTailFloor is the earliest start a newest-first read may ask from:
+// FilterLogEvents refuses StartFromHead=false for a startTime before
+// 2024-01-01. A gateway's log group is always younger than the floor — the
+// gateway itself was deployed after it — so no event the tail could show sits
+// behind it.
+var gatewayTailFloor = time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// fetchGatewayGroup reads one gateway log group's tail, keeping the most
+// recent limit events, oldest first. A zero start is an ask for the tail, not
+// for the group's whole history: FilterLogEvents with no start — a window as
+// wide as the group — is the read that comes back sparse or empty over a large
+// group of sparse streams, and pages a long window for the privilege, so the
+// tail is read newest first from the floor instead, which lands the newest
+// limit events in the first page however much history the group holds, and
+// stops there. A non-zero start reads that window oldest first, trimming the
+// front as the pages arrive: memory stays bounded by limit however much the
+// window holds, and what survives is genuinely the tail. A group that does not
+// exist is reported, not skipped.
 func fetchGatewayGroup(ctx context.Context, api logsAPI, group string, limit int, start time.Time, region string) (LogResult, error) {
+	tail := start.IsZero()
 	in := &cloudwatchlogs.FilterLogEventsInput{
 		LogGroupName: aws.String(group),
 	}
-	if !start.IsZero() {
+	if tail {
+		in.StartTime = aws.Int64(gatewayTailFloor.UnixMilli())
+		in.StartFromHead = aws.Bool(false)
+	} else {
 		in.StartTime = aws.Int64(start.UnixMilli())
 	}
 	var (
@@ -369,12 +388,25 @@ func fetchGatewayGroup(ctx context.Context, api logsAPI, group string, limit int
 		for _, e := range out.Events {
 			kept = append(kept, logEventFrom(e, LogSourceGateway))
 		}
-		// Trim in blocks rather than per event, so the cap costs amortised
-		// constant work over a long window.
-		if limit > 0 && len(kept) >= 2*limit {
-			excess := len(kept) - limit
-			kept = append(kept[:0], kept[excess:]...)
-			dropped += excess
+		if limit > 0 {
+			if tail {
+				// Newest first: everything held once the cap is reached is
+				// the newest there is — keep the first limit and stop, rather
+				// than paging the rest of the group away. The dropped count
+				// is then a floor: events older than the cap are not read, so
+				// they are not counted.
+				if len(kept) >= limit {
+					dropped += len(kept) - limit
+					kept = kept[:limit]
+					break
+				}
+			} else if len(kept) >= 2*limit {
+				// Trim in blocks rather than per event, so the cap costs
+				// amortised constant work over a long window.
+				excess := len(kept) - limit
+				kept = append(kept[:0], kept[excess:]...)
+				dropped += excess
+			}
 		}
 		if out.NextToken == nil || *out.NextToken == "" {
 			break
