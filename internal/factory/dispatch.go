@@ -391,9 +391,12 @@ func (d *Dispatcher) Launch(item Item, node Node, logPath string) (Child, string
 
 // startChild begins the agent as this process's child: its own process
 // group, its working directory the item's, and its output — whatever the
-// outcome — written to the item's log.
+// outcome — written to the item's log. The log is opened append-only: the
+// run notes state changes in the same file while the agent writes to it,
+// and an appending writer is the one that cannot land its next byte over a
+// note another writer appended behind it.
 func startChild(bin string, args []string, dir, logPath string, env []string) (Child, error) {
-	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_TRUNC|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("opening the item's log: %v", err)
 	}
