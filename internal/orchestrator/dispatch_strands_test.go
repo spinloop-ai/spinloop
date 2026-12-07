@@ -10,25 +10,32 @@ import (
 )
 
 // TestOneShot_Strands: the one-shot form for strands is print mode, the
-// wrapper as the agent, the instructions as the prompt.
+// wrapper as the agent, the session the run minted, the instructions as the
+// prompt.
 func TestOneShot_Strands(t *testing.T) {
 	t.Setenv("SPINLOOP_CONFIG_DIR", t.TempDir())
 	form, ok := oneShot["strands"]
 	if !ok {
 		t.Fatal("strands should be in the one-shot table")
 	}
-	args, err := form("spinloop-orchestrator-n", "org/model", "do the thing")
+	if !form.session {
+		t.Error("strands' form should run under a session the run mints")
+	}
+	args, err := form.args("spinloop-orchestrator-n", "org/model", "do the thing", "ses_test123")
 	if err != nil {
 		t.Fatalf("form: %v", err)
 	}
 	if args[0] != "--print" || args[1] != "--agent" {
-		t.Errorf("args = %v, want --print --agent <path> <instructions>", args)
+		t.Errorf("args = %v, want --print --agent <path> --session-id <id> <instructions>", args)
 	}
 	if !strings.HasSuffix(args[2], "spinloop-orchestrator-n.agent.ts") {
 		t.Errorf("--agent path = %q, want the provider's own wrapper", args[2])
 	}
-	if args[3] != "do the thing" {
-		t.Errorf("instructions = %q", args[3])
+	if args[3] != "--session-id" || args[4] != "ses_test123" {
+		t.Errorf("--session-id = %q, want the session the run minted", args[3:] )
+	}
+	if args[5] != "do the thing" {
+		t.Errorf("instructions = %q", args[5])
 	}
 }
 
@@ -53,7 +60,7 @@ func TestDockerLaunch_Strands(t *testing.T) {
 	item := Item{ID: "item-1", Instructions: "do the thing", Dir: dir}
 	node := runningNode("n", "org/model", nil)
 
-	if _, err := l.Launch(item, node, filepath.Join(work, "item-1.log")); err != nil {
+	if _, _, err := l.Launch(item, node, filepath.Join(work, "item-1.log")); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
 	if len(rec.calls) != 1 {

@@ -137,6 +137,51 @@ func LogPathFor(itemsPath, id string) string {
 	return filepath.Join(logDirFor(itemsPath), id+".log")
 }
 
+// interruptedWhy is what a restart's recovery records for an item the prior
+// run left running: the reason the record carries, and the note the item's
+// log gains.
+const interruptedWhy = "the orchestrator stopped while it was running"
+
+// noteClock is the time a state-change note is stamped with. A variable so
+// tests pin the timestamp rather than depend on the clock.
+var noteClock = func() string { return time.Now().UTC().Format(time.RFC3339) }
+
+// noteState appends one state-change note to each of the item's kept logs:
+// the line carries the spinloop: prefix and a timestamp, so it interleaves
+// with the agent's own output in the same file and is never mistaken for
+// it. The append is best-effort by design: the error from the first path
+// that fails is returned for the caller's own log line, and no caller lets
+// it change an item's outcome.
+func noteState(message string, paths ...string) error {
+	line := "spinloop: " + noteClock() + " " + message + "\n"
+	var firstErr error
+	for _, path := range paths {
+		if err := appendNoteLine(path, line); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// appendNoteLine appends one line to a log, creating it where none stands:
+// a note is owed even where the agent never wrote — a launch that failed
+// before its exec, a recovery of a left-running item.
+func appendNoteLine(path, line string) error {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString(line)
+	return err
+}
+
+// isExistingFile reports whether a file stands at path.
+func isExistingFile(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
 // fileStore is the state beside one items file: the state file, the log
 // directory, and the lock.
 type fileStore struct {
@@ -175,20 +220,31 @@ func OpenStore(itemsPath string) (Store, error) {
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	changed := false
+	var recovered []string
 	for id, st := range items {
 		if st.State != StateRunning {
 			continue
 		}
 		st.State = StateFailed
-		st.Why = "the orchestrator stopped while it was running"
+		st.Why = interruptedWhy
 		st.EndedAt = now
 		items[id] = st
 		changed = true
+		recovered = append(recovered, id)
 	}
 	if changed {
 		if err := s.Save(items); err != nil {
 			s.dropLock()
 			return nil, err
+		}
+		// The recovery notes itself in each recovered item's kept log —
+		// the canonical one, where `work logs` and the API read — so a
+		// crash's story is readable beside the agent's output. It goes
+		// nowhere else: at a store's open the item's own directory is not
+		// resolved. Best-effort: a note that cannot be written must not
+		// fail the recovery, and the run's own log does not stand yet.
+		for _, id := range recovered {
+			_ = noteState("failed: "+interruptedWhy, LogPathFor(itemsPath, id))
 		}
 	}
 	return s, nil

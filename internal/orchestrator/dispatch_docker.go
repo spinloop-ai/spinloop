@@ -162,8 +162,10 @@ func (l *dockerLauncher) WithBaseDir(dir string) *dockerLauncher {
 // Launch runs the item against the node inside a container. A failure
 // names the item and the cause — a missing directory, a harness without a
 // single-task form or a docker config mount, a docker failure — and the
-// caller records it failed rather than retrying it.
-func (l *dockerLauncher) Launch(item Item, node Node, logPath string) (Child, error) {
+// caller records it failed rather than retrying it. The second answer is
+// the session ID the launch ran under, empty where the harness's form takes
+// no session.
+func (l *dockerLauncher) Launch(item Item, node Node, logPath string) (Child, string, error) {
 	// resolvePlan is shared with the bare backend, which needs the
 	// orchestrator host's own gateway address unchanged — so the
 	// substitution happens on a local copy of the config, not on
@@ -172,15 +174,15 @@ func (l *dockerLauncher) Launch(item Item, node Node, logPath string) (Child, er
 	cfg.gateway = dockerReachableGateway(l.gateway)
 	plan, err := cfg.resolvePlan(item, node)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	renderer, ok := l.h.(harness.ConfigRenderer)
 	if !ok {
-		return nil, fmt.Errorf("the %q harness cannot render a config for the docker backend", l.h.Name())
+		return nil, "", fmt.Errorf("the %q harness cannot render a config for the docker backend", l.h.Name())
 	}
 	redirect, ok := dockerHarnessRedirects[l.h.Name()]
 	if !ok {
-		return nil, fmt.Errorf("the %q harness has no docker config mount known to the docker backend", l.h.Name())
+		return nil, "", fmt.Errorf("the %q harness has no docker config mount known to the docker backend", l.h.Name())
 	}
 	resolve := func(name string) string {
 		if name == plan.provider.APIKeyEnv {
@@ -190,26 +192,26 @@ func (l *dockerLauncher) Launch(item Item, node Node, logPath string) (Child, er
 	}
 	rendered, err := renderer.RenderProviderConfig(plan.provider, plan.sel, resolve)
 	if err != nil {
-		return nil, fmt.Errorf("rendering the docker config for item %q: %v", item.ID, err)
+		return nil, "", fmt.Errorf("rendering the docker config for item %q: %v", item.ID, err)
 	}
 
 	configDir := ItemConfigDir(plan.dir)
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		return nil, fmt.Errorf("item %q's docker config directory %s: %v", item.ID, configDir, err)
+		return nil, "", fmt.Errorf("item %q's docker config directory %s: %v", item.ID, configDir, err)
 	}
 	configFile := filepath.Join(configDir, filepath.Base(redirect.file))
 	if err := os.WriteFile(configFile, rendered, 0o600); err != nil {
-		return nil, fmt.Errorf("item %q's docker config %s: %v", item.ID, configFile, err)
+		return nil, "", fmt.Errorf("item %q's docker config %s: %v", item.ID, configFile, err)
 	}
 
 	// resolvePlan (above) has already created the workspace subdirectory.
 	workspace, err := filepath.Abs(ItemWorkspaceDir(plan.dir))
 	if err != nil {
-		return nil, fmt.Errorf("resolving item %q's workspace directory: %v", item.ID, err)
+		return nil, "", fmt.Errorf("resolving item %q's workspace directory: %v", item.ID, err)
 	}
 	absConfigFile, err := filepath.Abs(configFile)
 	if err != nil {
-		return nil, fmt.Errorf("resolving item %q's docker config %s: %v", item.ID, configFile, err)
+		return nil, "", fmt.Errorf("resolving item %q's docker config %s: %v", item.ID, configFile, err)
 	}
 
 	bin, runArgs, wrapEnv := wrapCommand(l.h.Command(), plan.args, l.harnessConfig)
@@ -254,9 +256,9 @@ func (l *dockerLauncher) Launch(item Item, node Node, logPath string) (Child, er
 
 	child, err := l.run(args, name, logPath)
 	if err != nil {
-		return nil, fmt.Errorf("item %q: %v", item.ID, err)
+		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
 	}
-	return withItemLogCopy(wrapChild(child, l.harnessConfig), logPath, ItemLogFile(plan.dir)), nil
+	return withItemLogCopy(wrapChild(child, l.harnessConfig), logPath, ItemLogFile(plan.dir)), plan.sessionID, nil
 }
 
 // dockerContainerName is the container name a launch runs under: unique

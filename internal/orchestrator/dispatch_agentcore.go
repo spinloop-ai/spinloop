@@ -82,15 +82,17 @@ func (l *agentcoreLauncher) WithBaseDir(dir string) *agentcoreLauncher {
 // AWS never blocks the run's admission. A failure names the item and the
 // cause — a missing directory — and the caller records it failed rather
 // than retrying it; a resolution or invocation failure ends the child, and
-// Wait reports it.
-func (l *agentcoreLauncher) Launch(item Item, node Node, logPath string) (Child, error) {
+// Wait reports it. The second answer is the session ID the invocation runs
+// under: the run notes it beside the node, the way a launched harness's
+// does, and the kept log carries it in the invocation's own JSON.
+func (l *agentcoreLauncher) Launch(item Item, node Node, logPath string) (Child, string, error) {
 	dir, err := resolveItemDir(l.dispatchConfig, item)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	sessionID, err := newSessionID()
+	sessionID, err := newAgentcoreSessionID()
 	if err != nil {
-		return nil, fmt.Errorf("item %q: %v", item.ID, err)
+		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	child := &agentcoreChild{cancel: cancel, done: make(chan struct{})}
@@ -98,7 +100,7 @@ func (l *agentcoreLauncher) Launch(item Item, node Node, logPath string) (Child,
 		defer close(child.done)
 		child.setErr(l.runItem(ctx, item, logPath, sessionID))
 	}()
-	return withItemLogCopy(child, logPath, ItemLogFile(dir)), nil
+	return withItemLogCopy(child, logPath, ItemLogFile(dir)), sessionID, nil
 }
 
 // runItem works one item end to end: it resolves the harness, invokes it
@@ -424,11 +426,13 @@ func CheckAgentcoreDeployment(project string) error {
 	return err
 }
 
-// newSessionID makes the session id one invocation runs under: a random v4
-// UUID, the shape the AgentCore CLI gives each of its invocations, and well
-// inside the service's 33-to-100-character bounds. A fresh session per item:
-// one item's work never continues another's conversation.
-func newSessionID() (string, error) {
+// newAgentcoreSessionID makes the session id one invocation runs under: a
+// random v4 UUID, the shape the AgentCore CLI gives each of its
+// invocations, and well inside the service's 33-to-100-character bounds. A
+// fresh session per item: one item's work never continues another's
+// conversation. The launch returns it, so the item's log notes the session
+// beside the node, the way a launched harness's does.
+func newAgentcoreSessionID() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", fmt.Errorf("making a session id: %v", err)

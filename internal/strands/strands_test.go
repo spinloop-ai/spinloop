@@ -245,8 +245,8 @@ func TestNames_StableOrder(t *testing.T) {
 }
 
 func TestAgentArgs_AndWithAgentPath(t *testing.T) {
-	args := AgentArgs("/host/wrapper.agent.ts", "do the thing")
-	want := []string{"--print", "--agent", "/host/wrapper.agent.ts", "do the thing"}
+	args := AgentArgs("/host/wrapper.agent.ts", "ses_test123", "do the thing")
+	want := []string{"--print", "--agent", "/host/wrapper.agent.ts", "--session-id", "ses_test123", "do the thing"}
 	if strings.Join(args, " ") != strings.Join(want, " ") {
 		t.Errorf("args = %v, want %v", args, want)
 	}
@@ -258,8 +258,8 @@ func TestAgentArgs_AndWithAgentPath(t *testing.T) {
 	if rewritten[1] != "--agent" {
 		t.Errorf("--agent flag = %q", rewritten[1])
 	}
-	if rewritten[3] != "do the thing" {
-		t.Errorf("instructions = %q", rewritten[3])
+	if rewritten[5] != "do the thing" {
+		t.Errorf("instructions = %q", rewritten[5])
 	}
 }
 

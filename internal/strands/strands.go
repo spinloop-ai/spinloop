@@ -316,10 +316,11 @@ func Names() ([]string, error) {
 }
 
 // AgentArgs returns the strands one-shot args with the given wrapper path:
-// the CLI in print mode, the wrapper as the agent, the instructions as the
-// prompt.
-func AgentArgs(wrapperPath, instructions string) []string {
-	return []string{"--print", "--agent", wrapperPath, instructions}
+// the CLI in print mode, the wrapper as the agent, the session id the run
+// minted for the launch — a fresh id starts a fresh session, which the
+// harness persists under it — and the instructions as the prompt.
+func AgentArgs(wrapperPath, sessionID, instructions string) []string {
+	return []string{"--print", "--agent", wrapperPath, "--session-id", sessionID, instructions}
 }
 
 // WithAgentPath returns args with the --agent path replaced by path — the

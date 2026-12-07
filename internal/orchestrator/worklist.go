@@ -208,6 +208,10 @@ func (w *WorkList) consumeAborts() map[string]bool {
 				fl.child.Kill()
 				<-fl.done
 			}
+			// The child has ended, so the note follows its final output.
+			w.mu.Lock()
+			w.note(fl.item, "aborted, back in the backlog")
+			w.mu.Unlock()
 			suppressed[id] = true
 		}
 		os.Remove(filepath.Join(abortsDirFor(w.itemsPath), id))
@@ -269,7 +273,7 @@ func (w *WorkList) pass(topo Topology, suppressed map[string]bool) {
 			continue // the limits hold the line until a slot frees
 		}
 		node := nodes[0]
-		child, err := w.dispatch.Launch(item, node, w.store.LogPath(item.ID))
+		child, sessionID, err := w.dispatch.Launch(item, node, w.store.LogPath(item.ID))
 		if err != nil {
 			w.records[item.ID] = ItemState{
 				State: StateFailed, Why: err.Error(), Node: node.Name,
@@ -278,6 +282,7 @@ func (w *WorkList) pass(topo Topology, suppressed map[string]bool) {
 			w.log.Info("item failed to launch",
 				slog.String("item", item.ID),
 				slog.String("error", err.Error()))
+			w.note(item, "failed to launch: "+err.Error())
 			continue // the rest of the backlog goes on
 		}
 		fl := &flight{item: item, node: node, child: child, done: make(chan struct{})}
@@ -289,6 +294,11 @@ func (w *WorkList) pass(topo Topology, suppressed map[string]bool) {
 		w.log.Info("item launched",
 			slog.String("item", item.ID),
 			slog.String("node", node.Name))
+		launchNote := "running on " + node.Name
+		if sessionID != "" {
+			launchNote += ", session " + sessionID
+		}
+		w.note(item, launchNote)
 		go func(id string, f *flight) {
 			err := f.child.Wait()
 			close(f.done)
@@ -333,6 +343,11 @@ func (w *WorkList) finish(r result) {
 		slog.String("item", r.id),
 		slog.String("node", fl.node.Name),
 		slog.String("state", st.State))
+	if r.err == nil {
+		w.note(fl.item, "done")
+	} else {
+		w.note(fl.item, "failed: "+r.err.Error())
+	}
 }
 
 // save writes the records to the store; a failure is logged, the way the
@@ -388,11 +403,16 @@ func (w *WorkList) inflightCount() int {
 }
 
 // dropFlight frees one finished child's slot, where the abort has not taken
-// it up first.
+// it up first. The clean interrupt's note goes here: the item's record is
+// already gone — the run put it back in the backlog — and the agent's final
+// output is kept.
 func (w *WorkList) dropFlight(id string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	delete(w.inflight, id)
+	if it, ok := w.itemByIDLocked(id); ok {
+		w.note(it, "interrupted, back in the backlog")
+	}
 }
 
 // killFlights ends every still-running child hard, after the grace a Stop
@@ -589,6 +609,9 @@ func (w *WorkList) Abort(id string) error {
 
 	w.mu.Lock()
 	delete(w.stopping, id)
+	// The child has ended, so the note follows its final output: the item
+	// is back in the backlog, the run admitting it on a later pass.
+	w.note(fl.item, "aborted, back in the backlog")
 	w.mu.Unlock()
 	return nil
 }
@@ -614,6 +637,11 @@ func (w *WorkList) Retry(id string) error {
 	delete(w.records, id)
 	w.saveLocked()
 	w.log.Info("item retried", slog.String("item", id))
+	// The kept output stands until the new attempt writes over it; the note
+	// goes onto it now, so the log reads the item's way back to the backlog.
+	if it, found := w.itemByIDLocked(id); found {
+		w.note(it, "retried, back in the backlog")
+	}
 	return nil
 }
 
@@ -621,6 +649,9 @@ func (w *WorkList) Retry(id string) error {
 // state, the caller holding the lock: ok false where the id is not in
 // flight. The API's abort and the marker's consumption both take the item
 // out this way, and the stop of the child goes on after the lock is free.
+// The item's log is noted once the child has ended — the abort's paths note
+// it themselves, after the wait, so the line follows the agent's final
+// output rather than splitting it.
 func (w *WorkList) detachLocked(id string) (*flight, bool) {
 	fl, ok := w.inflight[id]
 	if !ok {
@@ -635,15 +666,43 @@ func (w *WorkList) detachLocked(id string) (*flight, bool) {
 	return fl, true
 }
 
+// note appends one state-change line about an item to its kept logs: the
+// canonical log beside the items file always, and the item's own directory
+// copy where it already stands — the copy is written when the agent ends, so
+// a note made before the first end finds none, and one made after keeps the
+// two in step. A note's failure is logged to the run's own log and changes
+// nothing else: the notes are best-effort, and an item's outcome stands
+// without them. The caller holds the lock, so two notes can never interleave
+// with each other — however they interleave with the agent's own writes,
+// which is the point.
+func (w *WorkList) note(item Item, message string) {
+	paths := []string{w.store.LogPath(item.ID)}
+	if copy := ItemLogFile(ResolveItemDir(w.baseDir, item.Dir)); isExistingFile(copy) {
+		paths = append(paths, copy)
+	}
+	if err := noteState(message, paths...); err != nil {
+		w.log.Error("noting the state change in the item's log",
+			slog.String("item", item.ID),
+			slog.String("error", err.Error()))
+	}
+}
+
 // carries reports whether the items view holds the id, the caller holding
 // the lock.
 func (w *WorkList) carries(id string) bool {
+	_, ok := w.itemByIDLocked(id)
+	return ok
+}
+
+// itemByIDLocked finds the item the view carries under id, the caller
+// holding the lock.
+func (w *WorkList) itemByIDLocked(id string) (Item, bool) {
 	for _, it := range w.items {
 		if it.ID == id {
-			return true
+			return it, true
 		}
 	}
-	return false
+	return Item{}, false
 }
 
 // writeItemsFile writes the items back to the items file, atomically: the

@@ -701,7 +701,7 @@ func TestDispatch_RunsTheAgentOneShotInTheItemsWorkspaceDirectory(t *testing.T) 
 
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
-	child, err := d.Launch(
+	child, _, err := d.Launch(
 		Item{ID: "a", Instructions: "fix the parser", Dir: work},
 		runningNode("gpu-a", "org/model", nil),
 		filepath.Join(work, "a.log"),
@@ -780,7 +780,7 @@ func TestDispatch_TheKeptLogIsAlsoCopiedToTheItemsOwnDirectory(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	logPath := filepath.Join(work, "a.log")
-	child, err := d.Launch(
+	child, _, err := d.Launch(
 		Item{ID: "a", Instructions: "fix the parser", Dir: work},
 		runningNode("gpu-a", "org/model", nil),
 		logPath,
@@ -818,7 +818,7 @@ func TestDispatch_ABaseDirResolvesTheItemsRelativeDirectory(t *testing.T) {
 
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false).WithBaseDir(base)
-	child, err := d.Launch(
+	child, _, err := d.Launch(
 		Item{ID: "a", Instructions: "fix the parser", Dir: "parser"},
 		runningNode("gpu-a", "org/model", nil),
 		filepath.Join(work, "a.log"),
@@ -851,7 +851,7 @@ func TestDispatch_ABaseDirLeavesAnAbsoluteItemDirUnaffected(t *testing.T) {
 
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false).WithBaseDir(base)
-	child, err := d.Launch(
+	child, _, err := d.Launch(
 		Item{ID: "a", Instructions: "fix the parser", Dir: work},
 		runningNode("gpu-a", "org/model", nil),
 		filepath.Join(work, "a.log"),
@@ -891,7 +891,7 @@ func TestDispatch_TheChildsPWDVariableCarriesTheItemsWorkspaceDirectory(t *testi
 
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
-	child, err := d.Launch(
+	child, _, err := d.Launch(
 		Item{ID: "a", Instructions: "fix the parser", Dir: itemDir},
 		runningNode("gpu-a", "org/model", nil),
 		filepath.Join(work, "a.log"),
@@ -914,7 +914,7 @@ func TestDispatch_TheChildsPWDVariableCarriesTheItemsWorkspaceDirectory(t *testi
 func TestDispatch_MissingDirectoryFailsNamingTheItem(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: stubAgent(t)}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
-	_, err := d.Launch(
+	_, _, err := d.Launch(
 		Item{ID: "ghost", Instructions: "do", Dir: "/nonexistent/dir"},
 		runningNode("n", "org/m", nil),
 		filepath.Join(t.TempDir(), "ghost.log"),
@@ -940,7 +940,7 @@ func TestDispatch_AMissingDirectoryIsCreatedWhereTheCommandSaysTo(t *testing.T) 
 
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", true)
-	child, err := d.Launch(
+	child, _, err := d.Launch(
 		Item{ID: "a", Instructions: "do", Dir: missing},
 		runningNode("n", "org/m", nil),
 		filepath.Join(work, "a.log"),
@@ -975,7 +975,7 @@ func TestDispatch_ADirectoryItCannotCreateFailsNamingTheItem(t *testing.T) {
 
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", true)
-	_, err := d.Launch(
+	_, _, err := d.Launch(
 		Item{ID: "a", Instructions: "do", Dir: filepath.Join(takeThePath, "dir")},
 		runningNode("n", "org/m", nil),
 		filepath.Join(work, "a.log"),
@@ -991,7 +991,7 @@ func TestDispatch_ADirectoryItCannotCreateFailsNamingTheItem(t *testing.T) {
 func TestDispatch_AHarnessWithoutASingleTaskFormFailsNamingIt(t *testing.T) {
 	h := &fakeHarness{name: "lucinate", bin: stubAgent(t)}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
-	_, err := d.Launch(
+	_, _, err := d.Launch(
 		Item{ID: "a", Instructions: "do", Dir: t.TempDir()},
 		runningNode("n", "org/m", nil),
 		filepath.Join(t.TempDir(), "a.log"),
@@ -1007,13 +1007,101 @@ func TestDispatch_AHarnessWithoutASingleTaskFormFailsNamingIt(t *testing.T) {
 func TestDispatch_ANodeWithNoModelFailsNamingIt(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: stubAgent(t)}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
-	_, err := d.Launch(
+	_, _, err := d.Launch(
 		Item{ID: "a", Instructions: "do", Dir: t.TempDir()},
 		stoppedNode("n", "", nil),
 		filepath.Join(t.TempDir(), "a.log"),
 	)
 	if err == nil || !strings.Contains(err.Error(), "node n") {
 		t.Errorf("a node with no model to run against should fail naming it, got %v", err)
+	}
+}
+
+// argsSeam is the start seam that records the args a launch runs with: what
+// the dispatch asked the harness for, in order.
+type argsSeam struct {
+	mu   sync.Mutex
+	args []string
+}
+
+func (s *argsSeam) start(bin string, args []string, dir, logPath string, env []string) (Child, error) {
+	s.mu.Lock()
+	s.args = args
+	s.mu.Unlock()
+	return newFakeChild(nil, nil), nil
+}
+
+func (s *argsSeam) joined() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(s.args, " ")
+}
+
+func TestDispatch_OpencodeRunsUnderTheSessionTheRunMints(t *testing.T) {
+	h := &fakeHarness{name: "opencode", bin: "unused"}
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
+	seam := &argsSeam{}
+	d.start = seam.start
+
+	_, sessionID, err := d.Launch(
+		Item{ID: "a", Instructions: "do a", Dir: t.TempDir()},
+		runningNode("n", "org/m", nil),
+		filepath.Join(t.TempDir(), "a.log"),
+	)
+	if err != nil {
+		t.Fatalf("the launch should succeed: %v", err)
+	}
+	if !strings.HasPrefix(sessionID, "ses_") {
+		t.Errorf("the launch should run under a ses_ session, got %q", sessionID)
+	}
+	if joined := seam.joined(); !strings.Contains(joined, "--session "+sessionID) {
+		t.Errorf("the launch should carry --session %q, got:\n%s", sessionID, joined)
+	}
+}
+
+func TestDispatch_PiLaunchesCarryNoSession(t *testing.T) {
+	h := &fakeHarness{name: "pi", bin: "unused"}
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
+	seam := &argsSeam{}
+	d.start = seam.start
+
+	_, sessionID, err := d.Launch(
+		Item{ID: "a", Instructions: "do a", Dir: t.TempDir()},
+		runningNode("n", "org/m", nil),
+		filepath.Join(t.TempDir(), "a.log"),
+	)
+	if err != nil {
+		t.Fatalf("the launch should succeed: %v", err)
+	}
+	if sessionID != "" {
+		t.Errorf("Pi's form takes no session, got %q", sessionID)
+	}
+	if joined := seam.joined(); strings.Contains(joined, "--session") {
+		t.Errorf("Pi's launch should carry no session, got:\n%s", joined)
+	}
+}
+
+func TestDispatch_EachLaunchRunsAsItsOwnSession(t *testing.T) {
+	h := &fakeHarness{name: "opencode", bin: "unused"}
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
+	d.start = (&argsSeam{}).start
+
+	item := Item{ID: "a", Instructions: "do a", Dir: t.TempDir()}
+	node := runningNode("n", "org/m", nil)
+	logPath := filepath.Join(t.TempDir(), "a.log")
+	_, first, err := d.Launch(item, node, logPath)
+	if err != nil {
+		t.Fatalf("the first launch should succeed: %v", err)
+	}
+	_, second, err := d.Launch(item, node, logPath)
+	if err != nil {
+		t.Fatalf("the second launch should succeed: %v", err)
+	}
+	if first == "" || second == "" {
+		t.Errorf("every opencode launch runs under a session, got %q and %q", first, second)
+	}
+	if first == second {
+		t.Errorf("a retry should run as a new session, both launches ran as %q", first)
 	}
 }
 

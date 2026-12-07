@@ -114,7 +114,7 @@ func TestAgentcoreLaunch_InvokesTheDeployedHarness(t *testing.T) {
 	node := runningNode("n", "org/model", nil)
 	logPath := filepath.Join(work, "item-1.log")
 
-	child, err := l.Launch(item, node, logPath)
+	child, _, err := l.Launch(item, node, logPath)
 	if err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestAgentcoreLaunch_ResolvesTheArnOncePerRun(t *testing.T) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		child, err := l.Launch(Item{ID: id, Instructions: "x", Dir: dir}, node, filepath.Join(work, id+".log"))
+		child, _, err := l.Launch(Item{ID: id, Instructions: "x", Dir: dir}, node, filepath.Join(work, id+".log"))
 		if err != nil {
 			t.Fatalf("Launch %s: %v", id, err)
 		}
@@ -204,7 +204,7 @@ func TestAgentcoreLaunch_FailureNamesTheItem(t *testing.T) {
 	item := Item{ID: "missing", Instructions: "x", Dir: filepath.Join(t.TempDir(), "nope")}
 	node := runningNode("n", "org/model", nil)
 
-	if _, err := l.Launch(item, node, filepath.Join(t.TempDir(), "log")); err == nil {
+	if _, _, err := l.Launch(item, node, filepath.Join(t.TempDir(), "log")); err == nil {
 		t.Error("Launch with a missing directory should fail")
 	} else if !strings.Contains(err.Error(), "missing") {
 		t.Errorf("error should name the item: %v", err)
@@ -219,7 +219,7 @@ func TestAgentcoreLaunch_ResolveFailureEndsTheItem(t *testing.T) {
 	node := runningNode("n", "org/model", nil)
 	logPath := filepath.Join(t.TempDir(), "log")
 
-	child, err := l.Launch(item, node, logPath)
+	child, _, err := l.Launch(item, node, logPath)
 	if err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
@@ -254,7 +254,7 @@ func TestAgentcoreLaunch_InvokeFailureEndsTheItem(t *testing.T) {
 	item := Item{ID: "item-1", Instructions: "x", Dir: dir}
 	node := runningNode("n", "org/model", nil)
 
-	child, err := l.Launch(item, node, filepath.Join(t.TempDir(), "log"))
+	child, _, err := l.Launch(item, node, filepath.Join(t.TempDir(), "log"))
 	if err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
@@ -276,7 +276,7 @@ func TestAgentcoreLaunch_StreamFailureEndsTheItem(t *testing.T) {
 	item := Item{ID: "item-1", Instructions: "x", Dir: dir}
 	node := runningNode("n", "org/model", nil)
 
-	child, err := l.Launch(item, node, filepath.Join(t.TempDir(), "log"))
+	child, _, err := l.Launch(item, node, filepath.Join(t.TempDir(), "log"))
 	if err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
@@ -297,7 +297,7 @@ func TestAgentcoreLaunch_StopEndsTheItemAndKeepsWhatReached(t *testing.T) {
 	node := runningNode("n", "org/model", nil)
 	logPath := filepath.Join(t.TempDir(), "log")
 
-	child, err := l.Launch(item, node, logPath)
+	child, _, err := l.Launch(item, node, logPath)
 	if err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
@@ -336,7 +336,7 @@ func TestAgentcoreLauncher_WithBaseDir(t *testing.T) {
 	}
 	item := Item{ID: "item-1", Instructions: "x", Dir: "relative"}
 	node := runningNode("n", "org/model", nil)
-	child, err := l.Launch(item, node, filepath.Join(t.TempDir(), "log"))
+	child, _, err := l.Launch(item, node, filepath.Join(t.TempDir(), "log"))
 	if err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
@@ -568,7 +568,7 @@ func TestCheckAgentcoreDeployment(t *testing.T) {
 func TestNewSessionID(t *testing.T) {
 	seen := map[string]bool{}
 	for i := 0; i < 100; i++ {
-		id, err := newSessionID()
+		id, err := newAgentcoreSessionID()
 		if err != nil {
 			t.Fatal(err)
 		}
