@@ -88,10 +88,10 @@ same list.
 spinloop work logs --url http://127.0.0.1:4010 fix-parser
 ```
 
-Prints an item's kept agent output through the API's log path. An item with
-no output yet — still `backlog`, or `running` with nothing written so far —
-prints as empty, not a fault. An id the run does not carry is refused,
-naming it.
+Prints an item's kept output — its agent's, and the orchestrator's
+`spinloop: `-prefixed state notes — through the API's log path. An item with
+nothing in its log yet — still `backlog`, with no launch noted — prints as
+empty, not a fault. An id the run does not carry is refused, naming it.
 
 ```sh
 spinloop work logs --url http://127.0.0.1:4010 fix-parser -f

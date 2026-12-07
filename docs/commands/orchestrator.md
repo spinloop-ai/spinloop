@@ -78,9 +78,21 @@ Beside the items file:
 work.yaml            the items
 work.yaml.state.json the record: one entry per item that is running or has ended
 work.yaml.lock       what keeps a second orchestrator off the file
-work.yaml.logs/      one log per item, its agent's output
+work.yaml.logs/      one log per item: its agent's output, and the run's own
+                     notes about the item
 work.yaml.aborts/    the abort markers left beside the file, while they stand
 ```
+
+The run notes every state change it makes to an item in its log, as a line
+prefixed `spinloop: ` and stamped with a timestamp, so it interleaves with
+the agent's own output and is never mistaken for it: `running on <node>`
+(where a launch that runs under a session also carries the session ID it ran
+under — see [How an item runs](#how-an-item-runs)), `failed to launch:
+<cause>`, `done`
+or `failed: <why>`, `aborted`/`retried`/`interrupted, back in the backlog`,
+and the recovery's own line where a crashed run's left-running item is
+recorded failed. The notes are best-effort: one that cannot be written is
+carried in the run's own log and changes nothing about the item.
 
 And inside each item's own directory (`dir` in the items file):
 
@@ -97,7 +109,9 @@ own files elsewhere in `dir` are left alone. `config/` only appears under
 the docker backend, and only while the item runs. `log` is a static copy, not a live one: `work logs`/the work list API
 read the canonical copy beside the items file, which streams while the
 agent runs; `<dir>/log` is written once the agent ends, so the item's own
-directory carries everything about its launch on its own. `work remove`
+directory carries everything about its launch on its own. The run's
+state-change notes go to the canonical copy always, and to `<dir>/log` too
+where it already stands, so the two stay in step. `work remove`
 takes both `config/` and `log` out with the item's kept output —
 `workspace/` is left alone, since it can hold real output an operator
 wants to keep.
@@ -141,7 +155,7 @@ shows in that state, not `backlog`.
 | ---- | ------- |
 | `GET /health` | That the orchestrator is up. It touches no file and no work on purpose — it is how you tell the orchestrator down from the fleet down. |
 | `GET /v1/items` | The work list: every item the file carries, in the file's order, each with its record — the item's fields, its `backlog`/`running`/`done`/`failed` state, the node a running one is on, when it started and ended, and the reason a failed one failed. An item with no record is `backlog`. |
-| `GET /v1/items/{id}/log` | The item's kept agent output, as it was kept. An item that wrote none is answered as having none (`"log": null`), not as a fault. |
+| `GET /v1/items/{id}/log` | The item's kept output, as it was kept — the agent's own, plus the run's `spinloop: `-prefixed state notes. An item that wrote none is answered as having none (`"log": null`), not as a fault. |
 | `POST /v1/items` | Add an item to the file and the backlog: the file's validation on its fields, and the file stays a valid items file after the write. |
 | `DELETE /v1/items/{id}` | Take an item out of the work list: the items file, its record, and its kept output, all of it. |
 | `POST /v1/items/{id}/abort` | Stop a running item's agent the way a clean interrupt stops it — the polite signal, the grace, then the hard end — and put the item back in the backlog, where the run admits it again on a later pass. |
@@ -227,6 +241,20 @@ to reach, one otherwise blocks the item forever, or is auto-rejected off a
 terminal, silently stopping the agent from doing the item's own work. Every
 one-shot launch trusts every tool the item's instructions call for — there is
 no way, at dispatch time, to know which ones it will need.
+
+A launch that runs under a session carries the session ID the run mints for
+it, and the item's log notes the ID beside the node, so the session an item's
+agent ran as is readable from the kept output. opencode's launch carries
+`--session` (the run mints `ses_` plus random hex, matching opencode's own
+session schema, and opencode creates the session if it does not exist);
+strands' carries `--session-id` (a fresh ID starting a fresh session, which
+the harness persists under it); a retry runs as a new session either way. The
+mechanism is harness-agnostic: a harness that runs under a session opts into
+it in the dispatch's one-shot table; Pi, which has no way to take a session
+ID, carries none and notes none. The `agentcore` backend mints its own
+session per invocation — a v4 UUID, the shape the service gives — and its
+launch line notes it the same way, beside the session its kept log already
+carries.
 
 The node an item takes is the fleet's own routing, read through the gateway:
 an item matches a node only where every tag it names is one the node carries;

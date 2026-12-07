@@ -1,6 +1,8 @@
 package orchestrator
 
 import (
+	crand "crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -31,34 +33,81 @@ func HasOneShotForm(harnessName string) bool {
 	return ok
 }
 
+// oneShotForm is a harness's non-interactive single-task form, and whether
+// the form runs under a session.
+type oneShotForm struct {
+	// session says the form runs under a session ID the orchestrator mints
+	// for the launch, which the dispatch carries and the launch returns:
+	// opencode's --session creates the session if it does not exist, and
+	// strands' --session-id names the session the harness persists, so the
+	// run names the session and the item's log carries it. The mechanism is
+	// harness-agnostic in the table — a harness that runs under a session
+	// opts in here, and one that cannot take a session takes none.
+	session bool
+	// args builds the form's arguments, given the provider key, the model,
+	// the instructions, and — where the form runs under a session — the
+	// session ID the run minted for the launch.
+	args func(providerKey, model, instructions, sessionID string) ([]string, error)
+}
+
 // oneShot is the harness's non-interactive single-task form, given the
 // provider key, the model, and the instructions. A harness not in the table
 // has no single-task form the orchestrator knows, and a launch for it fails
 // naming it.
-var oneShot = map[string]func(providerKey, model, instructions string) ([]string, error){
-	"opencode": func(key, model, instructions string) ([]string, error) {
-		// --auto: with no terminal to answer one, a permission prompt
-		// opencode raises otherwise blocks forever, or — off a terminal —
-		// is auto-rejected, which silently stops the agent from doing the
-		// item's own work rather than failing loudly. There is no
-		// dispatch-time way to know which tools an item's instructions
-		// will need, so every one-shot launch trusts them all.
-		return []string{"run", "-m", key + "/" + model, "--auto", instructions}, nil
+var oneShot = map[string]oneShotForm{
+	"opencode": {
+		session: true,
+		args: func(key, model, instructions, sessionID string) ([]string, error) {
+			// --auto: with no terminal to answer one, a permission prompt
+			// opencode raises otherwise blocks forever, or — off a terminal —
+			// is auto-rejected, which silently stops the agent from doing the
+			// item's own work rather than failing loudly. There is no
+			// dispatch-time way to know which tools an item's instructions
+			// will need, so every one-shot launch trusts them all.
+			//
+			// --session: the session ID the run minted, which opencode
+			// creates if it does not exist — the item's agent runs as that
+			// session, and the item's log carries its ID.
+			return []string{"run", "-m", key + "/" + model, "--session", sessionID, "--auto", instructions}, nil
+		},
 	},
-	"pi": func(key, model, instructions string) ([]string, error) {
-		return []string{"--print", "--model", key + "/" + model, instructions}, nil
+	"pi": {
+		// Pi's form takes no session: it has no way to take one, so a
+		// launch for it carries none and notes none.
+		args: func(key, model, instructions, sessionID string) ([]string, error) {
+			return []string{"--print", "--model", key + "/" + model, instructions}, nil
+		},
 	},
 	// strands launches the generated wrapper in print mode; the wrapper's
-	// path is the provider's own, resolved at launch time.
-	"strands": func(key, model, instructions string) ([]string, error) {
-		path, err := strands.WrapperPath(key)
-		if err != nil {
-			return nil, fmt.Errorf("resolving the strands wrapper path: %v", err)
-		}
-		return strands.AgentArgs(path, instructions), nil
+	// path is the provider's own, resolved at launch time. --session-id
+	// names the session the run minted: a fresh ID starts a fresh session,
+	// persisted under it the way every strands run is.
+	"strands": {
+		session: true,
+		args: func(key, model, instructions, sessionID string) ([]string, error) {
+			path, err := strands.WrapperPath(key)
+			if err != nil {
+				return nil, fmt.Errorf("resolving the strands wrapper path: %v", err)
+			}
+			return strands.AgentArgs(path, sessionID, instructions), nil
+		},
 	},
 	// lucinate's one-shot form (send) takes the agent its saved state names,
 	// which the orchestrator does not hold, so it has no entry here.
+}
+
+// newSessionID mints the session ID a launch under a session runs as: ses_
+// plus random hex. opencode mints its own session IDs the same way — ses_
+// plus a descending, time-sortable suffix — and its session schema validates
+// the prefix and the character set; a created session carries the ID it was
+// given, so the run's own mint names the session the agent runs as. strands
+// takes any ID it is given and persists the session under it.
+func newSessionID() (string, error) {
+	var raw [13]byte
+	if _, err := crand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("minting the session ID: %v", err)
+	}
+	return "ses_" + hex.EncodeToString(raw[:]), nil
 }
 
 // Child is a launched agent: what the loop holds on to, reaps, and stops.
@@ -72,12 +121,13 @@ type Child interface {
 }
 
 // Launcher starts an admitted item's harness and returns the Child that
-// tracks it: what the loop holds on to, reaps, and stops. Each backend
-// chooses how and where that process actually runs — a bare host process,
-// a container — behind the one method; everything above it (admission,
-// matching, abort, state) works the same regardless.
+// tracks it: what the loop holds on to, reaps, and stops — and the session
+// ID the launch ran under, where the harness's form runs under one, empty
+// otherwise. Each backend chooses how and where that process actually runs —
+// a bare host process, a container — behind the one method; everything above
+// it (admission, matching, abort, state) works the same regardless.
 type Launcher interface {
-	Launch(item Item, node Node, logPath string) (Child, error)
+	Launch(item Item, node Node, logPath string) (Child, string, error)
 }
 
 // dispatchConfig is what every launcher backend needs to resolve a launch
@@ -112,13 +162,15 @@ type dispatchConfig struct {
 // launchPlan is what every backend needs before it diverges into how the
 // process actually runs: the item's resolved directory (see
 // ResolveItemDir), the args a one-shot harness runs with, the catalogue
-// provider its config carries, and the selection that provider is written
-// under.
+// provider its config carries, the selection that provider is written
+// under, and the session ID a launch under a session runs as (empty where
+// the harness takes none).
 type launchPlan struct {
-	dir      string
-	args     []string
-	provider *catalog.Provider
-	sel      spinloop.Selection
+	dir       string
+	args      []string
+	provider  *catalog.Provider
+	sel       spinloop.Selection
+	sessionID string
 }
 
 // resolveItemDir resolves the item's directory (see ResolveItemDir), checks
@@ -157,6 +209,17 @@ func (cfg dispatchConfig) resolvePlan(item Item, node Node) (launchPlan, error) 
 	if !ok {
 		return launchPlan{}, fmt.Errorf("the %q harness has no single-task form the orchestrator can run", cfg.h.Name())
 	}
+	// A launch under a session runs as the session the run minted for it. A
+	// launch that cannot mint one fails the item, naming it and the cause:
+	// the dispatch never runs without its session.
+	var sessionID string
+	if form.session {
+		id, serr := newSessionID()
+		if serr != nil {
+			return launchPlan{}, fmt.Errorf("item %q: %v", item.ID, serr)
+		}
+		sessionID = id
+	}
 	model := node.ModelName()
 	if model == "" {
 		return launchPlan{}, fmt.Errorf("node %s reports no model to run item %q against", node.Name, item.ID)
@@ -185,11 +248,17 @@ func (cfg dispatchConfig) resolvePlan(item Item, node Node) (launchPlan, error) 
 		BaseURL:     fleet.EndpointBaseURL(cfg.gateway),
 		DisplayName: catalog.CloudProviderLabel("Gateway", cfg.gatewayLabel),
 	}
-	args, err := form(key, model, item.Instructions)
+	args, err := form.args(key, model, item.Instructions, sessionID)
 	if err != nil {
 		return launchPlan{}, err
 	}
-	return launchPlan{dir: dir, args: args, provider: p, sel: sel}, nil
+	return launchPlan{
+		dir:       dir,
+		args:      args,
+		provider:  p,
+		sel:       sel,
+		sessionID: sessionID,
+	}, nil
 }
 
 // sortedEnvPairs returns m as NAME=VALUE pairs in a stable, sorted order —
@@ -262,11 +331,12 @@ func (d *Dispatcher) WithBaseDir(dir string) *Dispatcher {
 // Launch runs the item against the node as a bare process. A failure names
 // the item and the cause — a missing directory, a harness without a
 // single-task form, an apply the harness refused — and the caller records
-// it failed rather than retrying it.
-func (d *Dispatcher) Launch(item Item, node Node, logPath string) (Child, error) {
+// it failed rather than retrying it. The second answer is the session ID
+// the launch ran under, empty where the harness's form takes no session.
+func (d *Dispatcher) Launch(item Item, node Node, logPath string) (Child, string, error) {
 	plan, err := d.resolvePlan(item, node)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	// The block references the gateway's token as a managed token file, not
 	// as an environment reference: opencode resolves a reference in the
@@ -278,10 +348,10 @@ func (d *Dispatcher) Launch(item Item, node Node, logPath string) (Child, error)
 	tokenKey := fleet.GatewayProviderKey(d.gatewayLabel)
 	tokenPath, terr := config.GatewayTokenPath(tokenKey)
 	if terr != nil {
-		return nil, terr
+		return nil, "", terr
 	}
 	if terr := config.WriteGatewayToken(tokenKey, d.token); terr != nil {
-		return nil, fmt.Errorf("writing the gateway token file for item %q: %v", item.ID, terr)
+		return nil, "", fmt.Errorf("writing the gateway token file for item %q: %v", item.ID, terr)
 	}
 	plan.sel.APIKeyFile = tokenPath
 	resolve := func(name string) string {
@@ -300,7 +370,7 @@ func (d *Dispatcher) Launch(item Item, node Node, logPath string) (Child, error)
 	_, err = d.h.Apply(plan.provider, plan.sel, 0, 0, false, resolve)
 	d.mu.Unlock()
 	if err != nil {
-		return nil, fmt.Errorf("applying the gateway's provider for item %q: %v", item.ID, err)
+		return nil, "", fmt.Errorf("applying the gateway's provider for item %q: %v", item.ID, err)
 	}
 
 	var env []string
@@ -314,9 +384,9 @@ func (d *Dispatcher) Launch(item Item, node Node, logPath string) (Child, error)
 	bin, args, extraEnv := wrapCommand(d.h.Command(), plan.args, d.harnessConfig)
 	child, err := d.start(bin, args, ItemWorkspaceDir(plan.dir), logPath, append(env, extraEnv...))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return withItemLogCopy(wrapChild(child, d.harnessConfig), logPath, ItemLogFile(plan.dir)), nil
+	return withItemLogCopy(wrapChild(child, d.harnessConfig), logPath, ItemLogFile(plan.dir)), plan.sessionID, nil
 }
 
 // startChild begins the agent as this process's child: its own process
