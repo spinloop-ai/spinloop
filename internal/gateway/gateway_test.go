@@ -269,9 +269,6 @@ func cfgForOf(t *testing.T, table map[string]inference.DeployConfig, refused map
 	}
 }
 
-// intPtr is a pointer to an int, for a declared limit.
-func intPtr(n int) *int { return &n }
-
 // post sends one completion request to a handler and returns the reply.
 func post(t *testing.T, h http.Handler, token string, body string) (*http.Response, string) {
 	t.Helper()
@@ -760,7 +757,6 @@ func TestTopologyReportsTheFleet(t *testing.T) {
 	cfg.Nodes[0].Tags = map[string]string{"gpu": "a100", "region": "eu"}
 	cfg.Nodes[1].Tags = map[string]string{"cpu": "big"}
 	cfg.Prefer = fleet.PreferActive
-	cfg.Concurrency = &fleet.Concurrency{Total: intPtr(4), Tags: map[string]int{"gpu=a100": 2}}
 	h := New(cfg, "", Options{ConfigFor: cfgForOf(t,
 		map[string]inference.DeployConfig{"cpu-a": {Runner: "llamacpp", ModelID: "org/cold"}},
 		nil)})
@@ -771,12 +767,6 @@ func TestTopologyReportsTheFleet(t *testing.T) {
 	}
 	if topo.Prefer != "active" {
 		t.Errorf("prefer should be the file's, got %q", topo.Prefer)
-	}
-	if topo.Concurrency == nil || topo.Concurrency.Total == nil || *topo.Concurrency.Total != 4 {
-		t.Errorf("the fleet-wide limit should be the file's, got %+v", topo.Concurrency)
-	}
-	if got := topo.Concurrency.Tags["gpu=a100"]; got != 2 {
-		t.Errorf("the tag limit should be the file's, got %d", got)
 	}
 	if len(topo.Nodes) != 2 || topo.Nodes[0].Name != "gpu-a" || topo.Nodes[1].Name != "cpu-a" {
 		t.Fatalf("nodes should be in the file's order, got %+v", topo.Nodes)
@@ -848,7 +838,7 @@ func TestTopologySettingsAbsentWhereUndeclared(t *testing.T) {
 		t.Error("an undeclared preference should be absent, not default-filled")
 	}
 	if _, ok := raw["concurrency"]; ok {
-		t.Error("an undeclared concurrency section should be absent")
+		t.Error("the topology carries no concurrency limits: they are the factory's own to declare")
 	}
 	var nodes []json.RawMessage
 	if err := json.Unmarshal(raw["nodes"], &nodes); err != nil {

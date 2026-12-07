@@ -204,7 +204,7 @@ func (m workBoardModel) selectedIndex() int {
 // card is one item: its id (and priority, where it has one) on the bar,
 // its instructions clipped to the card, and a meta line stating its
 // state in the colour that reports it, beside what that state means —
-// the node and elapsed time of a running item, the end of an ended one.
+// the model and elapsed time of a running item, the end of an ended one.
 func (m workBoardModel) card(v factory.ItemView, selected bool, w int, now time.Time) string {
 	inner := w - 2
 	bar := dashClip(workBoardCardBar(v, inner), inner)
@@ -256,13 +256,13 @@ func workBoardStateColour(state string) string {
 }
 
 // workBoardCardMeta is a card's third line: the state word as the work
-// list colours it, and beside it what the state carries — the node and
+// list colours it, and beside it what the state carries — the model and
 // the time a running item has been up, the end of an ended item.
 func workBoardCardMeta(v factory.ItemView, now time.Time, inner int) string {
 	state := workListColouredState(v.State, true)
 	switch v.State {
 	case factory.StateRunning:
-		extra := v.Node
+		extra := v.Model
 		if e := workBoardElapsed(v.StartedAt, now); e != "" {
 			if extra != "" {
 				extra += "  "
@@ -523,7 +523,7 @@ func (m workBoardModel) detailFields() []string {
 	}
 	add("dir", v.Dir)
 	add("tags", strings.Join(v.Tags, "  "))
-	add("node", v.Node)
+	add("model", v.Model)
 	add("started", workBoardClock(v.StartedAt))
 	add("ended", workBoardClock(v.EndedAt))
 	if v.State == factory.StateFailed && v.Why != "" {
@@ -664,7 +664,7 @@ func (m workBoardModel) priorityFormBox() string {
 	return style.Render(b.String())
 }
 
-// formBox is the modal: the five fields with their labels, the active one
+// formBox is the modal: the six fields with their labels, the active one
 // marked and its caret standing in it, the API's refusal of the last send
 // where there is one, and the keys the form answers to.
 func (m workBoardModel) formBox() string {

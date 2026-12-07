@@ -1,11 +1,12 @@
 // spinloop factory: works a backlog of work items against a fleet at a
-// pace the fleet can absorb. It holds the items, reads the fleet's topology
-// from the fleet's gateway, admits items while the fleet's declared limits
-// allow, and runs each admitted item as a one-shot agent of the active
-// harness whose inference goes through that same gateway. The loop, the
-// state beside the items file, and the dispatch live in
-// internal/factory; this command resolves the gateway, its token, and
-// the harness, and holds the process's lifecycle.
+// pace its own config declares. It holds the items, admits items while its
+// declared limits allow, and runs each admitted item as a one-shot agent of
+// the active harness whose inference goes through the fleet's gateway — the
+// gateway routes each request by the model the item names, so the run knows
+// the fleet only as the gateway it dispatches to. The loop, the state beside
+// the items file, and the dispatch live in internal/factory; this
+// command resolves the gateway, its token, and the harness, and holds the
+// process's lifecycle.
 
 package main
 
@@ -34,33 +35,47 @@ func factoryCmd() *cobra.Command {
 	var loopback bool
 	var dispatchBackend, dispatchImage, factoryConfigPath string
 	var dispatchAgentcoreProject, dispatchAgentcoreHarness string
+	var concurrencyFlag int
 	c := &cobra.Command{
 		Use:   "factory",
-		Short: "work a backlog of items against the fleet, at the fleet's pace",
-		Long: `works a backlog of work items against the fleet at a pace the fleet
-can absorb: it reads the fleet's topology from the fleet's gateway,
-admits an item while the fleet's declared concurrency limits allow, and
-runs each admitted item as a one-shot agent of the active harness in the
-item's own directory, the agent's inference going through the same
-gateway. It runs in the foreground, the way spinloop gateway does: the
-signal is the only exit, and a clean interrupt puts its in-flight items
-back in the backlog, none lost, none run twice.
+		Short: "work a backlog of items against the fleet, at the run's own pace",
+		Long: `works a backlog of work items against the fleet at a pace the run's
+own config declares: it admits an item while the limits its factory.yaml
+declares (or --concurrency, for the total) allow, and runs each admitted
+item as a one-shot agent of the active harness in the item's own directory,
+the agent's inference going through the fleet's gateway. It runs in the
+foreground, the way spinloop gateway does: the signal is the only exit, and
+a clean interrupt puts its in-flight items back in the backlog, none lost,
+none run twice.
+
+The run knows the fleet only as the gateway it dispatches to: it reads no
+topology, holds no node token and no engine key, and contacts no node. The
+gateway routes each agent's requests by the model the item names, waking a
+node where the fleet allows. The gateway is checked only for whether it
+answers — at startup and on each pass — and a gateway that stops answering
+ends the run, its in-flight items back in the backlog.
 
 It reads the fleet file, where there is one, only to find the gateway: its
-address, and the section's token variable where no flag names one. The
-gateway is the run's only view of the fleet, and it holds no node token and
-no engine key. The items file is a list of items,
-each with an id, the instructions its agent is given, and the directory
-the agent works in:
+address, and the section's token variable where no flag names one. The items
+file is a list of items, each with an id, the instructions its agent is
+given, the directory the agent works in, and the model the agent runs
+against:
 
     - id: fix-the-parser
       instructions: fix the failing tests
       dir: ./parser
+      model: org/model
 
-An item names the tags of the nodes it may run on, and a priority, higher
-first. What it keeps — one record per item, and each agent's output —
-lives beside the items file: <file>.state.json and <file>.logs/. An item
-that has ended is not run again on a restart.
+An item names the tags that pace it — the labels the run's per-tag
+concurrency limits count — and a priority, higher first. What it keeps —
+one record per item, and each agent's output — lives beside the items file:
+<file>.state.json and <file>.logs/. An item that has ended is not run again
+on a restart.
+
+The pace comes from harness.yaml's concurrency section — a total, and
+per-tag limits — with --concurrency overriding the total, the way --harness
+and --dispatch override their fields. Where no limit is declared, the run
+admits without a declared bound.
 
 While it works, the factory serves the work list — the items, their
 state, and each agent's kept output — over HTTP, the gateway's server
@@ -84,7 +99,7 @@ without a separate call to spinloop work list.`,
 			if err != nil {
 				return err
 			}
-			return runFactoryCommand(gateway, gatewayLabel, itemsPath, token, harnessName, c.Flags().Changed("harness"), logLevel, createItemDirs, listenAddr, apiToken, apiTokenFile, dispatchBackend, c.Flags().Changed("dispatch"), dispatchImage, factoryConfigPath, dispatchAgentcoreProject, c.Flags().Changed("dispatch-agentcore-project"), dispatchAgentcoreHarness, c.Flags().Changed("dispatch-agentcore-harness"))
+			return runFactoryCommand(gateway, gatewayLabel, itemsPath, token, harnessName, c.Flags().Changed("harness"), logLevel, createItemDirs, listenAddr, apiToken, apiTokenFile, dispatchBackend, c.Flags().Changed("dispatch"), dispatchImage, factoryConfigPath, dispatchAgentcoreProject, c.Flags().Changed("dispatch-agentcore-project"), dispatchAgentcoreHarness, c.Flags().Changed("dispatch-agentcore-harness"), concurrencyFlag, c.Flags().Changed("concurrency"))
 		},
 	}
 
@@ -106,6 +121,7 @@ without a separate call to spinloop work list.`,
 	fs.StringVar(&dispatchAgentcoreProject, "dispatch-agentcore-project", "", "the AgentCore project the agentcore backend invokes — the project spinloop runtime deploy deploys into; only meaningful with --dispatch agentcore")
 	fs.StringVar(&dispatchAgentcoreHarness, "dispatch-agentcore-harness", "", "the harness the agentcore backend invokes (the name it was deployed under); only meaningful with --dispatch agentcore")
 	fs.StringVar(&factoryConfigPath, "factory-config", "", "the factory.yaml to read (default: factory.yaml beside the items file, where one exists)")
+	fs.IntVar(&concurrencyFlag, "concurrency", 0, "the most items the run may have in flight at once, overriding factory.yaml's concurrency total (per-tag limits are factory.yaml's alone)")
 	compRegister(c, "items", compFiles)
 	compRegister(c, "harness", compHarnessNames)
 	compRegister(c, "log-level", compLogLevel)
@@ -179,12 +195,21 @@ func factoryListenAddr(listen string, listenExplicit, loopback bool) (string, er
 // and then the work list API standing before the run's first pass, the way
 // the gateway has its handler in before a signal can arrive, held until the
 // signal ends the run and the server goes down with it.
-func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName string, harnessChanged bool, logLevel string, createItemDirs bool, listenAddr, apiToken, apiTokenFile, dispatchBackend string, dispatchChanged bool, dispatchImage, factoryConfigPath, dispatchAgentcoreProject string, dispatchAgentcoreProjectChanged bool, dispatchAgentcoreHarness string, dispatchAgentcoreHarnessChanged bool) error {
+func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName string, harnessChanged bool, logLevel string, createItemDirs bool, listenAddr, apiToken, apiTokenFile, dispatchBackend string, dispatchChanged bool, dispatchImage, factoryConfigPath, dispatchAgentcoreProject string, dispatchAgentcoreProjectChanged bool, dispatchAgentcoreHarness string, dispatchAgentcoreHarnessChanged bool, concurrencyFlag int, concurrencyChanged bool) error {
 	hc, err := factory.LoadFactoryConfig(factoryConfigPath, itemsPath)
 	if err != nil {
 		return err
 	}
 	if err := factory.CheckFactoryEnvCollision(hc.Env); err != nil {
+		return err
+	}
+
+	// --concurrency, given explicitly, wins over factory.yaml's concurrency
+	// total, the way --harness and --dispatch win over their fields; the
+	// section's per-tag limits, where it declares any, still bound the items
+	// carrying their tags.
+	limits, err := resolveConcurrency(hc, concurrencyFlag, concurrencyChanged)
+	if err != nil {
 		return err
 	}
 
@@ -302,12 +327,13 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 
 	go srv.Serve(ln)
 	runErr := factory.Run(ctx, factory.Config{
-		Gateway:    gatewayAddr,
-		ItemsPath:  itemsPath,
-		Topologist: factory.NewGatewayTopologist(gatewayAddr, token),
-		Dispatcher: dispatch,
-		Log:        logger,
-		WorkList:   wl,
+		Gateway:     gatewayAddr,
+		ItemsPath:   itemsPath,
+		Health:      factory.NewGatewayHealth(gatewayAddr, token),
+		Concurrency: limits,
+		Dispatcher:  dispatch,
+		Log:         logger,
+		WorkList:    wl,
 	})
 	// The run is over — a clean interrupt, or a gateway that stopped
 	// answering: take the server down before the store's lock goes.
@@ -315,6 +341,31 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	srv.Shutdown(shutdownCtx)
 	cancel()
 	return runErr
+}
+
+// resolveConcurrency resolves the pace the run works its backlog at:
+// factory.yaml's concurrency section, with --concurrency's total winning
+// over the section's where the flag is given — the way --harness and
+// --dispatch win over their fields. The section's per-tag limits, where it
+// declares any, stand whatever the flag says: a scalar flag cannot express
+// them. The resolved limits are validated here, so a flag or a file that
+// names a limit the run cannot honour is refused before an item is worked.
+func resolveConcurrency(hc factory.FactoryConfig, flag int, changed bool) (*factory.Concurrency, error) {
+	limits := hc.Concurrency
+	if changed {
+		resolved := factory.Concurrency{}
+		if limits != nil {
+			resolved.Tags = limits.Tags
+		}
+		resolved.Total = &flag
+		limits = &resolved
+	}
+	if limits != nil {
+		if err := limits.Validate(); err != nil {
+			return nil, fmt.Errorf("--concurrency: %v", err)
+		}
+	}
+	return limits, nil
 }
 
 // printFactoryStartupWorkList prints the run's view of the items the

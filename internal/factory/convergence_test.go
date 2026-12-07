@@ -27,13 +27,12 @@ func workListWithLoop(t *testing.T, h *fakeHarness, rec *launchRecorder, content
 // of an abort marker, pass by pass: the agent stopped, the record and the
 // marker gone, the item out of the pass that took it up, in the next.
 func TestConsumeAborts_TheMarkerStopsTheItemAndHoldsThePass(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	factory, end := holdingFactory()
 	rec := &launchRecorder{factory: factory}
 	wl, path := workListWithLoop(t, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 1 {
 		t.Fatalf("the item is in flight before the ask: %d launches", rec.launchCount())
 	}
@@ -57,11 +56,11 @@ func TestConsumeAborts_TheMarkerStopsTheItemAndHoldsThePass(t *testing.T) {
 	}
 	wl.reap() // the stopped child's result stands nowhere: the slot is gone
 
-	wl.pass(topo, suppressed)
+	wl.pass(suppressed)
 	if rec.launchCount() != 1 {
 		t.Errorf("the pass that took the marker up does not re-admit: %d launches", rec.launchCount())
 	}
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 2 {
 		t.Errorf("the next pass admits it again: %d launches", rec.launchCount())
 	}
@@ -92,7 +91,6 @@ func (c *stubbornChild) Kill() {
 // the agent does not end on the polite signal: the grace, then the hard end,
 // the record and the marker gone all the same.
 func TestConsumeAborts_TheGraceRunsOutAndTheHardEndComes(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	child := &stubbornChild{release: make(chan struct{})}
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
@@ -100,7 +98,7 @@ func TestConsumeAborts_TheGraceRunsOutAndTheHardEndComes(t *testing.T) {
 	}}
 	wl, path := workListWithLoop(t, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if err := RequestAbort(path, "a"); err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +125,6 @@ func TestConsumeAborts_TheGraceRunsOutAndTheHardEndComes(t *testing.T) {
 // end, and a pass landing in that moment must not launch a second agent into
 // the same item while the first is still on its way out.
 func TestAPIAbort_APassMidStopDoesNotRelaunch(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	child := &stubbornChild{release: make(chan struct{})}
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
@@ -135,7 +132,7 @@ func TestAPIAbort_APassMidStopDoesNotRelaunch(t *testing.T) {
 	}}
 	wl, _ := workListWithLoop(t, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 1 {
 		t.Fatalf("the item is in flight before the abort: %d launches", rec.launchCount())
 	}
@@ -159,7 +156,7 @@ func TestAPIAbort_APassMidStopDoesNotRelaunch(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 1 {
 		t.Errorf("a pass while the old agent is still stopping must not relaunch: %d launches", rec.launchCount())
 	}
@@ -169,7 +166,7 @@ func TestAPIAbort_APassMidStopDoesNotRelaunch(t *testing.T) {
 		t.Fatalf("abort: %v", err)
 	}
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 2 {
 		t.Errorf("once the old agent has ended, the next pass admits it again: %d launches", rec.launchCount())
 	}
@@ -179,13 +176,12 @@ func TestAPIAbort_APassMidStopDoesNotRelaunch(t *testing.T) {
 // item that is running, the agent runs to its end, and the record goes with
 // it out of the state once it is no longer in flight.
 func TestPrune_AnInFlightItemTheFileLetGoKeepsItsRecord(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	factory, end := holdingFactory()
 	rec := &launchRecorder{factory: factory}
 	wl, path := workListWithLoop(t, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 1 {
 		t.Fatalf("the item is in flight before the file lets go: %d launches", rec.launchCount())
 	}
@@ -196,7 +192,7 @@ func TestPrune_AnInFlightItemTheFileLetGoKeepsItsRecord(t *testing.T) {
 	if err := wl.refreshItems(); err != nil {
 		t.Fatal(err)
 	}
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	wl.mu.Lock()
 	st, recorded := wl.records["a"]
 	wl.mu.Unlock()
@@ -220,7 +216,7 @@ func TestPrune_AnInFlightItemTheFileLetGoKeepsItsRecord(t *testing.T) {
 		t.Errorf("the item ran to its end, recorded done: %+v (recorded %v)", st, recorded)
 	}
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	wl.mu.Lock()
 	_, recorded = wl.records["a"]
 	wl.mu.Unlock()
@@ -240,7 +236,7 @@ func TestConsumeAborts_AMarkerForAnItemNotInFlight(t *testing.T) {
 	wl, path := workListWithLoop(t, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
 
 	wl.mu.Lock()
-	wl.records["a"] = ItemState{State: StateDone, Node: "n", EndedAt: "2026-09-14T00:00:00Z"}
+	wl.records["a"] = ItemState{State: StateDone, EndedAt: "2026-09-14T00:00:00Z"}
 	wl.mu.Unlock()
 
 	if err := RequestAbort(path, "a"); err != nil {
@@ -265,12 +261,10 @@ func TestConsumeAborts_AMarkerForAnItemNotInFlight(t *testing.T) {
 // running, the command's marker beside the file, the run's pass taking it up,
 // and the item back in the backlog where the next pass admits it.
 func TestLoop_ANewPassTakesUpTheMarker(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}})
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	factory, _ := holdingFactory()
 	rec := &launchRecorder{factory: factory}
-	cfg, path := testConfig(t, topo, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+	cfg, path := testConfig(t, &fakeHealth{}, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -320,13 +314,11 @@ func TestLoop_ANewPassTakesUpTheMarker(t *testing.T) {
 // the record of an item that is out of the file and out of flight goes, and
 // the id that went out can come back in and be worked.
 func TestLoop_ARemovedItemsRecordIsDropped(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}})
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
 		return newFakeChild(nil, nil), nil
 	}}
-	cfg, path := testConfig(t, topo, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+	cfg, path := testConfig(t, &fakeHealth{}, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
 
 	err := loopRun(t, cfg, func(sf stateFile) bool {
 		return sf.Items["a"].State == StateDone

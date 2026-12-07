@@ -171,6 +171,7 @@ type workAddBody struct {
 	ID           string   `json:"id"`
 	Instructions string   `json:"instructions"`
 	Dir          string   `json:"dir"`
+	Model        string   `json:"model"`
 	Tags         []string `json:"tags"`
 	Priority     int      `json:"priority"`
 }
@@ -178,7 +179,7 @@ type workAddBody struct {
 // workAddCmd builds `work add`.
 func workAddCmd() *cobra.Command {
 	var base, apiToken, apiTokenFile string
-	var id, instructions, dir string
+	var id, instructions, dir, model string
 	var tags []string
 	var priority int
 	c := &cobra.Command{
@@ -186,9 +187,9 @@ func workAddCmd() *cobra.Command {
 		Short: "add an item to the factory's work list",
 		Long: `adds an item to the factory's work list: the item's fields
 come from the flags, sent to the work list API the factory serves, and
-the API applies the items file's validation on them — the instructions and
-the working directory present, the tags well-formed key=value pairs, no key
-named twice — and its own refusals.
+the API applies the items file's validation on them — the instructions, the
+working directory and the model present, the tags well-formed key=value
+pairs, no key named twice — and its own refusals.
 
 An id the file already carries is refused, naming it, and an id the state
 beside the file has recorded done or failed is refused too, naming the
@@ -204,7 +205,7 @@ reads the way the API states it.`,
 				return err
 			}
 			body := workAddBody{
-				ID: id, Instructions: instructions, Dir: dir,
+				ID: id, Instructions: instructions, Dir: dir, Model: model,
 				Tags: tags, Priority: priority,
 			}
 			if _, err := workRequest(b, token, http.MethodPost, "/v1/items", body); err != nil {
@@ -219,6 +220,7 @@ reads the way the API states it.`,
 	fs.StringVar(&id, "id", "", "the item's id")
 	fs.StringVar(&instructions, "instructions", "", "the instructions the item's agent is given")
 	fs.StringVar(&dir, "dir", "", "the directory the agent works in")
+	fs.StringVar(&model, "model", "", "the model the item's agent runs against, as the gateway serves it")
 	fs.StringArrayVar(&tags, "tag", nil, "a tag the item carries, key=value; repeatable")
 	fs.IntVar(&priority, "priority", 0, "the item's priority, higher first")
 	return c
@@ -233,7 +235,7 @@ func workListCmd() *cobra.Command {
 		Short:   "report the factory's work list",
 		Long: `reports every item in the factory's work list with its record,
 in the file's order: the item's id, its state — backlog, running, done or
-failed — the node a running item runs on, and when it started and ended, one
+failed — the model it runs against, and when it started and ended, one
 plain line per item, a dash where a value is absent.
 
 The list reads the work list API the factory serves: the run's view of
@@ -277,15 +279,15 @@ colour is drawn only where there is a terminal to draw it on.`,
 // workListLine is one item's line: the columns a program can split, tab
 // separated for a program to consume off a terminal.
 func workListLine(v factory.ItemView, tty bool) string {
-	node, started, ended := workListDashed(v)
-	return v.ID + "\t" + workListColouredState(v.State, tty) + "\t" + node + "\t" + started + "\t" + ended
+	model, started, ended := workListDashed(v)
+	return v.ID + "\t" + workListColouredState(v.State, tty) + "\t" + model + "\t" + started + "\t" + ended
 }
 
-// workListDashed is an item's node, start and end, each "-" where absent.
-func workListDashed(v factory.ItemView) (node, started, ended string) {
-	node, started, ended = v.Node, v.StartedAt, v.EndedAt
-	if node == "" {
-		node = "-"
+// workListDashed is an item's model, start and end, each "-" where absent.
+func workListDashed(v factory.ItemView) (model, started, ended string) {
+	model, started, ended = v.Model, v.StartedAt, v.EndedAt
+	if model == "" {
+		model = "-"
 	}
 	if started == "" {
 		started = "-"
@@ -293,7 +295,7 @@ func workListDashed(v factory.ItemView) (node, started, ended string) {
 	if ended == "" {
 		ended = "-"
 	}
-	return node, started, ended
+	return model, started, ended
 }
 
 // workListColouredState is a state in its colour where tty, plain otherwise.
@@ -314,21 +316,21 @@ func workListColouredState(state string, tty bool) string {
 }
 
 // workListHeadings names the table's columns, in column order.
-var workListHeadings = [5]string{"ID", "STATE", "NODE", "STARTED", "ENDED"}
+var workListHeadings = [5]string{"ID", "STATE", "MODEL", "STARTED", "ENDED"}
 
 // workListTable is the work list as a table for a terminal: a heading row,
 // then each column as wide as its widest value — the heading included — so a
 // long id does not throw the rest of the row out of line the way a fixed
 // terminal tab stop would.
 func workListTable(items []factory.ItemView) string {
-	idW, stateW, nodeW, startedW := len(workListHeadings[0]), len(workListHeadings[1]), len(workListHeadings[2]), len(workListHeadings[3])
+	idW, stateW, modelW, startedW := len(workListHeadings[0]), len(workListHeadings[1]), len(workListHeadings[2]), len(workListHeadings[3])
 	rows := make([][5]string, len(items))
 	for i, v := range items {
-		node, started, ended := workListDashed(v)
-		rows[i] = [5]string{v.ID, v.State, node, started, ended}
+		model, started, ended := workListDashed(v)
+		rows[i] = [5]string{v.ID, v.State, model, started, ended}
 		idW = max(idW, len(v.ID))
 		stateW = max(stateW, len(v.State))
-		nodeW = max(nodeW, len(node))
+		modelW = max(modelW, len(model))
 		startedW = max(startedW, len(started))
 	}
 	var b strings.Builder
@@ -339,20 +341,20 @@ func workListTable(items []factory.ItemView) string {
 	b.WriteString(h[1])
 	b.WriteString(strings.Repeat(" ", stateW-len(h[1])+2))
 	b.WriteString(h[2])
-	b.WriteString(strings.Repeat(" ", nodeW-len(h[2])+2))
+	b.WriteString(strings.Repeat(" ", modelW-len(h[2])+2))
 	b.WriteString(h[3])
 	b.WriteString(strings.Repeat(" ", startedW-len(h[3])+2))
 	b.WriteString(h[4])
 	b.WriteString(ansiReset)
 	b.WriteByte('\n')
 	for _, r := range rows {
-		id, state, node, started, ended := r[0], r[1], r[2], r[3], r[4]
+		id, state, model, started, ended := r[0], r[1], r[2], r[3], r[4]
 		b.WriteString(id)
 		b.WriteString(strings.Repeat(" ", idW-len(id)+2))
 		b.WriteString(workListColouredState(state, true))
 		b.WriteString(strings.Repeat(" ", stateW-len(state)+2))
-		b.WriteString(node)
-		b.WriteString(strings.Repeat(" ", nodeW-len(node)+2))
+		b.WriteString(model)
+		b.WriteString(strings.Repeat(" ", modelW-len(model)+2))
 		b.WriteString(started)
 		b.WriteString(strings.Repeat(" ", startedW-len(started)+2))
 		b.WriteString(ended)

@@ -68,14 +68,13 @@ func TestDockerLaunch_RendersAScopedConfigPerItem(t *testing.T) {
 	if err := os.MkdirAll(dirB, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	itemA := Item{ID: "a", Instructions: "do a", Dir: dirA}
-	itemB := Item{ID: "b", Instructions: "do b", Dir: dirB}
-	node := runningNode("n", "org/model", nil)
+	itemA := Item{ID: "a", Instructions: "do a", Dir: dirA, Model: "org/model"}
+	itemB := Item{ID: "b", Instructions: "do b", Dir: dirB, Model: "org/model"}
 
-	if _, _, err := l.Launch(itemA, node, filepath.Join(work, "a.log")); err != nil {
+	if _, _, err := l.Launch(itemA, filepath.Join(work, "a.log")); err != nil {
 		t.Fatalf("Launch a: %v", err)
 	}
-	if _, _, err := l.Launch(itemB, node, filepath.Join(work, "b.log")); err != nil {
+	if _, _, err := l.Launch(itemB, filepath.Join(work, "b.log")); err != nil {
 		t.Fatalf("Launch b: %v", err)
 	}
 
@@ -115,8 +114,8 @@ func TestDockerLaunch_TheKeptLogIsAlsoCopiedToTheItemsOwnDirectory(t *testing.T)
 		t.Fatal(err)
 	}
 
-	item := Item{ID: "a", Instructions: "do a", Dir: itemDir}
-	child, _, err := l.Launch(item, runningNode("n", "org/model", nil), logPath)
+	item := Item{ID: "a", Instructions: "do a", Dir: itemDir, Model: "org/model"}
+	child, _, err := l.Launch(item, logPath)
 	if err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
@@ -141,8 +140,8 @@ func TestDockerLaunch_ABaseDirResolvesTheItemsRelativeDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	item := Item{ID: "a", Instructions: "do a", Dir: "parser"}
-	if _, _, err := l.Launch(item, runningNode("n", "org/model", nil), filepath.Join(work, "a.log")); err != nil {
+	item := Item{ID: "a", Instructions: "do a", Dir: "parser", Model: "org/model"}
+	if _, _, err := l.Launch(item, filepath.Join(work, "a.log")); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
 
@@ -168,11 +167,10 @@ func TestDockerLaunch_BuildsTheExpectedInvocation(t *testing.T) {
 	if err := os.MkdirAll(itemDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	item := Item{ID: "a", Instructions: "fix it", Dir: itemDir}
-	node := runningNode("gpu-1", "org/model", nil)
+	item := Item{ID: "a", Instructions: "fix it", Dir: itemDir, Model: "org/model"}
 	logPath := filepath.Join(work, "a.log")
 
-	_, sessionID, err := l.Launch(item, node, logPath)
+	_, sessionID, err := l.Launch(item, logPath)
 	if err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
@@ -226,8 +224,8 @@ func TestDockerLaunch_ALoopbackGatewayReachesTheContainerViaDockerInternal(t *te
 	rec := &dockerRunRecorder{}
 	l.run = rec.run
 
-	item := Item{ID: "a", Instructions: "do", Dir: work}
-	if _, _, err := l.Launch(item, runningNode("n", "org/model", nil), filepath.Join(work, "a.log")); err != nil {
+	item := Item{ID: "a", Instructions: "do", Dir: work, Model: "org/model"}
+	if _, _, err := l.Launch(item, filepath.Join(work, "a.log")); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
 
@@ -250,8 +248,8 @@ func TestDockerLaunch_ARoutableGatewayIsUnchanged(t *testing.T) {
 	h := testDockerHarness(t)
 	l, _, work := testDockerLauncher(t, h, "spinloop/agent:test") // gateway: http://gateway:4000
 
-	item := Item{ID: "a", Instructions: "do", Dir: work}
-	if _, _, err := l.Launch(item, runningNode("n", "org/model", nil), filepath.Join(work, "a.log")); err != nil {
+	item := Item{ID: "a", Instructions: "do", Dir: work, Model: "org/model"}
+	if _, _, err := l.Launch(item, filepath.Join(work, "a.log")); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
 
@@ -297,8 +295,8 @@ func TestDockerLaunch_AFailureFailsTheItemNamingIt(t *testing.T) {
 	l, rec, work := testDockerLauncher(t, h, "spinloop/agent:test")
 	rec.err = fmt.Errorf("starting the container: exec: \"docker\": executable file not found in $PATH")
 
-	item := Item{ID: "a", Instructions: "do", Dir: work}
-	_, _, err := l.Launch(item, runningNode("n", "org/m", nil), filepath.Join(work, "a.log"))
+	item := Item{ID: "a", Instructions: "do", Dir: work, Model: "org/m"}
+	_, _, err := l.Launch(item, filepath.Join(work, "a.log"))
 	if err == nil {
 		t.Fatal("a docker failure should fail the launch")
 	}

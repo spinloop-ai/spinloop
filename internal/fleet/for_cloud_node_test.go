@@ -193,9 +193,6 @@ func TestForCloudNodeCarriesNoFileOrFleetWideSettings(t *testing.T) {
 	if cfg.Gateway != nil {
 		t.Error("Gateway set, want none")
 	}
-	if cfg.Concurrency != nil {
-		t.Error("Concurrency set, want none")
-	}
 	if cfg.APIKeyEnv != "" {
 		t.Errorf("APIKeyEnv = %q, want unset", cfg.APIKeyEnv)
 	}

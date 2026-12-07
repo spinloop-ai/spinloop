@@ -14,10 +14,10 @@ import (
 )
 
 // ValidateItem is the item's fields through the file's validation: the
-// present instructions and working directory, and the tags that are
+// present instructions, working directory and model, and the tags that are
 // well-formed key=value pairs, no key named twice.
 func ValidateItem(item Item) error {
-	return validateItemFields(item.ID, item.Instructions, item.Dir, item.Tags)
+	return validateItemFields(item.ID, item.Instructions, item.Dir, item.Model, item.Tags)
 }
 
 // SaveItems writes the items to the items file, the way the run writes it:
@@ -83,12 +83,11 @@ func Join(items []Item, records map[string]ItemState) []ItemView {
 	out := make([]ItemView, 0, len(items))
 	for _, it := range items {
 		v := ItemView{
-			ID: it.ID, Instructions: it.Instructions, Dir: it.Dir,
+			ID: it.ID, Instructions: it.Instructions, Dir: it.Dir, Model: it.Model,
 			Tags: it.Tags, Priority: it.Priority, State: StateBacklog,
 		}
 		if st, ok := records[it.ID]; ok {
 			v.State = st.State
-			v.Node = st.Node
 			v.Why = st.Why
 			v.StartedAt = st.StartedAt
 			v.EndedAt = st.EndedAt

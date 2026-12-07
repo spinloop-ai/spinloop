@@ -1,10 +1,10 @@
-# Spec Delta: fleet-orchestrator
+# Spec Delta: fleet-factory
 
 ## MODIFIED Requirements
 
-### Requirement: The orchestrator command
+### Requirement: The factory command
 
-`spinloop orchestrator` SHALL run as a long-running foreground process, the
+`spinloop factory` SHALL run as a long-running foreground process, the
 way `spinloop gateway` and `spinloop serve` do: its lifecycle is the
 process's, and it is a top-level command beside them. It SHALL take the
 address of a fleet's gateway and the path of its work items file.
@@ -27,7 +27,7 @@ address of a fleet's gateway and the path of its work items file.
 ### Requirement: The behaviour described here SHALL apply. The API
 
 The behaviour described here SHALL apply. The API token is the
-orchestrator's own: it is distinct from the gateway's token and is not
+factory's own: it is distinct from the gateway's token and is not
 inherited from any environment variable the command itself uses.
 
 #### Scenario: Startup prints the work list on a terminal
@@ -40,7 +40,7 @@ inherited from any environment variable the command itself uses.
 
 ### Requirement: Serving the work list API
 
-The orchestrator SHALL serve a work list API for the life of the run, on the
+The factory SHALL serve a work list API for the life of the run, on the
 address its `--listen` flag names.
 
 #### Scenario: The run's view answers the list
@@ -103,7 +103,7 @@ the collision.
 
 An item whose instructions, working directory, or model is missing SHALL be
 an error naming the item. An item that names no tags counts only against the
-total limit. A file the orchestrator cannot parse SHALL stop the command
+total limit. A file the factory cannot parse SHALL stop the command
 naming the file, working no item.
 
 #### Scenario: An item with no model is refused
@@ -114,19 +114,19 @@ naming the file, working no item.
 
 #### Scenario: A new item in the file enters the backlog
 
-- **WHEN** the items file gains an item the orchestrator has not seen, while
+- **WHEN** the items file gains an item the factory has not seen, while
   it runs
 - **THEN** the item enters the backlog and is eligible for admission on the
   next pass
 
 ### Requirement: Admitting items under the limits
 
-The orchestrator SHALL admit an item to run only while every limit the item
+The factory SHALL admit an item to run only while every limit the item
 counts against has room: the total the run's own config declares, against
 the items it has in flight, and each per-tag limit it declares, against the
 items it has in flight that carry that tag. An item counts against every
 tag it carries, and against the total. Where the run declares no limits, the
-orchestrator admits without a declared bound.
+factory admits without a declared bound.
 
 #### Scenario: The total bounds the in-flight
 
@@ -167,7 +167,7 @@ can be read after the fact.
 
 #### Scenario: An admitted item runs against the gateway
 
-- **WHEN** the orchestrator admits an item
+- **WHEN** the factory admits an item
 - **THEN** its agent runs in a `workspace` subdirectory of the item's
   directory, one-shot, with its inference pointed at the gateway and the
   item's model
@@ -177,9 +177,9 @@ can be read after the fact.
 - **WHEN** an admitted item's directory does not exist
 - **THEN** the item is failed, naming it, and other items still run
 
-### Requirement: What the orchestrator does not do
+### Requirement: What the factory does not do
 
-The orchestrator SHALL NOT start an engine on a node — that is the gateway's
+The factory SHALL NOT start an engine on a node — that is the gateway's
 behaviour for a request it holds. It SHALL NOT read the fleet's topology or
 hold any fact about the fleet's nodes: the gateway routes by model. It SHALL
 NOT publish an item's result anywhere beyond keeping the agent's output
@@ -187,16 +187,16 @@ beside the items file. It SHALL NOT hold a fleet file or any credential but
 the gateway's token. Its limits SHALL bound how many items it admits, not
 which node serves each request.
 
-#### Scenario: The orchestrator never starts a node
+#### Scenario: The factory never starts a node
 
 - **WHEN** an item naming a model nothing is serving is admitted, and the
   fleet wakes
-- **THEN** the orchestrator launches the agent and nothing else, and it is
+- **THEN** the factory launches the agent and nothing else, and it is
   the gateway, for the agent's first request, that starts the node
 
 #### Scenario: The run holds no node fact
 
-- **WHEN** the orchestrator runs
+- **WHEN** the factory runs
 - **THEN** nothing it holds, records, or logs names a node: the work list
   shows items and the models they run against, and the gateway's routing is
   the gateway's own
@@ -209,7 +209,7 @@ which node serves each request.
 
 ### Requirement: The run notes an item's state changes in its kept log
 
-While working an item, every state change the orchestrator makes SHALL be
+While working an item, every state change the factory makes SHALL be
 appended to the item's kept log as one line prefixed `spinloop: ` and
 timestamped, interleaved with the agent's own output. The noted changes
 SHALL include: the item launched, against the model it names; the item
@@ -254,7 +254,7 @@ restart's recovery recording a left-running item failed.
 
 #### Scenario: The prefix tells the run's lines from the agent's
 
-- **WHEN** the orchestrator notes a state change in an item's log
+- **WHEN** the factory notes a state change in an item's log
 - **THEN** the line begins with `spinloop: ` and a timestamp, telling it from
   the agent's own output in the same file
 
@@ -272,7 +272,7 @@ reaches the run.
 
 #### Scenario: The gateway is the run's only fleet contact
 
-- **WHEN** the orchestrator runs
+- **WHEN** the factory runs
 - **THEN** every fact it acts on — an item's model, the run's limits — came
   from the items file and its own config, and the gateway is contacted only
   to check that it answers
@@ -309,13 +309,13 @@ clean interrupt does — no work lost, none run twice.
 
 ### Requirement: Reading the fleet's topology
 
-**Reason**: The orchestrator now knows the fleet's topology not at all. The
+**Reason**: The factory now knows the fleet's topology not at all. The
 node facts it read were used only to match, rank and filter candidates that
 the gateway's own model routing supersedes; what remains of the run's
 knowledge of the fleet is the gateway it dispatches to and the limits its
 own config declares.
 
-**Migration**: The run's limits come from harness.yaml's `concurrency`
+**Migration**: The run's limits come from factory.yaml's `concurrency`
 section or the `--concurrency` flag instead of the gateway's topology — see
 agent-dispatch's "The concurrency the run works at". The run holds no node
 facts at all; the fleet's nodes, states and serving facts are the gateway's
@@ -334,7 +334,7 @@ checks the gateway's health on each pass where it once read the topology.
 ### Requirement: Matching an item to a node
 
 **Reason**: Items name the model they run against and the gateway routes by
-that model, so there is nothing for the orchestrator to match: no node is
+that model, so there is nothing for the factory to match: no node is
 chosen, ranked or offered, and the recorded node in a launch was always an
 illusion of the matching — the gateway may route the request anywhere that
 serves the model.
@@ -346,7 +346,7 @@ for the run's per-tag concurrency limits, and match no node.
 ### Requirement: A node that is not running SHALL
 
 **Reason**: Waking is the gateway's behaviour for a request it holds, not
-the orchestrator's candidate filtering: the run no longer knows which nodes
+the factory's candidate filtering: the run no longer knows which nodes
 are running, so it no longer offers stopped ones or the models that would
 start them.
 

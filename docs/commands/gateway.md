@@ -334,14 +334,14 @@ engine reports one, else the model id), whether it has answered its own health
 check, when it last did work — and, for a node that is not running, the model
 a request would start it with, where the node describes one and
 [waking is allowed](../fleet-file.md#waking) for it. The file's `wake` and
-`prefer` settings and its [concurrency](../fleet-file.md#concurrency) limits ride
-along, each absent where the file declares none. A node that does not answer
-is reported in its place — the way the fleet's own views report it — rather
-than failing the whole reply.
+`prefer` settings ride along, each absent where the file declares none. A node
+that does not answer is reported in its place — the way the fleet's own views
+report it — rather than failing the whole reply.
 
 It is behind the [gateway's token](#the-gateways-token) like everything else it
-serves, and it is the [`spinloop factory`](factory.md)'s only view
-of the fleet: the factory takes no fleet file of its own.
+serves, and it is the fleet dashboard's and `gateway show`'s view of the fleet.
+The [`spinloop factory`](factory.md) reads none of it: the run knows
+no node, and works its items against the gateway by the model they name.
 
 ### Waking a node
 

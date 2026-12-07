@@ -139,66 +139,6 @@ func (c *Config) AnyNodeWakes() bool {
 	return false
 }
 
-// Concurrency is the fleet's declared capacity: how much work it may take at
-// once. It sits in the file beside wake and prefer for the same reason — how
-// much work the fleet's machines will take is a property of the fleet, owned
-// by the operator who names them. The limits are a ceiling the operator sets,
-// not a measurement of the engines' load.
-type Concurrency struct {
-	// Total is the most work items the fleet may have in flight at once.
-	// A pointer, so a declared zero — which is refused — is told apart from
-	// a limit the file never named.
-	Total *int `yaml:"total"`
-	// Tags bounds the items carrying each tag, keyed the way tags are named
-	// elsewhere — a key and a value joined by =. A bound on a tag no node
-	// carries is accepted: it simply bounds items that can match nothing.
-	Tags map[string]int `yaml:"tags"`
-}
-
-// TotalLimit returns the fleet-wide limit and whether the file declared one.
-func (c *Config) TotalLimit() (int, bool) {
-	if c.Concurrency == nil || c.Concurrency.Total == nil {
-		return 0, false
-	}
-	return *c.Concurrency.Total, true
-}
-
-// TagLimit returns the limit on the items carrying this tag, named key=value,
-// and whether the file declared one.
-func (c *Config) TagLimit(tag string) (int, bool) {
-	if c.Concurrency == nil {
-		return 0, false
-	}
-	limit, ok := c.Concurrency.Tags[tag]
-	return limit, ok
-}
-
-// validate checks what the concurrency section alone can decide: a limit that
-// is named is a positive integer, and a per-tag limit is keyed the way tags
-// are named. A section that names nothing is accepted and bounds nothing.
-func (c *Concurrency) validate() error {
-	if c.Total != nil {
-		if *c.Total <= 0 {
-			return fmt.Errorf(
-				"the concurrency total is %d: a limit is how many items may be in flight at once, and must be a positive number",
-				*c.Total)
-		}
-	}
-	for tag, limit := range c.Tags {
-		if limit <= 0 {
-			return fmt.Errorf(
-				"the concurrency limit on %q is %d: a limit is how many items may be in flight at once, and must be a positive number",
-				tag, limit)
-		}
-		if _, _, ok := SplitTag(tag); !ok {
-			return fmt.Errorf(
-				"the concurrency limit is keyed by %q: a limit is keyed by a tag, a key and a value joined by =",
-				tag)
-		}
-	}
-	return nil
-}
-
 // Config is a parsed fleet.yaml: the nodes, plus where the file was read from
 // (the directory whose .env supplies token values).
 type Config struct {
@@ -219,10 +159,6 @@ type Config struct {
 	// engine on a node that is not running one. Empty means WakeOn, as
 	// routing has always done when the setting is absent.
 	WakePolicy WakePolicy `yaml:"wake"`
-	// Concurrency is the fleet's declared capacity: how much work it may
-	// take at once. Nil means the file declares no limits, and nothing about
-	// the file's behaviour changes.
-	Concurrency *Concurrency `yaml:"concurrency"`
 	// APIKeyEnv names the environment variable holding the key this fleet's
 	// cloud nodes require, shared by every one of them: a remote's engine is
 	// always gated by its key, so a fleet of clouds can name the variable
@@ -460,6 +396,11 @@ func Load(path string) (*Config, error) {
 	if err := tagDuplicates(data); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if concurrencyDeclared(data) {
+		return nil, fmt.Errorf(
+			"%s: the fleet file declares a concurrency section: the limits bound work items, not nodes, "+
+				"and the factory declares them in its factory.yaml (concurrency.total, concurrency.tags) — the fleet file no longer reads them", path)
+	}
 	var cfg Config
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", path, err)
@@ -505,7 +446,7 @@ func Resolve(flagPath string) (*Config, error) {
 // reached through its control plane with the operator's own credentials — so
 // nothing here reads either field. A fleet assembled this way carries none of
 // the settings a fleet file supplies (preference, wake policy, gateway,
-// concurrency, a fleet-wide key), and takes each of their defaults; all of
+// a fleet-wide key), and takes each of their defaults; all of
 // them describe how several nodes are used, which a fleet of one has no
 // occasion for.
 func ForCloudNode(ctx context.Context, name string) (*Config, error) {
@@ -522,6 +463,21 @@ func ForCloudNode(ctx context.Context, name string) (*Config, error) {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// concurrencyDeclared walks the raw file for a top-level `concurrency` key,
+// carrying values or none: the fleet file no longer reads the section at all,
+// and a declared limit silently honoured by nothing would pace the run at
+// nothing while the operator believes it is paced. The check runs over the
+// raw mapping, so an empty declaration — `concurrency:` with nothing under
+// it — is refused the same as a full one.
+func concurrencyDeclared(data []byte) bool {
+	var raw map[string]any
+	if err := yaml.Unmarshal(data, &raw); err != nil || raw == nil {
+		return false // the typed parse reports what is wrong
+	}
+	_, ok := raw["concurrency"]
+	return ok
 }
 
 // tagDuplicates walks the raw file for a node whose tags name one key twice.
@@ -581,11 +537,6 @@ func (c *Config) validate() error {
 			return fmt.Errorf(
 				"the gateway section's url %q has no scheme: give the gateway's full address, including http:// or https://",
 				c.Gateway.URL)
-		}
-	}
-	if c.Concurrency != nil {
-		if err := c.Concurrency.validate(); err != nil {
-			return err
 		}
 	}
 	seen := map[string]bool{}

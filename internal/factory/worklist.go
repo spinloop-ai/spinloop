@@ -13,11 +13,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// flight is one in-flight item: the item, the node it runs on, its child,
-// and the done channel the child's wait closes when the agent ends.
+// flight is one in-flight item: the item, its child, and the done channel
+// the child's wait closes when the agent ends.
 type flight struct {
 	item  Item
-	node  Node
 	child Child
 	done  chan struct{}
 }
@@ -45,6 +44,11 @@ type WorkList struct {
 	records  map[string]ItemState
 	inflight map[string]*flight
 	results  chan result
+
+	// limits is the pace the run works its backlog at — the run's own
+	// config's, resolved with the command's flag. Set when the run starts;
+	// nil means no declared limit.
+	limits *Concurrency
 
 	// stopping holds the id of an item the API's Abort has detached and is
 	// waiting on: the agent is asked to stop, and stopping it can outlast
@@ -106,19 +110,22 @@ func (w *WorkList) WithBaseDir(dir string) *WorkList {
 // Close releases the store's hold on the items file.
 func (w *WorkList) Close() { w.store.Close() }
 
-// run is the loop: the topology read, the items file's re-read, the
-// admission under the fleet's declared limits, the reap of the finished, and
-// the save — until the context ends. It is the whole lifecycle the run owes:
-// a gateway that stops answering ends it, naming the gateway; the clean
-// interrupt stops the agents and re-queues their items.
+// run is the loop: the gateway's health check, the items file's re-read,
+// the admission under the run's own declared limits, the reap of the
+// finished, and the save — until the context ends. It is the whole
+// lifecycle the run owes: a gateway that stops answering ends it, naming
+// the gateway, its agents stopped and their items back in the backlog; the
+// clean interrupt stops the agents and re-queues their items.
 func (w *WorkList) run(ctx context.Context, cfg Config) error {
 	tick := cfg.Tick
 	if tick <= 0 {
 		tick = tickInterval
 	}
+	w.mu.Lock()
+	w.limits = cfg.Concurrency
+	w.mu.Unlock()
 
-	topo, err := cfg.Topologist.Topology(ctx)
-	if err != nil {
+	if err := cfg.Health.Healthy(ctx); err != nil {
 		if ctx.Err() != nil {
 			// The interrupt arrived before the first pass: nothing is in
 			// flight, so the clean end is to end.
@@ -132,14 +139,16 @@ func (w *WorkList) run(ctx context.Context, cfg Config) error {
 
 		suppressed := w.consumeAborts()
 
-		topo, err = cfg.Topologist.Topology(ctx)
-		if err != nil {
+		if err := cfg.Health.Healthy(ctx); err != nil {
 			if ctx.Err() != nil {
-				// The read failed because the interrupt cancelled it, not
+				// The check failed because the interrupt cancelled it, not
 				// because the gateway went away: take the clean end.
 				return w.shutdown()
 			}
-			w.save()
+			// The gateway the run dispatches to is gone: end the run the
+			// clean way — the agents stopped, their items back in the
+			// backlog for a restarted run to pick up — then say why.
+			w.shutdown()
 			return fmt.Errorf("the gateway %s stopped answering: %v", w.gateway, err)
 		}
 
@@ -148,7 +157,7 @@ func (w *WorkList) run(ctx context.Context, cfg Config) error {
 			return err
 		}
 
-		w.pass(topo, suppressed)
+		w.pass(suppressed)
 
 		w.save()
 
@@ -236,13 +245,15 @@ func (w *WorkList) pruneLocked() {
 	}
 }
 
-// pass admits the backlog against the topology: the match, the limits, and
-// the launch, the record the item takes as it goes in flight. It holds the
-// lock across the launch, so the API's operations — an add, a remove, an
-// abort — never interleave a launch mid-way. suppressed is the ids this pass
-// took up from an abort marker: the take-out is not undone on the same pass,
-// and the item is eligible on the next.
-func (w *WorkList) pass(topo Topology, suppressed map[string]bool) {
+// pass admits the backlog under the run's own limits: every item is a
+// candidate — the gateway routes by the model the item names, so there is
+// nothing to match a node against — and the launch follows, the record the
+// item takes as it goes in flight. It holds the lock across the launch, so
+// the API's operations — an add, a remove, an abort — never interleave a
+// launch mid-way. suppressed is the ids this pass took up from an abort
+// marker: the take-out is not undone on the same pass, and the item is
+// eligible on the next.
+func (w *WorkList) pass(suppressed map[string]bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.pruneLocked()
@@ -259,24 +270,19 @@ func (w *WorkList) pass(topo Topology, suppressed map[string]bool) {
 		if w.stopping[item.ID] {
 			continue // an abort detached this item, and its old agent has not exited yet
 		}
-		nodes := Match(item, topo)
-		if len(nodes) == 0 {
-			continue // waiting is not failing: the fleet may change
-		}
 		// Rebuilt per item: an item admitted earlier this pass is in
 		// flight and counts against the limits for the rest of it.
 		inflightItems := make([]Item, 0, len(w.inflight))
 		for _, fl := range w.inflight {
 			inflightItems = append(inflightItems, fl.item)
 		}
-		if !Admits(topo, inflightItems, item) {
+		if !Admits(w.limits, inflightItems, item) {
 			continue // the limits hold the line until a slot frees
 		}
-		node := nodes[0]
-		child, sessionID, err := w.dispatch.Launch(item, node, w.store.LogPath(item.ID))
+		child, sessionID, err := w.dispatch.Launch(item, w.store.LogPath(item.ID))
 		if err != nil {
 			w.records[item.ID] = ItemState{
-				State: StateFailed, Why: err.Error(), Node: node.Name,
+				State: StateFailed, Why: err.Error(),
 				EndedAt: time.Now().UTC().Format(time.RFC3339),
 			}
 			w.log.Info("item failed to launch",
@@ -285,16 +291,16 @@ func (w *WorkList) pass(topo Topology, suppressed map[string]bool) {
 			w.note(item, "failed to launch: "+err.Error())
 			continue // the rest of the backlog goes on
 		}
-		fl := &flight{item: item, node: node, child: child, done: make(chan struct{})}
+		fl := &flight{item: item, child: child, done: make(chan struct{})}
 		w.inflight[item.ID] = fl
 		w.records[item.ID] = ItemState{
-			State: StateRunning, Node: node.Name,
+			State:     StateRunning,
 			StartedAt: time.Now().UTC().Format(time.RFC3339),
 		}
 		w.log.Info("item launched",
 			slog.String("item", item.ID),
-			slog.String("node", node.Name))
-		launchNote := "running on " + node.Name
+			slog.String("model", item.Model))
+		launchNote := "running against " + item.Model
 		if sessionID != "" {
 			launchNote += ", session " + sessionID
 		}
@@ -331,7 +337,7 @@ func (w *WorkList) finish(r result) {
 		return
 	}
 	delete(w.inflight, r.id)
-	st := ItemState{Node: fl.node.Name, EndedAt: time.Now().UTC().Format(time.RFC3339)}
+	st := ItemState{EndedAt: time.Now().UTC().Format(time.RFC3339)}
 	if r.err == nil {
 		st.State = StateDone
 	} else {
@@ -341,7 +347,6 @@ func (w *WorkList) finish(r result) {
 	w.records[r.id] = st
 	w.log.Info("item ended",
 		slog.String("item", r.id),
-		slog.String("node", fl.node.Name),
 		slog.String("state", st.State))
 	if r.err == nil {
 		w.note(fl.item, "done")
@@ -661,8 +666,7 @@ func (w *WorkList) detachLocked(id string) (*flight, bool) {
 	delete(w.records, id)
 	w.saveLocked()
 	w.log.Info("item aborted",
-		slog.String("item", id),
-		slog.String("node", fl.node.Name))
+		slog.String("item", id))
 	return fl, true
 }
 
@@ -733,14 +737,15 @@ func writeItemsFileData(path string, data []byte) error {
 // ItemView is one item as the work list shows it: the file's fields joined
 // with the run's record — backlog where there is none.
 type ItemView struct {
-	ID           string   `json:"id"`
-	Instructions string   `json:"instructions"`
-	Dir          string   `json:"dir"`
-	Tags         []string `json:"tags,omitempty"`
-	Priority     int      `json:"priority,omitempty"`
+	ID           string `json:"id"`
+	Instructions string `json:"instructions"`
+	Dir          string `json:"dir"`
+	// Model is the model the item runs against, the item's own field.
+	Model    string   `json:"model"`
+	Tags     []string `json:"tags,omitempty"`
+	Priority int      `json:"priority,omitempty"`
 	// State is the record's state: backlog where there is no record.
 	State string `json:"state"`
-	Node  string `json:"node,omitempty"`
 	// Why is the failed item's reason, the record's.
 	Why string `json:"why,omitempty"`
 	// StartedAt and EndedAt are the record's, RFC 3339.

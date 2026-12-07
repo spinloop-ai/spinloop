@@ -125,9 +125,12 @@ type Child interface {
 // ID the launch ran under, where the harness's form runs under one, empty
 // otherwise. Each backend chooses how and where that process actually runs —
 // a bare host process, a container — behind the one method; everything above
-// it (admission, matching, abort, state) works the same regardless.
+// it (admission, abort, state) works the same regardless. The item names the
+// model its agent runs against, and the gateway routes the agent's requests
+// by it — no node is chosen here, because the gateway is the one that
+// chooses.
 type Launcher interface {
-	Launch(item Item, node Node, logPath string) (Child, string, error)
+	Launch(item Item, logPath string) (Child, string, error)
 }
 
 // dispatchConfig is what every launcher backend needs to resolve a launch
@@ -196,11 +199,11 @@ func resolveItemDir(cfg dispatchConfig, item Item) (string, error) {
 }
 
 // resolvePlan resolves the item's directory (see resolveItemDir), resolves the
-// harness's one-shot form and the node's model, and builds the catalogue
+// harness's one-shot form and the item's model, and builds the catalogue
 // provider and selection a launch's config is written under. A failure names
 // the item and the cause — a missing directory, a harness without a
 // single-task form — and the caller records it failed rather than retrying it.
-func (cfg dispatchConfig) resolvePlan(item Item, node Node) (launchPlan, error) {
+func (cfg dispatchConfig) resolvePlan(item Item) (launchPlan, error) {
 	dir, err := resolveItemDir(cfg, item)
 	if err != nil {
 		return launchPlan{}, err
@@ -220,9 +223,9 @@ func (cfg dispatchConfig) resolvePlan(item Item, node Node) (launchPlan, error) 
 		}
 		sessionID = id
 	}
-	model := node.ModelName()
+	model := item.Model
 	if model == "" {
-		return launchPlan{}, fmt.Errorf("node %s reports no model to run item %q against", node.Name, item.ID)
+		return launchPlan{}, fmt.Errorf("item %q names no model to run against", item.ID)
 	}
 
 	cat, err := catalog.LoadFrom(catalog.ResolveCatalogPath(""))
@@ -233,11 +236,11 @@ func (cfg dispatchConfig) resolvePlan(item Item, node Node) (launchPlan, error) 
 	if p == nil {
 		return launchPlan{}, fmt.Errorf("the catalogue names no %q provider for the dispatch", plumbingProvider)
 	}
-	// The block is keyed and named by the gateway, not by the node the item
-	// matched to: the block's base URL is the gateway's, so a per-node key
-	// would name the block after something it does not point at, and leave
-	// one orphan block per node behind. The node still decides what the agent
-	// asks for — its model — and the gateway routes.
+	// The block is keyed and named by the gateway: the block's base URL is
+	// the gateway's, so a per-node key would name the block after something
+	// it does not point at, and leave one orphan block per node behind. The
+	// item decides what the agent asks for — its model — and the gateway
+	// routes the request.
 	key := fleet.GatewayProviderKey(cfg.gatewayLabel)
 	sel := spinloop.Selection{
 		Provider: key,
@@ -328,13 +331,14 @@ func (d *Dispatcher) WithBaseDir(dir string) *Dispatcher {
 	return d
 }
 
-// Launch runs the item against the node as a bare process. A failure names
-// the item and the cause — a missing directory, a harness without a
-// single-task form, an apply the harness refused — and the caller records
-// it failed rather than retrying it. The second answer is the session ID
-// the launch ran under, empty where the harness's form takes no session.
-func (d *Dispatcher) Launch(item Item, node Node, logPath string) (Child, string, error) {
-	plan, err := d.resolvePlan(item, node)
+// Launch runs the item as a bare process, its agent asking the gateway for
+// the model the item names. A failure names the item and the cause — a
+// missing directory, a harness without a single-task form, an apply the
+// harness refused — and the caller records it failed rather than retrying
+// it. The second answer is the session ID the launch ran under, empty where
+// the harness's form takes no session.
+func (d *Dispatcher) Launch(item Item, logPath string) (Child, string, error) {
+	plan, err := d.resolvePlan(item)
 	if err != nil {
 		return nil, "", err
 	}

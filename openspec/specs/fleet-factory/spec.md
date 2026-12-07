@@ -2,11 +2,12 @@
 
 ## Purpose
 
-Let a backlog of work run against a fleet at a pace the fleet can absorb: the
-`spinloop factory` command holds the work items, reads the fleet's
-topology from the fleet's gateway, admits items while the fleet's declared
-concurrency limits allow, and runs each admitted item as a one-shot agent
-whose inference goes through that gateway.
+Let a backlog of work run against a fleet at a pace the run declares: the
+`spinloop factory` command holds the work items, admits them while its
+own concurrency limits allow, and runs each admitted item as a one-shot agent
+whose inference goes through the fleet's gateway — which routes each request
+by the model the item names. The command knows the fleet only as the gateway
+it dispatches to.
 
 ## Requirements
 

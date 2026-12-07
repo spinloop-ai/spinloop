@@ -1049,8 +1049,8 @@ nodes:
 	}
 }
 
-func TestConcurrencySection(t *testing.T) {
-	path := writeFleet(t, `
+func TestConcurrencySectionIsRefused(t *testing.T) {
+	_, err := Load(writeFleet(t, `
 nodes:
   - name: a
     host: a.local
@@ -1059,90 +1059,35 @@ concurrency:
   tags:
     "gpu=a100": 4
     "os=linux": 6
-`, "")
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	total, ok := cfg.TotalLimit()
-	if !ok || total != 10 {
-		t.Errorf("TotalLimit = (%d, %v), want (10, true)", total, ok)
-	}
-	if limit, ok := cfg.TagLimit("gpu=a100"); !ok || limit != 4 {
-		t.Errorf("TagLimit(gpu=a100) = (%d, %v), want (4, true)", limit, ok)
-	}
-	if limit, ok := cfg.TagLimit("os=linux"); !ok || limit != 6 {
-		t.Errorf("TagLimit(os=linux) = (%d, %v), want (6, true)", limit, ok)
-	}
-	if _, ok := cfg.TagLimit("gpu=h100"); ok {
-		t.Error("no limit is declared on gpu=h100")
-	}
-}
-
-func TestConcurrencyRefusesANonPositiveTotal(t *testing.T) {
-	for _, total := range []string{"0", "-1"} {
-		_, err := Load(writeFleet(t,
-			"nodes:\n  - name: a\n    host: a.local\nconcurrency:\n  total: "+total+"\n", ""))
-		if err == nil {
-			t.Fatalf("a total of %s should be refused", total)
-		}
-		if !strings.Contains(err.Error(), "total") {
-			t.Errorf("the refusal should name the total, got %q", err)
-		}
-	}
-}
-
-func TestConcurrencyRefusesANonPositiveTagLimit(t *testing.T) {
-	for _, limit := range []string{"0", "-2"} {
-		_, err := Load(writeFleet(t,
-			"nodes:\n  - name: a\n    host: a.local\nconcurrency:\n  tags:\n    \"gpu=a100\": "+limit+"\n", ""))
-		if err == nil {
-			t.Fatalf("a tag limit of %s should be refused", limit)
-		}
-		if !strings.Contains(err.Error(), "gpu=a100") {
-			t.Errorf("the refusal should name the tag, got %q", err)
-		}
-	}
-}
-
-func TestConcurrencyRefusesATagKeyShapedWrong(t *testing.T) {
-	_, err := Load(writeFleet(t,
-		"nodes:\n  - name: a\n    host: a.local\nconcurrency:\n  tags:\n    gpu: 4\n", ""))
-	if err == nil {
-		t.Fatal("a limit keyed without a = should be refused")
-	}
-	if !strings.Contains(err.Error(), "keyed by") {
-		t.Errorf("the refusal should say how a limit is keyed, got %q", err)
-	}
-}
-
-func TestConcurrencyAllowsALimitOnATagNoNodeCarries(t *testing.T) {
-	cfg, err := Load(writeFleet(t, `
-nodes:
-  - name: a
-    host: a.local
-concurrency:
-  tags:
-    "gpu=a100": 4
 `, ""))
-	if err != nil {
-		t.Fatal("a limit on a tag no node carries is accepted")
+	if err == nil {
+		t.Fatal("a declared concurrency section should be refused: the limits are the factory's now")
 	}
-	if limit, ok := cfg.TagLimit("gpu=a100"); !ok || limit != 4 {
-		t.Errorf("TagLimit = (%d, %v), want (4, true)", limit, ok)
+	if !strings.Contains(err.Error(), "concurrency") {
+		t.Errorf("the refusal should name the section, got %q", err)
+	}
+	if !strings.Contains(err.Error(), "factory.yaml") {
+		t.Errorf("the refusal should name where the limits belong now, got %q", err)
 	}
 }
 
-func TestConcurrencyAbsentDeclaresNothing(t *testing.T) {
+func TestConcurrencyEmptyDeclarationIsRefused(t *testing.T) {
+	_, err := Load(writeFleet(t, "nodes:\n  - name: a\n    host: a.local\nconcurrency:\n", ""))
+	if err == nil {
+		t.Fatal("an empty concurrency declaration should be refused the same way")
+	}
+	if !strings.Contains(err.Error(), "concurrency") {
+		t.Errorf("the refusal should name the section, got %q", err)
+	}
+}
+
+func TestConcurrencyAbsentParsesAsBefore(t *testing.T) {
 	cfg, err := Load(writeFleet(t, "nodes:\n  - name: a\n    host: a.local\n", ""))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if total, ok := cfg.TotalLimit(); ok || total != 0 {
-		t.Errorf("TotalLimit = (%d, %v), want (0, false)", total, ok)
-	}
-	if limit, ok := cfg.TagLimit("gpu=a100"); ok || limit != 0 {
-		t.Errorf("TagLimit = (%d, %v), want (0, false)", limit, ok)
+	if len(cfg.Nodes) != 1 || cfg.Nodes[0].Name != "a" {
+		t.Errorf("the file's nodes should parse unchanged, got %+v", cfg.Nodes)
 	}
 }
 

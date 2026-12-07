@@ -5,8 +5,8 @@
 ### Requirement: A file declaring concurrency is refused
 
 A fleet file that declares a `concurrency` section SHALL fail to parse,
-naming the section and the move: the limits are the orchestrator's now,
-declared in the orchestrator's harness.yaml. The refusal covers the key
+naming the section and the move: the limits are the factory's now,
+declared in the factory's factory.yaml. The refusal covers the key
 wherever it stands, carrying values or none — the file no longer reads it
 at all, and a declared limit silently honoured by nothing would pace the run
 at nothing while the operator believes it is paced.
@@ -14,7 +14,7 @@ at nothing while the operator believes it is paced.
 #### Scenario: A declared section is refused
 
 - **WHEN** a fleet file declares a `concurrency` section and the file is read
-- **THEN** parsing fails, naming the section and harness.yaml as where the
+- **THEN** parsing fails, naming the section and factory.yaml as where the
   limits belong now
 
 #### Scenario: An empty declaration is refused too
@@ -32,7 +32,7 @@ description of what work a node can take on — capability, hardware, or
 anything else worth reading about the node. A tag is a claim the file makes
 about the node: no node reads it, it never changes what the engine runs, and
 no command matches work against it — the gateway routes by model, and the
-orchestrator's items pace by their own labels.
+factory's items pace by their own labels.
 
 #### Scenario: A node carries tags
 
@@ -82,13 +82,13 @@ node and the plane it was resolved on rather than a path.
 
 ### Requirement: Fleet-wide concurrency limits
 
-**Reason**: The limits bound the orchestrator's admission of work items, not
-the fleet's serving — the gateway never enforces them — and the orchestrator
+**Reason**: The limits bound the factory's admission of work items, not
+the fleet's serving — the gateway never enforces them — and the factory
 now reads nothing from the fleet file beyond the gateway's address and token
 variable. They are the run's pace, declared where the run's own config is
 declared.
 
-**Migration**: Declare the same limits in the orchestrator's harness.yaml —
+**Migration**: Declare the same limits in the factory's factory.yaml —
 `concurrency.total` and `concurrency.tags`, the same keys and shapes — which
 the run reads there; see agent-dispatch's "The concurrency the run works
 at". A fleet file declaring `concurrency` stops being honoured.
@@ -96,10 +96,10 @@ at". A fleet file declaring `concurrency` stops being honoured.
 ### Requirement: The behaviour described here SHALL apply
 
 **Reason**: Part of the fleet file's `concurrency` section, which the file no
-longer declares: the limits are the orchestrator's, declared in its own
+longer declares: the limits are the factory's, declared in its own
 config, because they bound work items rather than nodes.
 
-**Migration**: Move the section to harness.yaml; the run reads it there.
+**Migration**: Move the section to factory.yaml; the run reads it there.
 
 ### Requirement: `total`, where declared, SHALL be a positive
 
@@ -107,7 +107,7 @@ config, because they bound work items rather than nodes.
 longer declares; the validation moves with it to the config the run reads
 the limits from.
 
-**Migration**: harness.yaml's `concurrency` section carries the same
+**Migration**: factory.yaml's `concurrency` section carries the same
 validation — a total and each per-tag limit a positive whole number, tag keys
 `key=value` pairs — refused before the run works an item; see agent-dispatch's
 "The concurrency the run works at".

@@ -55,7 +55,7 @@ file fails, naming the expected path and how to create one.
 | `nodes`     | yes       | The node entries — at least one                                                                             |
 | `prefer`    | no        | `idle` (default) or `active` — how routing ranks several nodes that could all serve; see [Spreading or consolidating](#spreading-or-consolidating) |
 | `wake`      | no        | `on` (default) or `off` — whether routing may start an engine on a node that is not running one; see [Waking](#waking) |
-| `concurrency` | no      | The most work the fleet may have in flight at once, for the [`spinloop factory`](commands/factory.md); see [Concurrency](#concurrency) |
+
 | `apiKeyEnv` | no        | The variable holding a fallback key for the fleet's `kind: cloud` nodes; see [Tokens](#tokens)            |
 | `gateway`   | no        | The address a [`spinloop gateway`](commands/gateway.md) serves the fleet under; see [Gateway](#gateway)    |
 
@@ -72,7 +72,7 @@ file fails, naming the expected path and how to create one.
 | `engine`         | no                   | An override of where the engine serves — `host`, `port`, `path`, each optional; see [Where a node's engine answers](#where-a-nodes-engine-answers) |
 | `file`           | no                   | The [Spinloop](spinloop-file.md) that describes what this node runs; see [A node's Spinloop source](#a-nodes-spinloop-source)  |
 | `instance-type`  | no, `kind: cloud` only | The EC2 instance type the node launches as, e.g. `g6e.xlarge`; see [Cloud nodes](#cloud-nodes)          |
-| `tags`           | no                   | Key/value pairs naming the kind of work the node takes on; only the [`spinloop factory`](commands/factory.md) reads them; see [Tags](#tags) |
+| `tags`           | no                   | Key/value pairs describing the kind of work the node takes on; nothing reads them — see [Tags](#tags) |
 
 ### The `gateway` section
 
@@ -267,8 +267,8 @@ that otherwise does not.
 
 ## Tags
 
-A node's `tags` name the kind of work the node takes on — key/value pairs the
-operator chooses:
+A node's `tags` describe the kind of work the node takes on — key/value pairs
+the operator chooses:
 
 ```yaml
 nodes:
@@ -279,31 +279,22 @@ nodes:
       os: linux
 ```
 
-They are how an [`spinloop factory`](commands/factory.md) item chooses its
-node: an item names the tags of the nodes it may run on, and it matches a node
-only where every one it names is a tag the node carries. A node with no tags
-takes only items that name none. Routing, waking and the dashboard do not read
-them — tags belong to the factory's matching alone.
+They are descriptions, for the operator reading the file: nothing reads them.
+Routing, waking, the dashboard and the
+[`spinloop factory`](commands/factory.md) all ignore them — the
+factory's items name the model they run against, and the gateway routes
+by model. The factory's own pacing labels live on its items file, and
+the limits that count them in
+[`factory.yaml`](commands/factory.md#harnessyaml-environment-and-lifecycle-scripts).
 
 ## Concurrency
 
-`concurrency` is the pace this fleet works at, for the
-[`spinloop factory`](commands/factory.md): how much work it may take at once.
-The limits are a ceiling the operator sets, not a measurement of the engines'
-load:
-
-```yaml
-concurrency:
-  total: 8          # the most items the fleet may have in flight at once
-  tags:
-    "gpu=a100": 4   # and, per tag, the most in flight on nodes carrying it
-```
-
-An admitted item counts against `total` and against the limit of every tag it
-names, and it frees its counts when it ends. A limit on a tag no node carries
-is a configuration error naming the tag, as is a limit that is not a positive
-integer. A file that declares no `concurrency` has no limit: the factory
-admits as fast as the nodes match.
+The fleet file no longer carries a `concurrency` key — a file that declares
+one is refused, naming where the limits live now: the run's own
+[`factory.yaml`](commands/factory.md#harnessyaml-environment-and-lifecycle-scripts)
+(`concurrency.total` and `concurrency.tags`), with `--concurrency` winning
+over the total. The factory knows nothing of the fleet's topology; the
+gateway routes each request by the model the item names.
 
 ## Gateway
 

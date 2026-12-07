@@ -1,11 +1,13 @@
 # spinloop factory
 
-Work a backlog of items against a [fleet](fleet.md) at a pace the fleet can
-absorb. The factory holds the backlog, reads the fleet's topology from
-the fleet's [gateway](gateway.md), admits an item while the fleet's declared
-[concurrency](../fleet-file.md#concurrency) limits allow, and runs each admitted item
-as a one-shot agent of the [active harness](harness.md) in the item's own
-workspace directory — the agent's inference going through that same gateway.
+Work a backlog of items against a [fleet](fleet.md) at a pace the run
+declares. The factory holds the backlog, admits an item while its
+[concurrency](#harnessyaml-environment-and-lifecycle-scripts) limits allow,
+and runs each admitted item as a one-shot agent of the [active
+harness](harness.md) in the item's own workspace directory — the agent's
+inference going through the fleet's [gateway](gateway.md), which routes each
+request by the model the item names. The run knows no node: the gateway is
+its whole view of the fleet.
 
 ```sh
 spinloop factory
@@ -37,20 +39,22 @@ reaches each agent as its key.
 
 ## The items file
 
-A list of items, each with an id, the instructions its agent is given, and its
-own directory:
+A list of items, each with an id, the instructions its agent is given, its
+own directory, and the model it runs against:
 
 ```yaml
 - id: fix-the-parser
   instructions: fix the failing tests
   dir: ./parser
+  model: qwen3-27b
 
 - id: bump-the-deps
   instructions: run the dependency upgrade and resolve the breakages
   dir: ./
+  model: qwen3-27b
   priority: 10          # optional; higher first
-  tags:                 # optional; every one must be a tag of the node it runs on
-    - gpu=a100
+  tags:                 # optional; pacing labels the run's limits count
+    - kind=batch
 ```
 
 - **`id`** — unique in the file; the state and the per-item log are keyed by it.
@@ -60,12 +64,16 @@ own directory:
   keeps](#what-it-keeps)). A missing directory fails that item and only that
   item; the rest of the backlog goes on. With `--create-item-dirs`, the
   factory creates a missing directory instead.
+- **`model`** — the model the item's agent runs against, as the gateway
+  serves it. The gateway routes by model, so the item names the one it
+  wants; an item with no model fails with `item … has no model`, and nothing
+  else.
 - **`priority`** — an integer, higher first; items of one rank go in file
   order.
-- **`tags`** — `key=value` pairs naming the [tags](../fleet-file.md#tags) of the nodes
-  the item may run on. Every pair must be a tag the node carries; an item with
-  no tags may run anywhere. An item nothing matches waits — the fleet may
-  change — rather than failing.
+- **`tags`** — `key=value` pairs, pure pacing labels: the run's
+  [concurrency](#harnessyaml-environment-and-lifecycle-scripts) limits count
+  the items carrying a tag against that tag's limit, and nothing else reads
+  them. An item with no tags counts only against the total.
 
 The file is re-read while the factory runs: a new item enters the
 backlog, and an item dropped from the file keeps its recorded end.
@@ -86,10 +94,10 @@ work.yaml.aborts/    the abort markers left beside the file, while they stand
 The run notes every state change it makes to an item in its log, as a line
 prefixed `spinloop: `, stamped with a timestamp, and naming the item, so it
 interleaves with the agent's own output, is never mistaken for it, and reads
-as the item's own even where only a copy of the log survives: `running on
-<node>` (where a launch that runs under a session also carries the session
-ID it ran under — see [How an item runs](#how-an-item-runs)), `failed to
-launch: <cause>`, `done` or `failed: <why>`,
+as the item's own even where only a copy of the log survives: `running
+against <model>` (where a launch that runs under a session also carries the
+session ID it ran under — see [How an item runs](#how-an-item-runs)),
+`failed to launch: <cause>`, `done` or `failed: <why>`,
 `aborted`/`retried`/`interrupted, back in the backlog`,
 and the recovery's own line where a crashed run's left-running item is
 recorded failed. The notes are best-effort: one that cannot be written is
@@ -117,8 +125,8 @@ takes both `config/` and `log` out with the item's kept output —
 `workspace/` is left alone, since it can hold real output an operator
 wants to keep.
 
-The state holds each item's `running`/`done`/`failed` record — the node a
-running one is on, the reason a failed one failed — and an item with no entry
+The state holds each item's `running`/`done`/`failed` record — the reason a
+failed one failed — and an item with no entry
 is in the backlog. A run that ends in a crash leaves its in-flight items
 recorded `running`; the next start for the same file records them `failed`,
 naming the interruption, and does not run them again. A clean interrupt does
@@ -140,9 +148,9 @@ list before it returns.
 Working work.yaml against http://gateway.internal:4000: 3 items in the backlog
 Work list on 127.0.0.1:4010
 
-a   backlog  -  -                     -
-b   running  n  2026-09-14T10:00:00Z  -
-c   done     n  2026-09-14T09:00:00Z  2026-09-14T09:30:00Z
+a   backlog  -            -                     -
+b   running  qwen3-27b    2026-09-14T10:00:00Z  -
+c   done     qwen3-27b    2026-09-14T09:00:00Z  2026-09-14T09:30:00Z
 ```
 
 After the banner, the startup output is the work list itself, the run's own
@@ -155,7 +163,7 @@ shows in that state, not `backlog`.
 | Path | Meaning |
 | ---- | ------- |
 | `GET /health` | That the factory is up. It touches no file and no work on purpose — it is how you tell the factory down from the fleet down. |
-| `GET /v1/items` | The work list: every item the file carries, in the file's order, each with its record — the item's fields, its `backlog`/`running`/`done`/`failed` state, the node a running one is on, when it started and ended, and the reason a failed one failed. An item with no record is `backlog`. |
+| `GET /v1/items` | The work list: every item the file carries, in the file's order, each with its record — the item's fields, its `backlog`/`running`/`done`/`failed` state, the model it runs against, when it started and ended, and the reason a failed one failed. An item with no record is `backlog`. |
 | `GET /v1/items/{id}/log` | The item's kept output, as it was kept — the agent's own, plus the run's `spinloop: `-prefixed state notes. An item that wrote none is answered as having none (`"log": null`), not as a fault. |
 | `POST /v1/items` | Add an item to the file and the backlog: the file's validation on its fields, and the file stays a valid items file after the write. |
 | `DELETE /v1/items/{id}` | Take an item out of the work list: the items file, its record, and its kept output, all of it. |
@@ -214,12 +222,14 @@ API's token never reaches a node or an agent.
 An admitted item is launched as the harness's non-interactive single-task
 form — `opencode run`, `pi --print`, or `strands --print` — in the item's workspace directory
 (`<dir>/workspace/`, see [What it keeps](#what-it-keeps)). The model it
-runs against is the gateway and the chosen node: the node's model, under a
-provider the factory writes into the harness config for the run, keyed
+runs against is the one the item names: the gateway, under a provider the
+factory writes into the harness config for the run, keyed
 and named by the gateway — "Gateway (<label>)", the fleet file's `gateway`
 `name` where it gives one, the gateway's address otherwise, the same shape a
 gateway-routed launch configures — with the gateway's OpenAI-compatible
-address as the base URL, its address plus `/v1` where it names none. The
+address as the base URL, its address plus `/v1` where it names none. Which
+node serves the request is the gateway's decision, made when the request
+arrives: the run never learns of it. The
 gateway's token is the key, delivered as a managed token file: the
 factory writes it owner-only (`0600`) under spinloop's config directory
 and the provider block references it by path, so the harness reads the token
@@ -244,25 +254,23 @@ one-shot launch trusts every tool the item's instructions call for — there is
 no way, at dispatch time, to know which ones it will need.
 
 A launch that runs under a session carries the session ID the run mints for
-it, and the item's log notes the ID beside the node, so the session an item's
-agent ran as is readable from the kept output. opencode's launch carries
-`--session` (the run mints `ses_` plus random hex, matching opencode's own
-session schema, and opencode creates the session if it does not exist);
-strands' carries `--session-id` (a fresh ID starting a fresh session, which
-the harness persists under it); a retry runs as a new session either way. The
-mechanism is harness-agnostic: a harness that runs under a session opts into
-it in the dispatch's one-shot table; Pi, which has no way to take a session
-ID, carries none and notes none. The `agentcore` backend mints its own
-session per invocation — a v4 UUID, the shape the service gives — and its
-launch line notes it the same way, beside the session its kept log already
-carries.
+it, and the item's log notes the ID beside the model the item runs against,
+so the session an item's agent ran as is readable from the kept output.
+opencode's launch carries `--session` (the run mints `ses_` plus random hex,
+matching opencode's own session schema, and opencode creates the session if
+it does not exist); strands' carries `--session-id` (a fresh ID starting a
+fresh session, which the harness persists under it); a retry runs as a new
+session either way. The mechanism is harness-agnostic: a harness that runs
+under a session opts into it in the dispatch's one-shot table; Pi, which has
+no way to take a session ID, carries none and notes none. The `agentcore`
+backend mints its own session per invocation — a v4 UUID, the shape the
+service gives — and its launch line notes it the same way, beside the session
+its kept log already carries.
 
-The node an item takes is the fleet's own routing, read through the gateway:
-an item matches a node only where every tag it names is one the node carries;
-a node already running and answering is offered before a node the run would
-have to start, and among a tier the fleet file's `prefer` ranks them. A
-stopped node is an option only where the fleet file
-[wakes](../fleet-file.md#waking).
+The run's only view of the fleet is the gateway: it reads no topology, holds
+no node token, and routes nothing itself. A stopped node is the gateway's
+problem to solve — the [wake](../fleet-file.md#waking) the fleet file declares
+is what a request against a stopped node does, the same as any other request.
 
 ### Where an item's agent runs: `--dispatch`
 
@@ -307,8 +315,8 @@ whole run — not per node, not per item:
   deployed with [`spinloop runtime deploy`](runtime.md), which configures it
   with the `lite_llm` provider, pointing at the gateway the fleet file's
   `gateway` section names. The harness carries its own model endpoint and
-  tools, so the node the fleet declares is used for admission accounting
-  only — its model is never applied to the deployed harness. The lifecycle wrapper and
+  tools, so the model the item names is never applied to the deployed
+  harness. The lifecycle wrapper and
   `factory.yaml`'s `env` never apply — there is no local process to wrap.
   Every item runs under a fresh session, and its kept log is the invocation's
   JSON — the session, how the agent's turn ended, its usage and latency, and
@@ -340,6 +348,10 @@ found beside the items file by default, or named with
 dispatch: docker
 harness: opencode
 baseDir: ../work
+concurrency:
+  total: 2
+  tags:
+    kind=batch: 1
 env:
   GH_TOKEN: ghp_...
   SOME_TOOL_FLAG: "1"
@@ -367,6 +379,12 @@ shutdown: |
   An explicit `--harness` wins over it; where the flag is not given, this
   is tried before the `HARNESS` environment variable and the stored
   preference (`spinloop harness use`).
+- **`concurrency`** — the pace the run works its backlog at: `total`, the
+  most items in flight at once, and `tags`, a per-tag limit counting the
+  items whose `tags` carry the pair. `--concurrency` on the command line
+  wins over the total — the per-tag limits, which a scalar flag cannot
+  express, stand whatever the flag says. A total the run cannot honour is
+  refused before an item is worked.
 - **`baseDir`** — the directory an item's own relative `dir` (see [The
   items file](#the-items-file)) resolves against, in place of the
   directory the factory command happens to be started from. An
@@ -395,29 +413,28 @@ neither applies under the agentcore backend.
 
 ## What it does not do
 
-- It does not start or stop anything on a node. A stopped node appears in the
-  topology with the model the fleet would start it with, and an item may be
-  admitted against it — the engine is started by the fleet's own machinery,
-  the same as a gateway request would.
+- It does not start or stop anything on a node, and it reads no topology:
+  the engine behind a model is started by the gateway's own machinery, the
+  same as any other gateway request would.
 - The run holds no fleet file and no node credential: the file, where read,
-  gives the gateway's address and nothing else. The topology is its whole
-  view, and a gateway that stops answering ends the run, naming the gateway —
-  the items are safe in the file and the state, and a restarted run picks
-  them up.
+  gives the gateway's address and nothing else. A gateway that stops
+  answering ends the run, naming the gateway — the items are safe in the
+  file and the state, and a restarted run picks them up.
 - It never re-runs an ended item. `done` stands, and a `failed` one —
   including the ones a crash left in flight — stands.
-- It is not the fleet's scheduler. The limits it works to are the fleet
-  file's declared [concurrency](../fleet-file.md#concurrency); it measures nothing and
-  estimates no load.
+- It is not the fleet's scheduler. The pace it works to is the run's own
+  declared [concurrency](#harnessyaml-environment-and-lifecycle-scripts); it
+  measures nothing and estimates no load.
 
 ## Flags
 
 | Flag | Meaning |
 | ---- | ------- |
-| `--gateway <address>` | The fleet's gateway; where not given, the fleet file's gateway section supplies it. The topology, and the agents' inference, both go through it |
+| `--gateway <address>` | The fleet's gateway; where not given, the fleet file's gateway section supplies it. The agents' inference goes through it, and it is the run's whole view of the fleet |
 | `-f`, `--fleet <path>` | The fleet file to find the gateway in, where `--gateway` is not given (default `SPINLOOP_FLEET`, then `./fleet.yaml`) |
 | `--items <path>` | The work items file (default `./work.yaml`) |
 | `--create-item-dirs` | Create an item's working directory if it does not exist (default off) |
+| `--concurrency <total>` | The most items in flight at once, winning over factory.yaml's `concurrency.total`; the section's per-tag limits stand whatever the flag says |
 | `--token-env <variable>` | The environment variable holding the gateway's bearer token (default `OPENAI_API_KEY`, or the fleet file's section where the gateway comes from it and no flag is given; the value, on that path, also from the `.env` beside the file) |
 | `--listen <address>` | The address to serve the work list API on (default `:4010`) |
 | `-l`, `--loopback` | Serve the work list API on loopback on the default port (`127.0.0.1:4010`); needs no token |
@@ -434,6 +451,6 @@ neither applies under the agentcore backend.
 ## See also
 
 - [Work a backlog](../guides/work-items.md) — the feature this command drives, and how to work the items file
-- [`spinloop gateway`](gateway.md) — the endpoint the factory reads, and the one its agents call
-- [`spinloop fleet`](fleet.md) — the file the fleet's tags and concurrency limits live in
+- [`spinloop gateway`](gateway.md) — the endpoint the factory works through, and the one its agents call
+- [`spinloop fleet`](fleet.md) — the file whose gateway section the run reads its address from
 - [`spinloop harness`](harness.md) — the single-task form each item runs as

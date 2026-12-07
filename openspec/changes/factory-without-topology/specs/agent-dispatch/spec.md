@@ -29,7 +29,7 @@ routes.
 
 ### Requirement: The concurrency the run works at
 
-harness.yaml MAY carry a `concurrency` section: the pace the run works its
+factory.yaml MAY carry a `concurrency` section: the pace the run works its
 backlog at, declared in the run's own config, not the fleet file, because it
 bounds work items, not nodes. The section MAY set a `total`, the most items
 in flight at once, and a `tags` mapping from a tag to the most in-flight
@@ -37,15 +37,15 @@ items carrying it. `--concurrency` SHALL name the total and win over the
 section's where both are given. Where neither declares a limit, the run
 SHALL admit without a declared bound.
 
-#### Scenario: harness.yaml declares the pace
+#### Scenario: factory.yaml declares the pace
 
-- **WHEN** harness.yaml carries a `concurrency` total of two, and the run
+- **WHEN** factory.yaml carries a `concurrency` total of two, and the run
   works a larger backlog
 - **THEN** the run admits at most two items in flight at once
 
 #### Scenario: The flag wins over the section
 
-- **WHEN** the run is given `--concurrency 3`, and harness.yaml carries a
+- **WHEN** the run is given `--concurrency 3`, and factory.yaml carries a
   `concurrency` total of two
 - **THEN** the run admits at most three items in flight at once, and the
   section's per-tag limits, where it declares any, still bound the items
@@ -53,19 +53,19 @@ SHALL admit without a declared bound.
 
 #### Scenario: A per-tag limit bounds its own items
 
-- **WHEN** harness.yaml's `concurrency` sets a limit of two on `gpu=a100`,
+- **WHEN** factory.yaml's `concurrency` sets a limit of two on `gpu=a100`,
   and two in-flight items carry it
 - **THEN** a third item carrying it waits, while an item carrying no such
   tag may still be admitted
 
 #### Scenario: No limit declared, no bounding
 
-- **WHEN** neither the flag nor harness.yaml declares a limit
+- **WHEN** neither the flag nor factory.yaml declares a limit
 - **THEN** the run admits the backlog without a declared bound
 
 #### Scenario: A limit that is not a positive whole number is refused
 
-- **WHEN** harness.yaml's `concurrency` declares a total or a per-tag limit
+- **WHEN** factory.yaml's `concurrency` declares a total or a per-tag limit
   of zero, a negative number, or something that is not a whole number, or a
   tag key that is not a `key=value` pair
 - **THEN** the command fails, naming the entry, before it works an item
