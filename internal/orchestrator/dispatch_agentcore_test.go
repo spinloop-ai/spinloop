@@ -114,12 +114,15 @@ func TestAgentcoreLaunch_InvokesTheDeployedHarness(t *testing.T) {
 	node := runningNode("n", "org/model", nil)
 	logPath := filepath.Join(work, "item-1.log")
 
-	child, _, err := l.Launch(item, node, logPath)
+	child, sessionID, err := l.Launch(item, node, logPath)
 	if err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
 	if child == nil {
 		t.Fatal("Launch returned no child")
+	}
+	if !validSessionID(sessionID) {
+		t.Errorf("the launch should run under a fresh v4 UUID session, got %q", sessionID)
 	}
 	if err := child.Wait(); err != nil {
 		t.Fatalf("Wait: %v", err)
@@ -142,6 +145,9 @@ func TestAgentcoreLaunch_InvokesTheDeployedHarness(t *testing.T) {
 	}
 	if !validSessionID(call.sessionID) {
 		t.Errorf("session id %q is not a fresh v4 UUID", call.sessionID)
+	}
+	if call.sessionID != sessionID {
+		t.Errorf("the invocation ran under %q, but the launch returned %q", call.sessionID, sessionID)
 	}
 	// The workspace subdirectory is created even though nothing runs there.
 	if fi, err := os.Stat(filepath.Join(dir, "workspace")); err != nil || !fi.IsDir() {

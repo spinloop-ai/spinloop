@@ -80,16 +80,22 @@ failure is carried in the run's own log.
 Where the active harness's one-shot form runs under a session, the run SHALL
 mint a session ID for the launch and dispatch under it — one per launch, so
 a retry runs as a new session — and the launch's note SHALL carry it. A
-dispatch to such a harness SHALL NOT run without its session ID. Today
-opencode's form is the one that runs under a session: `opencode run
---session <id>`, which creates the session if it does not exist, so the
-operator can open the item's own session afterwards.
+dispatch to such a harness SHALL NOT run without its session ID. opencode's
+form runs `--session <id>`, creating the session if it does not exist;
+strands' runs `--session-id <id>`, a fresh ID starting a fresh session. The
+agentcore backend mints one per invocation, in the shape the service gives.
 
 #### Scenario: An opencode launch runs under its session
 
 - **WHEN** the active harness is opencode and an item is dispatched
 - **THEN** the launch carries the session ID the run minted, and the
   launch's note carries that ID
+
+#### Scenario: A strands launch runs under its session
+
+- **WHEN** the active harness is strands and an item is dispatched
+- **THEN** the launch carries the session ID the run minted as its
+  `--session-id`, and the launch's note carries that ID
 
 #### Scenario: A retry runs as a new session
 

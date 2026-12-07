@@ -32,7 +32,7 @@ func TestOneShot_Strands(t *testing.T) {
 		t.Errorf("--agent path = %q, want the provider's own wrapper", args[2])
 	}
 	if args[3] != "--session-id" || args[4] != "ses_test123" {
-		t.Errorf("--session-id = %q, want the session the run minted", args[3:] )
+		t.Errorf("--session-id = %q, want the session the run minted", args[3:])
 	}
 	if args[5] != "do the thing" {
 		t.Errorf("instructions = %q", args[5])

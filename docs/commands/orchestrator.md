@@ -86,8 +86,9 @@ work.yaml.aborts/    the abort markers left beside the file, while they stand
 The run notes every state change it makes to an item in its log, as a line
 prefixed `spinloop: ` and stamped with a timestamp, so it interleaves with
 the agent's own output and is never mistaken for it: `running on <node>`
-(where an opencode launch also carries the session ID it runs under — see
-[How an item runs](#how-an-item-runs)), `failed to launch: <cause>`, `done`
+(where a launch that runs under a session also carries the session ID it ran
+under — see [How an item runs](#how-an-item-runs)), `failed to launch:
+<cause>`, `done`
 or `failed: <why>`, `aborted`/`retried`/`interrupted, back in the backlog`,
 and the recovery's own line where a crashed run's left-running item is
 recorded failed. The notes are best-effort: one that cannot be written is
@@ -241,14 +242,19 @@ terminal, silently stopping the agent from doing the item's own work. Every
 one-shot launch trusts every tool the item's instructions call for — there is
 no way, at dispatch time, to know which ones it will need.
 
-opencode's launch carries `--session`: the run mints a session ID per launch
-(`ses_` plus random hex, matching opencode's own session schema) and the
-launch runs as that session — opencode creates it if it does not exist, a
-retry runs as a new one. The item's log notes the ID beside the node, so the
-session an item's agent ran as is readable from the kept output. The
+A launch that runs under a session carries the session ID the run mints for
+it, and the item's log notes the ID beside the node, so the session an item's
+agent ran as is readable from the kept output. opencode's launch carries
+`--session` (the run mints `ses_` plus random hex, matching opencode's own
+session schema, and opencode creates the session if it does not exist);
+strands' carries `--session-id` (a fresh ID starting a fresh session, which
+the harness persists under it); a retry runs as a new session either way. The
 mechanism is harness-agnostic: a harness that runs under a session opts into
 it in the dispatch's one-shot table; Pi, which has no way to take a session
-ID, carries none and notes none.
+ID, carries none and notes none. The `agentcore` backend mints its own
+session per invocation — a v4 UUID, the shape the service gives — and its
+launch line notes it the same way, beside the session its kept log already
+carries.
 
 The node an item takes is the fleet's own routing, read through the gateway:
 an item matches a node only where every tag it names is one the node carries;

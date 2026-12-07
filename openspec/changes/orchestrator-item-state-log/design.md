@@ -28,8 +28,9 @@ and ended) and the run's slog lines. The state change points are:
 
 - Every state change above is appended to the item's kept log as one
   prefixed, timestamped line, interleaved with the agent's own output.
-- A dispatch under a session — opencode today — always carries the
-  orchestrator-minted session ID, and the launch's note names it.
+- A dispatch under a session — opencode and strands — always carries the
+  orchestrator-minted session ID, and the launch's note names it; the
+  agentcore backend's own per-invocation session rides the same seam.
 - The item's own directory copy stays in step for the notes made while the
   run works the item.
 - Notes are strictly best-effort: no note's failure changes an item's
@@ -60,20 +61,23 @@ and ended) and the run's slog lines. The state change points are:
   which lines surround an event.
 - **The run mints the session ID; the dispatch table says which harnesses
   run under one.** opencode's `--session <id>` creates the session if it does
-  not exist, so the orchestrator mints the ID — `ses_` plus random hex, the
-  prefix and character set opencode's own session schema validates — hands it
-  to the one-shot form builder, and the launcher returns it so the run notes
-  it on the launch line. One per launch: a retry runs as a new session, so
-  the record of what ran when stays clean. The mechanism is harness-agnostic
-  in the table — an entry takes the session ID and says whether it runs under
-  one — so the strands harness, when it arrives, adopts the same seam; the
-  agentcore backend is a dispatch backend rather than a one-shot form and is
-  untouched. Alternatives rejected: capturing a harness-generated ID from the
-  agent's output (nothing prints one before the run, and the note needs it at
-  launch); a stable ID per item (a retry would continue the prior session,
-  and the log's sessions would no longer name the launches). A launch under a
-  session whose ID cannot be minted fails the item, naming it — the dispatch
-  never runs without its session.
+  not exist, and strands' `--session-id <id>` names the session the harness
+  persists under, so the orchestrator mints the ID — `ses_` plus random hex,
+  the prefix and character set opencode's own session schema validates —
+  hands it to the one-shot form builder, and the launcher returns it so the
+  run notes it on the launch line. One per launch: a retry runs as a new
+  session, so the record of what ran when stays clean. The mechanism is
+  harness-agnostic in the table — an entry takes the session ID and says
+  whether it runs under one; opencode and strands both opt in, Pi takes none.
+  The agentcore backend is a dispatch backend rather than a one-shot form: it
+  mints its own session per invocation, in the v4-UUID shape the AgentCore
+  service gives, and returns it from the same `Launch` seam so its launch
+  line notes it too. Alternatives rejected: capturing a harness-generated ID
+  from the agent's output (nothing prints one before the run, and the note
+  needs it at launch); a stable ID per item (a retry would continue the prior
+  session, and the log's sessions would no longer name the launches). A
+  launch under a session whose ID cannot be minted fails the item, naming it
+  — the dispatch never runs without its session.
 - **`Launcher.Launch` returns the session ID** — `(Child, string, error)`,
   empty where the harness takes none: the run notes what the launch knows.
   Alternative rejected: an optional `SessionID()` interface on the `Child` —
@@ -130,10 +134,11 @@ and ended) and the run's slog lines. The state change points are:
 - [A note append on a full or read-only disk fails] → best-effort by design:
   the failure is logged to the run's own log and the item's outcome stands,
   the way a failing shutdown script already does not change an item.
-- [The one-shot table changes shape on both sides when the strands harness
-  lands] → that work gives the form builders an error return; the reconciliation
-  carries both — the session ID rides the same seam, and strands' entry opts
-  into it the way opencode's does.
+- [The one-shot table changed shape on both sides when the strands harness
+  landed] → it did: the form builders took an error return, and the
+  reconciliation carries both — the session ID rides the same seam, and
+  strands' entry opts into it the way opencode's does, its `--session-id`
+  naming the session the harness persists under.
 - [opencode's session schema could tighten beyond the `ses_` prefix] → the
   mint follows its current shape (`ses_` plus random hex); a tightening would
   be met the same way any harness plumbing change is — in the table entry.

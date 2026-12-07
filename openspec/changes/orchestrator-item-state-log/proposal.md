@@ -23,15 +23,17 @@ next to the log the operator actually reads.
   - the item aborted, retried, or put back in the backlog by a clean
     interrupt;
   - the item recorded failed by a restart's recovery of a left-running item.
-- A dispatch to a harness whose one-shot form runs under a session — today,
-  opencode — always carries the session ID the orchestrator mints for it:
+- A dispatch to a harness whose one-shot form runs under a session always
+  carries the session ID the orchestrator mints for it: opencode's
   `opencode run --session <id>`, which creates the session if it does not
-  exist, so the operator can open the item's own session afterwards. The ID
-  follows opencode's own shape (`ses_` and the character set its schema
-  validates), one per launch, so a retry runs as a new session. The mechanism
-  sits in the dispatch table, harness-agnostic: a harness that cannot take a
-  session — Pi today — dispatches and notes as before, and a harness that can
-  (the strands harness, when it arrives) adopts the same seam.
+  exist, and strands' `--session-id <id>`, a fresh ID starting a fresh
+  session the harness persists under. The ID follows opencode's own shape
+  (`ses_` and the character set its schema validates), one per launch, so a
+  retry runs as a new session. The mechanism sits in the dispatch table,
+  harness-agnostic: a harness that cannot take a session — Pi — dispatches
+  and notes as before. The agentcore backend mints its own session per
+  invocation, in the v4-UUID shape the service gives, and returns it from the
+  same `Launch` seam, so its launch line notes it too.
 - The note goes to the canonical log beside the items file (`work logs` and
   the work list API read it), and — where the item's own directory copy
   `<dir>/log` exists — to that copy too, so the two stay in step.

@@ -70,3 +70,22 @@
   output, and the session ID an opencode dispatch runs under. Verify: a
   read-through against the change leaves the docs matching the written
   behaviour.
+## 5. Reconciliation with the strands harness and the agentcore backend (PR #300)
+
+- [x] 5.1 Rebase onto the landed strands/agentcore work: the one-shot
+  table's form builders take the session ID and return an error, and
+  strands' entry opts into the session seam — its args carry
+  `--session-id <id>`, a fresh ID starting a fresh session the harness
+  persists under. Verify: `TestOneShot_Strands` and the strands dispatch
+  test pin the flag and the ID; `go test ./internal/orchestrator`
+  passes.
+- [x] 5.2 The agentcore backend's own session rides the same seam: its
+  mint is named for the backend (`newAgentcoreSessionID`, the v4-UUID
+  shape the service gives), and its `Launch` returns the session it
+  mints, so the launch's note carries it. Verify: the agentcore launch
+  test pins the returned session against the invoked one.
+- [x] 5.3 Docs and change artifacts say so: the kept-log section and
+  the session paragraph in `docs/commands/orchestrator.md` cover strands
+  and agentcore beside opencode, and the change's proposal, design and
+  spec delta carry the reconciled shape. Verify: `openspec validate`
+  passes and a read-through matches the written behaviour.

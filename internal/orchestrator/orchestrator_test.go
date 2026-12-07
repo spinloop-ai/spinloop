@@ -1081,6 +1081,29 @@ func TestDispatch_PiLaunchesCarryNoSession(t *testing.T) {
 	}
 }
 
+func TestDispatch_StrandsRunsUnderTheSessionTheRunMints(t *testing.T) {
+	t.Setenv("SPINLOOP_CONFIG_DIR", t.TempDir())
+	h := &fakeHarness{name: "strands", bin: "unused"}
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
+	seam := &argsSeam{}
+	d.start = seam.start
+
+	_, sessionID, err := d.Launch(
+		Item{ID: "a", Instructions: "do a", Dir: t.TempDir()},
+		runningNode("n", "org/m", nil),
+		filepath.Join(t.TempDir(), "a.log"),
+	)
+	if err != nil {
+		t.Fatalf("the launch should succeed: %v", err)
+	}
+	if !strings.HasPrefix(sessionID, "ses_") {
+		t.Errorf("the launch should run under a ses_ session, got %q", sessionID)
+	}
+	if joined := seam.joined(); !strings.Contains(joined, "--session-id "+sessionID) {
+		t.Errorf("the launch should carry --session-id %q, got:\n%s", sessionID, joined)
+	}
+}
+
 func TestDispatch_EachLaunchRunsAsItsOwnSession(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
