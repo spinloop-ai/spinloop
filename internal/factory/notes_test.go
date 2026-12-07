@@ -8,6 +8,7 @@ package factory
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -346,5 +347,57 @@ func TestStore_TheRecoveryIsNotedInTheItemsLog(t *testing.T) {
 	want := "spinloop: 2026-12-06T12:00:00Z failed: the factory stopped while it was running\n"
 	if got := readNoteLog(t, LogPathFor(path, "a")); got != want {
 		t.Errorf("the recovery should be noted in the item's log, got %q", got)
+	}
+}
+
+func TestANoteLandsBesideTheAgentsOwnOutput(t *testing.T) {
+	pinNoteClock(t, "2026-12-07T09:50:47Z")
+	// The agent writes a line, pauses while the run notes the launch, then
+	// writes the rest: a note appended while the agent still holds the log
+	// must not land over the agent's next byte. The log is opened append-only
+	// for the agent, so both writers append in the order they write — the
+	// note stands between the agent's two lines, and nothing is lost.
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "a.log")
+	bin, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := startChild(bin,
+		[]string{"-c", "printf 'the first line\\n'; sleep 1; printf 'the second line\\n'"},
+		dir, logPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		data, _ := os.ReadFile(logPath)
+		if strings.Contains(string(data), "the first line") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := noteState("running against org/m", logPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("the log should carry the agent's two lines and the note, got %q", lines)
+	}
+	if lines[0] != "the first line" {
+		t.Errorf("the agent's first line should stand first, got %q", lines[0])
+	}
+	if lines[1] != "spinloop: 2026-12-07T09:50:47Z running against org/m" {
+		t.Errorf("the note should stand between the agent's lines, got %q", lines[1])
+	}
+	if lines[2] != "the second line" {
+		t.Errorf("the agent's second line should follow the note, got %q", lines[2])
 	}
 }

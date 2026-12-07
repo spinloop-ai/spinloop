@@ -271,9 +271,11 @@ func dockerContainerName(itemID string) string {
 // runDockerContainer begins `docker run` as this process's own child, in
 // the foreground rather than detached, so its own exit is the container's
 // exit — the same contract startChild gives for a bare process — and its
-// output, whatever the outcome, is written to the item's log the same way.
+// output, whatever the outcome, is written to the item's log the same way:
+// append-only, the way startChild's is, so the run's notes and the
+// container's output cannot land over one another.
 func runDockerContainer(args []string, containerName, logPath string) (Child, error) {
-	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_TRUNC|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("opening the item's log: %v", err)
 	}
