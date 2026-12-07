@@ -16,7 +16,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	teatest "github.com/charmbracelet/x/exp/teatest"
 
-	"github.com/spinloop-ai/spinloop/internal/orchestrator"
+	"github.com/spinloop-ai/spinloop/internal/factory"
 )
 
 // The board's whole screen logic is driven here without a terminal: a fake
@@ -25,21 +25,21 @@ import (
 // package variables the model reads, so nothing in a test ever waits on a
 // ticker or renders a moving time the test did not choose.
 
-// wbAPI is a fake work list API: the orchestrator's real shapes, the
-// orchestrator's real refusals, and a record of every call the board
+// wbAPI is a fake work list API: the factory's real shapes, the
+// factory's real refusals, and a record of every call the board
 // made — which is how the tests prove the negative ones too.
 type wbAPI struct {
 	mu           sync.Mutex
-	items        []orchestrator.ItemView
+	items        []factory.ItemView
 	logs         map[string]string
 	calls        []string // "METHOD /path"
 	lastAdd      workAddBody
 	lastPriority *int
-	failGET      bool // answer GET /v1/items with a fault, as a stopped orchestrator would
+	failGET      bool // answer GET /v1/items with a fault, as a stopped factory would
 	srv          *httptest.Server
 }
 
-func newWBAPI(t *testing.T, items []orchestrator.ItemView, logs map[string]string) *wbAPI {
+func newWBAPI(t *testing.T, items []factory.ItemView, logs map[string]string) *wbAPI {
 	t.Helper()
 	a := &wbAPI{items: items, logs: logs}
 	if a.logs == nil {
@@ -72,7 +72,7 @@ func (a *wbAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/items":
 		if a.failGET {
 			out(http.StatusInternalServerError,
-				map[string]any{"error": map[string]string{"message": "the orchestrator is not answering"}})
+				map[string]any{"error": map[string]string{"message": "the factory is not answering"}})
 			return
 		}
 		out(http.StatusOK, map[string]any{"data": a.items})
@@ -91,22 +91,22 @@ func (a *wbAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		a.items = append(a.items, orchestrator.ItemView{
+		a.items = append(a.items, factory.ItemView{
 			ID: body.ID, Instructions: body.Instructions, Dir: body.Dir,
-			Tags: body.Tags, Priority: body.Priority, State: orchestrator.StateBacklog,
+			Tags: body.Tags, Priority: body.Priority, State: factory.StateBacklog,
 		})
 		out(http.StatusOK, map[string]any{"ok": true})
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/retry"):
 		id := list(r.URL.Path)
 		for i := range a.items {
 			if a.items[i].ID == id {
-				if a.items[i].State != orchestrator.StateFailed {
+				if a.items[i].State != factory.StateFailed {
 					out(http.StatusConflict, map[string]any{"error": map[string]string{
 						"message": fmt.Sprintf("item %q is not failed: it is %s", id, a.items[i].State),
 					}})
 					return
 				}
-				a.items[i].State = orchestrator.StateBacklog
+				a.items[i].State = factory.StateBacklog
 				a.items[i].Node, a.items[i].EndedAt, a.items[i].Why = "", "", ""
 				out(http.StatusOK, map[string]any{"ok": true})
 				return
@@ -139,13 +139,13 @@ func (a *wbAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id := list(r.URL.Path)
 		for i := range a.items {
 			if a.items[i].ID == id {
-				if a.items[i].State != orchestrator.StateRunning {
+				if a.items[i].State != factory.StateRunning {
 					out(http.StatusConflict, map[string]any{"error": map[string]string{
 						"message": fmt.Sprintf("item %q is not running (%s)", id, a.items[i].State),
 					}})
 					return
 				}
-				a.items[i].State = orchestrator.StateBacklog
+				a.items[i].State = factory.StateBacklog
 				a.items[i].Node = ""
 				out(http.StatusOK, map[string]any{"ok": true})
 				return
@@ -158,7 +158,7 @@ func (a *wbAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(r.URL.Path, "/v1/items/")
 		for i := range a.items {
 			if a.items[i].ID == id {
-				if a.items[i].State == orchestrator.StateRunning {
+				if a.items[i].State == factory.StateRunning {
 					out(http.StatusConflict, map[string]any{"error": map[string]string{
 						"message": fmt.Sprintf("item %q is running — abort it first", id),
 					}})
@@ -321,16 +321,16 @@ var wbANSI = regexp.MustCompile("\x1b\\[[0-9;]*m")
 
 func wbPlain(s string) string { return wbANSI.ReplaceAllString(s, "") }
 
-func wbItem(id, state string) orchestrator.ItemView {
-	v := orchestrator.ItemView{ID: id, Instructions: "do the " + id, Dir: "./" + id, State: state}
+func wbItem(id, state string) factory.ItemView {
+	v := factory.ItemView{ID: id, Instructions: "do the " + id, Dir: "./" + id, State: state}
 	switch state {
-	case orchestrator.StateRunning:
+	case factory.StateRunning:
 		v.Node = "node-1"
 		v.StartedAt = time.Unix(1700000000, 0).Add(-125 * time.Second).UTC().Format(time.RFC3339)
-	case orchestrator.StateDone, orchestrator.StateFailed:
+	case factory.StateDone, factory.StateFailed:
 		v.EndedAt = time.Unix(1700000000, 0).Add(-40 * time.Minute).UTC().Format(time.RFC3339)
 	}
-	if state == orchestrator.StateFailed {
+	if state == factory.StateFailed {
 		v.Why = "the agent gave up"
 	}
 	return v
@@ -387,7 +387,7 @@ func TestWorkBoard_ActionProgressAndSpinChain(t *testing.T) {
 		t.Errorf("progress line = %q", line)
 	}
 
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateRunning)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("crank", factory.StateRunning)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "right")
@@ -414,7 +414,7 @@ func TestWorkBoard_ActionProgressAndSpinChain(t *testing.T) {
 }
 
 func TestWorkBoard_SecondActionWhileOneIsOutSendsNothing(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateRunning)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("crank", factory.StateRunning)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	cmd := wbKeys(t, m, "right", "a")
@@ -469,9 +469,9 @@ func TestWorkBoard_GeometryKeepsItsFloors(t *testing.T) {
 }
 
 func TestWorkBoard_NarrowTerminalDrawsTheCursorColumnAlone(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{
-		wbItem("solo", orchestrator.StateBacklog),
-		wbItem("crank", orchestrator.StateRunning),
+	a := newWBAPI(t, []factory.ItemView{
+		wbItem("solo", factory.StateBacklog),
+		wbItem("crank", factory.StateRunning),
 	}, nil)
 	m := newWBTestModel(t, a)
 	m.width = 30 // far too narrow for four columns
@@ -552,7 +552,7 @@ func TestWorkBoard_QuitFromTheDiscardQuestion(t *testing.T) {
 }
 
 func TestWorkBoard_AFaultyTailKeepsWhatWasShown(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateRunning)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("crank", factory.StateRunning)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "right", "enter")
@@ -578,9 +578,9 @@ func TestWorkBoard_AFaultyTailKeepsWhatWasShown(t *testing.T) {
 var errBoardTest = fmt.Errorf("the API went quiet")
 
 func TestWorkBoard_ClockReadingToleratesGarbage(t *testing.T) {
-	bad := wbItem("solo", orchestrator.StateBacklog)
+	bad := wbItem("solo", factory.StateBacklog)
 	bad.StartedAt = "not a time"
-	a := newWBAPI(t, []orchestrator.ItemView{bad}, nil)
+	a := newWBAPI(t, []factory.ItemView{bad}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	if got := workBoardClock(bad.StartedAt); got != "-" {
@@ -663,12 +663,12 @@ func TestWorkBoard_ColdRunDrawsFourEmptyColumns(t *testing.T) {
 }
 
 func TestWorkBoard_ColumnsHoldTheirStatesWithCounts(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{
-		wbItem("solo", orchestrator.StateBacklog),
-		wbItem("crank", orchestrator.StateRunning),
-		wbItem("past", orchestrator.StateDone),
-		wbItem("bust", orchestrator.StateFailed),
-		wbItem("later", orchestrator.StateBacklog),
+	a := newWBAPI(t, []factory.ItemView{
+		wbItem("solo", factory.StateBacklog),
+		wbItem("crank", factory.StateRunning),
+		wbItem("past", factory.StateDone),
+		wbItem("bust", factory.StateFailed),
+		wbItem("later", factory.StateBacklog),
 	}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
@@ -686,7 +686,7 @@ func TestWorkBoard_ColumnsHoldTheirStatesWithCounts(t *testing.T) {
 }
 
 func TestWorkBoard_RunningCardCarriesNodeElapsedAndStateColour(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateRunning)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("crank", factory.StateRunning)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	view := m.View()
@@ -709,8 +709,8 @@ func TestWorkBoard_RunningCardCarriesNodeElapsedAndStateColour(t *testing.T) {
 }
 
 func TestWorkBoard_StateColoursMatchTheWorkList(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{
-		wbItem("past", orchestrator.StateDone), wbItem("bust", orchestrator.StateFailed),
+	a := newWBAPI(t, []factory.ItemView{
+		wbItem("past", factory.StateDone), wbItem("bust", factory.StateFailed),
 	}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
@@ -724,9 +724,9 @@ func TestWorkBoard_StateColoursMatchTheWorkList(t *testing.T) {
 }
 
 func TestWorkBoard_LongInstructionsClipNotWrap(t *testing.T) {
-	long := wbItem("long", orchestrator.StateBacklog)
+	long := wbItem("long", factory.StateBacklog)
 	long.Instructions = strings.Repeat("word ", 80) + "ENDWORD"
-	a := newWBAPI(t, []orchestrator.ItemView{long}, nil)
+	a := newWBAPI(t, []factory.ItemView{long}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	view := m.View()
@@ -741,9 +741,9 @@ func TestWorkBoard_LongInstructionsClipNotWrap(t *testing.T) {
 }
 
 func TestWorkBoard_ColumnWindowFollowsTheSelection(t *testing.T) {
-	var items []orchestrator.ItemView
+	var items []factory.ItemView
 	for i := 0; i < 10; i++ {
-		items = append(items, wbItem(fmt.Sprintf("item%02d", i), orchestrator.StateBacklog))
+		items = append(items, wbItem(fmt.Sprintf("item%02d", i), factory.StateBacklog))
 	}
 	a := newWBAPI(t, items, nil)
 	m := newWBTestModel(t, a)
@@ -767,8 +767,8 @@ func TestWorkBoard_ColumnWindowFollowsTheSelection(t *testing.T) {
 }
 
 func TestWorkBoard_ArrowsSkipEmptyColumns(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{
-		wbItem("wait", orchestrator.StateBacklog), wbItem("gone", orchestrator.StateDone),
+	a := newWBAPI(t, []factory.ItemView{
+		wbItem("wait", factory.StateBacklog), wbItem("gone", factory.StateDone),
 	}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
@@ -783,14 +783,14 @@ func TestWorkBoard_ArrowsSkipEmptyColumns(t *testing.T) {
 }
 
 func TestWorkBoard_CardMovesBetweenReads(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateRunning)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("crank", factory.StateRunning)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	if v := strings.Count(wbPlain(m.View()), "Running 1"); v != 1 {
 		t.Fatal("crank was not running before the move")
 	}
 	a.mu.Lock()
-	a.items[0].State = orchestrator.StateDone
+	a.items[0].State = factory.StateDone
 	a.mu.Unlock()
 	wbRound(t, m)
 	view := wbPlain(m.View())
@@ -802,7 +802,7 @@ func TestWorkBoard_CardMovesBetweenReads(t *testing.T) {
 // --- refresh and staleness ---
 
 func TestWorkBoard_DroppedAPIAgesTheBoardAndRecovers(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("solo", orchestrator.StateBacklog)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("solo", factory.StateBacklog)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	a.failGET = true
@@ -825,7 +825,7 @@ func TestWorkBoard_DroppedAPIAgesTheBoardAndRecovers(t *testing.T) {
 }
 
 func TestWorkBoard_FailedReadIsShownInRed(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("solo", orchestrator.StateBacklog)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("solo", factory.StateBacklog)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	healthy := len(strings.Split(m.View(), "\n"))
@@ -836,7 +836,7 @@ func TestWorkBoard_FailedReadIsShownInRed(t *testing.T) {
 	a.failGET = true
 	wbRound(t, m)
 	view := m.View()
-	if !strings.Contains(view, ansiRed+"✗ the orchestrator is not answering"+ansiReset) {
+	if !strings.Contains(view, ansiRed+"✗ the factory is not answering"+ansiReset) {
 		t.Errorf("the failing read is not shown in red, in the API's words:\n%s", view)
 	}
 	if !strings.Contains(wbPlain(view), "solo") {
@@ -858,7 +858,7 @@ func TestWorkBoard_FailedReadIsShownInRed(t *testing.T) {
 	if strings.Contains(view, ansiRed+"✗") {
 		t.Error("the red survived a good read")
 	}
-	if strings.Contains(wbPlain(view), "the orchestrator is not answering") {
+	if strings.Contains(wbPlain(view), "the factory is not answering") {
 		t.Error("the failure's words survived a good read")
 	}
 	if n := len(strings.Split(view, "\n")); n != healthy {
@@ -918,10 +918,10 @@ func TestWorkBoard_QuitKeysEndTheProgram(t *testing.T) {
 // --- detail and tail ---
 
 func TestWorkBoard_DetailShowsTheWholeFailedItem(t *testing.T) {
-	failed := wbItem("bust", orchestrator.StateFailed)
+	failed := wbItem("bust", factory.StateFailed)
 	failed.Instructions = strings.Repeat("detail ", 40) + "FULLSTOP"
 	failed.Tags = []string{"kind=fix", "area=api"}
-	a := newWBAPI(t, []orchestrator.ItemView{failed}, nil)
+	a := newWBAPI(t, []factory.ItemView{failed}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	mb := wbKeys(t, m, "right", "right", "right", "enter") // to the Failed column, then in
@@ -943,9 +943,9 @@ func TestWorkBoard_DetailShowsTheWholeFailedItem(t *testing.T) {
 }
 
 func TestWorkBoard_DetailKeepsTallInstructionsInsideTheFrame(t *testing.T) {
-	big := wbItem("bust", orchestrator.StateFailed)
+	big := wbItem("bust", factory.StateFailed)
 	big.Instructions = strings.Repeat("sentence that keeps going and going. ", 120) + "ENDSTOP"
-	a := newWBAPI(t, []orchestrator.ItemView{big}, nil)
+	a := newWBAPI(t, []factory.ItemView{big}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "right", "right", "right", "enter")
@@ -969,11 +969,11 @@ func TestWorkBoard_DetailKeepsTallInstructionsInsideTheFrame(t *testing.T) {
 }
 
 func TestWorkBoard_DetailWrapsTheFailureReason(t *testing.T) {
-	failed := wbItem("bust", orchestrator.StateFailed)
+	failed := wbItem("bust", factory.StateFailed)
 	// A reason far wider than the frame: its tail must still be readable,
 	// not chopped at the edge — the whole point of wrapping it.
 	failed.Why = "the agent gave up because " + strings.Repeat("the harness demanded more ", 20) + "ENDREASON"
-	a := newWBAPI(t, []orchestrator.ItemView{failed}, nil)
+	a := newWBAPI(t, []factory.ItemView{failed}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "right", "right", "right", "enter")
@@ -1002,7 +1002,7 @@ func TestWorkBoard_DetailWrapsTheFailureReason(t *testing.T) {
 }
 
 func TestWorkBoard_DetailEscReturnsAndRefusesQuit(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("bust", orchestrator.StateFailed)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("bust", factory.StateFailed)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "right", "right", "right", "enter")
@@ -1025,7 +1025,7 @@ func TestWorkBoard_DetailEscReturnsAndRefusesQuit(t *testing.T) {
 }
 
 func TestWorkBoard_DetailTailsAndStops(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateRunning)},
+	a := newWBAPI(t, []factory.ItemView{wbItem("crank", factory.StateRunning)},
 		map[string]string{"crank": "first line\n"})
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
@@ -1048,7 +1048,7 @@ func TestWorkBoard_DetailTailsAndStops(t *testing.T) {
 	// poll — the one that can carry what no earlier poll saw — and stops
 	// on it.
 	a.mu.Lock()
-	a.items[0].State = orchestrator.StateDone
+	a.items[0].State = factory.StateDone
 	a.mu.Unlock()
 	wbRound(t, m)
 	a.setLog("crank", "first line\nsecond line\nthe last line\n")
@@ -1066,7 +1066,7 @@ func TestWorkBoard_DetailTailsAndStops(t *testing.T) {
 }
 
 func TestWorkBoard_DetailOfAnItemWithNoLogIsEmptyNotAFault(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateRunning)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("crank", factory.StateRunning)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "right", "enter")
@@ -1093,7 +1093,7 @@ func TestWorkBoard_DetailOfAnItemWithNoLogIsEmptyNotAFault(t *testing.T) {
 }
 
 func TestWorkBoard_DetailOfAnEndedItemShowsItsKeptOutput(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("bust", orchestrator.StateFailed)},
+	a := newWBAPI(t, []factory.ItemView{wbItem("bust", factory.StateFailed)},
 		map[string]string{"bust": "Error: no node could serve the model\n"})
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
@@ -1117,7 +1117,7 @@ func TestWorkBoard_DetailOfAnEndedItemShowsItsKeptOutput(t *testing.T) {
 }
 
 func TestWorkBoard_AFailedFinalPollLeavesTheTailOwed(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("bust", orchestrator.StateFailed)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("bust", factory.StateFailed)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "right", "right", "right", "enter") // the detail's round is in flight
@@ -1141,7 +1141,7 @@ func TestWorkBoard_AFailedFinalPollLeavesTheTailOwed(t *testing.T) {
 // The tick's timer is the test's own, short, so the batch's reschedule
 // half is callable too.
 func TestWorkBoard_TailTickDrivesTheOpenDetail(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateRunning)},
+	a := newWBAPI(t, []factory.ItemView{wbItem("crank", factory.StateRunning)},
 		map[string]string{"crank": "first line\n"})
 	m := newWBTestModel(t, a)
 	// The test model fixes the cadences at an hour; the tick's timer is
@@ -1182,7 +1182,7 @@ func TestWorkBoard_TailTickDrivesTheOpenDetail(t *testing.T) {
 }
 
 func TestWorkBoard_DetailOfAnEndedItemWithNoOutputIsQuiet(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("solo", orchestrator.StateDone)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("solo", factory.StateDone)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbAct(t, m, "right", "right", "enter") // the Done column's one card
@@ -1199,7 +1199,7 @@ func TestWorkBoard_DetailOfAnEndedItemWithNoOutputIsQuiet(t *testing.T) {
 }
 
 func TestWorkBoard_APollIssuedBeforeTheEndNeverEndsTheTail(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateRunning)},
+	a := newWBAPI(t, []factory.ItemView{wbItem("crank", factory.StateRunning)},
 		map[string]string{"crank": "first line\n"})
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
@@ -1211,7 +1211,7 @@ func TestWorkBoard_APollIssuedBeforeTheEndNeverEndsTheTail(t *testing.T) {
 		t.Fatal("the tail did not poll")
 	}
 	a.mu.Lock()
-	a.items[0].State = orchestrator.StateDone
+	a.items[0].State = factory.StateDone
 	a.mu.Unlock()
 	wbRound(t, m)
 	m.Update(msg())
@@ -1236,7 +1236,7 @@ func TestWorkBoard_APollIssuedBeforeTheEndNeverEndsTheTail(t *testing.T) {
 }
 
 func TestWorkBoard_RetryRestartsTheEndedItemTail(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateFailed)},
+	a := newWBAPI(t, []factory.ItemView{wbItem("crank", factory.StateFailed)},
 		map[string]string{"crank": "the first spell's log\n"})
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
@@ -1244,7 +1244,7 @@ func TestWorkBoard_RetryRestartsTheEndedItemTail(t *testing.T) {
 	// The item is retried — from another board, say — and the reading
 	// brings it back to the backlog: the tail owes polling again.
 	a.mu.Lock()
-	a.items[0].State = orchestrator.StateBacklog
+	a.items[0].State = factory.StateBacklog
 	a.items[0].Why = ""
 	a.mu.Unlock()
 	wbRound(t, m)
@@ -1256,7 +1256,7 @@ func TestWorkBoard_RetryRestartsTheEndedItemTail(t *testing.T) {
 // --- actions ---
 
 func TestWorkBoard_AbortMovesTheCardBackToBacklog(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateRunning)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("crank", factory.StateRunning)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbAct(t, m, "right", "a")
@@ -1273,7 +1273,7 @@ func TestWorkBoard_AbortMovesTheCardBackToBacklog(t *testing.T) {
 }
 
 func TestWorkBoard_BacklogAbortIsRefusedTheAPISWay(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("solo", orchestrator.StateBacklog)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("solo", factory.StateBacklog)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbAct(t, m, "a")
@@ -1286,7 +1286,7 @@ func TestWorkBoard_BacklogAbortIsRefusedTheAPISWay(t *testing.T) {
 }
 
 func TestWorkBoard_RemovalAsksFirst(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("solo", orchestrator.StateBacklog)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("solo", factory.StateBacklog)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "x")
@@ -1310,8 +1310,8 @@ func TestWorkBoard_RemovalAsksFirst(t *testing.T) {
 }
 
 func TestWorkBoard_RemovalOnYesGoesThrough(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{
-		wbItem("solo", orchestrator.StateBacklog), wbItem("later", orchestrator.StateBacklog),
+	a := newWBAPI(t, []factory.ItemView{
+		wbItem("solo", factory.StateBacklog), wbItem("later", factory.StateBacklog),
 	}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
@@ -1329,7 +1329,7 @@ func TestWorkBoard_RemovalOnYesGoesThrough(t *testing.T) {
 }
 
 func TestWorkBoard_RunningRemovalRefusedNamingTheAbort(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateRunning)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("crank", factory.StateRunning)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbAct(t, m, "right", "x", "y")
@@ -1388,7 +1388,7 @@ func TestWorkBoard_PriorityFieldTakesOnlyNumbers(t *testing.T) {
 }
 
 func TestWorkBoard_FormAddsEndToEnd(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("solo", orchestrator.StateBacklog)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("solo", factory.StateBacklog)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "n")
@@ -1418,7 +1418,7 @@ func TestWorkBoard_FormAddsEndToEnd(t *testing.T) {
 }
 
 func TestWorkBoard_FormRefusalIsCorrectedInPlace(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("dup", orchestrator.StateBacklog)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("dup", factory.StateBacklog)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "n")
@@ -1489,12 +1489,12 @@ func TestWorkBoard_FormEscapeGuard(t *testing.T) {
 }
 
 func TestWorkBoard_BoardLivesBehindTheForm(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateRunning)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("crank", factory.StateRunning)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "n")
 	a.mu.Lock()
-	a.items[0].State = orchestrator.StateDone
+	a.items[0].State = factory.StateDone
 	a.mu.Unlock()
 	wbRound(t, m)
 	view := wbPlain(m.View())
@@ -1513,9 +1513,9 @@ func TestWorkBoard_BoardLivesBehindTheForm(t *testing.T) {
 // --- completion and the program itself ---
 
 func TestWorkBoardPriority_OpensAPrefilledForm(t *testing.T) {
-	v := wbItem("solo", orchestrator.StateBacklog)
+	v := wbItem("solo", factory.StateBacklog)
 	v.Priority = 3
-	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	a := newWBAPI(t, []factory.ItemView{v}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "p")
@@ -1540,9 +1540,9 @@ func TestWorkBoardPriority_OpensAPrefilledForm(t *testing.T) {
 }
 
 func TestWorkBoardPriority_SendsTheNewPriority(t *testing.T) {
-	v := wbItem("solo", orchestrator.StateBacklog)
+	v := wbItem("solo", factory.StateBacklog)
 	v.Priority = 3
-	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	a := newWBAPI(t, []factory.ItemView{v}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "p")
@@ -1570,9 +1570,9 @@ func TestWorkBoardPriority_SendsTheNewPriority(t *testing.T) {
 }
 
 func TestWorkBoardPriority_ANegativePriorityIsSent(t *testing.T) {
-	v := wbItem("solo", orchestrator.StateBacklog)
+	v := wbItem("solo", factory.StateBacklog)
 	v.Priority = 3
-	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	a := newWBAPI(t, []factory.ItemView{v}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "p")
@@ -1591,9 +1591,9 @@ func TestWorkBoardPriority_ANegativePriorityIsSent(t *testing.T) {
 }
 
 func TestWorkBoardPriority_ANonNumberDoesNotEnter(t *testing.T) {
-	v := wbItem("solo", orchestrator.StateBacklog)
+	v := wbItem("solo", factory.StateBacklog)
 	v.Priority = 3
-	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	a := newWBAPI(t, []factory.ItemView{v}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "p")
@@ -1608,9 +1608,9 @@ func TestWorkBoardPriority_ANonNumberDoesNotEnter(t *testing.T) {
 }
 
 func TestWorkBoardPriority_EscapeSendsNothing(t *testing.T) {
-	v := wbItem("solo", orchestrator.StateBacklog)
+	v := wbItem("solo", factory.StateBacklog)
 	v.Priority = 3
-	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	a := newWBAPI(t, []factory.ItemView{v}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "p")
@@ -1628,15 +1628,15 @@ func TestWorkBoardPriority_EscapeSendsNothing(t *testing.T) {
 }
 
 func TestWorkBoardPriority_TheRefusalStaysInTheForm(t *testing.T) {
-	v := wbItem("solo", orchestrator.StateBacklog)
+	v := wbItem("solo", factory.StateBacklog)
 	v.Priority = 3
-	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	a := newWBAPI(t, []factory.ItemView{v}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "p")
 	// The item leaves the API between the open and the send.
 	a.mu.Lock()
-	a.items = make([]orchestrator.ItemView, 0)
+	a.items = make([]factory.ItemView, 0)
 	a.mu.Unlock()
 	cmd := wbKeys(t, m, "enter")
 	if cmd == nil {
@@ -1664,9 +1664,9 @@ func TestWorkBoardPriority_TheRefusalStaysInTheForm(t *testing.T) {
 }
 
 func TestWorkBoardPriority_ASecondSendWhileOneIsOutIsRefused(t *testing.T) {
-	v := wbItem("solo", orchestrator.StateBacklog)
+	v := wbItem("solo", factory.StateBacklog)
 	v.Priority = 3
-	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	a := newWBAPI(t, []factory.ItemView{v}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "p")
@@ -1696,9 +1696,9 @@ func TestWorkBoardPriority_ASecondSendWhileOneIsOutIsRefused(t *testing.T) {
 }
 
 func TestWorkBoardPriority_TheFormDrawsNarrow(t *testing.T) {
-	v := wbItem("solo", orchestrator.StateBacklog)
+	v := wbItem("solo", factory.StateBacklog)
 	v.Priority = 3
-	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	a := newWBAPI(t, []factory.ItemView{v}, nil)
 	m := newWBTestModel(t, a)
 	m.width = 20
 	wbRound(t, m)
@@ -1714,9 +1714,9 @@ func TestWorkBoardPriority_TheFormDrawsNarrow(t *testing.T) {
 }
 
 func TestWorkBoardPriority_TheFormDrawsAtAnOrdinaryWidth(t *testing.T) {
-	v := wbItem("solo", orchestrator.StateBacklog)
+	v := wbItem("solo", factory.StateBacklog)
 	v.Priority = 3
-	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	a := newWBAPI(t, []factory.ItemView{v}, nil)
 	m := newWBTestModel(t, a)
 	m.width = 32
 	wbRound(t, m)
@@ -1727,9 +1727,9 @@ func TestWorkBoardPriority_TheFormDrawsAtAnOrdinaryWidth(t *testing.T) {
 }
 
 func TestWorkBoardPriority_TheFormDrawsVeryNarrow(t *testing.T) {
-	v := wbItem("solo", orchestrator.StateBacklog)
+	v := wbItem("solo", factory.StateBacklog)
 	v.Priority = 3
-	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	a := newWBAPI(t, []factory.ItemView{v}, nil)
 	m := newWBTestModel(t, a)
 	m.width = 8
 	m.height = 8
@@ -1745,9 +1745,9 @@ func TestWorkBoardPriority_TheFormDrawsVeryNarrow(t *testing.T) {
 }
 
 func TestWorkBoardPriority_TheFormDrawsWhenItOutgrowsTheView(t *testing.T) {
-	v := wbItem("solo", orchestrator.StateBacklog)
+	v := wbItem("solo", factory.StateBacklog)
 	v.Priority = 3
-	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	a := newWBAPI(t, []factory.ItemView{v}, nil)
 	m := newWBTestModel(t, a)
 	m.width = 8
 	m.height = 4
@@ -1760,9 +1760,9 @@ func TestWorkBoardPriority_TheFormDrawsWhenItOutgrowsTheView(t *testing.T) {
 }
 
 func TestWorkBoardPriority_AnEmptyFieldIsRefusedBeforeTheAPI(t *testing.T) {
-	v := wbItem("solo", orchestrator.StateBacklog)
+	v := wbItem("solo", factory.StateBacklog)
 	v.Priority = 3
-	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	a := newWBAPI(t, []factory.ItemView{v}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "p")
@@ -1784,9 +1784,9 @@ func TestWorkBoardPriority_AnEmptyFieldIsRefusedBeforeTheAPI(t *testing.T) {
 }
 
 func TestWorkBoardPriority_ABareMinusIsRefusedBeforeTheAPI(t *testing.T) {
-	v := wbItem("solo", orchestrator.StateBacklog)
+	v := wbItem("solo", factory.StateBacklog)
 	v.Priority = 3
-	a := newWBAPI(t, []orchestrator.ItemView{v}, nil)
+	a := newWBAPI(t, []factory.ItemView{v}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "p")
@@ -1883,9 +1883,9 @@ func (f *wbFeed) until(t *testing.T, what string) {
 }
 
 func TestWorkBoard_ProgramSmoke(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{
-		wbItem("solo", orchestrator.StateBacklog),
-		wbItem("crank", orchestrator.StateRunning),
+	a := newWBAPI(t, []factory.ItemView{
+		wbItem("solo", factory.StateBacklog),
+		wbItem("crank", factory.StateRunning),
 	}, nil)
 	restore := []func(){
 		setVar(&workBoardRefreshInterval, 50*time.Millisecond),
@@ -1914,7 +1914,7 @@ func TestWorkBoard_ProgramSmoke(t *testing.T) {
 }
 
 func TestWorkBoard_RetryMovesAFailedCardBackToBacklog(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateFailed)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("crank", factory.StateFailed)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbAct(t, m, "right", "t", "y")
@@ -1931,7 +1931,7 @@ func TestWorkBoard_RetryMovesAFailedCardBackToBacklog(t *testing.T) {
 }
 
 func TestWorkBoard_RetryOfAnItemThatHasNotFailedIsRefusedTheAPISWay(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("solo", orchestrator.StateBacklog)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("solo", factory.StateBacklog)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbAct(t, m, "t", "y")
@@ -1945,13 +1945,13 @@ func TestWorkBoard_RetryOfAnItemThatHasNotFailedIsRefusedTheAPISWay(t *testing.T
 
 func TestWorkBoard_RetryIsNamedOnlyOnAFailedCard(t *testing.T) {
 	cases := map[string]bool{
-		orchestrator.StateBacklog: false,
-		orchestrator.StateRunning: false,
-		orchestrator.StateDone:    false,
-		orchestrator.StateFailed:  true,
+		factory.StateBacklog: false,
+		factory.StateRunning: false,
+		factory.StateDone:    false,
+		factory.StateFailed:  true,
 	}
 	for state, want := range cases {
-		a := newWBAPI(t, []orchestrator.ItemView{wbItem("solo", state)}, nil)
+		a := newWBAPI(t, []factory.ItemView{wbItem("solo", state)}, nil)
 		m := newWBTestModel(t, a)
 		wbRound(t, m)
 		keys := m.boardKeys()
@@ -1970,7 +1970,7 @@ func TestWorkBoard_RetryIsNamedOnlyOnAFailedCard(t *testing.T) {
 }
 
 func TestWorkBoard_RetryAsksFirst(t *testing.T) {
-	a := newWBAPI(t, []orchestrator.ItemView{wbItem("crank", orchestrator.StateFailed)}, nil)
+	a := newWBAPI(t, []factory.ItemView{wbItem("crank", factory.StateFailed)}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "right", "t")

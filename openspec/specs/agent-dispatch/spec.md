@@ -2,9 +2,9 @@
 
 ## Purpose
 
-How the orchestrator runs an admitted item's harness process: the backend
+How the factory runs an admitted item's harness process: the backend
 it chooses, and what each backend guarantees the agent and its isolation
-from the host. A bare process on the orchestrator's own host is one
+from the host. A bare process on the factory's own host is one
 backend; a docker container is another, with a stronger sandbox and a
 remote host as later additions behind the same choice.
 
@@ -12,16 +12,16 @@ remote host as later additions behind the same choice.
 
 ### Requirement: Choosing the dispatch backend
 
-`spinloop orchestrator` SHALL take a `--dispatch` flag naming the backend
+`spinloop factory` SHALL take a `--dispatch` flag naming the backend
 every launch the run makes uses, one of `bare`, `docker` or `agentcore`. Where the flag
-is not given, harness.yaml's own `dispatch` (see "Configuring the harness
-with harness.yaml") SHALL be the run's choice where it names one; where
+is not given, factory.yaml's own `dispatch` (see "Configuring the factory
+with factory.yaml") SHALL be the run's choice where it names one; where
 neither says anything, the run SHALL use `bare`.
 
 #### Scenario: The default is the bare backend
 
 - **WHEN** the operator runs the command with no `--dispatch` flag and no
-  harness.yaml naming a dispatch
+  factory.yaml naming a dispatch
 - **THEN** every item it admits runs through the bare backend
 
 #### Scenario: Docker is named
@@ -34,29 +34,29 @@ neither says anything, the run SHALL use `bare`.
 - **WHEN** the operator runs the command with `--dispatch agentcore`
 - **THEN** every item it admits runs through the agentcore backend
 
-#### Scenario: harness.yaml names the backend
+#### Scenario: factory.yaml names the backend
 
 - **WHEN** the operator runs the command with no `--dispatch` flag, and
-  harness.yaml carries a `dispatch`
-- **THEN** every item it admits runs through the backend harness.yaml
+  factory.yaml carries a `dispatch`
+- **THEN** every item it admits runs through the backend factory.yaml
   names
 
 ### Requirement: A name neither the flag
 
-A name neither the flag nor harness.yaml's field recognises SHALL fail the
+A name neither the flag nor factory.yaml's field recognises SHALL fail the
 command before it works an item, naming whichever of the two named it, the
 value, and the accepted set. The choice is the run's: every item the run
 launches goes through the same backend, not a choice per node or per item.
 
-#### Scenario: An explicit flag wins over harness.yaml's
+#### Scenario: An explicit flag wins over factory.yaml's
 
 - **WHEN** the operator runs the command with `--dispatch`, and
-  harness.yaml also carries a `dispatch` naming a different backend
+  factory.yaml also carries a `dispatch` naming a different backend
 - **THEN** every item it admits runs through the flag's backend
 
 #### Scenario: An unrecognised backend stops the command
 
-- **WHEN** the operator runs the command with `--dispatch`, or harness.yaml
+- **WHEN** the operator runs the command with `--dispatch`, or factory.yaml
   with no `--dispatch` given, naming anything but `bare`, `docker` or
   `agentcore`
 - **THEN** the command fails before it works an item, naming whichever of
@@ -66,7 +66,7 @@ launches goes through the same backend, not a choice per node or per item.
 
 
 The bare backend SHALL run an admitted item's harness as a process on the
-orchestrator's own host, in its own process group, working in a
+factory's own host, in its own process group, working in a
 `workspace` subdirectory of the item's own directory (created fresh on
 every launch, if it is not already there), its config the harness's own
 host config file, written with the gateway's provider before the launch the
@@ -77,7 +77,7 @@ the polite signal first, then, where the grace runs out, the hard end.
 #### Scenario: An item runs as a bare process
 
 - **WHEN** the run admits an item under the bare backend
-- **THEN** the harness runs as a process on the orchestrator's host,
+- **THEN** the harness runs as a process on the factory's host,
   working in the item's own `workspace` subdirectory, its inference
   pointed at the gateway
 
@@ -85,7 +85,7 @@ the polite signal first, then, where the grace runs out, the hard end.
 
 The docker backend SHALL run an admitted item's harness inside a container
 from the official spinloop agent image. A gateway address bound to the
-orchestrator host's own loopback SHALL reach the container by
+factory host's own loopback SHALL reach the container by
 `host.docker.internal` instead — never a change to the fleet file or the
 gateway flag — so it answers from inside the container the way it does a
 bare process; a gateway already on a routable address is reachable from the
@@ -100,7 +100,7 @@ container's own network unchanged.
 
 #### Scenario: A loopback gateway reaches the container
 
-- **WHEN** the gateway is bound to the orchestrator host's own loopback,
+- **WHEN** the gateway is bound to the factory host's own loopback,
   and the run admits an item under the docker backend
 - **THEN** the container's harness reaches it by `host.docker.internal`,
   with nothing changed in the fleet file or the gateway flag
@@ -111,14 +111,14 @@ The container SHALL carry two mounts, both from subdirectories of the item's
 own directory (created fresh where not already there): a `workspace`
 subdirectory as the harness's working directory, and a `config` subdirectory
 holding a config generated fresh for that one launch, carrying only that
-launch's provider — never the orchestrator host's own harness configuration
+launch's provider — never the factory host's own harness configuration
 — mounted where the harness resolves its own config to inside the container.
 
 #### Scenario: The container's config carries only this launch
 
 - **WHEN** the run admits an item under the docker backend
 - **THEN** the container's mounted config carries this launch's provider
-  alone, and no other configuration the orchestrator host's own harness
+  alone, and no other configuration the factory host's own harness
   config carries
 
 #### Scenario: Stopping a containerized item
@@ -232,7 +232,7 @@ item's instructions as the prompt, a fresh session per item, the harness's own
 deployed configuration carrying the run. The node's model is NOT applied to
 the harness, and the item's workspace is NOT used as the agent's working
 directory (nothing runs there). The startup and shutdown scripts and the
-harness.yaml `env` SHALL NOT apply — there is no local process to wrap.
+factory.yaml `env` SHALL NOT apply — there is no local process to wrap.
 
 #### Scenario: An item runs on the deployed harness
 
@@ -300,29 +300,29 @@ has no provider configured.
 - **WHEN** a container starts from the official agent image
 - **THEN** `gh` runs in it, for an item's instructions that want it
 
-### Requirement: Configuring the harness with harness.yaml
+### Requirement: Configuring the factory with factory.yaml
 
 
-`spinloop orchestrator` SHALL read `harness.yaml` beside the items file by default, or the file `--harness-config` names where the flag is given; where neither the named file nor the default is present, the run SHALL proceed exactly as it does without one.
+`spinloop factory` SHALL read `factory.yaml` beside the items file by default, or the file `--factory-config` names where the flag is given; where neither the named file nor the default is present, the run SHALL proceed exactly as it does without one.
 
 The file MAY carry a `dispatch`, naming the backend the way `--dispatch` does — see "Choosing the dispatch backend" for how the two are reconciled.
 
 
-#### Scenario: No harness.yaml changes nothing
+#### Scenario: No factory.yaml changes nothing
 
-- **WHEN** the operator runs the command with no `--harness-config` flag
-  and no `harness.yaml` beside the items file
-- **THEN** every launch proceeds exactly as it would with no harness.yaml
+- **WHEN** the operator runs the command with no `--factory-config` flag
+  and no `factory.yaml` beside the items file
+- **THEN** every launch proceeds exactly as it would with no factory.yaml
   at all
 
 #### Scenario: An explicit file is read instead of the default
 
-- **WHEN** the operator runs the command with `--harness-config` naming a
+- **WHEN** the operator runs the command with `--factory-config` naming a
   file
-- **THEN** that file is read, whether or not `harness.yaml` exists beside
+- **THEN** that file is read, whether or not `factory.yaml` exists beside
   the items file
 
-### Requirement: The harness named in harness.yaml
+### Requirement: The harness named in factory.yaml
 
 
 An explicit `--harness` flag SHALL win over a `harness` in the file.
@@ -330,39 +330,39 @@ An explicit `--harness` flag SHALL win over a `harness` in the file.
 The file MAY carry a `harness`, naming the harness the way `--harness`/`-H` does; an explicit `--harness` wins over it outright, and where neither says anything the harness is resolved the way it always has been (the `HARNESS` environment variable, then the stored preference, then the default).
 
 
-#### Scenario: harness.yaml names the harness
+#### Scenario: factory.yaml names the harness
 
 - **WHEN** the operator runs the command with no `--harness` flag, and
-  harness.yaml carries a `harness`
-- **THEN** every item it admits runs against the harness harness.yaml
+  factory.yaml carries a `harness`
+- **THEN** every item it admits runs against the harness factory.yaml
   names
 
-#### Scenario: An explicit harness flag wins over harness.yaml's
+#### Scenario: An explicit harness flag wins over factory.yaml's
 
 - **WHEN** the operator runs the command with `--harness`, and
-  harness.yaml also carries a `harness` naming a different one
+  factory.yaml also carries a `harness` naming a different one
 - **THEN** every item it admits runs against the flag's harness
 
 ### Requirement: baseDir resolves item directories
 
 
-The file MAY carry a `baseDir`: an item's own `dir`, where it is not already absolute, SHALL resolve against it rather than the directory the orchestrator command happens to be started from; a relative `baseDir` itself resolves against `harness.yaml`'s own directory.
+The file MAY carry a `baseDir`: an item's own `dir`, where it is not already absolute, SHALL resolve against it rather than the directory the factory command happens to be started from; a relative `baseDir` itself resolves against `factory.yaml`'s own directory.
 
 
-#### Scenario: harness.yaml's baseDir resolves a relative item dir
+#### Scenario: factory.yaml's baseDir resolves a relative item dir
 
-- **WHEN** harness.yaml carries a `baseDir`, and an admitted item's `dir`
+- **WHEN** factory.yaml carries a `baseDir`, and an admitted item's `dir`
   is relative
 - **THEN** the item's directory is that `dir` resolved against `baseDir`,
-  not the directory the orchestrator command was started from
+  not the directory the factory command was started from
 
 #### Scenario: baseDir does not affect an absolute item dir
 
-- **WHEN** harness.yaml carries a `baseDir`, and an admitted item's `dir`
+- **WHEN** factory.yaml carries a `baseDir`, and an admitted item's `dir`
   is already absolute
 - **THEN** the item's directory is that `dir`, unchanged
 
-### Requirement: Environment entries and scripts in harness.yaml
+### Requirement: Environment entries and scripts in factory.yaml
 
 
 The file MAY carry an `env` map, each entry added to every launch's environment, under both backends alike.
@@ -370,21 +370,21 @@ An entry naming the variable the resolved token is presented under SHALL be refu
 The file MAY also carry `startup` and `shutdown`, each a multiline shell script — see "The startup and shutdown scripts".
 
 
-#### Scenario: harness.yaml's env reaches the launch
+#### Scenario: factory.yaml's env reaches the launch
 
-- **WHEN** harness.yaml carries an `env` entry
+- **WHEN** factory.yaml carries an `env` entry
 - **THEN** every item's launch, under the bare or docker backend, carries
   that variable in its environment
 
 #### Scenario: An env entry colliding with the token is refused
 
-- **WHEN** harness.yaml's `env` names the same variable the resolved
+- **WHEN** factory.yaml's `env` names the same variable the resolved
   token is presented under
 - **THEN** the command fails before it works an item, naming the variable
 
-### Requirement: harness.yaml configures the agentcore backend
+### Requirement: factory.yaml configures the agentcore backend
 
-harness.yaml MAY carry a `dispatch-agentcore-project` field naming the
+factory.yaml MAY carry a `dispatch-agentcore-project` field naming the
 project directory the agentcore backend invokes, and a
 `dispatch-agentcore-harness` field naming the harness to invoke — the way
 `dispatch-image` configures the docker backend. An explicit
@@ -393,19 +393,19 @@ project directory the agentcore backend invokes, and a
 carry `dispatch` naming the backend, exactly the way it does for `bare` and
 `docker`.
 
-#### Scenario: harness.yaml names the project and the harness
+#### Scenario: factory.yaml names the project and the harness
 
 - **WHEN** the operator runs the command with no
   `--dispatch-agentcore-project` flag and no `--dispatch-agentcore-harness`
-  flag, and harness.yaml carries both
+  flag, and factory.yaml carries both
 - **THEN** every item it admits runs through the agentcore backend,
-  invoking the harness harness.yaml names
+  invoking the harness factory.yaml names
 
 #### Scenario: An explicit flag wins over the file
 
 - **WHEN** the operator runs the command with
   `--dispatch-agentcore-project` or `--dispatch-agentcore-harness`, and
-  harness.yaml also carries the same field
+  factory.yaml also carries the same field
 - **THEN** the flag's value is used
 
 ### Requirement: The startup and shutdown scripts
@@ -413,13 +413,13 @@ carry `dispatch` naming the backend, exactly the way it does for `bare` and
 A `startup` script SHALL run before the harness, under the bare and docker
 backends alike, in the item's own `workspace` subdirectory — the container's
 `/item/workspace` for the docker backend — under the launch's full
-environment — harness.yaml's `env` and everything the launch already sets. A
+environment — factory.yaml's `env` and everything the launch already sets. A
 `startup` script that exits non-zero SHALL fail the item, naming the
 script's failure, before the harness ever runs.
 
 #### Scenario: Startup runs before the harness
 
-- **WHEN** harness.yaml names a startup script and the run admits an item
+- **WHEN** factory.yaml names a startup script and the run admits an item
 - **THEN** the script runs before the harness, in the launch's environment
 
 #### Scenario: A failing startup script fails the item
@@ -440,14 +440,14 @@ grace.
 
 #### Scenario: Shutdown runs after a clean finish
 
-- **WHEN** harness.yaml names a shutdown script and the harness ends on
+- **WHEN** factory.yaml names a shutdown script and the harness ends on
   its own
 - **THEN** the shutdown script runs before the item is recorded done or
   failed
 
 #### Scenario: Shutdown runs after an abort
 
-- **WHEN** harness.yaml names a shutdown script and a running item is
+- **WHEN** factory.yaml names a shutdown script and a running item is
   aborted
 - **THEN** the harness is stopped, the shutdown script then runs, and the
   abort is answered once it has, bound by the same grace the harness's own
@@ -460,13 +460,13 @@ the order they ran: startup's, then the harness's, then shutdown's.
 
 #### Scenario: Shutdown runs even where startup failed
 
-- **WHEN** harness.yaml names both scripts and startup exits non-zero
+- **WHEN** factory.yaml names both scripts and startup exits non-zero
 - **THEN** the shutdown script still runs before the item is recorded
   failed
 
 #### Scenario: Script output joins the kept log
 
-- **WHEN** harness.yaml names a startup or shutdown script
+- **WHEN** factory.yaml names a startup or shutdown script
 - **THEN** the script's own output is in the item's kept log, in the order
   it ran relative to the harness's own output
 

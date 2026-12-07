@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/spinloop-ai/spinloop/internal/orchestrator"
+	"github.com/spinloop-ai/spinloop/internal/factory"
 )
 
 // recordedCall is one `agentcore <args...>` invocation as the seam saw it:
@@ -116,7 +116,7 @@ func TestRuntimeDeploy_HappyPath(t *testing.T) {
 	calls := stubRuntimeSeams(t)
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
-	t.Chdir(t.TempDir()) // no harness.yaml: the flags carry the deploy
+	t.Chdir(t.TempDir()) // no factory.yaml: the flags carry the deploy
 
 	stdout := captureStdout(t, func() {
 		if err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", fleet: fleetPath, model: "qwen3.6-27b", memory: "on"}); err != nil {
@@ -517,15 +517,15 @@ func TestRuntimeDeploy_MissingARNIsNotAnError(t *testing.T) {
 	}
 }
 
-// The deploy reads harness.yaml where the flags do not: the project, the
+// The deploy reads factory.yaml where the flags do not: the project, the
 // harness name and the model come from the file beside the working
 // directory, and a bare `spinloop runtime deploy` deploys from it alone.
-func TestRuntimeDeploy_ReadsHarnessYaml(t *testing.T) {
+func TestRuntimeDeploy_ReadsFactoryYaml(t *testing.T) {
 	calls := stubRuntimeSeams(t)
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
 	t.Chdir(t.TempDir())
-	mustWrite(t, "harness.yaml", "dispatch: agentcore\ndispatch-agentcore-project: "+dir+"\ndispatch-agentcore-harness: strands\nmodel: qwen3.6-27b\n")
+	mustWrite(t, "factory.yaml", "dispatch: agentcore\ndispatch-agentcore-project: "+dir+"\ndispatch-agentcore-harness: strands\nmodel: qwen3.6-27b\n")
 
 	stdout := captureStdout(t, func() {
 		if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err != nil {
@@ -537,24 +537,24 @@ func TestRuntimeDeploy_ReadsHarnessYaml(t *testing.T) {
 	}
 	add := strings.Join((*calls)[2].Args, " ")
 	if !strings.Contains(add, "add harness --name strands") {
-		t.Errorf("the deploy should carry harness.yaml's harness name: %q", add)
+		t.Errorf("the deploy should carry factory.yaml's harness name: %q", add)
 	}
 	if !strings.Contains(add, `"modelId":"qwen3.6-27b"`) {
-		t.Errorf("the deploy should carry harness.yaml's model: %q", add)
+		t.Errorf("the deploy should carry factory.yaml's model: %q", add)
 	}
 	if !strings.Contains(stdout, "Deployed harness \"strands\"") {
 		t.Errorf("output missing the deployed-harness line:\n%s", stdout)
 	}
 }
 
-// An explicit flag wins over harness.yaml's field, field by field — the
-// way an explicit --dispatch wins over harness.yaml's dispatch:.
-func TestRuntimeDeploy_FlagsWinOverHarnessYaml(t *testing.T) {
+// An explicit flag wins over factory.yaml's field, field by field — the
+// way an explicit --dispatch wins over factory.yaml's dispatch:.
+func TestRuntimeDeploy_FlagsWinOverFactoryYaml(t *testing.T) {
 	calls := stubRuntimeSeams(t)
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
 	t.Chdir(t.TempDir())
-	mustWrite(t, "harness.yaml", "dispatch-agentcore-project: "+dir+"\ndispatch-agentcore-harness: yamlharness\nmodel: yamlmodel\n")
+	mustWrite(t, "factory.yaml", "dispatch-agentcore-project: "+dir+"\ndispatch-agentcore-harness: yamlharness\nmodel: yamlmodel\n")
 
 	captureStdout(t, func() {
 		if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath, name: "flagharness", model: "flagmodel"}); err != nil {
@@ -563,22 +563,22 @@ func TestRuntimeDeploy_FlagsWinOverHarnessYaml(t *testing.T) {
 	})
 	add := strings.Join((*calls)[2].Args, " ")
 	if !strings.Contains(add, "add harness --name flagharness") {
-		t.Errorf("an explicit --name should win over harness.yaml's: %q", add)
+		t.Errorf("an explicit --name should win over factory.yaml's: %q", add)
 	}
 	if !strings.Contains(add, `"modelId":"flagmodel"`) {
-		t.Errorf("an explicit --model should win over harness.yaml's: %q", add)
+		t.Errorf("an explicit --model should win over factory.yaml's: %q", add)
 	}
 }
 
-// harness.yaml carries the deploy's whole configuration: the memory
+// factory.yaml carries the deploy's whole configuration: the memory
 // setting, the system prompt, the skills and the limits reach the
 // harness the same way the flags would.
-func TestRuntimeDeploy_HarnessYamlCarriesDeployConfig(t *testing.T) {
+func TestRuntimeDeploy_FactoryYamlCarriesDeployConfig(t *testing.T) {
 	calls := stubRuntimeSeams(t)
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
 	t.Chdir(t.TempDir())
-	mustWrite(t, "harness.yaml", "dispatch-agentcore-project: "+dir+"\ndispatch-agentcore-harness: strands\nmodel: qwen3.6-27b\nmemory: off\ninstructions: be kind\nskills: '[]'\nmax-iterations: 15\nmax-tokens: 20000\ntimeout-seconds: 300\n")
+	mustWrite(t, "factory.yaml", "dispatch-agentcore-project: "+dir+"\ndispatch-agentcore-harness: strands\nmodel: qwen3.6-27b\nmemory: off\ninstructions: be kind\nskills: '[]'\nmax-iterations: 15\nmax-tokens: 20000\ntimeout-seconds: 300\n")
 
 	captureStdout(t, func() {
 		if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err != nil {
@@ -600,26 +600,26 @@ func TestRuntimeDeploy_HarnessYamlCarriesDeployConfig(t *testing.T) {
 	}
 }
 
-// --harness-config names the file to read, in place of ./harness.yaml.
-func TestRuntimeDeploy_HarnessConfigFlagNamesTheFile(t *testing.T) {
+// --factory-config names the file to read, in place of ./factory.yaml.
+func TestRuntimeDeploy_FactoryConfigFlagNamesTheFile(t *testing.T) {
 	calls := stubRuntimeSeams(t)
 	dir := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
 	t.Chdir(t.TempDir())
-	// A harness.yaml beside the working directory that is NOT read...
-	mustWrite(t, "harness.yaml", "dispatch-agentcore-project: not-this-one\n")
-	// ...the file --harness-config names is.
+	// A factory.yaml beside the working directory that is NOT read...
+	mustWrite(t, "factory.yaml", "dispatch-agentcore-project: not-this-one\n")
+	// ...the file --factory-config names is.
 	named := filepath.Join(t.TempDir(), "deploy.yaml")
 	mustWrite(t, named, "dispatch-agentcore-project: "+dir+"\ndispatch-agentcore-harness: strands\nmodel: qwen3.6-27b\n")
 
 	captureStdout(t, func() {
-		if err := runRuntimeDeploy(runtimeDeployFlags{harnessConfig: named, fleet: fleetPath}); err != nil {
+		if err := runRuntimeDeploy(runtimeDeployFlags{factoryConfig: named, fleet: fleetPath}); err != nil {
 			t.Fatalf("runRuntimeDeploy: %v", err)
 		}
 	})
 	add := strings.Join((*calls)[2].Args, " ")
 	if !strings.Contains(add, "add harness --name strands") {
-		t.Errorf("the named harness.yaml should be read, not the default: %q", add)
+		t.Errorf("the named factory.yaml should be read, not the default: %q", add)
 	}
 }
 
@@ -649,11 +649,11 @@ func TestRuntimeGroupDoesNotDeploy(t *testing.T) {
 	}
 }
 
-// runtime init creates harness.yaml — a harness.yaml the orchestrator and
+// runtime init creates factory.yaml — a factory.yaml the factory and
 // the deploy both read, the agentcore flow active and every other option
 // a commented example — and prints the getting-started instructions. It
 // deploys nothing and never invokes the CLI.
-func TestRuntimeInit_CreatesHarnessYaml(t *testing.T) {
+func TestRuntimeInit_CreatesFactoryYaml(t *testing.T) {
 	isolateConfig(t)
 	calls := stubRuntimeSeams(t)
 	t.Chdir(t.TempDir())
@@ -662,15 +662,15 @@ func TestRuntimeInit_CreatesHarnessYaml(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runtime init: %v", err)
 	}
-	data, err := os.ReadFile("harness.yaml")
+	data, err := os.ReadFile("factory.yaml")
 	if err != nil {
-		t.Fatalf("harness.yaml was not created: %v", err)
+		t.Fatalf("factory.yaml was not created: %v", err)
 	}
-	// The template is a harness.yaml both commands read: it parses, and
+	// The template is a factory.yaml both commands read: it parses, and
 	// carries the agentcore flow active.
-	hc, err := orchestrator.LoadHarnessConfig("harness.yaml", "")
+	hc, err := factory.LoadFactoryConfig("factory.yaml", "")
 	if err != nil {
-		t.Fatalf("the template should parse as harness.yaml: %v", err)
+		t.Fatalf("the template should parse as factory.yaml: %v", err)
 	}
 	if hc.Dispatch != "agentcore" || hc.Harness != "strands" {
 		t.Errorf("the template should carry the agentcore flow active, got %+v", hc)
@@ -679,13 +679,13 @@ func TestRuntimeInit_CreatesHarnessYaml(t *testing.T) {
 		t.Errorf("the template should name the project, the harness and the model, got %+v", hc)
 	}
 	for _, want := range []string{
-		"Wrote harness.yaml",
+		"Wrote factory.yaml",
 		"npm install -g @aws/agentcore",
 		"agentcore create --name myproject --template empty",
 		"spinloop gateway deploy --fleet ./fleet.yaml",
 		"spinloop runtime deploy --fleet ./fleet.yaml",
 		"agentcore status --json",
-		"spinloop orchestrator",
+		"spinloop factory",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("runtime init missing %q:\n%s", want, out)
@@ -707,7 +707,7 @@ func TestRuntimeInit_CreatesHarnessYaml(t *testing.T) {
 		"# shutdown:",
 	} {
 		if !strings.Contains(string(data), want) {
-			t.Errorf("harness.yaml missing %q:\n%s", want, string(data))
+			t.Errorf("factory.yaml missing %q:\n%s", want, string(data))
 		}
 	}
 	if len(*calls) != 0 {
@@ -715,43 +715,43 @@ func TestRuntimeInit_CreatesHarnessYaml(t *testing.T) {
 	}
 }
 
-// An harness.yaml that already exists is refused, naming --force, and
+// A factory.yaml that already exists is refused, naming --force, and
 // left untouched.
-func TestRuntimeInit_RefusesAnExistingHarnessYaml(t *testing.T) {
+func TestRuntimeInit_RefusesAnExistingFactoryYaml(t *testing.T) {
 	isolateConfig(t)
 	calls := stubRuntimeSeams(t)
 	t.Chdir(t.TempDir())
-	mustWrite(t, "harness.yaml", "harness: opencode\n")
+	mustWrite(t, "factory.yaml", "harness: opencode\n")
 
 	if _, err := rootExec(t, "runtime", "init"); err == nil ||
 		!strings.Contains(err.Error(), "--force") {
-		t.Errorf("runtime init with an existing harness.yaml should fail naming --force, got %v", err)
+		t.Errorf("runtime init with an existing factory.yaml should fail naming --force, got %v", err)
 	}
-	data, err := os.ReadFile("harness.yaml")
+	data, err := os.ReadFile("factory.yaml")
 	if err != nil || string(data) != "harness: opencode\n" {
-		t.Errorf("the existing harness.yaml should be untouched, got %q, %v", string(data), err)
+		t.Errorf("the existing factory.yaml should be untouched, got %q, %v", string(data), err)
 	}
 	if len(*calls) != 0 {
 		t.Errorf("runtime init should not invoke the CLI, got %v", *calls)
 	}
 }
 
-// --force replaces an existing harness.yaml with the template.
+// --force replaces an existing factory.yaml with the template.
 func TestRuntimeInit_ForceReplaces(t *testing.T) {
 	isolateConfig(t)
 	calls := stubRuntimeSeams(t)
 	t.Chdir(t.TempDir())
-	mustWrite(t, "harness.yaml", "harness: opencode\n")
+	mustWrite(t, "factory.yaml", "harness: opencode\n")
 
 	if _, err := rootExec(t, "runtime", "init", "--force"); err != nil {
 		t.Fatalf("runtime init --force: %v", err)
 	}
-	data, err := os.ReadFile("harness.yaml")
+	data, err := os.ReadFile("factory.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(data), "dispatch: agentcore") {
-		t.Errorf("--force should replace harness.yaml with the template, got:\n%s", string(data))
+		t.Errorf("--force should replace factory.yaml with the template, got:\n%s", string(data))
 	}
 	if len(*calls) != 0 {
 		t.Errorf("runtime init should not invoke the CLI, got %v", *calls)

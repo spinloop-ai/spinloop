@@ -392,7 +392,7 @@ func (g GatewayConfig) Label() string {
 // becomes "gateway-localhost-4000" and a hand-picked gateway.name reads
 // almost verbatim. Every gateway a fleet might name gets its own key this
 // way, rather than colliding under the catalogue's shared "openai-compatible"
-// id. A gateway-routed launch and an orchestrator dispatch against the same
+// id. A gateway-routed launch and a factory dispatch against the same
 // gateway derive the same key this way, and so write the same provider block.
 func GatewayProviderKey(label string) string {
 	if slug := slugify(label); slug != "" {

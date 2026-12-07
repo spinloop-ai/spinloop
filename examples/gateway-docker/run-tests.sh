@@ -607,7 +607,7 @@ STUB
 }
 
 #######################################
-# Count one state in the orchestrator's state file: 0 before the file exists.
+# Count one state in the factory's state file: 0 before the file exists.
 # Globals:
 #   HERE
 # Arguments:
@@ -628,8 +628,8 @@ state_count() {
 # Globals:
 #   HERE, SPINLOOP_BIN, GATEWAY_TOKEN, GATEWAY_URL
 #######################################
-test_orchestrator_works_the_backlog() {
-  echo "The orchestrator works the backlog at the fleet's pace"
+test_factory_works_the_backlog() {
+  echo "The factory works the backlog at the fleet's pace"
   local sandbox="${HERE}/.orch-sandbox"
   rm -rf "${sandbox}"
   mkdir -p "${sandbox}/bin" "${sandbox}/home" "${sandbox}/work/a" \
@@ -678,13 +678,13 @@ STUB
   dir: ${sandbox}/work/c
 EOF
 
-  local out="${sandbox}/orchestrator.out"
+  local out="${sandbox}/factory.out"
   (
     PATH="${sandbox}/bin:${PATH}" \
       HOME="${sandbox}/home" \
       XDG_CONFIG_HOME="${sandbox}/home/.config" \
       OPENAI_API_KEY="${GATEWAY_TOKEN}" \
-      "${SPINLOOP_BIN}" orchestrator \
+      "${SPINLOOP_BIN}" factory \
         --gateway "${GATEWAY_URL}" \
         --items "${sandbox}/work.yaml" \
         --harness opencode \
@@ -693,7 +693,7 @@ EOF
   ) &
   local orch_pid=$!
 
-  # Poll the state the orchestrator keeps beside the items file: the in-
+  # Poll the state the factory keeps beside the items file: the in-
   # flight count must never pass the fleet's declared total, and the run
   # ends with all three items done.
   local max_inflight=0 inflight
@@ -732,7 +732,7 @@ EOF
 }
 
 #######################################
-# Serve the work list while the orchestrator works, against the stack's
+# Serve the work list while the factory works, against the stack's
 # gateway with a stub agent: the work list shows the items as they flow, an
 # add over the API is worked to done, an abort returns a running item to the
 # backlog and the run admits it again, and a remove takes an item with its
@@ -740,8 +740,8 @@ EOF
 # Globals:
 #   HERE, SPINLOOP_BIN, GATEWAY_TOKEN, GATEWAY_URL
 #######################################
-test_orchestrator_work_list_api() {
-  echo "The orchestrator serves the work list while it works"
+test_factory_work_list_api() {
+  echo "The factory serves the work list while it works"
   local sandbox="${HERE}/.orch-api-sandbox"
   rm -rf "${sandbox}"
   mkdir -p "${sandbox}/bin" "${sandbox}/home" "${sandbox}/work/a" \
@@ -765,13 +765,13 @@ STUB
   dir: ${sandbox}/work/a
 EOF
 
-  local out="${sandbox}/orchestrator.out"
+  local out="${sandbox}/factory.out"
   (
     PATH="${sandbox}/bin:${PATH}" \
       HOME="${sandbox}/home" \
       XDG_CONFIG_HOME="${sandbox}/home/.config" \
       OPENAI_API_KEY="${GATEWAY_TOKEN}" \
-      "${SPINLOOP_BIN}" orchestrator \
+      "${SPINLOOP_BIN}" factory \
         --gateway "${GATEWAY_URL}" \
         --items "${sandbox}/work.yaml" \
         --harness opencode \
@@ -942,9 +942,9 @@ main() {
   echo
   test_launch_fails_without_token
   echo
-  test_orchestrator_works_the_backlog
+  test_factory_works_the_backlog
   echo
-  test_orchestrator_work_list_api
+  test_factory_work_list_api
 
   echo
   if (( failures > 0 )); then

@@ -4,7 +4,7 @@
 
 The strands harness: a custom/wrapper harness built on the Strands agent
 harness (strandsagents.com), which spinloop generates and launches as a
-one-shot agent — the orchestrator's fourth dispatch target alongside
+one-shot agent — the factory's fourth dispatch target alongside
 opencode, Pi and lucinate.
 
 ## Requirements
@@ -74,16 +74,16 @@ silently renders the wrong plumbing.
 
 ### Requirement: strands has a one-shot form
 
-The orchestrator SHALL be able to run the strands harness in its
+The factory SHALL be able to run the strands harness in its
 non-interactive single-task form: given a provider, a model and a set of
 instructions, it SHALL launch the wrapper as a one-shot agent — the Strands
 CLI in print mode, the generated wrapper as the agent, the instructions as
 the prompt. A harness without this form SHALL NOT be dispatchable; strands
 SHALL be dispatchable.
 
-#### Scenario: The orchestrator runs strands one-shot
+#### Scenario: The factory runs strands one-shot
 
-- **WHEN** the orchestrator admits an item matched to a node and the strands
+- **WHEN** the factory admits an item matched to a node and the strands
   harness is active
 - **THEN** the item's agent runs as `strands --print --agent <wrapper>
   <instructions>`, working in the item's workspace directory

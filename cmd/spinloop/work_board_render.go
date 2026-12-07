@@ -16,7 +16,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/spinloop-ai/spinloop/internal/orchestrator"
+	"github.com/spinloop-ai/spinloop/internal/factory"
 )
 
 // Card geometry: three content lines — id, instructions, meta — inside a
@@ -205,7 +205,7 @@ func (m workBoardModel) selectedIndex() int {
 // its instructions clipped to the card, and a meta line stating its
 // state in the colour that reports it, beside what that state means —
 // the node and elapsed time of a running item, the end of an ended one.
-func (m workBoardModel) card(v orchestrator.ItemView, selected bool, w int, now time.Time) string {
+func (m workBoardModel) card(v factory.ItemView, selected bool, w int, now time.Time) string {
 	inner := w - 2
 	bar := dashClip(workBoardCardBar(v, inner), inner)
 	body := dashClip(workBoardWrapOne(v.Instructions, inner), inner)
@@ -224,7 +224,7 @@ func (m workBoardModel) card(v orchestrator.ItemView, selected bool, w int, now 
 
 // workBoardCardBar is a card's header line: the state mark, the id, and
 // the priority where the item carries one.
-func workBoardCardBar(v orchestrator.ItemView, inner int) string {
+func workBoardCardBar(v factory.ItemView, inner int) string {
 	line := workBoardStateMark(v.State) + " " + v.ID
 	if v.Priority != 0 {
 		line += fmt.Sprintf("  p%d", v.Priority)
@@ -244,11 +244,11 @@ func workBoardStateMark(state string) string {
 // The brand accent is not in this switch and does not colour a card.
 func workBoardStateColour(state string) string {
 	switch state {
-	case orchestrator.StateRunning:
+	case factory.StateRunning:
 		return ansiYellow
-	case orchestrator.StateDone:
+	case factory.StateDone:
 		return ansiGreen
-	case orchestrator.StateFailed:
+	case factory.StateFailed:
 		return ansiRed
 	default:
 		return ansiGrey
@@ -258,10 +258,10 @@ func workBoardStateColour(state string) string {
 // workBoardCardMeta is a card's third line: the state word as the work
 // list colours it, and beside it what the state carries — the node and
 // the time a running item has been up, the end of an ended item.
-func workBoardCardMeta(v orchestrator.ItemView, now time.Time, inner int) string {
+func workBoardCardMeta(v factory.ItemView, now time.Time, inner int) string {
 	state := workListColouredState(v.State, true)
 	switch v.State {
-	case orchestrator.StateRunning:
+	case factory.StateRunning:
 		extra := v.Node
 		if e := workBoardElapsed(v.StartedAt, now); e != "" {
 			if extra != "" {
@@ -270,7 +270,7 @@ func workBoardCardMeta(v orchestrator.ItemView, now time.Time, inner int) string
 			extra += e
 		}
 		return state + "  " + extra
-	case orchestrator.StateDone, orchestrator.StateFailed:
+	case factory.StateDone, factory.StateFailed:
 		return state + "  ended " + workBoardClock(v.EndedAt)
 	default:
 		return state
@@ -443,10 +443,10 @@ func (m workBoardModel) boardKeys() string {
 	v := m.selectedItem()
 	if v != nil {
 		parts = append(parts, "enter detail")
-		if v.State == orchestrator.StateRunning {
+		if v.State == factory.StateRunning {
 			parts = append(parts, "a abort")
 		} else {
-			if v.State == orchestrator.StateFailed {
+			if v.State == factory.StateFailed {
 				parts = append(parts, "t retry")
 			}
 			parts = append(parts, "x remove")
@@ -526,7 +526,7 @@ func (m workBoardModel) detailFields() []string {
 	add("node", v.Node)
 	add("started", workBoardClock(v.StartedAt))
 	add("ended", workBoardClock(v.EndedAt))
-	if v.State == orchestrator.StateFailed && v.Why != "" {
+	if v.State == factory.StateFailed && v.Why != "" {
 		// The reason has something to say, unlike the one-line fields:
 		// the label carries its first line and the rest wraps beneath
 		// the label's room, its red kept on every row.

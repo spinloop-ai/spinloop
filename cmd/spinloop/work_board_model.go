@@ -19,7 +19,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/spinloop-ai/spinloop/internal/orchestrator"
+	"github.com/spinloop-ai/spinloop/internal/factory"
 )
 
 // The board's cadences and its clock, variables so a test never waits on
@@ -188,9 +188,9 @@ type workBoardModel struct {
 	base  string
 	token string
 
-	items     []orchestrator.ItemView // the last reading, in the API's order
-	readingAt time.Time               // when it was taken
-	readErr   string                  // why the last round failed; "" when it did not
+	items     []factory.ItemView // the last reading, in the API's order
+	readingAt time.Time          // when it was taken
+	readErr   string             // why the last round failed; "" when it did not
 
 	cursor  [2]int          // column, then row within that column
 	scrolls [4]int          // the first visible card row per column
@@ -200,13 +200,13 @@ type workBoardModel struct {
 	statusLine string
 
 	detail     bool
-	detailItem orchestrator.ItemView // the item in view, kept from the reading
-	detailGen  int                   // bumped per open; stale log replies are discarded
-	detailBusy bool                  // a log round is in flight
-	detailSeen string                // the whole log as last fetched, for the suffix
-	detailLog  string                // the tailed lines, trimmed to the pane
-	detailNote string                // why the pane is empty
-	tailDone   bool                  // the tail is over: the item has ended or gone, and the poll that landed after it has brought the log's whole
+	detailItem factory.ItemView // the item in view, kept from the reading
+	detailGen  int              // bumped per open; stale log replies are discarded
+	detailBusy bool             // a log round is in flight
+	detailSeen string           // the whole log as last fetched, for the suffix
+	detailLog  string           // the tailed lines, trimmed to the pane
+	detailNote string           // why the pane is empty
+	tailDone   bool             // the tail is over: the item has ended or gone, and the poll that landed after it has brought the log's whole
 
 	formOpen bool
 	formAsk  bool // the discard question stands in front of the form
@@ -227,10 +227,10 @@ var workBoardColumns = []struct {
 	title string
 	state string
 }{
-	{"Backlog", orchestrator.StateBacklog},
-	{"Running", orchestrator.StateRunning},
-	{"Done", orchestrator.StateDone},
-	{"Failed", orchestrator.StateFailed},
+	{"Backlog", factory.StateBacklog},
+	{"Running", factory.StateRunning},
+	{"Done", factory.StateDone},
+	{"Failed", factory.StateFailed},
 }
 
 // Msgs.
@@ -243,7 +243,7 @@ type workBoardTailTickMsg time.Time
 // answer arrived; Update draws it only if it is newer than what is on
 // screen — the dashboard's race guard, for the same reason.
 type workBoardReadMsg struct {
-	items []orchestrator.ItemView
+	items []factory.ItemView
 	at    time.Time
 	err   error
 }
@@ -310,7 +310,7 @@ func (m *workBoardModel) columnIndexes() [4][]int {
 
 // selectedItem is the card under the cursor, or nil where the cursor
 // stands on nothing — an empty column, or an empty board.
-func (m *workBoardModel) selectedItem() *orchestrator.ItemView {
+func (m *workBoardModel) selectedItem() *factory.ItemView {
 	cols := m.columnIndexes()
 	c, r := m.cursor[0], m.cursor[1]
 	if c >= len(cols) || r < 0 || r >= len(cols[c]) {
@@ -557,7 +557,7 @@ func (m *workBoardModel) sendForm() tea.Cmd {
 // openPriorityForm opens the one-field priority form over the board: the
 // item's current priority in the field, ready to be edited. The board
 // behind keeps its cadence — reads go on, the selection keeps its place.
-func (m *workBoardModel) openPriorityForm(v orchestrator.ItemView) {
+func (m *workBoardModel) openPriorityForm(v factory.ItemView) {
 	m.priorityOpen = true
 	m.priorityItem = v.ID
 	m.priorityErr = ""
@@ -702,7 +702,7 @@ func (m *workBoardModel) startRound() tea.Cmd {
 			return workBoardReadMsg{at: workBoardNow(), err: err}
 		}
 		var out struct {
-			Data []orchestrator.ItemView `json:"data"`
+			Data []factory.ItemView `json:"data"`
 		}
 		if err := json.Unmarshal(data, &out); err != nil {
 			return workBoardReadMsg{at: workBoardNow(), err: fmt.Errorf("reading the work list: %w", err)}
@@ -797,7 +797,7 @@ func workBoardActionLine(msg workBoardActionMsg) string {
 
 // openDetail freezes the cursor onto the item in view, takes a copy of it
 // (the reading behind may move on), and starts its tail.
-func (m *workBoardModel) openDetail(v orchestrator.ItemView) tea.Cmd {
+func (m *workBoardModel) openDetail(v factory.ItemView) tea.Cmd {
 	m.detail = true
 	m.detailItem = v
 	m.detailGen++
@@ -846,7 +846,7 @@ func (m *workBoardModel) tailOver() bool {
 	if v == nil {
 		return true // gone from the list: its log is gone with it
 	}
-	return v.State != orchestrator.StateBacklog && v.State != orchestrator.StateRunning
+	return v.State != factory.StateBacklog && v.State != factory.StateRunning
 }
 
 // applyTail folds one poll into the pane: the suffix beyond what was last
@@ -878,7 +878,7 @@ func (m *workBoardModel) applyTail(msg workBoardTailMsg) {
 }
 
 // itemByID finds an item in the latest reading by id.
-func (m *workBoardModel) itemByID(id string) *orchestrator.ItemView {
+func (m *workBoardModel) itemByID(id string) *factory.ItemView {
 	for i := range m.items {
 		if m.items[i].ID == id {
 			v := m.items[i]
@@ -898,7 +898,7 @@ func (m *workBoardModel) retainDetail() {
 		return
 	}
 	if v := m.itemByID(m.detailItem.ID); v != nil {
-		if v.State == orchestrator.StateBacklog || v.State == orchestrator.StateRunning {
+		if v.State == factory.StateBacklog || v.State == factory.StateRunning {
 			m.tailDone = false
 		}
 		m.detailItem = *v

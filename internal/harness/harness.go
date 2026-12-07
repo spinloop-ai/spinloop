@@ -61,7 +61,7 @@ type Harness interface {
 	// contextWindow and outputTokens, when > 0, are the resolved limits to set.
 	// When setDefaultModel is set, the harness's default model is made the
 	// selection's — what a launch that wears the selection wants. A caller
-	// that names its model itself (the orchestrator dispatching a one-shot
+	// that names its model itself (the factory dispatching a one-shot
 	// item) leaves it unset, so the harness's default stays as it was.
 	// resolve looks up an API key variable — see opencode.EnvResolver, which
 	// builds one from the Spinloop's directory.
@@ -79,7 +79,7 @@ type Harness interface {
 // what a scoped, per-launch config (the docker dispatch backend's) is built
 // from, so it is a separate interface from Harness rather than a method
 // every harness must have: lucinate has no one-shot form (see
-// dispatch.oneShot), so the orchestrator never dispatches it under any
+// dispatch.oneShot), so the factory never dispatches it under any
 // backend, and there is nothing for it to render.
 type ConfigRenderer interface {
 	// RenderProviderConfig returns a fresh config file's bytes, carrying

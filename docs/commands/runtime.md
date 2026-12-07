@@ -1,21 +1,21 @@
 # spinloop runtime
 
 Deploy the **strands** harness onto an existing AWS Bedrock AgentCore project,
-so the [orchestrator](orchestrator.md) can run items on the deployed harness
+so the [factory](factory.md) can run items on the deployed harness
 through the `--dispatch agentcore` backend. The AgentCore CLI is the deploy
 mechanism; spinloop never creates a project, a harness or a resource of any
 kind.
 
-One `harness.yaml` drives both commands — the deploy and the dispatch:
+One `factory.yaml` drives both commands — the deploy and the dispatch:
 
 ```sh
-spinloop runtime init      # creates harness.yaml
-spinloop runtime deploy    # deploys per harness.yaml
-spinloop orchestrator      # dispatches per harness.yaml
+spinloop runtime init      # creates factory.yaml
+spinloop runtime deploy    # deploys per factory.yaml
+spinloop factory           # dispatches per factory.yaml
 ```
 
-`spinloop runtime init` creates `harness.yaml` in the working directory —
-the config both `spinloop runtime deploy` and `spinloop orchestrator` read —
+`spinloop runtime init` creates `factory.yaml` in the working directory —
+the config both `spinloop runtime deploy` and `spinloop factory` read —
 carrying commented examples of the harness options (`bare`, `docker`,
 `agentcore`), the agentcore flow active, and prints the getting-started
 instructions: install the CLI, create an empty project scaffold
@@ -24,7 +24,7 @@ fleet gateway, deploy the harness into the project, check the deployment,
 then dispatch through it. The project name must start with a letter and
 contain only alphanumeric characters, up to 23 — `agentcore create
 --name my-project` is rejected by the CLI, `agentcore create --name
-myproject` is not. An existing harness.yaml is refused; `--force` replaces
+myproject` is not. An existing factory.yaml is refused; `--force` replaces
 it. `spinloop runtime deploy` adds the harness and deploys it, its
 configuration resolved from the file where the flags do not. The project is
 created first, with the AgentCore CLI — spinloop never creates one.
@@ -55,7 +55,7 @@ where neither is present — it never creates one.
 ## The fleet
 
 The harness carries the fleet's gateway, so the deploy reads the fleet file
-the way the orchestrator does: `--fleet <path>` (default `./fleet.yaml`)
+the way the factory does: `--fleet <path>` (default `./fleet.yaml`)
 must name a `gateway` section — the URL the gateway serves on, with a
 scheme, plus the variable holding its caller token. A file with no `gateway`
 section fails naming the fix. The URL is the gateway's own address — the
@@ -67,12 +67,12 @@ OpenAI-compatible base URL: the value as given when it names a path, the
 ## The configuration
 
 The deploy's configuration resolves field by field: an explicit flag wins,
-then `harness.yaml`'s own field — the file `--harness-config` names, else
-`./harness.yaml` — then the default. A directory with no harness.yaml at all
+then `factory.yaml`'s own field — the file `--factory-config` names, else
+`./factory.yaml` — then the default. A directory with no factory.yaml at all
 proceeds on the flags alone, as the command always has. The fields the file
 carries:
 
-| harness.yaml field | What it configures |
+| factory.yaml field | What it configures |
 | ------------------ | ------------------ |
 | `dispatch-agentcore-project` | The AgentCore project to deploy into — `--project`. |
 | `dispatch-agentcore-harness` | The harness name to deploy under — `--name`. |
@@ -83,13 +83,13 @@ carries:
 | `max-iterations`, `max-tokens`, `timeout-seconds` | The per-invocation limits — the matching flags. |
 
 The same file's `dispatch`, `harness`, `env`, `baseDir`, `startup` and
-`shutdown` fields configure the [orchestrator's](orchestrator.md#where-an-items-agent-runs-dispatch)
-run — the deploy ignores them, and the orchestrator ignores the deploy's
+`shutdown` fields configure the [factory's](factory.md#where-an-items-agent-runs-dispatch)
+run — the deploy ignores them, and the factory ignores the deploy's
 fields. One file, both commands.
 
 ## What the deploy does
 
-1. Resolves the configuration — flag, then harness.yaml's field, then the
+1. Resolves the configuration — flag, then factory.yaml's field, then the
    default, field by field — and validates the project and the harness name
    (a letter followed by letters, numbers or underscores) before anything is
    run.
@@ -137,17 +137,17 @@ it carries — come from the deploy, and nothing else.
 
 | Flag | Meaning |
 | ---- | ------- |
-| `--harness-config <path>` | The harness.yaml to read, defaulting to `./harness.yaml`, where one exists. |
-| `--project <dir>` | The existing AgentCore project to deploy into; harness.yaml's `dispatch-agentcore-project` where not given. Required either way. |
-| `--name <name>` | The name of the harness to add to the project; harness.yaml's `dispatch-agentcore-harness` where not given. Required either way. |
+| `--factory-config <path>` | The factory.yaml to read, defaulting to `./factory.yaml`, where one exists. |
+| `--project <dir>` | The existing AgentCore project to deploy into; factory.yaml's `dispatch-agentcore-project` where not given. Required either way. |
+| `--name <name>` | The name of the harness to add to the project; factory.yaml's `dispatch-agentcore-harness` where not given. Required either way. |
 | `--fleet <path>` | The fleet file whose gateway the harness carries, defaulting to `./fleet.yaml`. Required in effect — a file naming no `gateway` section fails. |
-| `--model <alias>` | The model alias the harness asks the gateway for — the served name of the model the fleet serves, e.g. `qwen3.6-27b`; harness.yaml's `model` where not given. Required either way. |
-| `--instructions <text>` | The system prompt the harness carries; harness.yaml's `instructions` where not given. |
-| `--memory on\|off` | The harness's agent memory: `on` uses the service-managed memory — the harness persists its turns and retrieves context across invocations; `off` disables it, so the harness runs stateless; harness.yaml's `memory` where not given, `on` where neither says. |
-| `--skills <json>` | A JSON string of skill sources, passed through to the CLI unchanged; harness.yaml's `skills` where not given. |
-| `--max-iterations <n>` | Max agent loop iterations per invocation; harness.yaml's `max-iterations` where not given. |
-| `--max-tokens <n>` | Max total output tokens per invocation; harness.yaml's `max-tokens` where not given. |
-| `--timeout-seconds <n>` | Max duration in seconds per invocation; harness.yaml's `timeout-seconds` where not given. |
+| `--model <alias>` | The model alias the harness asks the gateway for — the served name of the model the fleet serves, e.g. `qwen3.6-27b`; factory.yaml's `model` where not given. Required either way. |
+| `--instructions <text>` | The system prompt the harness carries; factory.yaml's `instructions` where not given. |
+| `--memory on\|off` | The harness's agent memory: `on` uses the service-managed memory — the harness persists its turns and retrieves context across invocations; `off` disables it, so the harness runs stateless; factory.yaml's `memory` where not given, `on` where neither says. |
+| `--skills <json>` | A JSON string of skill sources, passed through to the CLI unchanged; factory.yaml's `skills` where not given. |
+| `--max-iterations <n>` | Max agent loop iterations per invocation; factory.yaml's `max-iterations` where not given. |
+| `--max-tokens <n>` | Max total output tokens per invocation; factory.yaml's `max-tokens` where not given. |
+| `--timeout-seconds <n>` | Max duration in seconds per invocation; factory.yaml's `timeout-seconds` where not given. |
 
 ## After the deploy
 
@@ -155,19 +155,19 @@ The command prints the gateway the harness carries, and the dispatch command
 that runs items on the deployed harness:
 
 ```sh
-spinloop orchestrator --dispatch agentcore \
+spinloop factory --dispatch agentcore \
   --dispatch-agentcore-project ./myproject \
   --dispatch-agentcore-harness strands
 ```
 
-Or — with the same values in `harness.yaml`, as `spinloop runtime init`
+Or — with the same values in `factory.yaml`, as `spinloop runtime init`
 creates it — simply:
 
 ```sh
-spinloop orchestrator
+spinloop factory
 ```
 
 The deployed harness carries its own model endpoint and tools — the node the
 fleet declares is used for admission accounting only, and its model is never
-applied to the deployed harness. The [orchestrator](orchestrator.md#where-an-items-agent-runs-dispatch)
+applied to the deployed harness. The [factory](factory.md#where-an-items-agent-runs-dispatch)
 documents the backend.

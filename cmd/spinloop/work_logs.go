@@ -14,7 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/spinloop-ai/spinloop/internal/orchestrator"
+	"github.com/spinloop-ai/spinloop/internal/factory"
 )
 
 // workLogsInterval is how often a follow asks for more output, and checks
@@ -29,7 +29,7 @@ func workLogsCmd() *cobra.Command {
 		Use:   "logs <id>",
 		Short: "print an item's kept agent output",
 		Long: `prints an item's kept agent output, through the work list API the
-orchestrator serves. An item with no output yet is printed as empty, not a
+factory serves. An item with no output yet is printed as empty, not a
 fault, and an id the run does not carry is refused, naming it, the way the
 API states it.
 
@@ -102,7 +102,7 @@ func workItemState(base, token, id string) (state string, found bool, err error)
 		return "", false, err
 	}
 	var out struct {
-		Data []orchestrator.ItemView `json:"data"`
+		Data []factory.ItemView `json:"data"`
 	}
 	if err := json.Unmarshal(data, &out); err != nil {
 		return "", false, fmt.Errorf("reading the work list from the work list API at %s: %w", base, err)
@@ -146,7 +146,7 @@ func followWorkLogsLoop(ctx context.Context, base, token, id string, w io.Writer
 		if err != nil {
 			return err
 		}
-		if !found || (state != orchestrator.StateBacklog && state != orchestrator.StateRunning) {
+		if !found || (state != factory.StateBacklog && state != factory.StateRunning) {
 			return nil
 		}
 

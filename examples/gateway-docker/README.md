@@ -114,7 +114,7 @@ spinloop code -O=./client/Spinloop --fleet ./fleet.yaml
 `./run-tests.sh` drives this same stack and asserts the behaviours above: a
 model is listed once running, a cold request wakes a node and streams a reply,
 the engine key is injected and never reaches the caller, a wrong token is 401,
-`wake: off` refuses, and an orchestrator works a small backlog against the
+`wake: off` refuses, and a factory works a small backlog against the
 gateway at the pace the fleet file declares. CI runs it on every pull request,
 which is the point: an example that is exercised cannot quietly stop working.
 

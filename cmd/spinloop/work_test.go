@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/spinloop-ai/spinloop/internal/daemon"
-	"github.com/spinloop-ai/spinloop/internal/orchestrator"
+	"github.com/spinloop-ai/spinloop/internal/factory"
 )
 
 // runWork works the work command group the way the binary does, the output
@@ -42,7 +42,7 @@ type workAPIRequest struct {
 	body   []byte
 }
 
-// workAPIStub stands in for the orchestrator's work list API for a test: it
+// workAPIStub stands in for the factory's work list API for a test: it
 // records the request it sees, and answers the way the test says.
 func workAPIStub(t *testing.T, status int, reply any) (string, *workAPIRequest) {
 	t.Helper()
@@ -64,7 +64,7 @@ func workAPIStub(t *testing.T, status int, reply any) (string, *workAPIRequest) 
 
 // workAPIErrorReply is the shape the work list API's refusals take.
 func workAPIErrorReply(message string) any {
-	return map[string]any{"error": map[string]any{"message": message, "type": "orchestrator_error"}}
+	return map[string]any{"error": map[string]any{"message": message, "type": "factory_error"}}
 }
 
 func TestWorkRequest_SendsTheBearerAndSurfacesTheRefusal(t *testing.T) {
@@ -334,32 +334,32 @@ func TestWorkList_PlainLinesInFileOrder(t *testing.T) {
 }
 
 func TestWorkListLine_TheStateColourWhereThereIsATerminal(t *testing.T) {
-	v := orchestratorItemView("a", "done", "", "", "")
+	v := factoryItemView("a", "done", "", "", "")
 	if line := workListLine(v, true); !strings.Contains(line, ansiGreen) || !strings.Contains(line, ansiReset) {
 		t.Errorf("a terminal draws the done state in its colour: %q", line)
 	}
 	if line := workListLine(v, false); strings.Contains(line, "\033[") {
 		t.Errorf("no terminal, no colour: %q", line)
 	}
-	v = orchestratorItemView("a", "failed", "", "", "")
+	v = factoryItemView("a", "failed", "", "", "")
 	if line := workListLine(v, true); !strings.Contains(line, ansiRed) {
 		t.Errorf("the failed state is its colour: %q", line)
 	}
-	v = orchestratorItemView("a", "running", "n", "2026-09-14T00:00:00Z", "")
+	v = factoryItemView("a", "running", "n", "2026-09-14T00:00:00Z", "")
 	if line := workListLine(v, true); !strings.Contains(line, ansiYellow) {
 		t.Errorf("the running state is its colour: %q", line)
 	}
-	v = orchestratorItemView("a", "backlog", "", "", "")
+	v = factoryItemView("a", "backlog", "", "", "")
 	if line := workListLine(v, true); strings.Contains(line, "\033[") {
 		t.Errorf("the backlog state takes no colour: %q", line)
 	}
 }
 
 func TestWorkListTable_LongIDsStayAligned(t *testing.T) {
-	items := []orchestrator.ItemView{
-		orchestratorItemView("describe-fleet-yaml", "done", "dev-4", "", "2026-09-14T08:36:17Z"),
-		orchestratorItemView("a", "backlog", "", "", ""),
-		orchestratorItemView("mark-fleet-yaml-pr-ready2", "running", "dev-1", "2026-09-14T21:42:23Z", ""),
+	items := []factory.ItemView{
+		factoryItemView("describe-fleet-yaml", "done", "dev-4", "", "2026-09-14T08:36:17Z"),
+		factoryItemView("a", "backlog", "", "", ""),
+		factoryItemView("mark-fleet-yaml-pr-ready2", "running", "dev-1", "2026-09-14T21:42:23Z", ""),
 	}
 	table := workListTable(items)
 	lines := strings.Split(strings.TrimRight(table, "\n"), "\n")
@@ -496,7 +496,7 @@ func TestWork_TwoTokenFlagsAtOnceIsARefusal(t *testing.T) {
 
 func TestWork_TheTokenComesFromTheEnvironment(t *testing.T) {
 	base, got := workAPIStub(t, http.StatusOK, map[string]any{"object": "list", "data": []any{}})
-	t.Setenv(orchestrator.TokenEnvVar, "sekret")
+	t.Setenv(factory.TokenEnvVar, "sekret")
 	if _, err := runWork(t, "list", "--url", base); err != nil {
 		t.Fatal(err)
 	}
@@ -511,7 +511,7 @@ func TestWork_TheTokenComesFromTheEnvironment(t *testing.T) {
 func TestWork_TheDaemonsTokenVariableNoLongerFeedsTheWorkFamily(t *testing.T) {
 	base, got := workAPIStub(t, http.StatusOK, map[string]any{"object": "list", "data": []any{}})
 	t.Setenv(daemon.TokenEnvVar, "the-daemons-token")
-	t.Setenv(orchestrator.TokenEnvVar, "")
+	t.Setenv(factory.TokenEnvVar, "")
 	if _, err := runWork(t, "list", "--url", base); err != nil {
 		t.Fatal(err)
 	}
@@ -564,7 +564,7 @@ func TestWork_AddressAndTokenBothFromTheEnvironment(t *testing.T) {
 	// runs the commands with no flags at all.
 	base, got := workAPIStub(t, http.StatusOK, map[string]any{"object": "list", "data": []any{}})
 	t.Setenv(workAPIURLEnv, base)
-	t.Setenv(orchestrator.TokenEnvVar, "sekret")
+	t.Setenv(factory.TokenEnvVar, "sekret")
 	if _, err := runWork(t, "list"); err != nil {
 		t.Fatal(err)
 	}
@@ -578,7 +578,7 @@ func TestWork_AddressAndTokenBothFromTheEnvironment(t *testing.T) {
 
 func TestWork_TheTokenComesFromTheFile(t *testing.T) {
 	base, got := workAPIStub(t, http.StatusOK, map[string]any{"object": "list", "data": []any{}})
-	t.Setenv(orchestrator.TokenEnvVar, "")
+	t.Setenv(factory.TokenEnvVar, "")
 	path := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(path, []byte("filetok\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -594,14 +594,14 @@ func TestWork_TheTokenComesFromTheFile(t *testing.T) {
 func TestWork_TheRefusedBearerIsReported(t *testing.T) {
 	base, _ := workAPIStub(t, http.StatusUnauthorized,
 		workAPIErrorReply("missing or invalid bearer token"))
-	t.Setenv(orchestrator.TokenEnvVar, "")
+	t.Setenv(factory.TokenEnvVar, "")
 	_, err := runWork(t, "list", "--url", base)
 	if err == nil || !strings.Contains(err.Error(), "missing or invalid bearer token") {
 		t.Errorf("the API's refusal is the command's error: %v", err)
 	}
 }
 
-// orchestratorItemView builds a work list view for the line's tests.
-func orchestratorItemView(id, state, node, started, ended string) orchestrator.ItemView {
-	return orchestrator.ItemView{ID: id, State: state, Node: node, StartedAt: started, EndedAt: ended}
+// factoryItemView builds a work list view for the line's tests.
+func factoryItemView(id, state, node, started, ended string) factory.ItemView {
+	return factory.ItemView{ID: id, State: state, Node: node, StartedAt: started, EndedAt: ended}
 }

@@ -1,4 +1,4 @@
-// `work board`: the kanban view of a running orchestrator's work list.
+// `work board`: the kanban view of a running factory's work list.
 // This is the command layer — flags, the terminal check, and the program;
 // the model and the renderers live in work_board_model.go and
 // work_board_render.go, so the screen logic is tested without a command
@@ -23,7 +23,7 @@ func workBoardCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "board",
 		Short: "watch the work list on a kanban board",
-		Long: `watches the orchestrator's work list as a live kanban board — a
+		Long: `watches the factory's work list as a live kanban board — a
 column per state (Backlog, Running, Done, Failed), a card per item —
 re-read from the work list API on a cadence, so cards move as the run
 works.

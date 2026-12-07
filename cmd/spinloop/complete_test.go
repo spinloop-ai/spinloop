@@ -401,15 +401,15 @@ func TestComplete_FlagValues(t *testing.T) {
 		{"harness", "config", "--set", ""},
 		{"harness", "config", "-H", ""},
 		{"harness", "apply", "--harness", ""},
-		{"orchestrator", "--harness", ""},
-		{"orchestrator", "-H", ""},
+		{"factory", "--harness", ""},
+		{"factory", "-H", ""},
 	} {
 		if got, _ := complete(t, words...); !hasAll(got, "opencode", "pi") {
 			t.Errorf("%v: harnesses missing from %v", words, got)
 		}
 	}
 	// The items file completes paths, the way every file argument does.
-	if _, directive := complete(t, "orchestrator", "--items", ""); directive != directiveFile {
+	if _, directive := complete(t, "factory", "--items", ""); directive != directiveFile {
 		t.Errorf("--items should complete paths, got %q", directive)
 	}
 
@@ -423,18 +423,18 @@ func TestComplete_FlagValues(t *testing.T) {
 	if _, directive := complete(t, "harness", "-f", ""); directive != directiveFile {
 		t.Errorf("harness -f should complete paths, got %q", directive)
 	}
-	// The orchestrator's fleet flag completes paths, the way every fleet file
+	// The factory's fleet flag completes paths, the way every fleet file
 	// does.
-	if _, directive := complete(t, "orchestrator", "--fleet", ""); directive != directiveFile {
-		t.Errorf("orchestrator --fleet should complete paths, got %q", directive)
+	if _, directive := complete(t, "factory", "--fleet", ""); directive != directiveFile {
+		t.Errorf("factory --fleet should complete paths, got %q", directive)
 	}
-	// --harness-config names a file too.
-	if _, directive := complete(t, "orchestrator", "--harness-config", ""); directive != directiveFile {
-		t.Errorf("orchestrator --harness-config should complete paths, got %q", directive)
+	// --factory-config names a file too.
+	if _, directive := complete(t, "factory", "--factory-config", ""); directive != directiveFile {
+		t.Errorf("factory --factory-config should complete paths, got %q", directive)
 	}
 	// --dispatch offers the two backends.
-	if got, _ := complete(t, "orchestrator", "--dispatch", ""); !hasAll(got, "bare", "docker") {
-		t.Errorf("orchestrator --dispatch: bare/docker missing from %v", got)
+	if got, _ := complete(t, "factory", "--dispatch", ""); !hasAll(got, "bare", "docker") {
+		t.Errorf("factory --dispatch: bare/docker missing from %v", got)
 	}
 	if got, _ := complete(t, "completion", ""); !hasAll(got, "bash", "zsh", "powershell") {
 		t.Errorf("shells missing from %v", got)

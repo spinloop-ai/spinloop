@@ -1,6 +1,6 @@
-// The `work` command family: the orchestrator's work list — the backlog the
-// orchestrator works — worked from the shell as a client of the work list
-// API the orchestrator serves: add an item, read the work, read an item's
+// The `work` command family: the factory's work list — the backlog the
+// factory works — worked from the shell as a client of the work list
+// API the factory serves: add an item, read the work, read an item's
 // kept output, stop a running item, remove an item, set an item's priority.
 // The commands name the API's address and present its token; the run's view
 // of the items is the source of truth, and a refusal reads the way the API
@@ -24,7 +24,7 @@ import (
 	"github.com/spf13/pflag"
 	"golang.org/x/term"
 
-	"github.com/spinloop-ai/spinloop/internal/orchestrator"
+	"github.com/spinloop-ai/spinloop/internal/factory"
 )
 
 // workRequestBound bounds one call to the work list API. The API's abort
@@ -38,9 +38,9 @@ func cmdWork(args []string) error { return execCmd(workCmd(), args) }
 func workCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "work",
-		Short: "work the orchestrator's work list",
-		Long: `works the orchestrator's work list — the backlog it works — from
-the shell, as a client of the work list API the orchestrator serves: add an
+		Short: "work the factory's work list",
+		Long: `works the factory's work list — the backlog it works — from
+the shell, as a client of the work list API the factory serves: add an
 item, read the work, read an item's kept output, stop a running item,
 re-queue a failed item, remove an item, set an item's priority.
 
@@ -77,7 +77,7 @@ func workAPIFlags(fs *pflag.FlagSet, base, apiToken, apiTokenFile *string) {
 
 // workAPIURLEnv names the environment variable a work command falls back to
 // for the work list API's address where --url is not given — the environment
-// counterpart the API's token carries in orchestrator.TokenEnvVar.
+// counterpart the API's token carries in factory.TokenEnvVar.
 const workAPIURLEnv = "SPINLOOP_WORK_API_URL"
 
 // workTarget resolves a work command's --url and token flags into the API it
@@ -91,7 +91,7 @@ func workTarget(use, base, apiToken, apiTokenFile string) (string, string, error
 	if base == "" {
 		return "", "", fmt.Errorf("%s needs the work list API's address: --url or %s", use, workAPIURLEnv)
 	}
-	token, err := apiTokenFrom(apiToken, apiTokenFile, orchestrator.TokenEnvVar)
+	token, err := apiTokenFrom(apiToken, apiTokenFile, factory.TokenEnvVar)
 	if err != nil {
 		return "", "", err
 	}
@@ -183,9 +183,9 @@ func workAddCmd() *cobra.Command {
 	var priority int
 	c := &cobra.Command{
 		Use:   "add",
-		Short: "add an item to the orchestrator's work list",
-		Long: `adds an item to the orchestrator's work list: the item's fields
-come from the flags, sent to the work list API the orchestrator serves, and
+		Short: "add an item to the factory's work list",
+		Long: `adds an item to the factory's work list: the item's fields
+come from the flags, sent to the work list API the factory serves, and
 the API applies the items file's validation on them — the instructions and
 the working directory present, the tags well-formed key=value pairs, no key
 named twice — and its own refusals.
@@ -230,13 +230,13 @@ func workListCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:     "list",
 		Aliases: []string{"ls"},
-		Short:   "report the orchestrator's work list",
-		Long: `reports every item in the orchestrator's work list with its record,
+		Short:   "report the factory's work list",
+		Long: `reports every item in the factory's work list with its record,
 in the file's order: the item's id, its state — backlog, running, done or
 failed — the node a running item runs on, and when it started and ended, one
 plain line per item, a dash where a value is absent.
 
-The list reads the work list API the orchestrator serves: the run's view of
+The list reads the work list API the factory serves: the run's view of
 the items, the source of truth, an item with no record backlog. The state
 colour is drawn only where there is a terminal to draw it on.`,
 		Args:          cobra.NoArgs,
@@ -252,7 +252,7 @@ colour is drawn only where there is a terminal to draw it on.`,
 				return err
 			}
 			var out struct {
-				Data []orchestrator.ItemView `json:"data"`
+				Data []factory.ItemView `json:"data"`
 			}
 			if err := json.Unmarshal(data, &out); err != nil {
 				return fmt.Errorf("reading the work list from the work list API at %s: %w", b, err)
@@ -276,13 +276,13 @@ colour is drawn only where there is a terminal to draw it on.`,
 
 // workListLine is one item's line: the columns a program can split, tab
 // separated for a program to consume off a terminal.
-func workListLine(v orchestrator.ItemView, tty bool) string {
+func workListLine(v factory.ItemView, tty bool) string {
 	node, started, ended := workListDashed(v)
 	return v.ID + "\t" + workListColouredState(v.State, tty) + "\t" + node + "\t" + started + "\t" + ended
 }
 
 // workListDashed is an item's node, start and end, each "-" where absent.
-func workListDashed(v orchestrator.ItemView) (node, started, ended string) {
+func workListDashed(v factory.ItemView) (node, started, ended string) {
 	node, started, ended = v.Node, v.StartedAt, v.EndedAt
 	if node == "" {
 		node = "-"
@@ -302,11 +302,11 @@ func workListColouredState(state string, tty bool) string {
 		return state
 	}
 	switch state {
-	case orchestrator.StateDone:
+	case factory.StateDone:
 		return ansiGreen + state + ansiReset
-	case orchestrator.StateFailed:
+	case factory.StateFailed:
 		return ansiRed + state + ansiReset
-	case orchestrator.StateRunning:
+	case factory.StateRunning:
 		return ansiYellow + state + ansiReset
 	default:
 		return state
@@ -320,7 +320,7 @@ var workListHeadings = [5]string{"ID", "STATE", "NODE", "STARTED", "ENDED"}
 // then each column as wide as its widest value — the heading included — so a
 // long id does not throw the rest of the row out of line the way a fixed
 // terminal tab stop would.
-func workListTable(items []orchestrator.ItemView) string {
+func workListTable(items []factory.ItemView) string {
 	idW, stateW, nodeW, startedW := len(workListHeadings[0]), len(workListHeadings[1]), len(workListHeadings[2]), len(workListHeadings[3])
 	rows := make([][5]string, len(items))
 	for i, v := range items {
@@ -367,7 +367,7 @@ func workAbortCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "abort <id>",
 		Short: "stop a running item and put it back in the backlog",
-		Long: `stops a running item, through the work list API the orchestrator
+		Long: `stops a running item, through the work list API the factory
 serves: the item's agent stopped the way a clean interrupt stops it, and its
 record removed — the item back in the backlog, and the run's next pass
 admits it again.
@@ -405,7 +405,7 @@ func workRetryCmd() *cobra.Command {
 		Use:   "retry <id>",
 		Short: "put a failed item back in the backlog",
 		Long: `puts a failed item back in the backlog, through the work list API
-the orchestrator serves: the item's record removed, and the run's next pass
+the factory serves: the item's record removed, and the run's next pass
 admits it again. The item's fields are unchanged, and its kept output stays
 until the new attempt writes over it.
 
@@ -441,8 +441,8 @@ func workRemoveCmd() *cobra.Command {
 	var base, apiToken, apiTokenFile string
 	c := &cobra.Command{
 		Use:   "remove <id>",
-		Short: "remove an item from the orchestrator's work list",
-		Long: `removes an item, through the work list API the orchestrator
+		Short: "remove an item from the factory's work list",
+		Long: `removes an item, through the work list API the factory
 serves: the item out of the work list — the items file, its record, and its
 kept output — the file a valid items file after the removal.
 
@@ -478,7 +478,7 @@ func workPriorityCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "priority <id> <n>",
 		Short: "set an item's priority",
-		Long: `sets an item's priority, through the work list API the orchestrator
+		Long: `sets an item's priority, through the work list API the factory
 serves: the item's new rank, higher first, sent to the API's priority
 path, and the API re-writes the items file with it, carrying the run's view
 of every other item unchanged.

@@ -29,7 +29,7 @@ The same gateway can be hosted on AWS Lambda instead of on a machine — see
 | `GET /v1/models` | What a request can reach: what running nodes serve, plus what a woken stopped node would start with — each item carrying the context size the gateway knows for that model |
 | `POST /v1/chat/completions` | Routed to the node serving the request's `model` |
 | `POST /v1/completions` | The same, for the completions endpoint |
-| `GET /v1/fleet` | The fleet's topology — what the [orchestrator](work-items.md) reads |
+| `GET /v1/fleet` | The fleet's topology — what the [factory](work-items.md) reads |
 
 The body goes out unmodified and streamed replies flush as they are produced.
 The caller's authorisation never travels past the gateway: the engine is

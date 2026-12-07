@@ -1,13 +1,13 @@
 # The spinloop agent image
 
-What `spinloop orchestrator --dispatch docker` runs an item's agent in.
+What `spinloop factory --dispatch docker` runs an item's agent in.
 Built from [`Dockerfile`](Dockerfile).
 
 ## What it carries
 
 - [opencode](https://github.com/anomalyco/opencode) and
   [Pi](https://github.com/earendil-works/pi), the two harnesses the
-  orchestrator can dispatch as a one-shot agent (lucinate has no
+  factory can dispatch as a one-shot agent (lucinate has no
   single-task form, so it is never dispatched under any backend, and is
   not in this image)
 - `ripgrep`, opencode's own runtime dependency
@@ -24,7 +24,7 @@ for either harness. The docker dispatch backend mounts an item's own
 with its own environment variable (`XDG_CONFIG_HOME` for opencode,
 `PI_CODING_AGENT_DIR` for Pi) rather than into this image's fixed
 `/home/agent` — see
-[`internal/orchestrator/dispatch_docker.go`](../../internal/orchestrator/dispatch_docker.go)
+[`internal/factory/dispatch_docker.go`](../../internal/factory/dispatch_docker.go)
 and the `agent-dispatch` spec (`openspec/specs/agent-dispatch/spec.md`
 once this change is archived).
 
