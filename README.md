@@ -33,7 +33,7 @@ strands at whichever model is serving with one command — `spinloop` merges the
 change into your config without touching the rest and resolves the key at
 runtime. Other clients just talk to the OpenAI-compatible endpoint.
 
-**Take it to an autonomous factory when you're ready.** Feed the same fleet a
+**Run as an autonomous factory when you're ready.** Feed the same fleet a
 queue of work and `spinloop orchestrator` runs each item as a one-shot agent,
 recording the outcome: a backlog becomes a stream of changes, as hands-off as
 you want it.
