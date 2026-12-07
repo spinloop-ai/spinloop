@@ -189,40 +189,19 @@ Bedrock AgentCore harness, invoked through the AgentCore data plane
 gateway the run's only view of the fleet, and the item's own directory holding
 the kept log. No AgentCore CLI SHALL be needed to run an item: the CLI deploys
 the project — as `spinloop runtime deploy` drives it — and the data plane runs
-it. The project is configured by `--dispatch-agentcore-project <dir>` (flag)
-or harness.yaml's `dispatch-agentcore-project` field — a flag naming a
-directory wins over the file — and the harness is configured by
-`--dispatch-agentcore-harness <name>` (flag) or harness.yaml's
-`dispatch-agentcore-harness` field — a flag naming a harness wins over the
-file. A missing project, a missing harness name, or a project with no recorded
-deployment SHALL fail the command before it works an item.
+it.
 
-The backend SHALL resolve the deployed harness's ARN from the project's own
-record of its deployment — the stack the project deployed to exports the
-harness's ARN, the way the AgentCore CLI's own invoke finds it — once per
-run, caching it for every item, and sign with the region the project's
-deployment targets record. Each admitted item SHALL run as one `InvokeHarness`
-on the data plane: the item's instructions as the prompt, a fresh session per
-item, the harness's own deployed configuration carrying the run. The harness
-carries the model and tools the wrapper was deployed with — the node's model
-is NOT applied to the harness, and the item's workspace is NOT used as the
-agent's working directory (nothing runs there). The startup and shutdown
-scripts and the harness.yaml `env` SHALL NOT apply — there is no local process
-to wrap, and the deployed harness carries its own configuration. The item's
-kept log SHALL be the invocation's JSON — the session, how the agent's turn
-ended, its usage and latency, and the turn's transcript — the shape the
-AgentCore CLI's own invoke renders. Stopping the item SHALL end the local
-invocation; the agent's turn, once the service holds it, is not interrupted
-by it. A resolution or invocation failure — the harness ARN unresolvable, the
-harness unreachable, the project misconfigured — SHALL fail the item alone,
-naming the item and the cause, the rest of the backlog going on.
+#### Scenario: An item runs without the AgentCore CLI
 
-#### Scenario: An item runs on the deployed harness
+- **WHEN** the run admits an item under the agentcore backend and the AgentCore
+  CLI is not installed
+- **THEN** the item still runs: the invocation goes through the data plane
 
-- **WHEN** the run admits an item under the agentcore backend
-- **THEN** the item runs as one `InvokeHarness` with the item's instructions
-  as the prompt, under a fresh session, and the invocation's transcript is
-  the item's kept log
+### Requirement: A missing project, harness, or deployment fails the command
+
+The agentcore backend's project, harness name and recorded deployment are
+checked before the run works an item: a missing project, a missing harness
+name, or a project with no recorded deployment SHALL fail the command.
 
 #### Scenario: A missing project, harness, or deployment fails the command before an item is worked
 
@@ -232,12 +211,53 @@ naming the item and the cause, the rest of the backlog going on.
 - **THEN** the command fails before it works an item, naming the project
   directory, the harness name, the deployment, and the fix
 
-#### Scenario: An invocation failure fails the item alone
+### Requirement: The agentcore backend resolves the deployed harness
 
-- **WHEN** the harness ARN cannot be resolved, the harness is unreachable, or
-  the invocation fails
-- **THEN** the item is failed, naming the item and the cause, and the rest
-  of the backlog goes on
+The backend SHALL resolve the deployed harness's ARN from the project's own
+record of its deployment — the stack the project deployed to exports the
+harness's ARN, the way the AgentCore CLI's own invoke finds it — once per
+run, caching it for every item, and sign with the region the project's
+deployment targets record.
+
+#### Scenario: The harness ARN is resolved once per run
+
+- **WHEN** the run admits items one after another
+- **THEN** the ARN is resolved from the project's deployment record for the
+  first item, and every later item reuses the cached ARN
+
+### Requirement: An agentcore item runs as one invocation
+
+Each admitted item SHALL run as one `InvokeHarness` on the data plane: the
+item's instructions as the prompt, a fresh session per item, the harness's own
+deployed configuration carrying the run. The node's model is NOT applied to
+the harness, and the item's workspace is NOT used as the agent's working
+directory (nothing runs there). The startup and shutdown scripts and the
+harness.yaml `env` SHALL NOT apply — there is no local process to wrap.
+
+#### Scenario: An item runs on the deployed harness
+
+- **WHEN** the run admits an item under the agentcore backend
+- **THEN** the item runs as one `InvokeHarness` with the item's instructions
+  as the prompt, under a fresh session, and the invocation's transcript is
+  the item's kept log
+
+### Requirement: The agentcore item's log is the invocation's JSON
+
+The item's kept log SHALL be the invocation's JSON — the session, how the
+agent's turn ended, its usage and latency, and the turn's transcript — the
+shape the AgentCore CLI's own invoke renders.
+
+#### Scenario: The kept log is the invocation's JSON
+
+- **WHEN** an item's invocation completes
+- **THEN** the item's kept log carries the invocation's JSON: the session,
+  how the agent's turn ended, its usage and latency, and the turn's
+  transcript
+
+### Requirement: Stopping an agentcore item ends the local invocation
+
+Stopping the item SHALL end the local invocation; the agent's turn, once the
+service holds it, is not interrupted by it.
 
 #### Scenario: Stopping an item ends the local invocation, not the harness's turn
 
@@ -245,6 +265,19 @@ naming the item and the cause, the rest of the backlog going on.
 - **THEN** the local invocation is ended — the polite stop and the hard end
   alike — and the agent's turn, once the service holds it, is not interrupted
   by it
+
+### Requirement: An agentcore failure fails the item alone
+
+A resolution or invocation failure — the harness ARN unresolvable, the harness
+unreachable, the project misconfigured — SHALL fail the item alone, naming the
+item and the cause, the rest of the backlog going on.
+
+#### Scenario: An invocation failure fails the item alone
+
+- **WHEN** the harness ARN cannot be resolved, the harness is unreachable, or
+  the invocation fails
+- **THEN** the item is failed, naming the item and the cause, and the rest
+  of the backlog goes on
 
 ### Requirement: The official agent image
 

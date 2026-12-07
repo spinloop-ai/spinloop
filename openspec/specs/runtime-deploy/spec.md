@@ -32,23 +32,39 @@ directory — the config both `spinloop runtime deploy` and
 `spinloop orchestrator` read: the harness the agents run with, how an
 admitted item's agent runs, and what the deploy puts on the AgentCore
 harness — carrying commented examples of the harness options (`bare`,
-`docker`, `agentcore`), and SHALL then print the instructions for getting
-started with the runtime backend: the AgentCore CLI commands to run
-(install the CLI, create an empty project scaffold), the fleet gateway the
-harness carries as its model endpoint, the deploy that puts the harness in
-the project, and the orchestrator command that runs items on the deployed
-harness. A `harness.yaml` that already exists SHALL be refused, naming
-`--force`; `--force` SHALL replace it. The command SHALL NOT deploy
-anything or invoke the AgentCore CLI.
+`docker`, `agentcore`). The command SHALL NOT deploy anything or invoke the
+AgentCore CLI.
 
-#### Scenario: init creates harness.yaml and prints the instructions
+#### Scenario: init creates harness.yaml
 
 - **WHEN** the user runs `spinloop runtime init` in a directory with no
   harness.yaml
 - **THEN** harness.yaml is created — parsing as a harness.yaml, with the
-  agentcore flow active and the other options commented examples — and the
-  instructions are printed, naming the CLI commands to run, the gateway
-  deploy, the harness deploy, and the dispatch
+  agentcore flow active and the other options commented examples
+
+#### Scenario: init deploys nothing
+
+- **WHEN** the user runs `spinloop runtime init`
+- **THEN** nothing is deployed and the AgentCore CLI is never invoked
+
+### Requirement: runtime init prints the getting-started instructions
+
+The command SHALL then print the instructions for getting started with the
+runtime backend: the AgentCore CLI commands to run (install the CLI, create
+an empty project scaffold), the fleet gateway the harness carries as its
+model endpoint, the deploy that puts the harness in the project, and the
+orchestrator command that runs items on the deployed harness.
+
+#### Scenario: init prints the getting-started instructions
+
+- **WHEN** the user runs `spinloop runtime init`
+- **THEN** the instructions are printed, naming the CLI commands to run, the
+  gateway deploy, the harness deploy, and the dispatch
+
+### Requirement: An existing harness.yaml is refused unless --force
+
+A `harness.yaml` that already exists SHALL be refused, naming `--force`;
+`--force` SHALL replace it.
 
 #### Scenario: An existing harness.yaml is refused
 
@@ -63,11 +79,6 @@ anything or invoke the AgentCore CLI.
   already exists
 - **THEN** harness.yaml is replaced with the template
 
-#### Scenario: init deploys nothing
-
-- **WHEN** the user runs `spinloop runtime init`
-- **THEN** nothing is deployed and the AgentCore CLI is never invoked
-
 ### Requirement: runtime deploy
 
 `spinloop runtime deploy` SHALL deploy the strands harness into an
@@ -75,74 +86,6 @@ existing AgentCore project, via the AgentCore CLI. The deployed harness
 carries the fleet's gateway as its model endpoint — the gateway serves the
 model the harness asks for and routes it to the node the fleet declares —
 not a model of its own.
-
-The deploy's configuration SHALL be resolved field by field from
-`harness.yaml` — the file `--harness-config` names, else `./harness.yaml` —
-a directory with no harness.yaml proceeding on the flags alone. An explicit
-flag SHALL win over the file's field. The command SHALL take:
-
-- `--project <dir>` — the existing AgentCore project to deploy into.
-  Required unless harness.yaml's `dispatch-agentcore-project` names it. The
-  command SHALL validate the directory exists and is an AgentCore project
-  (it carries `agentcore/agentcore.json` or `pyproject.toml`); a missing or
-  non-project directory SHALL fail the command before anything is written or
-  deployed.
-- `--name <harness-name>` — the name of the harness to add to the project.
-  Required unless harness.yaml's `dispatch-agentcore-harness` names it.
-- `--fleet <path>` (default `./fleet.yaml`) — the fleet file whose gateway
-  the harness carries. The file SHALL name a `gateway` section with a URL
-  carrying a scheme; a file that does not SHALL fail the command naming the
-  fix.
-- `--model <alias>` — the model alias the harness asks the gateway for — the
-  served name of the model the fleet serves. Required unless harness.yaml's
-  `model` names it.
-- `--instructions <text>` (optional) — the system prompt the harness
-  carries; harness.yaml's `instructions` where the flag is not given.
-- `--memory on|off` (optional) — the harness's agent memory. `on` uses the
-  service-managed memory — `{"mode":"managed"}`, the
-  configuration the CLI scaffolds by default; `off` disables it —
-  `{"mode":"disabled"}`, so the harness runs stateless. A value other than `on`
-  or `off` SHALL fail the command naming the two values. harness.yaml's
-  `memory` where the flag is not given, `on` where neither says.
-- `--skills <json>` (optional) — a JSON string of skill sources the harness
-  carries, passed through to the CLI; harness.yaml's `skills` where the flag
-  is not given.
-- `--max-iterations <n>` / `--max-tokens <n>` / `--timeout-seconds <n>`
-  (optional) — the per-invocation limits the harness carries; harness.yaml's
-  `max-iterations`, `max-tokens` and `timeout-seconds` where the flags are
-  not given.
-- `--harness-config <path>` — the harness.yaml to read (default:
-  `./harness.yaml`, where one exists).
-
-The command SHALL load the fleet file, resolve the gateway's URL and token —
-the variable the section names, read from the environment first, then the
-`.env` beside the file — and fail naming the variable where it is set
-nowhere. The command SHALL then create the API key credential provider the
-gateway's token lives in — `agentcore identity api-key-credential-provider
-create --name <harness>-gateway --api-key -`, with the token piped to the CLI
-on stdin — or, where the provider already exists, refresh its secret with
-`agentcore identity api-key-credential-provider update --name
-<harness>-gateway --api-key -`. The provider's name is the harness name with
-underscores replaced by hyphens, plus `-gateway`, so it fits the Harness
-resource's ARN pattern. Where the project does not yet carry a harness of
-the same name, the command SHALL run `agentcore add harness`
-in the project with the harness name, the lite_llm model config
-(`{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>/v1",
-"apiKeyArn":"<provider-arn>"}`), the memory config (`--memory
-{"mode":"managed"}` when `on`, `--memory {"mode":"disabled"}` when
-`off`), the system prompt and any optional skills and limits — the CLI writes
-`app/<name>/harness.yaml` + `system-prompt.md` and registers the harness in
-`agentcore.json`. Where the project already carries a harness of the same
-name, the command SHALL update it in place instead — the flow AWS documents
-for changing a deployed project harness: the scaffold spinloop generated
-(`app/<name>/harness.yaml`, and `system-prompt.md` where the deploy resolved
-a system prompt) is rewritten from the resolved configuration, carrying a
-header marking it as managed by spinloop and not to be edited; the registry
-entry in `agentcore.json` is untouched; the CLI is never asked to add or
-remove the harness. The command SHALL then run `agentcore deploy` in the
-project. The command SHALL report the deployed
-harness's name, the gateway it carries, how the dispatcher invokes it, and
-the harness's ARN where available.
 
 #### Scenario: The harness is deployed into the project
 
@@ -153,6 +96,13 @@ the harness's ARN where available.
   the project's harness is added via the CLI with the lite_llm model config
   carrying the gateway's address and the provider's ARN, and `agentcore
   deploy` runs in the project
+
+### Requirement: The deploy's configuration is resolved from harness.yaml
+
+The deploy's configuration SHALL be resolved field by field from
+`harness.yaml` — the file `--harness-config` names, else `./harness.yaml` —
+a directory with no harness.yaml proceeding on the flags alone. An explicit
+flag SHALL win over the file's field.
 
 #### Scenario: The deploy reads harness.yaml where the flags do not
 
@@ -170,11 +120,132 @@ the harness's ARN where available.
   also carries a field for
 - **THEN** the flag's value is used, field by field
 
+### Requirement: The deploy takes the project and the harness name
+
+`spinloop runtime deploy` SHALL take `--project <dir>`, the existing
+AgentCore project to deploy into, and `--name <harness-name>`, the harness
+to add to the project — each required unless harness.yaml's
+`dispatch-agentcore-project` or `dispatch-agentcore-harness` names it. The
+project SHALL exist and be an AgentCore project (carrying
+`agentcore/agentcore.json` or `pyproject.toml`); a missing or non-project
+directory SHALL fail the command before anything is written or deployed.
+
+#### Scenario: A missing project fails before anything is written
+
+- **WHEN** `--project` names a directory that does not exist, or that is not
+  an AgentCore project
+- **THEN** the command fails naming the directory, and nothing is written
+  or deployed
+
+### Requirement: The deploy takes the fleet file and the model
+
+The command SHALL take `--fleet <path>` (default `./fleet.yaml`), the fleet
+file whose gateway the harness carries — the file SHALL name a `gateway`
+section with a URL carrying a scheme, and a file that does not SHALL fail
+the command naming the fix — and `--model <alias>`, the model alias the
+harness asks the gateway for, the served name of the model the fleet serves,
+required unless harness.yaml's `model` names it.
+
+#### Scenario: A fleet file naming no gateway fails before anything is written
+
+- **WHEN** the fleet file names no `gateway` section, or names one whose
+  URL carries no scheme
+- **THEN** the command fails naming the file and the fix, and nothing is
+  written or deployed
+
+### Requirement: The deploy carries the harness's prompt, skills and limits
+
+The command SHALL take `--instructions <text>` (optional), the system prompt
+the harness carries; `--skills <json>` (optional), a JSON string of skill
+sources; and `--max-iterations <n>`, `--max-tokens <n>` and
+`--timeout-seconds <n>` (optional), the per-invocation limits the harness
+carries — each resolved from harness.yaml's own field where the flag is not
+given.
+
+#### Scenario: The resolved prompt, skills and limits are carried
+
+- **WHEN** the deploy resolves an instructions text, skills or
+  per-invocation limits, from a flag or harness.yaml
+- **THEN** the harness is added carrying them
+
+### Requirement: The deploy carries the harness's memory
+
+`--memory on|off` (optional) sets the harness's agent memory: `on` uses the
+service-managed memory — `{"mode":"managed"}`, the configuration the CLI
+scaffolds by default; `off` disables it — `{"mode":"disabled"}`, so the
+harness runs stateless. A value other than `on` or `off` SHALL fail the
+command naming the two values. The setting is resolved from harness.yaml's
+`memory` where the flag is not given, `on` where neither says.
+
+#### Scenario: The memory setting is carried by the harness
+
+- **WHEN** the user runs `spinloop runtime deploy` with `--memory off`
+- **THEN** the harness is added carrying `--memory {"mode":"disabled"}`, so it
+  runs stateless; with `--memory on` (or no `--memory`) the harness is added
+  carrying `--memory {"mode":"managed"}`
+
+#### Scenario: An invalid memory value fails before anything is written
+
+- **WHEN** `--memory` names a value other than `on` or `off`
+- **THEN** the command fails naming the two values, and the credential
+  provider is not created and nothing is deployed
+
+### Requirement: The gateway's token is resolved from the fleet file
+
+The command SHALL load the fleet file, resolve the gateway's URL and token —
+the variable the section names, read from the environment first, then the
+`.env` beside the file — and fail naming the variable where it is set
+nowhere.
+
+#### Scenario: A token set nowhere fails before anything is written
+
+- **WHEN** the variable the gateway section names is set nowhere — neither
+  in the environment nor in the `.env` beside the file
+- **THEN** the command fails naming the variable, and nothing is written or
+  deployed
+
+### Requirement: The gateway's credential provider is created or refreshed
+
+The command SHALL create the API key credential provider the gateway's token
+lives in — `agentcore identity api-key-credential-provider create
+--name <harness>-gateway --api-key -`, with the token piped to the CLI on
+stdin — or, where one already exists, refresh its secret with
+`agentcore identity api-key-credential-provider update --name
+<harness>-gateway --api-key -`. Its name — the harness name with underscores
+replaced by hyphens, plus `-gateway` — fits the Harness resource's ARN
+pattern.
+
 #### Scenario: An existing credential provider is refreshed, not created
 
 - **WHEN** the credential provider already exists in the project
 - **THEN** the provider is refreshed via the CLI's update, the harness is
   added carrying its ARN, and no create is made
+
+### Requirement: A new harness is added with the gateway as its model endpoint
+
+Where the project carries no harness of the same name, the command SHALL run
+`agentcore add harness` in the project with the harness name, the lite_llm
+model config (`{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>/v1",
+"apiKeyArn":"<provider-arn>"}`), the memory config, the system prompt and any
+optional skills and limits — the CLI writes `app/<name>/harness.yaml` +
+`system-prompt.md` and registers the harness in `agentcore.json`.
+
+#### Scenario: The added harness carries the gateway as its model endpoint
+
+- **WHEN** the project carries no harness of the name and the deploy adds one
+- **THEN** the harness's lite_llm model config points at the gateway's
+  address plus `/v1`, under the credential provider's ARN
+
+### Requirement: An existing harness is updated in place
+
+Where the project already carries a harness of the same name, the command
+SHALL update it in place — the flow AWS documents for changing a deployed
+project harness: the scaffold spinloop generated
+(`app/<name>/harness.yaml`, and `system-prompt.md` where the deploy resolved
+a system prompt) is rewritten from the resolved configuration, carrying a
+header marking it as managed by spinloop; the registry entry in
+`agentcore.json` is untouched; the CLI is never asked to add or remove the
+harness.
 
 #### Scenario: A redeploy updates an existing harness in place
 
@@ -192,39 +263,11 @@ the harness's ARN where available.
 - **THEN** the scaffold carries a header marking it as managed by spinloop,
   regenerated on every deploy, and not to be edited
 
-#### Scenario: The memory setting is carried by the harness
+### Requirement: The deploy runs and reports
 
-- **WHEN** the user runs `spinloop runtime deploy` with `--memory off`
-- **THEN** the harness is added carrying `--memory {"mode":"disabled"}`, so it
-  runs stateless; with `--memory on` (or no `--memory`) the harness is added
-  carrying `--memory {"mode":"managed"}`
-
-#### Scenario: An invalid memory value fails before anything is written
-
-- **WHEN** `--memory` names a value other than `on` or `off`
-- **THEN** the command fails naming the two values, and the credential
-  provider is not created and nothing is deployed
-
-#### Scenario: A missing project fails before anything is written
-
-- **WHEN** `--project` names a directory that does not exist, or that is not
-  an AgentCore project
-- **THEN** the command fails naming the directory, and nothing is written
-  or deployed
-
-#### Scenario: A fleet file naming no gateway fails before anything is written
-
-- **WHEN** the fleet file names no `gateway` section, or names one whose
-  URL carries no scheme
-- **THEN** the command fails naming the file and the fix, and nothing is
-  written or deployed
-
-#### Scenario: A token set nowhere fails before anything is written
-
-- **WHEN** the variable the gateway section names is set nowhere — neither
-  in the environment nor in the `.env` beside the file
-- **THEN** the command fails naming the variable, and nothing is written or
-  deployed
+The command SHALL then run `agentcore deploy` in the project. The command
+SHALL report the deployed harness's name, the gateway it carries, how the
+dispatcher invokes it, and the harness's ARN where available.
 
 #### Scenario: The deployed harness is reported
 
