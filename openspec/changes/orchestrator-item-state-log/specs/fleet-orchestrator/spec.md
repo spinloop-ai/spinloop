@@ -82,8 +82,8 @@ mint a session ID for the launch and dispatch under it — one per launch, so
 a retry runs as a new session — and the launch's note SHALL carry it. A
 dispatch to such a harness SHALL NOT run without its session ID. opencode's
 form runs `--session <id>`, creating the session if it does not exist;
-strands' runs `--session-id <id>`, a fresh ID starting a fresh session. The
-agentcore backend mints one per invocation, in the shape the service gives.
+strands' `--session-id <id>` starts a fresh session under a fresh ID. The
+agentcore backend mints its own per invocation.
 
 #### Scenario: An opencode launch runs under its session
 
