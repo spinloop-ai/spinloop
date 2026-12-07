@@ -63,7 +63,7 @@
 - [x] 4.1 Full verification: `go test ./... -cover` passes with total
   coverage >= 80%, `go vet ./...` is clean, `gofmt -l ./...` lists nothing,
   and `go build -o spinloop ./cmd/spinloop` succeeds.
-- [ ] 4.2 Docs pass: `docs/commands/orchestrator.md` (the kept-output
+- [x] 4.2 Docs pass: `docs/commands/orchestrator.md` (the kept-output
   section, the item directory's tree, and the API's log answer) and
   `docs/guides/work-items.md` (the `<file>.logs/<id>.log` bullet) gain what
   the notes are, the `spinloop: ` prefix that tells them from the agent's

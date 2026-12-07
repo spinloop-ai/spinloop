@@ -108,7 +108,12 @@ Beside the items file `spinloop` keeps:
 - `<file>.state.json` — each item's state: `running` (with the node it runs
   on), `done`, or `failed` (with the reason). An item with no entry is still
   in the backlog.
-- `<file>.logs/<id>.log` — what the item's agent wrote, kept per item.
+- `<file>.logs/<id>.log` — what the item's agent wrote, kept per item, plus
+  the orchestrator's own notes about the item: state changes appended as
+  lines prefixed `spinloop: ` and stamped with a timestamp, so they read
+  beside the agent's output. A clean interrupt and an abort's notes are
+  there too — `interrupted, back in the backlog` — while a crash's recovery
+  notes the item's fate there.
 - `<file>.lock` — marks the orchestrator working the file.
 
 A failure is a record, not a retry: the item stays `failed` with its reason in
@@ -120,7 +125,7 @@ From the shell, the [`spinloop work`](../commands/work.md) family drives this
 backlog through the run's [work list API](../commands/orchestrator.md#the-work-list-api):
 `work list` reports every item with its state — one plain line per item, a
 dash where a value is absent; `work logs <id>` (`-f` to follow) prints an
-item's kept agent output; `work abort <id>` stops a running item and puts
+item's kept output, the agent's own and the orchestrator's notes; `work abort <id>` stops a running item and puts
 it back in the backlog; `work retry <id>` does the same for a failed item; `work remove <id>` takes an item out of the file, its
 state, and its log; `work priority <id> <n>` sets an item's priority.
 `work board` draws the same list as a live kanban — a
