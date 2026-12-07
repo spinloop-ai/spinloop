@@ -180,7 +180,7 @@ func compLogLevel(_ *cobra.Command, _ []string, _ string) ([]string, cobra.Shell
 	return daemon.LevelNames(), cobra.ShellCompDirectiveNoFileComp
 }
 
-// compDispatchBackends offers the dispatch backends spinloop orchestrator
+// compDispatchBackends offers the dispatch backends spinloop factory
 // accepts.
 func compDispatchBackends(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
 	return []string{"bare", "docker", "agentcore"}, cobra.ShellCompDirectiveNoFileComp

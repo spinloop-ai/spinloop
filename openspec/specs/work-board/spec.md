@@ -1,7 +1,7 @@
 # work-board Specification
 
 ## Purpose
-Watches a running orchestrator's work list as a full-screen kanban board —
+Watches a running factory's work list as a full-screen kanban board —
 one column per state, a card per item, kept current as the run works — and
 lets the operator add, abort, remove and read items, all through the same
 work list API the one-shot work commands use.
@@ -20,7 +20,7 @@ the command that carries the same information into a pipe.
 
 #### Scenario: The board opens on the run
 
-- **WHEN** the operator opens the board naming a running orchestrator's
+- **WHEN** the operator opens the board naming a running factory's
   work list API
 - **THEN** the screen shows the run's whole work: every item the list
   carries, as it stands at that moment
@@ -371,7 +371,7 @@ SHALL end the board cleanly, restoring the terminal.
 
 #### Scenario: A dropped API does not drop the board
 
-- **WHEN** the orchestrator stops answering while the board stands open
+- **WHEN** the factory stops answering while the board stands open
 - **THEN** the board keeps drawing its last reading, shown with its age,
   and recovers without a key press once the API answers again
 
@@ -398,7 +398,7 @@ re-reading.
 #### Scenario: A failing read is shown in red
 
 - **WHEN** the work list API answers a read with a failure — a refused
-  token, a stopped orchestrator
+  token, a stopped factory
 - **THEN** the board shows the failure in red, worded the way the API
   states it, while it keeps drawing, and the red goes once the API
   answers again

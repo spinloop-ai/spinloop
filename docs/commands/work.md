@@ -1,8 +1,8 @@
 # spinloop work
 
-Work the [orchestrator](orchestrator.md)'s work list — the backlog it works —
-from the shell, as a client of the [work list API](orchestrator.md#the-work-list-api)
-the orchestrator serves: add an item, read the work, read an item's kept
+Work the [factory](factory.md)'s work list — the backlog it works —
+from the shell, as a client of the [work list API](factory.md#the-work-list-api)
+the factory serves: add an item, read the work, read an item's kept
 output, stop a running item, re-queue a failed one, remove an item, set an
 item's priority — or watch the whole run on a live board.
 
@@ -18,7 +18,7 @@ spinloop work board --url http://127.0.0.1:4010
 ```
 
 Each subcommand takes the API's address from `--url` — the one the
-orchestrator prints at its start — else the `SPINLOOP_WORK_API_URL` environment,
+factory prints at its start — else the `SPINLOOP_WORK_API_URL` environment,
 and presents the API's token as a bearer on every call it makes. The token
 comes from `--api-token`, else `--api-token-file`, else the `SPINLOOP_WORK_API_TOKEN`
 environment; two of the flags at once is a refusal naming both, and a loopback
@@ -78,7 +78,7 @@ on, and when it started and ended. Piped or redirected, one plain line per
 item, a dash where a value is absent, so a program can split the columns; on a
 terminal, the columns line up as a table instead, each as wide as its widest
 value — the heading included — and the state in its colour. An item with no
-record is `backlog`. The list reads the work list API the orchestrator serves
+record is `backlog`. The list reads the work list API the factory serves
 — the run's view of the items, the source of truth. `spinloop work ls` is the
 same list.
 
@@ -88,7 +88,7 @@ same list.
 spinloop work logs --url http://127.0.0.1:4010 fix-parser
 ```
 
-Prints an item's kept output — its agent's, and the orchestrator's
+Prints an item's kept output — its agent's, and the factory's
 `spinloop: `-prefixed state notes — through the API's log path. An item with
 nothing in its log yet — still `backlog`, with no launch noted — prints as
 empty, not a fault. An id the run does not carry is refused, naming it.
@@ -228,7 +228,7 @@ work into a pipe.
   to stop its agent, and the run's own grace bounds the stop.
 - It does not re-run a `done` item, and a `failed` one only when asked with
   `work retry`. A `done` or `failed` record stands against the id's re-add,
-  the way the orchestrator's does.
+  the way the factory's does.
 - An abort is a stop, not a cancel of the work: the item goes back to the
   backlog and is worked again on a later pass. To keep it out, remove it.
 
@@ -255,5 +255,5 @@ environment, and a loopback API needs none at all.
 
 - [Working a backlog against the fleet](../guides/work-items.md) — the feature this
   command family drives
-- [`spinloop orchestrator`](orchestrator.md) — the run the commands talk to,
-  and the [work list API](orchestrator.md#the-work-list-api) they call
+- [`spinloop factory`](factory.md) — the run the commands talk to,
+  and the [work list API](factory.md#the-work-list-api) they call

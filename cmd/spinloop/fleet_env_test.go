@@ -250,10 +250,10 @@ func TestFleetStopVariableNarrowsWithinTheNamedFile(t *testing.T) {
 	}
 }
 
-// The variable feeds the orchestrator's gateway lookup: the file it names
+// The variable feeds the factory's gateway lookup: the file it names
 // supplies the gateway section and its token variable. Without it, the
 // working directory's (absent) fleet.yaml is what fails.
-func TestOrchestratorVariableNamesTheFleetFile(t *testing.T) {
+func TestFactoryVariableNamesTheFleetFile(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("ORCH_ENV_TOKEN", "")
 	t.Setenv("OPENAI_API_KEY", "")
@@ -265,13 +265,13 @@ func TestOrchestratorVariableNamesTheFleetFile(t *testing.T) {
 	mustWrite(t, cluster, "gateway:\n  url: http://gw:4000\n  tokenEnv: ORCH_ENV_TOKEN\nnodes:\n"+node.entry("gpu-box"))
 
 	t.Setenv("SPINLOOP_FLEET", "")
-	err := cmdOrchestrator(nil)
+	err := cmdFactory(nil)
 	if err == nil || !strings.Contains(err.Error(), fleet.DefaultFile) {
 		t.Errorf("without the variable, the working directory's fleet.yaml should be what fails, got %v", err)
 	}
 
 	t.Setenv("SPINLOOP_FLEET", cluster)
-	err = cmdOrchestrator(nil)
+	err = cmdFactory(nil)
 	if err == nil || !strings.Contains(err.Error(), "ORCH_ENV_TOKEN") {
 		t.Errorf("the variable's file's gateway section should be in force, got %v", err)
 	}

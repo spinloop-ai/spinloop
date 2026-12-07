@@ -1,8 +1,8 @@
 ## Purpose
 
-Work the items of a running orchestrator from the shell — add an item, read
+Work the items of a running factory from the shell — add an item, read
 the backlog, stop a running item, remove an item — as a client of the
-orchestrator's work list API: the commands name the API's address, present its
+factory's work list API: the commands name the API's address, present its
 token, and the run's view of the items is the source of truth.
 
 ## Requirements
@@ -11,7 +11,7 @@ token, and the run's view of the items is the source of truth.
 
 `spinloop work` SHALL be a top-level command group with the subcommands add,
 list, abort, retry, remove, logs, board and priority, each a client of the
-orchestrator's work list API.
+factory's work list API.
 
 #### Scenario: The API's address is named
 
@@ -229,7 +229,7 @@ command SHALL report the API's answer.
 
 #### Scenario: A running item is stopped
 
-- **WHEN** the orchestrator is running an item, and the operator aborts it
+- **WHEN** the factory is running an item, and the operator aborts it
 - **THEN** the API stops the item's agent and puts it back in the backlog, and
   the command says the item is stopped
 

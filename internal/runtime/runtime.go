@@ -29,7 +29,7 @@ var ProjectMarkers = []string{
 
 // ValidateProject checks that dir exists and is an AgentCore project. The
 // caller names the flag that supplies dir — the deploy command's --project,
-// the orchestrator's --dispatch-agentcore-project — where the directory
+// the factory's --dispatch-agentcore-project — where the directory
 // itself is required.
 func ValidateProject(dir string) error {
 	if dir == "" {
@@ -140,7 +140,7 @@ func AddHarnessArgs(opts AddHarnessOptions) ([]string, error) {
 	}
 	if opts.Skills != "" {
 		if !json.Valid([]byte(opts.Skills)) {
-			return nil, fmt.Errorf("--skills must be a JSON string of skill sources (the same shape harness.yaml carries)")
+			return nil, fmt.Errorf("--skills must be a JSON string of skill sources (the same shape factory.yaml carries)")
 		}
 		args = append(args, "--skills", opts.Skills)
 	}
@@ -165,10 +165,10 @@ const litellmProxyPrefix = "litellm_proxy/"
 
 // scaffoldHeader opens the app/<name>/harness.yaml a redeploy writes: the
 // file is spinloop's generated artifact, regenerated from spinloop's
-// harness.yaml on every deploy, and not the place a change is made.
+// factory.yaml on every deploy, and not the place a change is made.
 const scaffoldHeader = `# This file is managed by spinloop — 'spinloop runtime deploy' regenerates it
-# from spinloop's harness.yaml on every deploy. Do not edit: changes here are
-# overwritten by the next deploy. Edit spinloop's harness.yaml (or pass the
+# from spinloop's factory.yaml on every deploy. Do not edit: changes here are
+# overwritten by the next deploy. Edit spinloop's factory.yaml (or pass the
 # matching flag to 'spinloop runtime deploy') and redeploy instead.
 #
 # Harness configuration: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/harness.html

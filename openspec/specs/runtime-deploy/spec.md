@@ -16,7 +16,7 @@ name one of its subcommands, SHALL show the group's help or fail with the
 unknown-command error naming its subcommands — it SHALL NOT deploy anything.
 Its subcommands SHALL be:
 
-- `init` — create harness.yaml and print the instructions for getting
+- `init` — create factory.yaml and print the instructions for getting
   started.
 - `deploy` — deploy the strands harness into an existing AgentCore project.
 
@@ -27,19 +27,19 @@ Its subcommands SHALL be:
 
 ### Requirement: runtime init
 
-`spinloop runtime init` SHALL create `harness.yaml` in the working
+`spinloop runtime init` SHALL create `factory.yaml` in the working
 directory — the config both `spinloop runtime deploy` and
-`spinloop orchestrator` read: the harness the agents run with, how an
+`spinloop factory` read: the harness the agents run with, how an
 admitted item's agent runs, and what the deploy puts on the AgentCore
 harness — carrying commented examples of the harness options (`bare`,
 `docker`, `agentcore`). The command SHALL NOT deploy anything or invoke the
 AgentCore CLI.
 
-#### Scenario: init creates harness.yaml
+#### Scenario: init creates factory.yaml
 
 - **WHEN** the user runs `spinloop runtime init` in a directory with no
-  harness.yaml
-- **THEN** harness.yaml is created — parsing as a harness.yaml, with the
+  factory.yaml
+- **THEN** factory.yaml is created — parsing as a factory.yaml, with the
   agentcore flow active and the other options commented examples
 
 #### Scenario: init deploys nothing
@@ -53,7 +53,7 @@ The command SHALL then print the instructions for getting started with the
 runtime backend: the AgentCore CLI commands to run (install the CLI, create
 an empty project scaffold), the fleet gateway the harness carries as its
 model endpoint, the deploy that puts the harness in the project, and the
-orchestrator command that runs items on the deployed harness.
+factory command that runs items on the deployed harness.
 
 #### Scenario: init prints the getting-started instructions
 
@@ -61,23 +61,23 @@ orchestrator command that runs items on the deployed harness.
 - **THEN** the instructions are printed, naming the CLI commands to run, the
   gateway deploy, the harness deploy, and the dispatch
 
-### Requirement: An existing harness.yaml is refused unless --force
+### Requirement: An existing factory.yaml is refused unless --force
 
-A `harness.yaml` that already exists SHALL be refused, naming `--force`;
+A `factory.yaml` that already exists SHALL be refused, naming `--force`;
 `--force` SHALL replace it.
 
-#### Scenario: An existing harness.yaml is refused
+#### Scenario: An existing factory.yaml is refused
 
-- **WHEN** the user runs `spinloop runtime init` and harness.yaml already
+- **WHEN** the user runs `spinloop runtime init` and factory.yaml already
   exists
 - **THEN** the command fails naming `--force`, and the existing file is
   left untouched
 
-#### Scenario: --force replaces an existing harness.yaml
+#### Scenario: --force replaces an existing factory.yaml
 
-- **WHEN** the user runs `spinloop runtime init --force` and harness.yaml
+- **WHEN** the user runs `spinloop runtime init --force` and factory.yaml
   already exists
-- **THEN** harness.yaml is replaced with the template
+- **THEN** factory.yaml is replaced with the template
 
 ### Requirement: runtime deploy
 
@@ -97,26 +97,26 @@ not a model of its own.
   carrying the gateway's address and the provider's ARN, and `agentcore
   deploy` runs in the project
 
-### Requirement: The deploy's configuration is resolved from harness.yaml
+### Requirement: The deploy's configuration is resolved from factory.yaml
 
 The deploy's configuration SHALL be resolved field by field from
-`harness.yaml` — the file `--harness-config` names, else `./harness.yaml` —
-a directory with no harness.yaml proceeding on the flags alone. An explicit
+`factory.yaml` — the file `--factory-config` names, else `./factory.yaml` —
+a directory with no factory.yaml proceeding on the flags alone. An explicit
 flag SHALL win over the file's field.
 
-#### Scenario: The deploy reads harness.yaml where the flags do not
+#### Scenario: The deploy reads factory.yaml where the flags do not
 
 - **WHEN** the user runs `spinloop runtime deploy` with no project, name or
-  model given, and harness.yaml — the file `--harness-config` names, else
-  `./harness.yaml` — carries `dispatch-agentcore-project`,
+  model given, and factory.yaml — the file `--factory-config` names, else
+  `./factory.yaml` — carries `dispatch-agentcore-project`,
   `dispatch-agentcore-harness` and `model`
 - **THEN** the deploy runs against the file's project, under the file's
   harness name, carrying the file's model — and the file's memory,
   instructions, skills and limits, where it carries them
 
-#### Scenario: An explicit flag wins over harness.yaml
+#### Scenario: An explicit flag wins over factory.yaml
 
-- **WHEN** the user runs `spinloop runtime deploy` with a flag harness.yaml
+- **WHEN** the user runs `spinloop runtime deploy` with a flag factory.yaml
   also carries a field for
 - **THEN** the flag's value is used, field by field
 
@@ -124,7 +124,7 @@ flag SHALL win over the file's field.
 
 `spinloop runtime deploy` SHALL take `--project <dir>`, the existing
 AgentCore project to deploy into, and `--name <harness-name>`, the harness
-to add to the project — each required unless harness.yaml's
+to add to the project — each required unless factory.yaml's
 `dispatch-agentcore-project` or `dispatch-agentcore-harness` names it. The
 project SHALL exist and be an AgentCore project (carrying
 `agentcore/agentcore.json` or `pyproject.toml`); a missing or non-project
@@ -144,7 +144,7 @@ file whose gateway the harness carries — the file SHALL name a `gateway`
 section with a URL carrying a scheme, and a file that does not SHALL fail
 the command naming the fix — and `--model <alias>`, the model alias the
 harness asks the gateway for, the served name of the model the fleet serves,
-required unless harness.yaml's `model` names it.
+required unless factory.yaml's `model` names it.
 
 #### Scenario: A fleet file naming no gateway fails before anything is written
 
@@ -159,13 +159,13 @@ The command SHALL take `--instructions <text>` (optional), the system prompt
 the harness carries; `--skills <json>` (optional), a JSON string of skill
 sources; and `--max-iterations <n>`, `--max-tokens <n>` and
 `--timeout-seconds <n>` (optional), the per-invocation limits the harness
-carries — each resolved from harness.yaml's own field where the flag is not
+carries — each resolved from factory.yaml's own field where the flag is not
 given.
 
 #### Scenario: The resolved prompt, skills and limits are carried
 
 - **WHEN** the deploy resolves an instructions text, skills or
-  per-invocation limits, from a flag or harness.yaml
+  per-invocation limits, from a flag or factory.yaml
 - **THEN** the harness is added carrying them
 
 ### Requirement: The deploy carries the harness's memory
@@ -174,7 +174,7 @@ given.
 service-managed memory — `{"mode":"managed"}`, the configuration the CLI
 scaffolds by default; `off` disables it — `{"mode":"disabled"}`, so the
 harness runs stateless. A value other than `on` or `off` SHALL fail the
-command naming the two values. The setting is resolved from harness.yaml's
+command naming the two values. The setting is resolved from factory.yaml's
 `memory` where the flag is not given, `on` where neither says.
 
 #### Scenario: The memory setting is carried by the harness
@@ -309,5 +309,5 @@ the CLI on stdin, never written by spinloop.
 
 - **WHEN** the credential provider is created or refreshed for deployment
 - **THEN** the command never passes an API key, a bearer token, or a
-  credential of any kind as an argument, and the harness.yaml it produces
+  credential of any kind as an argument, and the factory.yaml it produces
   carries no key

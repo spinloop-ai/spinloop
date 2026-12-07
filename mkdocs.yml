@@ -84,7 +84,7 @@ nav:
       - spinloop cloud: commands/cloud.md
       - spinloop fleet: commands/fleet.md
       - spinloop gateway: commands/gateway.md
-      - spinloop orchestrator: commands/orchestrator.md
+      - spinloop factory: commands/factory.md
       - spinloop runtime: commands/runtime.md
       - spinloop work: commands/work.md
       - spinloop completion: commands/completion.md

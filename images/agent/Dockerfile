@@ -1,7 +1,7 @@
 # The official spinloop agent image: opencode, Pi, strands and gh, nothing of
 # any operator's own harness configuration baked in — the docker dispatch
 # backend mounts a scoped, per-launch config in at runtime (see
-# internal/orchestrator/dispatch_docker.go and images/agent/README.md).
+# internal/factory/dispatch_docker.go and images/agent/README.md).
 #
 # Build args pin the harness versions; the CI workflow that publishes this
 # image passes the versions current at release time.

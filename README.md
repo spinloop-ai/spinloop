@@ -34,7 +34,7 @@ change into your config without touching the rest and resolves the key at
 runtime. Other clients just talk to the OpenAI-compatible endpoint.
 
 **Run as an autonomous factory when you're ready.** Feed the same fleet a
-queue of work and `spinloop orchestrator` runs each item as a one-shot agent,
+queue of work and `spinloop factory` runs each item as a one-shot agent,
 recording the outcome: a backlog becomes a stream of changes, as hands-off as
 you want it.
 
@@ -114,7 +114,7 @@ Not serving it yourself? `spinloop code` still works: add the hosted model once
 with `spinloop harness add -p openrouter -m deepseek/deepseek-v4-flash`, then
 launch it the same one word.
 
-Beyond one model at a time, `spinloop orchestrator` works a whole backlog of
+Beyond one model at a time, `spinloop factory` works a whole backlog of
 items across the fleet, each a one-shot agent a [GitHub Action or the `work`
 CLI](docs/commands/work.md) drops into the queue.
 
@@ -148,7 +148,7 @@ Full documentation is at [docs.spinloop.ai](https://docs.spinloop.ai):
 
 - [Getting started](docs/getting-started.md) — install to launched agent, end to end
 - [The `Spinloop` file](docs/spinloop-file.md) — full syntax and examples
-- [Command reference](docs/commands/index.md) — every command, `serve` to `orchestrator` to `work`
+- [Command reference](docs/commands/index.md) — every command, `serve` to `factory` to `work`
 - [Guides](docs/index.md#where-next) — local serving, daemon nodes, cloud deployment, fleets, the gateway, and more
 - [Examples](examples/) — ready-to-apply Spinloops, with walkthroughs
 
