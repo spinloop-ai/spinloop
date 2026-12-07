@@ -102,4 +102,4 @@ so the address lives in the file rather than in every Spinloop.
 - [`spinloop fleet`](../commands/fleet.md) — the driving subcommands, in full
 - [The `fleet.yaml` file](../fleet-file.md) — every field, and what the file refuses
 - [Serve the fleet as a gateway](gateway.md) — one OpenAI-compatible address for all of it
-- [Work a backlog](work-items.md) — one-shot agents against the fleet, at its declared pace
+- [Work a backlog](work-items.md) — one-shot agents against the fleet, at the pace the run declares

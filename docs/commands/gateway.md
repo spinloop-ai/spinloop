@@ -284,7 +284,7 @@ default. A model the gateway reports no size for is listed unlimited. See
 | `GET /v1/models` | The OpenAI list of what a request can reach: what the running nodes report (the served name when a node reports one, else the model id), and, for a stopped node [waking can reach](#waking-a-node), the model it would start with — its own Spinloop source for a `kind: daemon` node, its own stats reply for a `kind: cloud` one. Each item carries the context size the gateway knows for that model — the running node's own report, or the size the config a stopped node would start with declares — where it knows one; an extra field, which OpenAI-compatible clients ignore. Duplicates once. Nothing reachable is an empty list, not an error. |
 | `POST /v1/chat/completions` | Routed to the node serving the request's `model`, the way a launch routes. |
 | `POST /v1/completions` | The same, for the completions endpoint. |
-| `GET /v1/fleet` | The fleet's [topology](#the-fleets-topology) — what a [`spinloop factory`](factory.md) reads to work its backlog. |
+| `GET /v1/fleet` | The fleet's [topology](#the-fleets-topology) — what the fleet dashboard and `gateway show` read. |
 
 A request naming no `model` is refused saying so, and a path the gateway does
 not serve is refused with a `404` naming the ones it does.
