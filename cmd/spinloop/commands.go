@@ -30,10 +30,10 @@ func newRootCmd() *cobra.Command {
 		Short: "configure coding-agent model providers",
 		Long: `configures a coding agent — a harness — to use a model provider, by
 deep-merging provider settings into that harness's config. The supported
-harnesses are opencode, Pi and lucinate; the harness is chosen at runtime
-(--harness/-H, SPINLOOP_HARNESS, or a stored default set with spinloop harness
-config --set), never baked into a Spinloop, so the same Spinloop applies to any
-of them.
+harnesses are opencode, Pi, lucinate and strands; the harness is chosen at
+runtime (--harness/-H, SPINLOOP_HARNESS, or a stored default set with
+spinloop harness config --set), never baked into a Spinloop, so the same
+Spinloop applies to any of them.
 
 Each command's --help carries its full description; spinloop provider list
 shows what a harness could be configured with, spinloop harness show what it
@@ -94,6 +94,7 @@ has been.`,
 
 	root.AddCommand(fleetCmd())
 	root.AddCommand(cloudCmd())
+	root.AddCommand(runtimeCmd())
 	defaultFlagCompletions(root)
 	return root
 }

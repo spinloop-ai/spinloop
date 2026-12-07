@@ -13,7 +13,7 @@ remote host as later additions behind the same choice.
 ### Requirement: Choosing the dispatch backend
 
 `spinloop orchestrator` SHALL take a `--dispatch` flag naming the backend
-every launch the run makes uses, one of `bare` or `docker`. Where the flag
+every launch the run makes uses, one of `bare`, `docker` or `agentcore`. Where the flag
 is not given, harness.yaml's own `dispatch` (see "Configuring the harness
 with harness.yaml") SHALL be the run's choice where it names one; where
 neither says anything, the run SHALL use `bare`.
@@ -28,6 +28,11 @@ neither says anything, the run SHALL use `bare`.
 
 - **WHEN** the operator runs the command with `--dispatch docker`
 - **THEN** every item it admits runs through the docker backend
+
+#### Scenario: Agentcore is named
+
+- **WHEN** the operator runs the command with `--dispatch agentcore`
+- **THEN** every item it admits runs through the agentcore backend
 
 #### Scenario: harness.yaml names the backend
 
@@ -52,7 +57,8 @@ launches goes through the same backend, not a choice per node or per item.
 #### Scenario: An unrecognised backend stops the command
 
 - **WHEN** the operator runs the command with `--dispatch`, or harness.yaml
-  with no `--dispatch` given, naming anything but `bare` or `docker`
+  with no `--dispatch` given, naming anything but `bare`, `docker` or
+  `agentcore`
 - **THEN** the command fails before it works an item, naming whichever of
   the two named it, the value, and the accepted set
 
@@ -175,12 +181,110 @@ decides what the agent asks for, and the gateway routes.
 - **THEN** the second gateway's block is written alongside the first's, and
   neither overwrites the other
 
+### Requirement: The agentcore backend
+
+The agentcore backend SHALL run an admitted item's harness on a deployed
+Bedrock AgentCore harness, invoked through the AgentCore data plane
+(`InvokeHarness`) — the same admission and matching as any other backend, the
+gateway the run's only view of the fleet, and the item's own directory holding
+the kept log. No AgentCore CLI SHALL be needed to run an item: the CLI deploys
+the project — as `spinloop runtime deploy` drives it — and the data plane runs
+it.
+
+#### Scenario: An item runs without the AgentCore CLI
+
+- **WHEN** the run admits an item under the agentcore backend and the AgentCore
+  CLI is not installed
+- **THEN** the item still runs: the invocation goes through the data plane
+
+### Requirement: A missing project, harness, or deployment fails the command
+
+The agentcore backend's project, harness name and recorded deployment are
+checked before the run works an item: a missing project, a missing harness
+name, or a project with no recorded deployment SHALL fail the command.
+
+#### Scenario: A missing project, harness, or deployment fails the command before an item is worked
+
+- **WHEN** the operator runs the command with `--dispatch agentcore` and no
+  project configured, or a project directory that does not exist, or no
+  harness name configured, or a project with no recorded deployment
+- **THEN** the command fails before it works an item, naming the project
+  directory, the harness name, the deployment, and the fix
+
+### Requirement: The agentcore backend resolves the deployed harness
+
+The backend SHALL resolve the deployed harness's ARN from the project's own
+record of its deployment — the stack the project deployed to exports the
+harness's ARN, the way the AgentCore CLI's own invoke finds it — once per
+run, caching it for every item, and sign with the region the project's
+deployment targets record.
+
+#### Scenario: The harness ARN is resolved once per run
+
+- **WHEN** the run admits items one after another
+- **THEN** the ARN is resolved from the project's deployment record for the
+  first item, and every later item reuses the cached ARN
+
+### Requirement: An agentcore item runs as one invocation
+
+Each admitted item SHALL run as one `InvokeHarness` on the data plane: the
+item's instructions as the prompt, a fresh session per item, the harness's own
+deployed configuration carrying the run. The node's model is NOT applied to
+the harness, and the item's workspace is NOT used as the agent's working
+directory (nothing runs there). The startup and shutdown scripts and the
+harness.yaml `env` SHALL NOT apply — there is no local process to wrap.
+
+#### Scenario: An item runs on the deployed harness
+
+- **WHEN** the run admits an item under the agentcore backend
+- **THEN** the item runs as one `InvokeHarness` with the item's instructions
+  as the prompt, under a fresh session, and the invocation's transcript is
+  the item's kept log
+
+### Requirement: The agentcore item's log is the invocation's JSON
+
+The item's kept log SHALL be the invocation's JSON — the session, how the
+agent's turn ended, its usage and latency, and the turn's transcript — the
+shape the AgentCore CLI's own invoke renders.
+
+#### Scenario: The kept log is the invocation's JSON
+
+- **WHEN** an item's invocation completes
+- **THEN** the item's kept log carries the invocation's JSON: the session,
+  how the agent's turn ended, its usage and latency, and the turn's
+  transcript
+
+### Requirement: Stopping an agentcore item ends the local invocation
+
+Stopping the item SHALL end the local invocation; the agent's turn, once the
+service holds it, is not interrupted by it.
+
+#### Scenario: Stopping an item ends the local invocation, not the harness's turn
+
+- **WHEN** a running item is aborted under the agentcore backend
+- **THEN** the local invocation is ended — the polite stop and the hard end
+  alike — and the agent's turn, once the service holds it, is not interrupted
+  by it
+
+### Requirement: An agentcore failure fails the item alone
+
+A resolution or invocation failure — the harness ARN unresolvable, the harness
+unreachable, the project misconfigured — SHALL fail the item alone, naming the
+item and the cause, the rest of the backlog going on.
+
+#### Scenario: An invocation failure fails the item alone
+
+- **WHEN** the harness ARN cannot be resolved, the harness is unreachable, or
+  the invocation fails
+- **THEN** the item is failed, naming the item and the cause, and the rest
+  of the backlog goes on
+
 ### Requirement: The official agent image
 
 
 Spinloop SHALL publish an image the docker backend's containers run from,
-carrying opencode and Pi's one-shot forms and the runtimes they need, the
-`gh` CLI, and none of any operator's own harness configuration: a
+carrying opencode, Pi and strands' one-shot forms and the runtimes
+they need, the `gh` CLI, and none of any operator's own harness configuration: a
 container from it, before the docker backend mounts a launch's config in,
 has no provider configured.
 
@@ -269,8 +373,8 @@ The file MAY also carry `startup` and `shutdown`, each a multiline shell script 
 #### Scenario: harness.yaml's env reaches the launch
 
 - **WHEN** harness.yaml carries an `env` entry
-- **THEN** every item's launch, under either backend, carries that
-  variable in its environment
+- **THEN** every item's launch, under the bare or docker backend, carries
+  that variable in its environment
 
 #### Scenario: An env entry colliding with the token is refused
 
@@ -278,10 +382,36 @@ The file MAY also carry `startup` and `shutdown`, each a multiline shell script 
   token is presented under
 - **THEN** the command fails before it works an item, naming the variable
 
+### Requirement: harness.yaml configures the agentcore backend
+
+harness.yaml MAY carry a `dispatch-agentcore-project` field naming the
+project directory the agentcore backend invokes, and a
+`dispatch-agentcore-harness` field naming the harness to invoke — the way
+`dispatch-image` configures the docker backend. An explicit
+`--dispatch-agentcore-project` flag SHALL win over the file, and an explicit
+`--dispatch-agentcore-harness` flag SHALL win over the file. The file MAY
+carry `dispatch` naming the backend, exactly the way it does for `bare` and
+`docker`.
+
+#### Scenario: harness.yaml names the project and the harness
+
+- **WHEN** the operator runs the command with no
+  `--dispatch-agentcore-project` flag and no `--dispatch-agentcore-harness`
+  flag, and harness.yaml carries both
+- **THEN** every item it admits runs through the agentcore backend,
+  invoking the harness harness.yaml names
+
+#### Scenario: An explicit flag wins over the file
+
+- **WHEN** the operator runs the command with
+  `--dispatch-agentcore-project` or `--dispatch-agentcore-harness`, and
+  harness.yaml also carries the same field
+- **THEN** the flag's value is used
+
 ### Requirement: The startup and shutdown scripts
 
-A `startup` script SHALL run before the harness, under both backends alike,
-in the item's own `workspace` subdirectory — the container's
+A `startup` script SHALL run before the harness, under the bare and docker
+backends alike, in the item's own `workspace` subdirectory — the container's
 `/item/workspace` for the docker backend — under the launch's full
 environment — harness.yaml's `env` and everything the launch already sets. A
 `startup` script that exits non-zero SHALL fail the item, naming the
@@ -344,14 +474,14 @@ the order they ran: startup's, then the harness's, then shutdown's.
 
 
 Once an admitted item's agent has ended — whatever the outcome — its kept
-log SHALL also be copied into the item's own directory, under both
-backends alike. This copy is not live: while the agent runs, the item's
+log SHALL also be copied into the item's own directory, under every
+backend alike. This copy is not live: while the agent runs, the item's
 kept log beside the items file is the one that streams; the item
 directory's own copy is written once, after the agent ends.
 
 
 #### Scenario: The log is copied once the agent ends
 
-- **WHEN** an admitted item's agent ends, under either backend
+- **WHEN** an admitted item's agent ends, under any backend
 - **THEN** the item's own directory carries a copy of the item's kept
   log, matching it

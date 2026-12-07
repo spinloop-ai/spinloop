@@ -10,9 +10,9 @@
 <p align="center">
   <code>spinloop</code> runs your models on your own hardware: a laptop, your LAN,
   a Tailnet, or a cloud GPU that starts and stops with you. Point any coding
-  agent at them (opencode, Pi, lucinate, or any client speaking OpenAI) in one
-  command. Give it a queue of work and it becomes a hands-off factory that
-  turns each item into a change.
+  agent at them (opencode, Pi, lucinate, strands, or any client speaking
+  OpenAI) in one command. Give it a queue of work and it becomes a hands-off
+  factory that turns each item into a change.
 </p>
 
 ---
@@ -28,10 +28,10 @@ on your LAN, or a cloud GPU in your own AWS account is one you own — no usage
 quota, no per-token meter, and the cloud instance stops when you stop using it.
 One `Spinloop` file serves any of them, wherever it lives.
 
-**Your coding agent is already wired in.** Point opencode, Pi, or lucinate at
-whichever model is serving with one command — `spinloop` merges the change into
-your config without touching the rest and resolves the key at runtime. Other
-clients just talk to the OpenAI-compatible endpoint.
+**Your coding agent is already wired in.** Point opencode, Pi, lucinate, or
+strands at whichever model is serving with one command — `spinloop` merges the
+change into your config without touching the rest and resolves the key at
+runtime. Other clients just talk to the OpenAI-compatible endpoint.
 
 **Take it to an autonomous factory when you're ready.** Feed the same fleet a
 queue of work and `spinloop orchestrator` runs each item as a one-shot agent,
@@ -105,10 +105,10 @@ path) and it applies that file first. Under the hood it is `spinloop harness
 open`, so `harness apply` is there when you want to apply the file once and keep
 launching separately.
 
-spinloop configures three harnesses — opencode, Pi and lucinate — and you choose
-which at launch. It also serves a plain OpenAI-compatible endpoint, so OpenClaw,
-Hermes, or any other client that speaks it can use the model directly, with no
-harness configuration needed.
+spinloop configures four harnesses — opencode, Pi, lucinate and strands — and
+you choose which at launch. It also serves a plain OpenAI-compatible endpoint,
+so OpenClaw, Hermes, or any other client that speaks it can use the model
+directly, with no harness configuration needed.
 
 Not serving it yourself? `spinloop code` still works: add the hosted model once
 with `spinloop harness add -p openrouter -m deepseek/deepseek-v4-flash`, then
