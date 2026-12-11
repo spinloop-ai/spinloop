@@ -210,12 +210,12 @@ which node serves each request.
 ### Requirement: The run notes an item's state changes in its kept log
 
 While working an item, every state change the factory makes SHALL be
-appended to the item's kept log as one line prefixed `spinloop: ` and
-timestamped, interleaved with the agent's own output. The noted changes
-SHALL include: the item launched, against the model it names; the item
-failed to launch, with the cause; the item ended, done or failed with its
-reason; the item aborted, retried, or put back in the backlog; and a
-restart's recovery recording a left-running item failed.
+appended to the item's kept log as one line prefixed `spinloop: `,
+timestamped, and naming the item, interleaved with the agent's own output.
+The noted changes SHALL include: the item launched, against the model it
+names; the item failed to launch, with the cause; the item ended, done or
+failed with its reason; the item aborted, retried, or put back in the
+backlog; and a restart's recovery recording a left-running item failed.
 
 #### Scenario: A launched item's log notes the launch
 
@@ -255,8 +255,8 @@ restart's recovery recording a left-running item failed.
 #### Scenario: The prefix tells the run's lines from the agent's
 
 - **WHEN** the factory notes a state change in an item's log
-- **THEN** the line begins with `spinloop: ` and a timestamp, telling it from
-  the agent's own output in the same file
+- **THEN** the line begins with `spinloop: `, a timestamp, and the item's
+  id, telling it from the agent's own output in the same file
 
 ## ADDED Requirements
 
