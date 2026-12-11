@@ -235,8 +235,9 @@ func workListCmd() *cobra.Command {
 		Short:   "report the factory's work list",
 		Long: `reports every item in the factory's work list with its record,
 in the file's order: the item's id, its state — backlog, running, done or
-failed — the model it runs against, and when it started and ended, one
-plain line per item, a dash where a value is absent.
+failed — the model it runs against, the step an item naming a workflow is
+on, and when it started and ended, one plain line per item, a dash where a
+value is absent.
 
 The list reads the work list API the factory serves: the run's view of
 the items, the source of truth, an item with no record backlog. The state
@@ -279,13 +280,17 @@ colour is drawn only where there is a terminal to draw it on.`,
 // workListLine is one item's line: the columns a program can split, tab
 // separated for a program to consume off a terminal.
 func workListLine(v factory.ItemView, tty bool) string {
-	model, started, ended := workListDashed(v)
-	return v.ID + "\t" + workListColouredState(v.State, tty) + "\t" + model + "\t" + started + "\t" + ended
+	step, model, started, ended := workListDashed(v)
+	return v.ID + "\t" + workListColouredState(v.State, tty) + "\t" + model + "\t" + step + "\t" + started + "\t" + ended
 }
 
-// workListDashed is an item's model, start and end, each "-" where absent.
-func workListDashed(v factory.ItemView) (model, started, ended string) {
-	model, started, ended = v.Model, v.StartedAt, v.EndedAt
+// workListDashed is an item's step, model, start and end, each "-" where
+// absent: an item naming no workflow carries no step.
+func workListDashed(v factory.ItemView) (step, model, started, ended string) {
+	step, model, started, ended = v.Step, v.Model, v.StartedAt, v.EndedAt
+	if step == "" {
+		step = "-"
+	}
 	if model == "" {
 		model = "-"
 	}
@@ -295,7 +300,7 @@ func workListDashed(v factory.ItemView) (model, started, ended string) {
 	if ended == "" {
 		ended = "-"
 	}
-	return model, started, ended
+	return step, model, started, ended
 }
 
 // workListColouredState is a state in its colour where tty, plain otherwise.
@@ -316,21 +321,22 @@ func workListColouredState(state string, tty bool) string {
 }
 
 // workListHeadings names the table's columns, in column order.
-var workListHeadings = [5]string{"ID", "STATE", "MODEL", "STARTED", "ENDED"}
+var workListHeadings = [6]string{"ID", "STATE", "MODEL", "STEP", "STARTED", "ENDED"}
 
 // workListTable is the work list as a table for a terminal: a heading row,
 // then each column as wide as its widest value — the heading included — so a
 // long id does not throw the rest of the row out of line the way a fixed
 // terminal tab stop would.
 func workListTable(items []factory.ItemView) string {
-	idW, stateW, modelW, startedW := len(workListHeadings[0]), len(workListHeadings[1]), len(workListHeadings[2]), len(workListHeadings[3])
-	rows := make([][5]string, len(items))
+	idW, stateW, modelW, stepW, startedW := len(workListHeadings[0]), len(workListHeadings[1]), len(workListHeadings[2]), len(workListHeadings[3]), len(workListHeadings[4])
+	rows := make([][6]string, len(items))
 	for i, v := range items {
-		model, started, ended := workListDashed(v)
-		rows[i] = [5]string{v.ID, v.State, model, started, ended}
+		step, model, started, ended := workListDashed(v)
+		rows[i] = [6]string{v.ID, v.State, model, step, started, ended}
 		idW = max(idW, len(v.ID))
 		stateW = max(stateW, len(v.State))
 		modelW = max(modelW, len(model))
+		stepW = max(stepW, len(step))
 		startedW = max(startedW, len(started))
 	}
 	var b strings.Builder
@@ -343,18 +349,22 @@ func workListTable(items []factory.ItemView) string {
 	b.WriteString(h[2])
 	b.WriteString(strings.Repeat(" ", modelW-len(h[2])+2))
 	b.WriteString(h[3])
-	b.WriteString(strings.Repeat(" ", startedW-len(h[3])+2))
+	b.WriteString(strings.Repeat(" ", stepW-len(h[3])+2))
 	b.WriteString(h[4])
+	b.WriteString(strings.Repeat(" ", startedW-len(h[4])+2))
+	b.WriteString(h[5])
 	b.WriteString(ansiReset)
 	b.WriteByte('\n')
 	for _, r := range rows {
-		id, state, model, started, ended := r[0], r[1], r[2], r[3], r[4]
+		id, state, model, step, started, ended := r[0], r[1], r[2], r[3], r[4], r[5]
 		b.WriteString(id)
 		b.WriteString(strings.Repeat(" ", idW-len(id)+2))
 		b.WriteString(workListColouredState(state, true))
 		b.WriteString(strings.Repeat(" ", stateW-len(state)+2))
 		b.WriteString(model)
 		b.WriteString(strings.Repeat(" ", modelW-len(model)+2))
+		b.WriteString(step)
+		b.WriteString(strings.Repeat(" ", stepW-len(step)+2))
 		b.WriteString(started)
 		b.WriteString(strings.Repeat(" ", startedW-len(started)+2))
 		b.WriteString(ended)

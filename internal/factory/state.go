@@ -9,13 +9,38 @@ import (
 )
 
 // The item states an item's record takes. Backlog has no record: an item
-// with no entry is waiting.
+// with no entry is waiting — save a workflow item an abort, a clean
+// interrupt or a retry has put back in the backlog at its step, whose
+// record stands to carry its step progress.
 const (
 	StateBacklog = "backlog"
 	StateRunning = "running"
 	StateDone    = "done"
 	StateFailed  = "failed"
 )
+
+// The states a workflow item's steps take, the way an item's record takes
+// the item states: pending for a step not run, running while its agent
+// runs, done where it ended successfully, failed where it did not.
+const (
+	StepPending = "pending"
+	StepRunning = "running"
+	StepDone    = "done"
+	StepFailed  = "failed"
+)
+
+// StepState is one workflow step's record: the step's name, its state, the
+// times it started and ended, and the reason it failed. A step's record is
+// kept in its item's record's steps, in the workflow's order.
+type StepState struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+	// Why is the failed step's reason.
+	Why string `json:"why,omitempty"`
+	// StartedAt and EndedAt are RFC 3339, set as the step moves.
+	StartedAt string `json:"startedAt,omitempty"`
+	EndedAt   string `json:"endedAt,omitempty"`
+}
 
 // ItemState is one item's record: where it is, and why it is there.
 type ItemState struct {
@@ -26,6 +51,43 @@ type ItemState struct {
 	// StartedAt and EndedAt are RFC 3339, set as the item moves.
 	StartedAt string `json:"startedAt,omitempty"`
 	EndedAt   string `json:"endedAt,omitempty"`
+	// Step is the step a workflow item is on: the step in flight where one
+	// runs, the failed step where one stands failed, the next pending step
+	// otherwise. Empty for an item that names no workflow, and synced from
+	// Steps by syncStep at every change.
+	Step string `json:"step,omitempty"`
+	// Steps is a workflow item's step progress, in the workflow's order:
+	// every step's state and its times. Empty for an
+	// item that names no workflow — a record without steps is a plain
+	// record, however the item was written.
+	Steps []StepState `json:"steps,omitempty"`
+}
+
+// syncStep sets the record's current step from its steps: the step in
+// flight where one runs, the failed step where one stands failed, the next
+// pending step otherwise, and none where every step stands done or there
+// are no steps. Every change to a record's steps goes through this, so the
+// two never drift.
+func syncStep(st *ItemState) {
+	st.Step = ""
+	for i := range st.Steps {
+		if st.Steps[i].State == StepRunning {
+			st.Step = st.Steps[i].Name
+			return
+		}
+	}
+	for i := range st.Steps {
+		if st.Steps[i].State == StepFailed {
+			st.Step = st.Steps[i].Name
+			return
+		}
+	}
+	for i := range st.Steps {
+		if st.Steps[i].State == StepPending {
+			st.Step = st.Steps[i].Name
+			return
+		}
+	}
 }
 
 // stateFile is the state as written beside the items file.
@@ -46,6 +108,11 @@ type Store interface {
 	Save(items map[string]ItemState) error
 	// LogPath is where one item's agent output is kept.
 	LogPath(id string) string
+	// StepLogPath is where one workflow step's agent output is kept: a
+	// file of its own under the item's log directory, so a step's re-run
+	// stands beside the attempts before it and the item's kept log can
+	// read the steps in order.
+	StepLogPath(id, step string) string
 	// Close releases the store's hold on the items file.
 	Close()
 }
@@ -220,8 +287,28 @@ func OpenStore(itemsPath string) (Store, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	changed := false
 	var recovered []string
+	var resumed []struct{ id, step string }
 	for id, st := range items {
 		if st.State != StateRunning {
+			continue
+		}
+		if len(st.Steps) > 0 {
+			// A workflow item resumes where the work stopped: the step it
+			// left running goes back to pending, the steps before it stand
+			// done, and the item is back in the backlog at its first step
+			// not done — the interrupted step runs again. It is not recorded
+			// failed.
+			for i := range st.Steps {
+				if st.Steps[i].State == StepRunning {
+					st.Steps[i] = StepState{Name: st.Steps[i].Name, State: StepPending}
+				}
+			}
+			st.Why = ""
+			st.EndedAt = ""
+			syncStep(&st)
+			items[id] = st
+			changed = true
+			resumed = append(resumed, struct{ id, step string }{id, st.Step})
 			continue
 		}
 		st.State = StateFailed
@@ -244,6 +331,9 @@ func OpenStore(itemsPath string) (Store, error) {
 		// fail the recovery, and the run's own log does not stand yet.
 		for _, id := range recovered {
 			_ = noteState(id, "failed: "+interruptedWhy, LogPathFor(itemsPath, id))
+		}
+		for _, r := range resumed {
+			_ = noteState("resumed at step "+r.step+": "+interruptedWhy, LogPathFor(itemsPath, r.id))
 		}
 	}
 	return s, nil
@@ -385,4 +475,10 @@ func (s *fileStore) Save(items map[string]ItemState) error {
 // LogPath is where one item's agent output is kept, beside the items file.
 func (s *fileStore) LogPath(id string) string {
 	return filepath.Join(s.logsDir, id+".log")
+}
+
+// StepLogPath is where one workflow step's agent output is kept: a file of
+// the step's name under the item's own log directory beside the items file.
+func (s *fileStore) StepLogPath(id, step string) string {
+	return filepath.Join(s.logsDir, id, step+".log")
 }

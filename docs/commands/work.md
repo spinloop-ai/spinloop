@@ -44,7 +44,9 @@ The item's fields come from the flags and go to the API's add path, where the
 API applies the items file's validation on them — the instructions, working
 directory and model present, the tags well-formed `key=value` pairs, no key
 named twice —
-and the file stays a valid items file after the write. An id the file already
+and the file stays a valid items file after the write. An add naming a
+[workflow](factory.md#workflows-an-items-steps-in-order) is refused: workflow
+items enter through the items file — the add path carries plain items. An id the file already
 carries is refused, naming it, and an id the state beside the file has recorded
 `done` or `failed` is refused too, naming the record: an ended item is not
 worked again under its own id. The API answers once the item is in the file,
@@ -56,26 +58,30 @@ Piped or redirected:
 
 ```sh
 spinloop work list --url http://127.0.0.1:4010
-# a           backlog   -          -                     -
-# b           running   qwen3-27b  2026-09-14T10:00:00Z  -
-# c           done      qwen3-27b  2026-09-14T09:00:00Z  2026-09-14T09:30:00Z
-# d           failed    -          -                     2026-09-14T08:00:00Z
+# a           backlog   qwen3-27b    -           -                     -
+# b           running   qwen3-27b    -           2026-09-14T10:00:00Z  -
+# c           done      qwen3-27b    -           2026-09-14T09:00:00Z  2026-09-14T09:30:00Z
+# d           failed    qwen3-27b    -           -                     2026-09-14T08:00:00Z
+# e           running   qwen3-27b    implement   2026-09-14T10:00:00Z  -
 ```
 
 On a terminal, a heading row and the columns aligned:
 
 ```sh
 spinloop work list --url http://127.0.0.1:4010
-# ID  STATE    MODEL      STARTED               ENDED
-# a   backlog  -          -                     -
-# b   running  qwen3-27b  2026-09-14T10:00:00Z  -
-# c   done     qwen3-27b  2026-09-14T09:00:00Z  2026-09-14T09:30:00Z
-# d   failed   -          -                     2026-09-14T08:00:00Z
+# ID  STATE    MODEL      STEP        STARTED               ENDED
+# a   backlog  -          -           -                     -
+# b   running  qwen3-27b  -           2026-09-14T10:00:00Z  -
+# c   done     qwen3-27b  -           2026-09-14T09:00:00Z  2026-09-14T09:30:00Z
+# d   failed   qwen3-27b  -           -                     2026-09-14T08:00:00Z
+# e   running  qwen3-27b  implement   2026-09-14T10:00:00Z  -
 ```
 
 Every item in the work list with its record, in the file's order: the id, its
-state — `backlog`, `running`, `done` or `failed` — the model it runs against,
-and when it started and ended. Piped or redirected, one plain line per
+state — `backlog`, `running`, `done` or `failed` — the model it runs
+against, the step a [workflow
+item](factory.md#workflows-an-items-steps-in-order) is on (a dash where the
+item names no workflow), and when it started and ended. Piped or redirected, one plain line per
 item, a dash where a value is absent, so a program can split the columns; on a
 terminal, the columns line up as a table instead, each as wide as its widest
 value — the heading included — and the state in its colour. An item with no
@@ -130,7 +136,10 @@ spinloop work retry --url http://127.0.0.1:4010 fix-parser
 Puts a failed item back in the backlog through the API's retry path: its record
 is removed, and the run's next pass admits it again. The item's fields in the
 items file are unchanged, and its kept output from the failed attempt stays
-until the new attempt writes over it.
+until the new attempt writes over it. A [workflow
+item](factory.md#workflows-an-items-steps-in-order) resumes at the step it
+failed on: its record stands, the failed step pending again and the steps
+before it standing done — the completed steps are not run twice.
 
 Only a failed item can be retried: an id the file does not carry is refused,
 naming it, and an item the run records `backlog`, `running` or `done` is refused
@@ -182,7 +191,12 @@ the one-shot commands call.
 
 Each card carries the item's id, its instructions clipped to the card's
 width, and its priority where it has one; a running card adds the model
-it runs against and how long it has been up, counting up as you watch. States
+it runs against and how long it has been up, counting up as you watch. A
+[workflow item](factory.md#workflows-an-items-steps-in-order)'s card shows
+the step it is on in place of the instructions — the step's name and its
+position among the item's steps, as `implementation (2/3)` — and its detail
+shows the steps in the workflow's order, each one's name, state and
+times, the failed step's reason beside it. States
 wear the colours `work list` gives them.
 
 Keys are offered in the footer only where they would do something for
@@ -190,7 +204,9 @@ what the cursor stands on:
 
 - `↑`/`↓`/`←`/`→` move the selection — sideways to the next column
   holding a card.
-- `enter` opens the item's detail: its full instructions, dir, tags, model,
+- `enter` opens the item's detail: its full instructions — or, where the
+  item names a [workflow](factory.md#workflows-an-items-steps-in-order),
+  its steps in place of them — dir, tags, model,
   timings and failure reason, with its kept output tailed beneath as
   `work logs -f` tails it, ending when the item ends or drops out.
   `esc` returns; the board cannot be quit from inside the detail.

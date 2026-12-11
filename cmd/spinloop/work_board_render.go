@@ -202,13 +202,14 @@ func (m workBoardModel) selectedIndex() int {
 }
 
 // card is one item: its id (and priority, where it has one) on the bar,
-// its instructions clipped to the card, and a meta line stating its
-// state in the colour that reports it, beside what that state means —
-// the model and elapsed time of a running item, the end of an ended one.
+// its instructions — or, where it names a workflow, the step it is on in
+// place of them — clipped to the card, and a meta line stating its state
+// in the colour that reports it, beside what that state means — the model
+// and elapsed time of a running item, the end of an ended one.
 func (m workBoardModel) card(v factory.ItemView, selected bool, w int, now time.Time) string {
 	inner := w - 2
 	bar := dashClip(workBoardCardBar(v, inner), inner)
-	body := dashClip(workBoardWrapOne(v.Instructions, inner), inner)
+	body := dashClip(workBoardWrapOne(workBoardCardBody(v), inner), inner)
 	meta := dashClip(workBoardCardMeta(v, now, inner), inner)
 
 	style := lipgloss.NewStyle().
@@ -306,6 +307,31 @@ func workBoardClock(rfc3339 string) string {
 // shows the beginning and the detail pane holds the rest.
 func workBoardWrapOne(s string, w int) string {
 	return dashClip(strings.ReplaceAll(s, "\n", " "), w)
+}
+
+// workBoardCardBody is the text a card's body shows: the item's
+// instructions, or — where the item names a workflow — the step it is on
+// in place of them: the step's name and its position among the item's
+// steps, as implementation (2/3). Where the record has not started the
+// steps yet, the card names the workflow the item will run.
+func workBoardCardBody(v factory.ItemView) string {
+	if v.Workflow == "" {
+		return v.Instructions
+	}
+	if v.Step == "" {
+		return v.Workflow
+	}
+	pos := 0
+	for i, s := range v.Steps {
+		if s.Name == v.Step {
+			pos = i + 1
+			break
+		}
+	}
+	if pos == 0 {
+		return v.Step
+	}
+	return fmt.Sprintf("%s (%d/%d)", v.Step, pos, len(v.Steps))
 }
 
 // workBoardWrap breaks text into lines of at most w columns, on spaces,
@@ -508,8 +534,10 @@ func (m workBoardModel) detailView() string {
 }
 
 // detailFields is the detail's whole item: every field the record
-// carries, then the instructions unwrapped to the frame's width. The
-// labels are the dim ink, the values the terminal's own.
+// carries, then the instructions unwrapped to the frame's width — or,
+// where the item names a workflow, its steps instead, each one's name,
+// state and times. The labels are the dim ink, the values the
+// terminal's own.
 func (m workBoardModel) detailFields() []string {
 	v := m.detailItem
 	dim := lipgloss.NewStyle().Foreground(lipgloss.Color(brandInkDim))
@@ -543,9 +571,40 @@ func (m workBoardModel) detailFields() []string {
 	if m.readingAge(workBoardNow()) != "" {
 		add("reading", dim.Render(m.readingAge(workBoardNow())))
 	}
-	out = append(out, label("instructions"))
-	out = append(out, workBoardWrap(v.Instructions, m.effWidth())...)
+	if v.Workflow != "" && len(v.Steps) > 0 {
+		// A workflow item's detail shows its steps instead of a single set
+		// of instructions: each step's name, state and times, in the
+		// workflow's order.
+		out = append(out, label("steps"))
+		for _, s := range v.Steps {
+			out = append(out, workBoardWrap(workBoardStepLine(s), m.effWidth())...)
+		}
+	} else if v.Workflow != "" {
+		// The record has not started the steps yet: the detail names the
+		// workflow the item will run.
+		add("workflow", v.Workflow)
+	} else {
+		out = append(out, label("instructions"))
+		out = append(out, workBoardWrap(v.Instructions, m.effWidth())...)
+	}
 	return out
+}
+
+// workBoardStepLine is one step's line in the detail: its name, its state
+// in the colour that reports it, and its times — the failure's reason
+// after them where it failed.
+func workBoardStepLine(s factory.StepState) string {
+	line := s.Name + "  " + workListColouredState(s.State, true)
+	if s.StartedAt != "" {
+		line += "  " + workBoardClock(s.StartedAt)
+	}
+	if s.EndedAt != "" {
+		line += "–" + workBoardClock(s.EndedAt)
+	}
+	if s.State == factory.StepFailed && s.Why != "" {
+		line += "  " + ansiRed + s.Why + ansiReset
+	}
+	return line
 }
 
 // workBoardFitFields keeps the field section inside the frame. The log

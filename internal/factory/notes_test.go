@@ -33,7 +33,7 @@ func noteWorkList(t *testing.T, h *fakeHarness, rec *launchRecorder, content str
 	store := newMemStore(t)
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	d.start = rec.start
-	wl, err := NewWorkList(path, store, d, "http://gateway:4000", nil)
+	wl, err := NewWorkList(path, store, d, "http://gateway:4000", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestWorkList_ARetryIsNoted(t *testing.T) {
 	store := newMemStore(t)
 	store.seedRecord("a", ItemState{State: StateFailed, Why: "the agent ended in error"})
 	d := NewDispatcher(&fakeHarness{name: "opencode", bin: "unused"}, "http://gateway:4000", "gw", "the-token", false)
-	wl, err := NewWorkList(path, store, d, "http://gateway:4000", nil)
+	wl, err := NewWorkList(path, store, d, "http://gateway:4000", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

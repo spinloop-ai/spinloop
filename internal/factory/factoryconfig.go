@@ -22,6 +22,15 @@ import (
 // field by field.
 type FactoryConfig struct {
 	Env map[string]string `yaml:"env"`
+	// Workflows are the factory's named workflows: a map of workflow name
+	// to an ordered list of steps, each a name, its instructions, and
+	// optional tags. An item naming one of them runs the steps in its
+	// place, one step at a time, each as its own agent invocation in the
+	// item's workspace. The definitions are read at startup and held for
+	// the run; an edit takes effect on a restart. Nil where factory.yaml
+	// carries no workflows section, and items that name no workflow are
+	// worked exactly as they were.
+	Workflows map[string][]WorkflowStep `yaml:"workflows"`
 	// Dispatch names the backend the run uses — "bare" or "docker" — the
 	// way --dispatch does. An explicit --dispatch wins over it; where the
 	// flag is not given, this is the run's choice.

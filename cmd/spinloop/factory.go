@@ -67,12 +67,17 @@ against:
       model: org/model
 
 An item names the tags that pace it — the labels the run's per-tag
-concurrency limits count — and a priority, higher first. What it keeps —
-one record per item, and each agent's output — lives beside the items file:
+concurrency limits count — and a priority, higher first. An item may carry
+a workflow instead of instructions — workflow: design-build — naming a
+workflow factory.yaml's workflows section defines: an ordered list of
+steps the factory runs in the item's place, one at a time, each as its own
+agent invocation in the item's own directory, each step paced on its own
+tags. An item carries exactly one of the two. What it keeps — one record
+per item, and each agent's output — lives beside the items file:
 <file>.state.json and <file>.logs/. An item that has ended is not run again
 on a restart.
 
-The pace comes from harness.yaml's concurrency section — a total, and
+The pace comes from factory.yaml's concurrency section — a total, and
 per-tag limits — with --concurrency overriding the total, the way --harness
 and --dispatch override their fields. Where no limit is declared, the run
 admits without a declared bound.
@@ -231,6 +236,16 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	if err != nil {
 		return err
 	}
+	// The workflow definitions are checked before the run works an item —
+	// a fault fails the command naming the workflow and the fault, the
+	// way an unparseable items file fails it — and every item's workflow
+	// against them, naming the item and the name.
+	if err := factory.ValidateWorkflows(hc.Workflows); err != nil {
+		return err
+	}
+	if err := factory.CheckItemsWorkflows(items, hc.Workflows); err != nil {
+		return err
+	}
 	logger, err := commandLogger(logLevel)
 	if err != nil {
 		return err
@@ -300,7 +315,7 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	if err != nil {
 		return err
 	}
-	wl, err := factory.NewWorkList(itemsPath, store, dispatch, gatewayAddr, logger)
+	wl, err := factory.NewWorkList(itemsPath, store, dispatch, gatewayAddr, hc.Workflows, logger)
 	if err != nil {
 		return err
 	}

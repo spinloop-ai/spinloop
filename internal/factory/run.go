@@ -25,11 +25,17 @@ type Config struct {
 	// it dispatches to answers. Checked before the first pass and on each
 	// pass after.
 	Health Health
-	// Concurrency is the pace the run works its backlog at — harness.yaml's
+	// Concurrency is the pace the run works its backlog at — factory.yaml's
 	// limits, with the --concurrency flag's total resolved over them. Nil
 	// means no declared limit, and items are admitted without a bound.
 	Concurrency *Concurrency
 	Dispatcher  Launcher
+	// Workflows are factory.yaml's workflow definitions, validated when
+	// the command starts and held for the run: an item naming one runs its
+	// steps. Only read where the command did not pass its own WorkList —
+	// the command passes the one its handler acts on, with the same
+	// definitions already in it.
+	Workflows map[string][]WorkflowStep
 	// Tick is how often the loop checks the gateway and re-reads the items
 	// file; zero takes the default.
 	Tick time.Duration
@@ -68,7 +74,7 @@ func Run(ctx context.Context, cfg Config) error {
 		if err != nil {
 			return err
 		}
-		wl, err = NewWorkList(cfg.ItemsPath, store, cfg.Dispatcher, cfg.Gateway, log)
+		wl, err = NewWorkList(cfg.ItemsPath, store, cfg.Dispatcher, cfg.Gateway, cfg.Workflows, log)
 		if err != nil {
 			return err
 		}
