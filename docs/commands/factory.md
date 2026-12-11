@@ -84,12 +84,13 @@ work.yaml.aborts/    the abort markers left beside the file, while they stand
 ```
 
 The run notes every state change it makes to an item in its log, as a line
-prefixed `spinloop: ` and stamped with a timestamp, so it interleaves with
-the agent's own output and is never mistaken for it: `running on <node>`
-(where a launch that runs under a session also carries the session ID it ran
-under — see [How an item runs](#how-an-item-runs)), `failed to launch:
-<cause>`, `done`
-or `failed: <why>`, `aborted`/`retried`/`interrupted, back in the backlog`,
+prefixed `spinloop: `, stamped with a timestamp, and naming the item, so it
+interleaves with the agent's own output, is never mistaken for it, and reads
+as the item's own even where only a copy of the log survives: `running on
+<node>` (where a launch that runs under a session also carries the session
+ID it ran under — see [How an item runs](#how-an-item-runs)), `failed to
+launch: <cause>`, `done` or `failed: <why>`,
+`aborted`/`retried`/`interrupted, back in the backlog`,
 and the recovery's own line where a crashed run's left-running item is
 recorded failed. The notes are best-effort: one that cannot be written is
 carried in the run's own log and changes nothing about the item.
