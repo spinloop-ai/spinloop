@@ -1,0 +1,166 @@
+# Workflows: an item's steps in order
+
+Give a work item a named sequence of steps — design, then implementation,
+then review — and [`spinloop factory`](../commands/factory.md) runs the
+steps in order: each step its own agent invocation in the item's workspace,
+the workspace's files the handoff between them.
+
+Multi-phase work without a workflow means either one very long prompt
+asking an agent to design, implement and review in one run, or several
+items the operator sequences by hand. A workflow is the middle: one item,
+one record, one outcome — the phases run as separate agents, in order,
+each seeing what the ones before it left in the workspace.
+
+## A workflow in factory.yaml
+
+The workflows section is a map of workflow name to an ordered list of
+steps:
+
+```yaml
+workflows:
+  design-build:
+    - name: design
+      instructions: >
+        Design the thing; write the design to DESIGN.md.
+    - name: implement
+      instructions: Implement the design in DESIGN.md.
+      tags: [gpu=a100]
+    - name: review
+      instructions: Review the implementation against the design.
+```
+
+- **`name`** — the step's name: unique within the workflow, and safe as a
+  file name — the step's output is kept under it.
+- **`instructions`** — the task that step's agent is given, whole.
+- **`tags`** — optional `key=value` pairs, the way an item's are
+  ([per-step tags](#per-step-tags)).
+
+A fault in the section fails the command before it works an item, naming
+the workflow and the fault: a step with no name or instructions, a name
+named twice in one workflow, a name that is not safe as a file name, a tag
+that is not a well-formed `key=value` pair or names a key twice, and a
+workflow with no steps. The definitions are read once when the command
+starts and held for the run.
+
+## An item that runs one
+
+An item references a workflow by name, in place of carrying its own
+instructions:
+
+```yaml
+- id: add-retry
+  workflow: design-build
+  dir: ./parser
+```
+
+An item carries exactly one of `instructions` and `workflow` — both, or
+neither, is a fault naming the item. The workflow is defined in
+factory.yaml — beside the items file by default, or the one
+`--factory-config` names — and an item naming a workflow the definitions
+do not define fails the command at startup, naming the item and the name.
+An item gained mid-run naming one fails alone when it is admitted, the
+rest of the backlog going on; where the file changes an item's workflow
+under a record that holds step progress, the item is failed on the next
+admission, naming the change.
+
+## What each step does
+
+Each step is the same one-shot launch any item is — the active harness's
+single-task form, through the [gateway](../commands/gateway.md), on the node
+the fleet's routing offers — with the step's own instructions, at the
+step's own log path:
+
+- **its own invocation** — its own launch, its own session, its own kept
+  log — in the item's own workspace, in the workflow's order.
+- **the workspace's files are the handoff** — a step's agent sees what the
+  steps before it left, and nothing else of their conversation: no output
+  is captured into the next step's prompt.
+- **a step nothing matches waits, not fails** — the way an item does: a
+  step whose tags no node carries waits for the fleet to change rather
+  than failing the item.
+
+The item counts against the fleet's [concurrency
+limits](../fleet-file.md#concurrency) only while a step is in flight:
+between steps the item holds no slot, and another item may be admitted in
+the gap.
+
+## Per-step tags
+
+A step that declares `tags` runs only on nodes carrying them — the
+`implement` step above runs on the fleet's A100 node wherever it sits —
+and a step that declares none runs on the nodes the item's own `tags`
+match. A step's effective tags are its own where it declares them, the
+item's otherwise, and the fleet's routing — and the limits' tag counts —
+work on the effective tags of the step in flight. Per-step model selection
+is not a thing yet: a step takes the node's model the way the item's tags
+take the node.
+
+## When a step fails
+
+A step's agent that ends in error fails the item, naming the step and the
+reason — `step "implement" failed: the agent ended in error`, in the
+item's kept log — and the steps after it never run.
+
+`spinloop work retry <id>` resumes at the failed step: the failed step is
+pending again, the steps before it stand done, and the next admission runs
+the failed step — the completed steps are not run twice. A retried step's
+new output stands beside the attempt before it in the item's log, the
+step's own file holding its latest attempt.
+
+## Stopping and restarting
+
+A clean interrupt — Ctrl-C, or [`spinloop work
+abort`](../commands/work.md#aborting-an-item) — puts the item back in the
+backlog at its in-flight step: the steps before it stand done, the
+interrupted step pending to run again, and the next pass runs the
+unfinished step, not the workflow again.
+
+A restart finding a workflow item recorded `running` — the factory died
+uncleanly mid-step — resumes it at its first step not done, the
+interrupted step running again, rather than recording it failed: the
+resumption is noted in the item's kept log, naming the step. A plain
+item's recovery is unchanged: recorded failed, naming the interruption,
+and not re-run.
+
+## What it keeps and shows
+
+Beside the items file, a workflow item's work stands the way a plain
+item's does, one level deeper:
+
+- `<file>.logs/<id>/<step>.log` — the step's own output, live while the
+  step runs.
+- the item's kept log — the one [`spinloop work
+  logs`](../commands/work.md#reading-an-items-log) and the work list API
+  answer — reads in step order: each step's output under the run's notes
+  that marked its launch and its end.
+- the record in `<file>.state.json` carries the item's step — the step in
+  flight where one runs, the next pending step otherwise — and each
+  step's state, node and times.
+
+And the run's views show the step, not just the state: `spinloop work
+list`'s STEP column, the [board](../commands/work.md#watching-the-board)'s
+card — the step's name and its position among the item's steps, as
+`implementation (2/3)` — and its detail, where the steps stand in the
+workflow's order with each one's name, state, node and times, and the work
+list API's view of the item, which carries `workflow`, `step` and `steps`.
+The add path carries plain items only — an add naming a workflow is
+refused, naming that workflow items enter through the items file.
+
+## A runnable example
+
+[`examples/factory-workflows/`](../../examples/factory-workflows/) — a
+three-step workflow against the [gateway-docker
+stack](../../examples/gateway-docker/), with a plain item beside it for
+contrast: watch the STEP column move through the steps, read the item's
+log in step order, and interrupt mid-workflow to see the resume.
+
+## Where next
+
+- [Working a backlog against the fleet](work-items.md) — the items file,
+  the record, and the `spinloop work` family
+- [`spinloop factory`](../commands/factory.md) — the `workflows` section's
+  reference, and the [work list API](../commands/factory.md#the-work-list-api)
+- [`spinloop work`](../commands/work.md) — the backlog driven from the
+  shell, and the board the workflow's steps show on
+- [The fleet file](../fleet-file.md) — tags and concurrency, the fleet's
+  side of the step's matching and limits

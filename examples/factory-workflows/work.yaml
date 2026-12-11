@@ -1,0 +1,23 @@
+# A backlog that runs a workflow, not a single prompt. One item names the
+# design-build workflow in ./factory.yaml — three steps, each its own agent
+# invocation in the item's workspace, the steps' files the handoff between
+# them — and a plain item stands beside it, for contrast.
+#
+#   spinloop factory --fleet ../gateway-docker/fleet.yaml -l
+#
+# Then, in another terminal:
+#
+#   spinloop work list --url http://127.0.0.1:4010
+#
+# The workflow item's STEP column moves design → implement → review as the
+# run works it, and `spinloop work logs --url http://127.0.0.1:4010 \
+# add-release-notes` reads the steps' output in order, the run's notes
+# between them.
+
+- id: add-release-notes
+  workflow: design-build
+  dir: ./release-notes
+
+- id: describe-repo
+  instructions: read ../README.md and summarise what this project does
+  dir: .

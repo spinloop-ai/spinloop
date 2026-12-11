@@ -66,6 +66,9 @@ different things to learn.
 
 ## See also
 
+- [`examples/factory-workflows/`](../factory-workflows/) — the same
+  gateway, a backlog whose item runs a named workflow of steps, each its
+  own launch in the item's workspace
 - [`spinloop factory`](../../docs/commands/factory.md) — the
   command this example drives, `--dispatch` and `factory.yaml` included
 - [`examples/gateway-docker/`](../gateway-docker/) — the gateway this points

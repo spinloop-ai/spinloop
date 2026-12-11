@@ -85,9 +85,13 @@ backlog, and an item dropped from the file keeps its recorded end.
 ## Workflows: an item's steps in order
 
 An item can be a named sequence of steps rather than one set of
-instructions — design, then implementation, then review. The workflow is
-defined in factory.yaml under `workflows`, a map of workflow name to an
-ordered list of steps:
+instructions — design, then implementation, then review. [The workflows
+guide](../guides/workflows.md) carries the per-step tags, the failure and
+resume semantics, and what a workflow item keeps and shows; this section is
+the file's own format.
+
+factory.yaml's `workflows` section is a map of workflow name to an ordered
+list of steps:
 
 ```yaml
 workflows:

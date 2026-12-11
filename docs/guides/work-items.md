@@ -49,7 +49,7 @@ A list of items, in the order they sit in the backlog:
 | -------------- | ---------------------------------------------------------------------- |
 | `id`           | The item's name: unique in the file, and the key of its record in the state beside it |
 | `instructions` | What the item's agent is told to do                                    |
-| `workflow`     | The named [workflow](#workflows-an-items-steps-in-order) the item runs — a sequence of steps defined in factory.yaml. An item carries exactly one of `instructions` and `workflow` |
+| `workflow`     | The named [workflow](workflows.md) the item runs — a sequence of steps defined in factory.yaml. An item carries exactly one of `instructions` and `workflow` |
 | `dir`          | The directory the agent works in — created where the factory runs with `--create-item-dirs` |
 | `model`        | The model the item's agent runs against, as the gateway serves it. The gateway routes by model; an item with no model fails, naming it |
 | `tags`         | `key=value` pacing labels the run's concurrency limits count — nothing else reads them |
@@ -62,47 +62,12 @@ the fault.
 
 An item can be a named sequence of steps rather than one set of
 instructions — design, then implementation, then review — each step its own
-agent invocation in the item's workspace. The workflow is defined in
-factory.yaml:
+agent invocation in the item's workspace, the steps' files the handoff
+between them. The workflow is defined in factory.yaml, and the item
+references it with its `workflow` field.
 
-```yaml
-workflows:
-  design-build:
-    - name: design
-      instructions: Design the thing; write the design to DESIGN.md.
-    - name: implement
-      instructions: Implement the design in DESIGN.md.
-      tags: [gpu=a100]
-    - name: review
-      instructions: Review the implementation against the design.
-```
-
-An item references a workflow by name, in place of its own instructions:
-
-```yaml
-- id: add-retry
-  workflow: design-build
-  dir: ./parser
-```
-
-Each step runs as its own agent invocation, in the item's own workspace, in
-the workflow's order: a step's agent sees the files the steps before it
-left — the workspace's files are the handoff, and no conversation is
-carried between steps. A step that declares `tags` runs only on nodes
-carrying them — the step above runs on the fleet's A100 node wherever it
-sits — and a step that declares none runs on the nodes the item's own
-`tags` match. The item counts against the fleet's concurrency limits only
-while a step is in flight.
-
-A failed step fails the item, naming the step and the reason; the steps
-after it never run. `spinloop work retry <id>` resumes at the failed step:
-the steps before it stand done, and the completed steps are not run twice.
-
-The item's kept log reads in step order — each step's output under the
-notes that marked its launch and its end — and each step's own log stands
-at `<file>.logs/<id>/<step>.log`. `spinloop work list` shows the step an
-item is on, and the
-[board](../commands/work.md#watching-the-board) shows it on the card.
+[The workflows guide](workflows.md) — the format, per-step tags, the
+failure and resume semantics, and what a workflow item keeps and shows.
 
 ## Starting the factory
 
@@ -141,7 +106,7 @@ An item's `id` is its identity for life: the state beside the file keeps one
 record per `id`. To change what a finished item does, change its `instructions`
 and `dir` — the record is kept, so the factory will not work it again.
 To make it run once more, give it a new `id`. An item naming a
-[workflow](#workflows-an-items-steps-in-order) enters through the items
+[workflows guide](workflows.md) enters through the items
 file: the add path carries plain items.
 
 While a run is working, the run's view of the items is the source of truth,
