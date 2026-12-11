@@ -73,10 +73,10 @@ func readNoteLog(t *testing.T, path string) string {
 func TestNoteState_TheLineShape(t *testing.T) {
 	pinNoteClock(t, "2026-12-06T12:00:00Z")
 	path := filepath.Join(t.TempDir(), "a.log")
-	if err := noteState("running on n", path); err != nil {
+	if err := noteState("a", "running against org/m", path); err != nil {
 		t.Fatal(err)
 	}
-	want := "spinloop: 2026-12-06T12:00:00Z running on n\n"
+	want := "spinloop: 2026-12-06T12:00:00Z a: running against org/m\n"
 	if got := readNoteLog(t, path); got != want {
 		t.Errorf("the note's line should be %q, got %q", want, got)
 	}
@@ -88,10 +88,10 @@ func TestNoteState_AppendsAfterWhatStands(t *testing.T) {
 	if err := os.WriteFile(path, []byte("the agent's output\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := noteState("done", path); err != nil {
+	if err := noteState("a", "done", path); err != nil {
 		t.Fatal(err)
 	}
-	want := "the agent's output\nspinloop: 2026-12-06T12:00:00Z done\n"
+	want := "the agent's output\nspinloop: 2026-12-06T12:00:00Z a: done\n"
 	if got := readNoteLog(t, path); got != want {
 		t.Errorf("the note should follow what stands: want %q, got %q", want, got)
 	}
@@ -102,10 +102,10 @@ func TestNoteState_KeepsTheLogsInStep(t *testing.T) {
 	dir := t.TempDir()
 	canonical := filepath.Join(dir, "a.log")
 	own := filepath.Join(dir, "log")
-	if err := noteState("done", canonical, own); err != nil {
+	if err := noteState("a", "done", canonical, own); err != nil {
 		t.Fatal(err)
 	}
-	want := "spinloop: 2026-12-06T12:00:00Z done\n"
+	want := "spinloop: 2026-12-06T12:00:00Z a: done\n"
 	for _, path := range []string{canonical, own} {
 		if got := readNoteLog(t, path); got != want {
 			t.Errorf("each log should carry the line %q, got %q", want, got)
@@ -117,7 +117,7 @@ func TestNoteState_AFailedAppendIsReported(t *testing.T) {
 	pinNoteClock(t, "2026-12-06T12:00:00Z")
 	good := filepath.Join(t.TempDir(), "a.log")
 	bad := filepath.Join(t.TempDir(), "no", "such", "dir", "b.log")
-	if err := noteState("done", bad, good); err == nil {
+	if err := noteState("a", "done", bad, good); err == nil {
 		t.Error("a note that cannot be written should report the failure")
 	}
 	if got := readNoteLog(t, good); !strings.Contains(got, "spinloop: ") {
@@ -141,7 +141,7 @@ func TestWorkList_TheLaunchIsNoted(t *testing.T) {
 		t.Fatalf("the item should be in flight, got %d launches", rec.launchCount())
 	}
 	log := readNoteLog(t, store.LogPath("a"))
-	if !strings.HasPrefix(log, "spinloop: 2026-12-06T12:00:00Z running on n, session ses_") {
+	if !strings.HasPrefix(log, "spinloop: 2026-12-06T12:00:00Z a: running on n, session ses_") {
 		t.Errorf("the launch should be noted with its node and session, got %q", log)
 	}
 	// The item's own copy is written when the agent ends, so a launch —
@@ -175,10 +175,10 @@ func TestWorkList_TheEndIsNotedAfterTheAgentsOutput(t *testing.T) {
 	if lines[0] != "the agent's output" {
 		t.Errorf("the agent's output should stand first, got %q", lines[0])
 	}
-	if !strings.HasPrefix(lines[1], "spinloop: 2026-12-06T12:00:00Z running on n, session ses_") {
+	if !strings.HasPrefix(lines[1], "spinloop: 2026-12-06T12:00:00Z a: running on n, session ses_") {
 		t.Errorf("the launch note should follow the output, got %q", lines[1])
 	}
-	if lines[2] != "spinloop: 2026-12-06T12:00:00Z done" {
+	if lines[2] != "spinloop: 2026-12-06T12:00:00Z a: done" {
 		t.Errorf("the end note should follow the launch note, got %q", lines[2])
 	}
 }
@@ -195,7 +195,7 @@ func TestWorkList_AFailedEndIsNotedWithItsWhy(t *testing.T) {
 	wl.pass(topo, nil)
 	waitState(t, wl, "a", StateFailed)
 
-	want := "spinloop: 2026-12-06T12:00:00Z failed: the agent ended in error\n"
+	want := "spinloop: 2026-12-06T12:00:00Z a: failed: the agent ended in error\n"
 	if got := readNoteLog(t, store.LogPath("a")); !strings.HasSuffix(got, want) {
 		t.Errorf("the failure should be noted with its why, got %q", got)
 	}
@@ -217,7 +217,7 @@ func TestWorkList_AFailedLaunchIsNotedWithItsCause(t *testing.T) {
 	}
 	// The note creates the log where the failed launch never wrote one.
 	log := readNoteLog(t, store.LogPath("a"))
-	if !strings.HasPrefix(log, "spinloop: 2026-12-06T12:00:00Z failed to launch: ") {
+	if !strings.HasPrefix(log, "spinloop: 2026-12-06T12:00:00Z a: failed to launch: ") {
 		t.Errorf("the failed launch should be noted with its cause, got %q", log)
 	}
 	if !strings.Contains(log, "does not exist") {
@@ -254,7 +254,7 @@ func TestWorkList_AnAbortIsNotedAfterTheAgentsOutput(t *testing.T) {
 	if lines[0] != "the agent's output" {
 		t.Errorf("the agent's output should stand first, got %q", lines[0])
 	}
-	if lines[2] != "spinloop: 2026-12-06T12:00:00Z aborted, back in the backlog" {
+	if lines[2] != "spinloop: 2026-12-06T12:00:00Z a: aborted, back in the backlog" {
 		t.Errorf("the abort should follow the agent's final output, got %q", lines[2])
 	}
 }
@@ -272,7 +272,7 @@ func TestWorkList_ARetryIsNoted(t *testing.T) {
 	if err := wl.Retry("a"); err != nil {
 		t.Fatal(err)
 	}
-	want := "spinloop: 2026-12-06T12:00:00Z retried, back in the backlog\n"
+	want := "spinloop: 2026-12-06T12:00:00Z a: retried, back in the backlog\n"
 	if got := readNoteLog(t, store.LogPath("a")); got != want {
 		t.Errorf("the retry should be noted, got %q", got)
 	}
@@ -290,7 +290,7 @@ func TestWorkList_AnInterruptIsNoted(t *testing.T) {
 	if err := wl.shutdown(); err != nil {
 		t.Fatal(err)
 	}
-	want := "spinloop: 2026-12-06T12:00:00Z interrupted, back in the backlog\n"
+	want := "spinloop: 2026-12-06T12:00:00Z a: interrupted, back in the backlog\n"
 	if got := readNoteLog(t, store.LogPath("a")); !strings.HasSuffix(got, want) {
 		t.Errorf("the clean interrupt should be noted, got %q", got)
 	}
@@ -323,7 +323,7 @@ func TestWorkList_TheItemCopyStaysInStep(t *testing.T) {
 
 	// The end note reaches both copies of the log.
 	for _, path := range []string{store.LogPath("a"), ItemLogFile(itemDir)} {
-		if got := readNoteLog(t, path); !strings.Contains(got, "spinloop: 2026-12-06T12:00:00Z done\n") {
+		if got := readNoteLog(t, path); !strings.Contains(got, "spinloop: 2026-12-06T12:00:00Z a: done\n") {
 			t.Errorf("the copy at %s should carry the end note, got %q", path, got)
 		}
 	}
@@ -344,7 +344,7 @@ func TestStore_TheRecoveryIsNotedInTheItemsLog(t *testing.T) {
 	}
 	defer store.Close()
 
-	want := "spinloop: 2026-12-06T12:00:00Z failed: the factory stopped while it was running\n"
+	want := "spinloop: 2026-12-06T12:00:00Z a: failed: the factory stopped while it was running\n"
 	if got := readNoteLog(t, LogPathFor(path, "a")); got != want {
 		t.Errorf("the recovery should be noted in the item's log, got %q", got)
 	}
@@ -377,7 +377,7 @@ func TestANoteLandsBesideTheAgentsOwnOutput(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if err := noteState("running against org/m", logPath); err != nil {
+	if err := noteState("a", "running against org/m", logPath); err != nil {
 		t.Fatal(err)
 	}
 	if err := child.Wait(); err != nil {
@@ -394,7 +394,7 @@ func TestANoteLandsBesideTheAgentsOwnOutput(t *testing.T) {
 	if lines[0] != "the first line" {
 		t.Errorf("the agent's first line should stand first, got %q", lines[0])
 	}
-	if lines[1] != "spinloop: 2026-12-07T09:50:47Z running against org/m" {
+	if lines[1] != "spinloop: 2026-12-07T09:50:47Z a: running against org/m" {
 		t.Errorf("the note should stand between the agent's lines, got %q", lines[1])
 	}
 	if lines[2] != "the second line" {

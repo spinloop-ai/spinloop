@@ -680,7 +680,7 @@ func (w *WorkList) note(item Item, message string) {
 	if copy := ItemLogFile(ResolveItemDir(w.baseDir, item.Dir)); isExistingFile(copy) {
 		paths = append(paths, copy)
 	}
-	if err := noteState(message, paths...); err != nil {
+	if err := noteState(item.ID, message, paths...); err != nil {
 		w.log.Error("noting the state change in the item's log",
 			slog.String("item", item.ID),
 			slog.String("error", err.Error()))

@@ -146,14 +146,15 @@ const interruptedWhy = "the factory stopped while it was running"
 // tests pin the timestamp rather than depend on the clock.
 var noteClock = func() string { return time.Now().UTC().Format(time.RFC3339) }
 
-// noteState appends one state-change note to each of the item's kept logs:
-// the line carries the spinloop: prefix and a timestamp, so it interleaves
-// with the agent's own output in the same file and is never mistaken for
-// it. The append is best-effort by design: the error from the first path
-// that fails is returned for the caller's own log line, and no caller lets
-// it change an item's outcome.
-func noteState(message string, paths ...string) error {
-	line := "spinloop: " + noteClock() + " " + message + "\n"
+// noteState appends one state-change note about an item to each of the
+// item's kept logs: the line carries the spinloop: prefix, a timestamp, and
+// the item's id, so it interleaves with the agent's own output in the same
+// file, is never mistaken for it, and names the item even where only a copy
+// of the log survives. The append is best-effort by design: the error from
+// the first path that fails is returned for the caller's own log line, and
+// no caller lets it change an item's outcome.
+func noteState(id, message string, paths ...string) error {
+	line := "spinloop: " + noteClock() + " " + id + ": " + message + "\n"
 	var firstErr error
 	for _, path := range paths {
 		if err := appendNoteLine(path, line); err != nil && firstErr == nil {
@@ -244,7 +245,7 @@ func OpenStore(itemsPath string) (Store, error) {
 		// resolved. Best-effort: a note that cannot be written must not
 		// fail the recovery, and the run's own log does not stand yet.
 		for _, id := range recovered {
-			_ = noteState("failed: "+interruptedWhy, LogPathFor(itemsPath, id))
+			_ = noteState(id, "failed: "+interruptedWhy, LogPathFor(itemsPath, id))
 		}
 	}
 	return s, nil
