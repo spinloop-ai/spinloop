@@ -305,6 +305,13 @@ func TestWorkList_PlainLinesInFileOrder(t *testing.T) {
 			"model": "org/m", "startedAt": "2026-09-14T00:00:00Z", "endedAt": "2026-09-14T00:01:00Z"},
 		map[string]any{"id": "d", "instructions": "do d", "dir": ".", "state": "failed",
 			"why": "it failed", "endedAt": "2026-09-14T00:02:00Z"},
+		map[string]any{"id": "e", "workflow": "design-build", "dir": ".", "state": "running",
+			"step": "implementation",
+			"steps": []any{
+				map[string]any{"name": "design", "state": "done"},
+				map[string]any{"name": "implementation", "state": "running"},
+			},
+			"node": "n", "startedAt": "2026-09-14T00:00:00Z"},
 	}}
 	base, got := workAPIStub(t, http.StatusOK, reply)
 	out, err := runWork(t, "list", "--url", base)
@@ -315,20 +322,23 @@ func TestWorkList_PlainLinesInFileOrder(t *testing.T) {
 		t.Errorf("the list reads the API's list path: %s %s", got.method, got.path)
 	}
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	if len(lines) != 4 {
+	if len(lines) != 5 {
 		t.Fatalf("one line per item:\n%s", out)
 	}
-	if lines[0] != "a\tbacklog\torg/m\t-\t-" {
+	if lines[0] != "a\tbacklog\torg/m\t-\t-\t-" {
 		t.Errorf("no record is backlog, dashes where the values are absent: %q", lines[0])
 	}
-	if lines[1] != "b\trunning\torg/m\t2026-09-14T00:00:00Z\t-" {
+	if lines[1] != "b\trunning\torg/m\t-\t2026-09-14T00:00:00Z\t-" {
 		t.Errorf("the running record joins its item: %q", lines[1])
 	}
-	if lines[2] != "c\tdone\torg/m\t2026-09-14T00:00:00Z\t2026-09-14T00:01:00Z" {
+	if lines[2] != "c\tdone\torg/m\t-\t2026-09-14T00:00:00Z\t2026-09-14T00:01:00Z" {
 		t.Errorf("the done record joins its item: %q", lines[2])
 	}
-	if lines[3] != "d\tfailed\t-\t-\t2026-09-14T00:02:00Z" {
+	if lines[3] != "d\tfailed\t-\t-\t-\t2026-09-14T00:02:00Z" {
 		t.Errorf("the failed record joins its item: %q", lines[3])
+	}
+	if lines[4] != "e\trunning\timplementation\tn\t2026-09-14T00:00:00Z\t-" {
+		t.Errorf("the workflow item's step joins its line: %q", lines[4])
 	}
 	// No state colour off a terminal.
 	if strings.Contains(out, "\033[") {
@@ -369,6 +379,14 @@ func TestWorkListTable_LongIDsStayAligned(t *testing.T) {
 		factoryItemView("describe-fleet-yaml", "done", "org/model-4", "", "2026-09-14T08:36:17Z"),
 		factoryItemView("a", "backlog", "", "", ""),
 		factoryItemView("mark-fleet-yaml-pr-ready2", "running", "org/model-1", "2026-09-14T21:42:23Z", ""),
+		{
+			ID: "workflow-item", State: "running", Model: "org/model-2", Step: "implementation-review",
+			Workflow: "design-build",
+			Steps: []factory.StepState{
+				{Name: "design", State: "done"},
+				{Name: "implementation-review", State: "running"},
+			},
+		},
 	}
 	table := workListTable(items)
 	lines := strings.Split(strings.TrimRight(table, "\n"), "\n")
@@ -376,7 +394,8 @@ func TestWorkListTable_LongIDsStayAligned(t *testing.T) {
 		t.Fatalf("one line per item, plus the heading row:\n%s", table)
 	}
 	if !strings.Contains(lines[0], "ID") || !strings.Contains(lines[0], "STATE") ||
-		!strings.Contains(lines[0], "MODEL") || !strings.Contains(lines[0], "STARTED") || !strings.Contains(lines[0], "ENDED") {
+		!strings.Contains(lines[0], "MODEL") || !strings.Contains(lines[0], "STEP") ||
+		!strings.Contains(lines[0], "STARTED") || !strings.Contains(lines[0], "ENDED") {
 		t.Errorf("the table opens with a heading row naming the columns:\n%s", lines[0])
 	}
 	// Strip the state's colour codes before measuring: the column widths are
@@ -386,7 +405,7 @@ func TestWorkListTable_LongIDsStayAligned(t *testing.T) {
 	modelCol := -1
 	for i, line := range lines[1:] {
 		plain := strip.Replace(line)
-		idx := strings.Index(plain, "org/model-") // the model column, present on 2 of 3 rows
+		idx := strings.Index(plain, "org/model-") // the model column, present on 3 of 4 rows
 		if idx == -1 {
 			continue
 		}
@@ -398,6 +417,13 @@ func TestWorkListTable_LongIDsStayAligned(t *testing.T) {
 	}
 	if modelCol == -1 {
 		t.Fatalf("no row carried a model to check alignment against:\n%s", table)
+	}
+	// The workflow row's long step name is drawn in its own column, and the
+	// rows' columns still line up under the heading — the model check above
+	// holds for it too.
+	workflowLine := strip.Replace(lines[4])
+	if !strings.Contains(workflowLine, "implementation-review") {
+		t.Errorf("the workflow row carries its step:\n%s", table)
 	}
 }
 

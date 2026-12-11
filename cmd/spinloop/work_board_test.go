@@ -744,6 +744,156 @@ func TestWorkBoard_LongInstructionsClipNotWrap(t *testing.T) {
 	}
 }
 
+func TestWorkBoard_AWorkflowCardShowsTheStepInPlaceOfInstructions(t *testing.T) {
+	// A workflow item back in the backlog at its second step — the shape an
+	// interrupt leaves — shows the step it is on and its position among the
+	// item's steps, in place of its instructions.
+	wf := wbItem("wf", factory.StateBacklog)
+	wf.Instructions = ""
+	wf.Workflow = "design-build"
+	wf.Step = "implementation"
+	wf.Steps = []factory.StepState{
+		{Name: "design", State: factory.StepDone, Node: "node-1"},
+		{Name: "implementation", State: factory.StepPending},
+		{Name: "review", State: factory.StepPending},
+	}
+	a := newWBAPI(t, []factory.ItemView{wf}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	plain := wbPlain(m.View())
+	if !strings.Contains(plain, "implementation (2/3)") {
+		t.Errorf("the card shows the step it is on and its position:\n%s", plain)
+	}
+	if strings.Contains(plain, "do the wf") {
+		t.Errorf("the card shows the step in place of the instructions:\n%s", plain)
+	}
+}
+
+func TestWorkBoard_AWorkflowCardBetweenStepsShowsTheNextPendingStep(t *testing.T) {
+	// Between steps the record is running at the next step pending: the
+	// card shows that step, not the one just done.
+	wf := wbItem("wf", factory.StateRunning)
+	wf.Instructions = ""
+	wf.Workflow = "design-build"
+	wf.Step = "review"
+	wf.Steps = []factory.StepState{
+		{Name: "design", State: factory.StepDone, Node: "node-1"},
+		{Name: "implementation", State: factory.StepDone, Node: "node-1"},
+		{Name: "review", State: factory.StepPending},
+	}
+	a := newWBAPI(t, []factory.ItemView{wf}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbKeys(t, m, "right") // the Running column
+	plain := wbPlain(m.View())
+	if !strings.Contains(plain, "review (3/3)") {
+		t.Errorf("the card shows the next pending step and its position:\n%s", plain)
+	}
+	if strings.Contains(plain, "implementation (2/3)") {
+		t.Errorf("the card does not show the step just done:\n%s", plain)
+	}
+}
+
+func TestWorkBoard_AWorkflowCardBeforeItsFirstStepNamesTheWorkflow(t *testing.T) {
+	// Where the record has not started the steps yet, the card names the
+	// workflow the item will run.
+	wf := wbItem("wf", factory.StateBacklog)
+	wf.Instructions = ""
+	wf.Workflow = "design-build"
+	a := newWBAPI(t, []factory.ItemView{wf}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	plain := wbPlain(m.View())
+	if !strings.Contains(plain, "design-build") {
+		t.Errorf("the card names the workflow before the steps start:\n%s", plain)
+	}
+}
+
+func TestWorkBoardCardBody_IsTheStepOrTheInstructions(t *testing.T) {
+	// A plain item's card body is its instructions.
+	if got := workBoardCardBody(factory.ItemView{Instructions: "do the thing"}); got != "do the thing" {
+		t.Errorf("a plain item's body is its instructions, got %q", got)
+	}
+	// Where the record has not started the steps, the body is the workflow.
+	if got := workBoardCardBody(factory.ItemView{Workflow: "design-build"}); got != "design-build" {
+		t.Errorf("an unstarted workflow item's body names the workflow, got %q", got)
+	}
+	// Where the record is at a step, the body is the step and its position.
+	got := workBoardCardBody(factory.ItemView{
+		Workflow: "design-build", Step: "implementation",
+		Steps: []factory.StepState{
+			{Name: "design", State: factory.StepDone},
+			{Name: "implementation", State: factory.StepRunning},
+			{Name: "review", State: factory.StepPending},
+		},
+	})
+	if got != "implementation (2/3)" {
+		t.Errorf("a stepped record's body is the step and its position, got %q", got)
+	}
+	// A step the record's steps do not name — a record that cannot be
+	// read against its definitions — shows the step alone, not a position
+	// nobody can check.
+	got = workBoardCardBody(factory.ItemView{
+		Workflow: "design-build", Step: "ghost",
+		Steps: []factory.StepState{{Name: "design", State: factory.StepDone}},
+	})
+	if got != "ghost" {
+		t.Errorf("an unnamed step shows alone, got %q", got)
+	}
+}
+
+func TestWorkBoard_AWorkflowDetailBeforeItsStepsNamesTheWorkflow(t *testing.T) {
+	wf := wbItem("wf", factory.StateBacklog)
+	wf.Instructions = ""
+	wf.Workflow = "design-build"
+	a := newWBAPI(t, []factory.ItemView{wf}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbKeys(t, m, "enter") // the Backlog column, where it stands
+	if !m.detail {
+		t.Fatal("the detail did not open")
+	}
+	view := wbPlain(m.View())
+	if !strings.Contains(view, "workflow") || !strings.Contains(view, "design-build") {
+		t.Errorf("a workflow item's detail before its steps names the workflow:\n%s", view)
+	}
+	if strings.Contains(view, "instructions") {
+		t.Errorf("a workflow item's detail shows no instructions, plain or not:\n%s", view)
+	}
+}
+
+func TestWorkBoard_AWorkflowDetailShowsTheSteps(t *testing.T) {
+	// A failed workflow item's detail shows its steps in the workflow's
+	// order — each one's name, state, node and times — in place of a set of
+	// instructions, the failed step's reason beside it.
+	wf := wbItem("wf", factory.StateFailed)
+	wf.Instructions = ""
+	wf.Workflow = "design-build"
+	wf.Step = "implement"
+	wf.Steps = []factory.StepState{
+		{Name: "design", State: factory.StepDone, Node: "node-1",
+			StartedAt: "2026-01-01T00:00:00Z", EndedAt: "2026-01-01T00:08:00Z"},
+		{Name: "implement", State: factory.StepFailed, Node: "node-1", Why: "the agent ended in error",
+			StartedAt: "2026-01-01T00:08:00Z", EndedAt: "2026-01-01T00:20:00Z"},
+	}
+	a := newWBAPI(t, []factory.ItemView{wf}, nil)
+	m := newWBTestModel(t, a)
+	wbRound(t, m)
+	wbKeys(t, m, "right", "right", "right", "enter") // to the Failed column, then in
+	if !m.detail {
+		t.Fatal("the detail did not open")
+	}
+	view := wbPlain(m.View())
+	for _, want := range []string{"steps", "design", "done", "implement", "failed", "node-1", "the agent ended in error", "esc back"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("detail missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "instructions") {
+		t.Errorf("a workflow item's detail shows its steps, not instructions:\n%s", view)
+	}
+}
+
 func TestWorkBoard_ColumnWindowFollowsTheSelection(t *testing.T) {
 	var items []factory.ItemView
 	for i := 0; i < 10; i++ {

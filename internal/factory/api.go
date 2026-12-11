@@ -244,10 +244,12 @@ func (h *Handler) handleList(w http.ResponseWriter, _ *http.Request) {
 }
 
 // addItemBody is one item as the caller gives it: the fields the items file
-// takes.
+// takes, save the workflow — an item naming a workflow enters through the
+// items file, and the add path refuses one naming it.
 type addItemBody struct {
 	ID           string   `json:"id"`
 	Instructions string   `json:"instructions"`
+	Workflow     string   `json:"workflow"`
 	Dir          string   `json:"dir"`
 	Model        string   `json:"model"`
 	Tags         []string `json:"tags"`
@@ -255,9 +257,9 @@ type addItemBody struct {
 }
 
 // handleAdd takes an item the caller gives: the file's validation on its
-// fields, the refusal where the file already carries the id, the refusal
-// where the state records it ended, and the file re-written with it where it
-// is accepted.
+// fields, the refusal where the item names a workflow, the refusal where the
+// file already carries the id, the refusal where the state records it ended,
+// and the file re-written with it where it is accepted.
 func (h *Handler) handleAdd(w http.ResponseWriter, r *http.Request) {
 	var body addItemBody
 	data, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -267,6 +269,10 @@ func (h *Handler) handleAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.Unmarshal(data, &body); err != nil {
 		writeError(w, statusBadRequest, fmt.Errorf("the request is not a JSON item: %v", err))
+		return
+	}
+	if body.Workflow != "" {
+		writeError(w, statusBadRequest, fmt.Errorf("an item naming the workflow %q enters through the items file: the add path carries plain items", body.Workflow))
 		return
 	}
 	item := Item{

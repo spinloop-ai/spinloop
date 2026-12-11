@@ -59,6 +59,10 @@ func (m *memStore) LogPath(id string) string {
 	return filepath.Join(m.dir, id+".log")
 }
 
+func (m *memStore) StepLogPath(id, step string) string {
+	return filepath.Join(m.dir, id, step+".log")
+}
+
 func (m *memStore) Close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -83,7 +87,7 @@ func testWorkList(t *testing.T, content string, seed func(*memStore)) (*WorkList
 	if seed != nil {
 		seed(store)
 	}
-	wl, err := NewWorkList(path, store, nil, "http://gateway:4000", nil)
+	wl, err := NewWorkList(path, store, nil, "http://gateway:4000", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,6 +418,87 @@ func TestAPI_ANInvalidAddIsRefusedNamingTheFault(t *testing.T) {
 		if code != http.StatusBadRequest {
 			t.Errorf("%s is a bad request, got %d: %s", name, code, raw)
 		}
+	}
+}
+
+func TestAPI_AnAddNamingAWorkflowIsRefusedNamingIt(t *testing.T) {
+	wl, _, path := testWorkList(t, itemsFile(itemSpec{id: "a", instr: "do a", dir: "./a"}), nil)
+	srv := workListServer(t, wl, "")
+	defer srv.Close()
+
+	code, raw := apiDo(t, srv, "", http.MethodPost, "/v1/items",
+		`{"id":"b","workflow":"design-build","dir":"./b"}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("an add naming a workflow is a bad request, got %d: %s", code, raw)
+	}
+	if !strings.Contains(raw, "design-build") || !strings.Contains(raw, "items file") {
+		t.Errorf("the refusal names the workflow and where it enters, got %s", raw)
+	}
+	// The items file is untouched by the refused add.
+	items, err := LoadItems(path)
+	if err != nil || len(items) != 1 {
+		t.Errorf("the refused add leaves the items file alone: %v %+v", err, items)
+	}
+
+	// A plain add still succeeds the way it always did.
+	code, raw = apiDo(t, srv, "", http.MethodPost, "/v1/items",
+		`{"id":"c","instructions":"do c","dir":"./c"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("a plain add still succeeds, got %d: %s", code, raw)
+	}
+}
+
+func TestAPI_AWorkflowItemViewCarriesItsStepAndSteps(t *testing.T) {
+	wl, _, _ := testWorkList(t, itemsFile(
+		itemSpec{id: "a", dir: "./a", workflow: "design-build"},
+		itemSpec{id: "plain", instr: "do plain", dir: "./plain"},
+	), func(s *memStore) {
+		s.seedRecord("a", ItemState{
+			State: StateRunning, Node: "n1", Step: "implement",
+			StartedAt: "2026-01-01T00:00:00Z",
+			Steps: []StepState{
+				{Name: "design", State: StepDone, Node: "n1", StartedAt: "2026-01-01T00:00:00Z", EndedAt: "2026-01-01T00:08:00Z"},
+				{Name: "implement", State: StepRunning, Node: "n1", StartedAt: "2026-01-01T00:08:00Z"},
+			},
+		})
+	})
+	srv := workListServer(t, wl, "")
+	defer srv.Close()
+
+	code, body, raw := apiGet(t, srv, "", "/v1/items")
+	if code != http.StatusOK {
+		t.Fatalf("the work list is answered, got %d: %s", code, raw)
+	}
+	data := body["data"].([]any)
+	item := data[0].(map[string]any)
+	if item["workflow"] != "design-build" {
+		t.Errorf("the view carries the item's workflow, got %v", item["workflow"])
+	}
+	if item["step"] != "implement" {
+		t.Errorf("the view carries the item's current step, got %v", item["step"])
+	}
+	steps, ok := item["steps"].([]any)
+	if !ok || len(steps) != 2 {
+		t.Fatalf("the view carries the item's steps, got %v", item["steps"])
+	}
+	first := steps[0].(map[string]any)
+	if first["name"] != "design" || first["state"] != StepDone || first["node"] != "n1" {
+		t.Errorf("the step's fields ride on the step, got %v", first)
+	}
+	second := steps[1].(map[string]any)
+	if second["name"] != "implement" || second["state"] != StepRunning {
+		t.Errorf("the running step stands in the steps, got %v", second)
+	}
+	// A plain item's view carries no step fields.
+	plain := data[1].(map[string]any)
+	if _, ok := plain["workflow"]; ok {
+		t.Errorf("a plain item's view carries no workflow, got %v", plain["workflow"])
+	}
+	if _, ok := plain["step"]; ok {
+		t.Errorf("a plain item's view carries no step, got %v", plain["step"])
+	}
+	if _, ok := plain["steps"]; ok {
+		t.Errorf("a plain item's view carries no steps, got %v", plain["steps"])
 	}
 }
 
@@ -838,7 +923,7 @@ func TestWorkList_ARetriedItemIsAdmittedAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wl, err := NewWorkList(path, store, d, "http://gateway:4000", nil)
+	wl, err := NewWorkList(path, store, d, "http://gateway:4000", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -893,7 +978,7 @@ func TestWorkList_TheLoopAndTheAPIShareOneState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wl, err := NewWorkList(path, store, d, "http://gateway:4000", nil)
+	wl, err := NewWorkList(path, store, d, "http://gateway:4000", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1024,7 +1109,7 @@ func TestAPI_TheRunsChangesReachTheRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wl, err := NewWorkList(path, store, d, "http://gateway:4000", nil)
+	wl, err := NewWorkList(path, store, d, "http://gateway:4000", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

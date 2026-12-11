@@ -214,6 +214,68 @@ func TestCmdFactory_ANUnparseableItemsFileNamesIt(t *testing.T) {
 	}
 }
 
+// An items file whose item names a workflow factory.yaml does not define
+// ends the run before it works an item, naming the item and the name — the
+// way an unparseable items file ends it. No state is recorded.
+func TestCmdFactory_AnItemsFileNamingAnUndefinedWorkflowEndsTheRun(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "factory.yaml", "workflows:\n  design-build:\n    - name: design\n      instructions: design the thing\n")
+	mustWrite(t, "work.yaml", "- id: a\n  workflow: missing-workflow\n  dir: .\n")
+	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1"})
+	if err == nil {
+		t.Fatal("an items file naming an undefined workflow should end the run")
+	}
+	if !strings.Contains(err.Error(), `"a"`) || !strings.Contains(err.Error(), "missing-workflow") {
+		t.Errorf("the failure should name the item and the name, got %v", err)
+	}
+	if _, err := os.Stat("work.yaml.state.json"); !os.IsNotExist(err) {
+		t.Errorf("a run that worked no item records no state, got %v", err)
+	}
+}
+
+// A workflow section the definitions reject fails the command naming the
+// workflow and the fault, before any item is worked.
+func TestCmdFactory_AWorkflowSectionWithAFaultNamesIt(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "factory.yaml", "workflows:\n  design-build:\n    - name: design\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1"})
+	if err == nil {
+		t.Fatal("a workflow section with a fault should end the run")
+	}
+	if !strings.Contains(err.Error(), "design-build") || !strings.Contains(err.Error(), "design") {
+		t.Errorf("the failure should name the workflow and the fault, got %v", err)
+	}
+}
+
+// An items file whose item names a defined workflow passes the workflow
+// checks at startup: the run gets as far as the gateway's own refusal, not
+// one step earlier.
+func TestCmdFactory_AnItemsFileNamingADefinedWorkflowStartsPastTheChecks(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "factory.yaml", "workflows:\n  design-build:\n    - name: design\n      instructions: design the thing\n")
+	mustWrite(t, "work.yaml", "- id: a\n  workflow: design-build\n  dir: .\n")
+	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l"})
+	if err == nil {
+		t.Fatal("the unreachable gateway should still end the run")
+	}
+	if !strings.Contains(err.Error(), "127.0.0.1:1") {
+		t.Errorf("the run should fail on the gateway, not the workflow checks, got %v", err)
+	}
+	if strings.Contains(err.Error(), "workflow") {
+		t.Errorf("the workflow checks passed: %v", err)
+	}
+}
+
 // A gateway that does not answer ends the run, naming the gateway, working
 // no item: no state is recorded for the backlog.
 func TestCmdFactory_AGatewayThatDoesNotAnswerEndsTheRunNamingIt(t *testing.T) {

@@ -13,11 +13,16 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// ValidateItem is the item's fields through the file's validation: the
-// present instructions, working directory and model, and the tags that are
+// ValidateItem is the item's fields through the validation the work list
+// API's add path applies: the instructions present — an added item carries
+// its instructions, a workflow item entering through the API is refused —
+// the working directory and model present, and the tags that are
 // well-formed key=value pairs, no key named twice.
 func ValidateItem(item Item) error {
-	return validateItemFields(item.ID, item.Instructions, item.Dir, item.Model, item.Tags)
+	if item.Instructions == "" {
+		return fmt.Errorf("item %q has no instructions", item.ID)
+	}
+	return validateItemFields(item.ID, item.Dir, item.Model, item.Tags)
 }
 
 // SaveItems writes the items to the items file, the way the run writes it:
@@ -78,12 +83,15 @@ func AbortsPending(itemsPath string) ([]string, error) {
 
 // Join is the file's items, in file order, each with its record — backlog
 // where there is none: the view the run's list and the work list command
-// render, one fact worded from one place.
+// render, one fact worded from one place. A workflow item's step and the
+// steps' progress ride the record; an item that names no workflow carries
+// neither.
 func Join(items []Item, records map[string]ItemState) []ItemView {
 	out := make([]ItemView, 0, len(items))
 	for _, it := range items {
 		v := ItemView{
-			ID: it.ID, Instructions: it.Instructions, Dir: it.Dir, Model: it.Model,
+			ID: it.ID, Instructions: it.Instructions, Workflow: it.Workflow,
+			Dir: it.Dir, Model: it.Model,
 			Tags: it.Tags, Priority: it.Priority, State: StateBacklog,
 		}
 		if st, ok := records[it.ID]; ok {
@@ -91,6 +99,8 @@ func Join(items []Item, records map[string]ItemState) []ItemView {
 			v.Why = st.Why
 			v.StartedAt = st.StartedAt
 			v.EndedAt = st.EndedAt
+			v.Step = st.Step
+			v.Steps = st.Steps
 		}
 		out = append(out, v)
 	}
