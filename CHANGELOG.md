@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.62.0] - 2026-12-12
+### Added
+- feat(factory): name the item in the kept log's state-change notes (#347)
+- feat(factory): work the backlog by model, knowing no topology (#344)
+
+### Fixed
+- fix(factory): open the item's log append-only, so the notes land beside the agent's output (#346)
+
 ## [1.61.0] - 2026-12-07
 ### Added
 - feat(orchestrator): note item state changes in the kept log, run session-capable launches under a minted session
