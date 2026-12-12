@@ -1,26 +1,24 @@
 # Working a backlog against the fleet
 
 Give the fleet a file of work items, and `spinloop factory` works them
-at the pace the fleet allows: each admitted item runs as a one-shot coding
-agent — its inference going through the [fleet's gateway](../commands/gateway.md) —
-and its outcome is recorded beside the file. The factory takes the
-fleet's shape from the gateway; it reads the fleet file, where there is one,
-only to find that gateway, and holds no node credentials of its own.
+at the pace the run declares: each admitted item runs as a one-shot coding
+agent — its inference going through the [fleet's gateway](../commands/gateway.md),
+which routes by the model the item names — and its outcome is recorded beside
+the file. The factory knows nothing of the fleet's shape; it reads the
+fleet file, where there is one, only to find that gateway, and holds no node
+credentials of its own.
 
 ## What it takes
 
 Three things, all described on their own pages:
 
-- A [fleet file](../fleet-file.md) whose nodes carry [tags](../fleet-file.md#tags) —
-  the operator's description of what work each node can take on — and which
-  declares its [concurrency limits](../fleet-file.md#concurrency), how much
-  work the fleet may hold in flight at once
-- A [gateway](../commands/gateway.md) in front of that fleet, which is how the
-  factory sees the nodes and how each agent's requests reach them —
-  named to it by `--gateway`, or by the fleet file's gateway section where no
-  flag is given
+- A [gateway](../commands/gateway.md) in front of the fleet, which is how
+  each agent's requests reach it — named to the factory by `--gateway`,
+  or by the fleet file's gateway section where no flag is given
 - The gateway's token, in an environment variable — or the `.env` beside the
   fleet file, where the gateway comes from that file
+- The run's own pace, where you want one bounded: `--concurrency`, or the
+  `concurrency` section of [`factory.yaml`](../commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
 
 ## The items file
 
@@ -32,16 +30,19 @@ A list of items, in the order they sit in the backlog:
     The parser rejects a trailing newline in .spin files. Fix it and add a
     regression test.
   dir: ./parser
+  model: qwen3-27b
 
 - id: docs-refresh
   instructions: Refresh the README against the current flag set.
   dir: .
+  model: qwen3-27b
   priority: 1
 
 - id: nightly-bench
   instructions: Run the benchmark suite and record the figures.
   dir: ./bench
-  tags: [gpu=a100]
+  model: qwen3-27b
+  tags: [kind=batch]
 ```
 
 | Field          | What it is                                                             |
@@ -49,7 +50,8 @@ A list of items, in the order they sit in the backlog:
 | `id`           | The item's name: unique in the file, and the key of its record in the state beside it |
 | `instructions` | What the item's agent is told to do                                    |
 | `dir`          | The directory the agent works in — created where the factory runs with `--create-item-dirs` |
-| `tags`         | The nodes the item can run on, named as `key=value`. An item that names none matches any node |
+| `model`        | The model the item's agent runs against, as the gateway serves it. The gateway routes by model; an item with no model fails, naming it |
+| `tags`         | `key=value` pacing labels the run's concurrency limits count — nothing else reads them |
 | `priority`     | Higher runs first. A file that states none runs in file order          |
 
 A file the factory cannot parse stops it before it works an item, naming
@@ -69,9 +71,9 @@ Where the fleet file's [gateway section](../fleet-file.md#gateway) names the gat
 spinloop factory --items ./work.yaml
 ```
 
-It reads the fleet's topology, admits as many backlog items as the fleet's
-limits allow and the nodes can take, and keeps working the backlog until the
-file is empty of runnable work or you stop it. One factory per items
+It admits as many backlog items as its limits allow, and keeps working the
+backlog until the file is empty of runnable work or you stop it. One
+factory per items
 file: a second one for the same file is refused while the first holds its lock.
 
 ## Adding work items
@@ -85,7 +87,7 @@ serves, which applies the file's validation on them:
 
 ```sh
 spinloop work add --url http://127.0.0.1:4010 --id fix-parser \
-  --instructions "fix the failing tests" --dir ./parser
+  --instructions "fix the failing tests" --dir ./parser --model qwen3-27b
 ```
 
 An item's `id` is its identity for life: the state beside the file keeps one
@@ -105,8 +107,8 @@ longer wants, and an abort of one that is running —
 
 Beside the items file `spinloop` keeps:
 
-- `<file>.state.json` — each item's state: `running` (with the node it runs
-  on), `done`, or `failed` (with the reason). An item with no entry is still
+- `<file>.state.json` — each item's state: `running` (with when it started),
+  `done`, or `failed` (with the reason). An item with no entry is still
   in the backlog.
 - `<file>.logs/<id>.log` — what the item's agent wrote, kept per item, plus
   the factory's own notes about the item: state changes appended as
@@ -143,12 +145,12 @@ file left off. A factory that dies uncleanly leaves its items marked
 
 ## What it does not do
 
-It never starts or stops a node — a stopped node is offered to an item only
-where the fleet's [wake policy](../fleet-file.md#waking) says a request may
-start it, and it is the gateway that does the starting. It does not re-run an
-item that has ended, finished or failed, and its run holds no node
-credentials: the gateway is its only view of the fleet, the fleet file
-giving only the gateway's address.
+It never starts or stops a node, and it reads no topology: a stopped node
+behind a model is started by the gateway's own
+[wake policy](../fleet-file.md#waking), the same as any other gateway request.
+It does not re-run an item that has ended, finished or failed, and its run
+holds no node credentials: the gateway is its only view of the fleet, the
+fleet file giving only the gateway's address.
 
 ## Where next
 
@@ -157,5 +159,5 @@ giving only the gateway's address.
 - [`spinloop work`](../commands/work.md) — the backlog driven from the shell,
   through the run's work list API: add, list, logs, abort, retry, remove,
   priority, and the live [`board`](../commands/work.md#watching-the-board)
-- [The fleet file](../fleet-file.md) — tags, concurrency, and waking
-- [The gateway](../commands/gateway.md) — the front door the factory reads and routes through
+- [The fleet file](../fleet-file.md) — the gateway section, and waking
+- [The gateway](../commands/gateway.md) — the front door the factory works through

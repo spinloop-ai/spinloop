@@ -71,11 +71,11 @@ selected card's neighbourhood rather than drop cards silently.
 
 Each card SHALL show its item's id and its instructions, clipped to the
 card's width rather than wrapped, and its priority where the item has one.
-A running card SHALL also show the node it runs on and the time since it
-started, counted up as it is watched. A card's state SHALL be told by the
-colour that reports it — the amber of running, the green of done, the red
-of failed — as the work list colours the same state, and never by the
-brand accent.
+A running card SHALL also show the model it runs against and the time since
+it started, counted up as it is watched. A card's state SHALL be told by the
+colour that reports it — the amber of running, the green of done, the red of
+failed — as the work list colours the same state, and never by the brand
+accent.
 
 #### Scenario: Long instructions are clipped, not wrapped
 
@@ -244,11 +244,11 @@ card that is not running, and set the priority of any card.
 
 The operator SHALL be able to add an item to the run's work list without
 leaving the board: a key SHALL open a form over the board showing the item's
-five fields — its id, instructions, working directory, tags, and priority —
-marking the three the item cannot do without, and keeping the field that
-takes keystrokes visibly the selected one. The form SHALL not pause the
-board behind it: reads keep their cadence, and the selection keeps its place
-until the form closes.
+six fields — its id, instructions, working directory, model, tags, and
+priority — marking the four the item cannot do without, and keeping the
+field that takes keystrokes visibly the selected one. The form SHALL not
+pause the board behind it: reads keep their cadence, and the selection keeps
+its place until the form closes.
 
 #### Scenario: An item is added end to end
 

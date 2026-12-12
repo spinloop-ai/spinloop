@@ -22,6 +22,14 @@ dispatch: bare
 # preference (`spinloop harness use`) on whatever machine runs it.
 harness: opencode
 
+# The pace the run works its backlog at: at most N items in flight at once,
+# optionally bounded per tag the way items' tags name them. --concurrency
+# on the command line wins over the total here, the way an explicit
+# --harness wins over harness:'s; the file carries the per-tag limits,
+# which a scalar flag cannot express.
+concurrency:
+  total: 2
+
 # The directory an item's own relative dir (work.yaml's dir: .) resolves
 # against, in place of wherever the factory command happens to be
 # started from. `.` here is a no-op — factory.yaml already lives in this

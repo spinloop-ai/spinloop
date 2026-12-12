@@ -16,10 +16,6 @@
 # file.
 prefer: idle
 
-# The pace this fleet works at, for the factory: at most two items in
-# flight at once. node-a's tag is what an item may name to take only it.
-concurrency:
-  total: 2
 
 nodes:
   - name: node-a

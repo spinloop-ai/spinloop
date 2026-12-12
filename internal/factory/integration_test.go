@@ -16,13 +16,14 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/daemon"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/gateway"
-	"github.com/spinloop-ai/spinloop/internal/inference"
 )
 
 // The integration suite stands the real gateway up on loopback against fake
 // daemons and runs the real loop against it, launching real stub agents: the
-// units in between — the topology reading, the admission, the dispatch, the
-// state — are the production ones.
+// units in between — the health check, the admission, the dispatch, the state
+// — are the production ones. The run reads no topology: the gateway's nodes
+// are there for the gateway to route to, and the run knows it only as the
+// gateway it dispatches to.
 
 const integrationToken = "the-gateway-token"
 
@@ -98,7 +99,7 @@ func nodeEntry(name, addr string, tags map[string]string) string {
 
 // startLiveGateway writes the fleet file, loads it, and serves the real
 // gateway against it.
-func startLiveGateway(t *testing.T, fleetFile string, cfgFor fleet.ConfigFor) *httptest.Server {
+func startLiveGateway(t *testing.T, fleetFile string) *httptest.Server {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "fleet.yaml")
 	if err := os.WriteFile(path, []byte(fleetFile), 0o600); err != nil {
@@ -108,7 +109,7 @@ func startLiveGateway(t *testing.T, fleetFile string, cfgFor fleet.ConfigFor) *h
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(gateway.New(cfg, integrationToken, gateway.Options{ConfigFor: cfgFor}))
+	srv := httptest.NewServer(gateway.New(cfg, integrationToken, gateway.Options{}))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -127,13 +128,14 @@ func argsAgent(t *testing.T) string {
 
 // liveConfig is a Run config wired to a real gateway and a real stub agent.
 // Where createItemDirs is set, a missing item directory is created rather
-// than failing the item.
+// than failing the item. The pace is the run's own: the test sets
+// cfg.Concurrency over the returned config.
 func liveConfig(t *testing.T, gw *httptest.Server, itemsPath, agent string, createItemDirs bool) Config {
 	t.Helper()
 	return Config{
 		Gateway:    gw.URL,
 		ItemsPath:  itemsPath,
-		Topologist: NewGatewayTopologist(gw.URL, integrationToken),
+		Health:     NewGatewayHealth(gw.URL, integrationToken),
 		Dispatcher: NewDispatcher(&fakeHarness{name: "opencode", bin: agent}, gw.URL, "it-gw", integrationToken, createItemDirs),
 		Tick:       10 * time.Millisecond,
 	}
@@ -153,27 +155,26 @@ func waitFor(t *testing.T, itemsPath string, check func(stateFile) bool) {
 	t.Fatalf("the state never reached the wanted shape:\n%v", readState(t, itemsPath))
 }
 
-// TestIntegration_TheFleetsLimitsHoldEndToEnd is 5.1: the loop, the gateway,
-// the daemons and the agents are all real, and the fleet's declared
-// concurrency is what bounds the in-flight.
-func TestIntegration_TheFleetsLimitsHoldEndToEnd(t *testing.T) {
+// TestIntegration_TheRunsLimitsHoldEndToEnd is 5.1: the loop, the gateway,
+// the daemons and the agents are all real, and the pace the run's own config
+// declares is what bounds the in-flight.
+func TestIntegration_TheRunsLimitsHoldEndToEnd(t *testing.T) {
 	agent := argsAgent(t)
 	t.Setenv("AGENT_SLEEP", "0.3")
 
 	for _, tc := range []struct {
-		name        string
-		concurrency string
-		tags        []string
-		limit       int
+		name   string
+		limits *Concurrency
+		tags   []string
 	}{
-		{name: "the total holds", concurrency: "concurrency:\n  total: 2\n", limit: 2},
-		{name: "a tag holds its own items", concurrency: "concurrency:\n  total: 5\n  tags:\n    \"gpu=a100\": 1\n", tags: []string{"gpu=a100"}, limit: 1},
+		{name: "the total holds", limits: &Concurrency{Total: total(2)}},
+		{name: "a tag holds its own items", limits: &Concurrency{Total: total(5), Tags: map[string]int{"gpu=a100": 1}}, tags: []string{"gpu=a100"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			n := newFakeNode(t, string(daemon.StateRunning), "org/m")
-			fleetFile := "nodes:\n" + nodeEntry("n", addrOf(n.srv), map[string]string{"gpu": "a100"}) + tc.concurrency
-			gw := startLiveGateway(t, fleetFile, nil)
+			fleetFile := "nodes:\n" + nodeEntry("n", addrOf(n.srv), map[string]string{"gpu": "a100"})
+			gw := startLiveGateway(t, fleetFile)
 
 			var extra []string
 			for _, tag := range tc.tags {
@@ -192,7 +193,9 @@ func TestIntegration_TheFleetsLimitsHoldEndToEnd(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan error, 1)
-			go func() { done <- Run(ctx, liveConfig(t, gw, itemsPath, agent, false)) }()
+			cfg := liveConfig(t, gw, itemsPath, agent, false)
+			cfg.Concurrency = tc.limits
+			go func() { done <- Run(ctx, cfg) }()
 
 			waitFor(t, itemsPath, func(sf stateFile) bool {
 				count := 0
@@ -217,211 +220,95 @@ func TestIntegration_TheFleetsLimitsHoldEndToEnd(t *testing.T) {
 	}
 }
 
-// TestIntegration_ItemsTakeTheNodeTheFleetShapes is 5.2: the same item,
-// different fleet shapes, the node the item lands on changing the way the
-// fleet's own routing says it should.
-func TestIntegration_ItemsTakeTheNodeTheFleetShapes(t *testing.T) {
+// TestIntegration_TheItemRunsAgainstTheModelItNames is 5.2: the run knows
+// the fleet only as the gateway it dispatches to — the item's model is what
+// its agent asks the gateway for, and the gateway's routing is the
+// gateway's own.
+func TestIntegration_TheItemRunsAgainstTheModelItNames(t *testing.T) {
 	t.Setenv("AGENT_SLEEP", "0.05")
+	agent := argsAgent(t)
+	n := newFakeNode(t, string(daemon.StateRunning), "org/m")
+	gw := startLiveGateway(t, "nodes:\n"+nodeEntry("n", addrOf(n.srv), nil))
 
-	t.Run("an item only takes a node that carries all of its tags", func(t *testing.T) {
-		t.Parallel()
-		agent := argsAgent(t)
-		gpu := newFakeNode(t, string(daemon.StateRunning), "org/gpu-model")
-		ram := newFakeNode(t, string(daemon.StateRunning), "org/ram-model")
-		both := newFakeNode(t, string(daemon.StateRunning), "org/both-model")
-		fleetFile := "nodes:\n" +
-			nodeEntry("gpu", addrOf(gpu.srv), map[string]string{"gpu": "a100"}) +
-			nodeEntry("ram", addrOf(ram.srv), map[string]string{"ram": "64"}) +
-			nodeEntry("both", addrOf(both.srv), map[string]string{"gpu": "a100", "ram": "64"})
-		gw := startLiveGateway(t, fleetFile, nil)
+	workdir := t.TempDir()
+	itemsPath := writeItems(t, itemsFile(itemSpec{
+		id: "a", dir: workdir, model: "org/served-model",
+	}))
 
-		workdir := t.TempDir()
-		itemsPath := writeItems(t, itemsFile(itemSpec{
-			id: "a", dir: workdir,
-			extra: []string{"  tags:", "    - gpu=a100", "    - ram=64"},
-		}))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, liveConfig(t, gw, itemsPath, agent, false)) }()
+	waitFor(t, itemsPath, func(sf stateFile) bool { return sf.Items["a"].State == StateDone })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("the clean interrupt should end the run without an error, got %v", err)
+	}
 
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { done <- Run(ctx, liveConfig(t, gw, itemsPath, agent, false)) }()
-		waitFor(t, itemsPath, func(sf stateFile) bool { return sf.Items["a"].State == StateDone })
-		cancel()
-		if err := <-done; err != nil {
-			t.Fatalf("the clean interrupt should end the run without an error, got %v", err)
-		}
+	args, err := os.ReadFile(filepath.Join(ItemWorkspaceDir(workdir), "args.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(args), "gateway-it-gw/org/served-model") {
+		t.Errorf("the item's agent should have run against the model the item names, got: %s", args)
+	}
+}
 
-		args, err := os.ReadFile(filepath.Join(ItemWorkspaceDir(workdir), "args.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(args), "gateway-it-gw/org/both-model") {
-			t.Errorf("the item should have run against the node carrying both tags, got: %s", args)
-		}
-		if st := readState(t, itemsPath).Items["a"]; st.Node != "both" {
-			t.Errorf("the item should have been matched to the node carrying both tags, got node %q", st.Node)
-		}
-	})
+// TestIntegration_AChangingFleetChangesNothingForTheRun is the spec's
+// scenario made literal: a node's state changes while the run works, and
+// nothing the run does changes — the item runs against the model it names
+// whatever the fleet looks like.
+func TestIntegration_AChangingFleetChangesNothingForTheRun(t *testing.T) {
+	t.Setenv("AGENT_SLEEP", "0.3")
+	agent := argsAgent(t)
+	n := newFakeNode(t, string(daemon.StateRunning), "org/m")
+	gw := startLiveGateway(t, "nodes:\n"+nodeEntry("n", addrOf(n.srv), nil))
 
-	t.Run("a running node is preferred over a stopped one", func(t *testing.T) {
-		t.Parallel()
-		agent := argsAgent(t)
-		run := newFakeNode(t, string(daemon.StateRunning), "org/run-model")
-		stop := newFakeNode(t, string(daemon.StateStopped), "")
-		fleetFile := "nodes:\n" +
-			nodeEntry("run", addrOf(run.srv), map[string]string{"gpu": "a100"}) +
-			nodeEntry("stop", addrOf(stop.srv), map[string]string{"gpu": "a100"})
-		gw := startLiveGateway(t, fleetFile, nil)
+	workdir := t.TempDir()
+	itemsPath := writeItems(t, itemsFile(itemSpec{
+		id: "a", dir: workdir, model: "org/m",
+	}))
 
-		workdir := t.TempDir()
-		itemsPath := writeItems(t, itemsFile(itemSpec{
-			id: "a", dir: workdir, extra: []string{"  tags:", "    - gpu=a100"},
-		}))
+	// The node goes down and comes back while the item is in flight: the
+	// run holds no fact about it, so nothing changes.
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		n.setDown(true)
+		time.Sleep(100 * time.Millisecond)
+		n.setDown(false)
+	}()
 
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { done <- Run(ctx, liveConfig(t, gw, itemsPath, agent, false)) }()
-		waitFor(t, itemsPath, func(sf stateFile) bool { return sf.Items["a"].State == StateDone })
-		cancel()
-		if err := <-done; err != nil {
-			t.Fatalf("the clean interrupt should end the run without an error, got %v", err)
-		}
-
-		args, err := os.ReadFile(filepath.Join(ItemWorkspaceDir(workdir), "args.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(args), "gateway-it-gw/org/run-model") {
-			t.Errorf("the item should have run against the running node, got: %s", args)
-		}
-		if st := readState(t, itemsPath).Items["a"]; st.Node != "run" {
-			t.Errorf("the item should have been matched to the running node, got node %q", st.Node)
-		}
-	})
-
-	t.Run("a stopped node is used only when the fleet wakes", func(t *testing.T) {
-		t.Parallel()
-		stop := newFakeNode(t, string(daemon.StateStopped), "")
-		fleetBase := "nodes:\n" + nodeEntry("stop", addrOf(stop.srv), map[string]string{"gpu": "a100"})
-		cfgFor := fleet.ConstantConfig(inference.DeployConfig{ModelID: "org/wake-model"}, nil)
-
-		t.Run("wake on: the item runs against the wakeable model", func(t *testing.T) {
-			t.Parallel()
-			agent := argsAgent(t)
-			gw := startLiveGateway(t, fleetBase+"\nwake: on\n", cfgFor)
-
-			workdir := t.TempDir()
-			itemsPath := writeItems(t, itemsFile(itemSpec{
-				id: "a", dir: workdir, extra: []string{"  tags:", "    - gpu=a100"},
-			}))
-
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			done := make(chan error, 1)
-			go func() { done <- Run(ctx, liveConfig(t, gw, itemsPath, agent, false)) }()
-			waitFor(t, itemsPath, func(sf stateFile) bool { return sf.Items["a"].State == StateDone })
-			cancel()
-			if err := <-done; err != nil {
-				t.Fatalf("the clean interrupt should end the run without an error, got %v", err)
-			}
-
-			args, err := os.ReadFile(filepath.Join(ItemWorkspaceDir(workdir), "args.txt"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(args), "org/wake-model") {
-				t.Errorf("the item should have run against the wakeable model, got: %s", args)
-			}
-		})
-
-		t.Run("wake off: the item waits", func(t *testing.T) {
-			t.Parallel()
-			agent := argsAgent(t)
-			gw := startLiveGateway(t, fleetBase+"\nwake: off\n", cfgFor)
-
-			workdir := t.TempDir()
-			itemsPath := writeItems(t, itemsFile(itemSpec{
-				id: "a", dir: workdir, extra: []string{"  tags:", "    - gpu=a100"},
-			}))
-
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			done := make(chan error, 1)
-			go func() { done <- Run(ctx, liveConfig(t, gw, itemsPath, agent, false)) }()
-
-			time.Sleep(300 * time.Millisecond)
-			if st := readState(t, itemsPath).Items["a"]; st.State != "" {
-				t.Fatalf("with the fleet's wake off the item should wait, got %s", st.State)
-			}
-			if _, err := os.ReadFile(filepath.Join(ItemWorkspaceDir(workdir), "args.txt")); !os.IsNotExist(err) {
-				t.Errorf("with the fleet's wake off the item should not be launched")
-			}
-			cancel()
-			if err := <-done; err != nil {
-				t.Fatalf("the clean interrupt should end the run without an error, got %v", err)
-			}
-		})
-	})
-
-	t.Run("an item waits for a node that appears in the topology", func(t *testing.T) {
-		t.Parallel()
-		agent := argsAgent(t)
-		late := newFakeNode(t, string(daemon.StateRunning), "org/late-model")
-		late.setDown(true)
-		gw := startLiveGateway(t, "nodes:\n"+nodeEntry("late", addrOf(late.srv), map[string]string{"gpu": "a100"}), nil)
-
-		workdir := t.TempDir()
-		itemsPath := writeItems(t, itemsFile(itemSpec{
-			id: "a", dir: workdir, extra: []string{"  tags:", "    - gpu=a100"},
-		}))
-
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { done <- Run(ctx, liveConfig(t, gw, itemsPath, agent, false)) }()
-
-		// The node does not answer: the item waits, no launch.
-		time.Sleep(300 * time.Millisecond)
-		if st := readState(t, itemsPath).Items["a"]; st.State != "" {
-			t.Fatalf("a node that does not answer should hold the item, got %s", st.State)
-		}
-
-		late.setDown(false)
-		waitFor(t, itemsPath, func(sf stateFile) bool { return sf.Items["a"].State == StateDone })
-		cancel()
-		if err := <-done; err != nil {
-			t.Fatalf("the clean interrupt should end the run without an error, got %v", err)
-		}
-		args, err := os.ReadFile(filepath.Join(ItemWorkspaceDir(workdir), "args.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(args), "org/late-model") {
-			t.Errorf("the item should have run against the node once it appeared, got: %s", args)
-		}
-	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, liveConfig(t, gw, itemsPath, agent, false)) }()
+	waitFor(t, itemsPath, func(sf stateFile) bool { return sf.Items["a"].State == StateDone })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("a changing fleet is the gateway's business: the run should end without an error, got %v", err)
+	}
 }
 
 // TestIntegration_TheLifecycleEndsTheSpecSays is 5.3: the run's end — a
-// crash, a clean interrupt, a bad working directory — ends the way the spec
-// says, with the loop restarted in the test to prove the record carries over.
+// gateway gone mid-run, a clean interrupt, a bad working directory — ends
+// the way the spec says, with the loop restarted in the test to prove the
+// record carries over.
 func TestIntegration_TheLifecycleEndsTheSpecSays(t *testing.T) {
-	t.Run("a crash between starts records a running item as failed without re-running it", func(t *testing.T) {
+	t.Run("a gateway gone mid-run loses no work", func(t *testing.T) {
 		agent := argsAgent(t)
 		n := newFakeNode(t, string(daemon.StateRunning), "org/m")
-		gw := startLiveGateway(t, "nodes:\n"+nodeEntry("n", addrOf(n.srv), map[string]string{"gpu": "a100"})+
-			"concurrency:\n  total: 1\n", nil)
+		gw := startLiveGateway(t, "nodes:\n"+nodeEntry("n", addrOf(n.srv), nil))
 
 		workdir := t.TempDir()
 		itemsPath := writeItems(t, itemsFile(itemSpec{
-			id: "a", dir: workdir, extra: []string{"  tags:", "    - gpu=a100"},
+			id: "a", dir: workdir, model: "org/m",
 		}))
 
 		// The first run: the agent takes its time, then the gateway stops
 		// answering while the agent is still in flight — the run ends in an
-		// error, the way a crashed one would, and the record stays running.
-		t.Setenv("AGENT_SLEEP", "1")
+		// error naming the gateway, its agent stopped and its item back in
+		// the backlog, the way a clean interrupt's does.
+		t.Setenv("AGENT_SLEEP", "30")
 		ctx1, cancel1 := context.WithCancel(context.Background())
 		defer cancel1()
 		errCh := make(chan error, 1)
@@ -432,26 +319,22 @@ func TestIntegration_TheLifecycleEndsTheSpecSays(t *testing.T) {
 		if err == nil {
 			t.Fatal("a gateway that stops answering should end the run in an error")
 		}
-		if st := readState(t, itemsPath).Items["a"]; st.State != StateRunning {
-			t.Fatalf("the ended run should leave its in-flight item recorded running, got %s", st.State)
+		if !strings.Contains(err.Error(), "stopped answering") {
+			t.Errorf("the error should say the gateway stopped answering, got %v", err)
 		}
-		// The agent ends on its own; nobody records it, the way a crash does.
-		time.Sleep(1200 * time.Millisecond)
+		if sf := readState(t, itemsPath); len(sf.Items) != 0 {
+			t.Fatalf("the gateway gone mid-run should put its in-flight item back in the backlog, got %v", sf.Items)
+		}
 
-		// The second run: a fresh gateway, the same file. The recovery
-		// records the item failed, and the loop does not run it again.
-		gw2 := startLiveGateway(t, "nodes:\n"+nodeEntry("n", addrOf(n.srv), map[string]string{"gpu": "a100"})+
-			"concurrency:\n  total: 1\n", nil)
+		// The second run: a fresh gateway, the same file. The re-queued item
+		// is picked up and run to the end — no work lost, none run twice.
+		t.Setenv("AGENT_SLEEP", "0.05")
+		gw2 := startLiveGateway(t, "nodes:\n"+nodeEntry("n", addrOf(n.srv), nil))
 		ctx2, cancel2 := context.WithCancel(context.Background())
 		defer cancel2()
 		done := make(chan error, 1)
 		go func() { done <- Run(ctx2, liveConfig(t, gw2, itemsPath, agent, false)) }()
-
-		// The restarted loop does not re-run it: the record stays failed.
-		// The recovery writes that record from inside the restarted run,
-		// before its loop, so poll for it rather than reading the state once
-		// after a fixed sleep a loaded machine can outlast.
-		waitFor(t, itemsPath, func(sf stateFile) bool { return sf.Items["a"].State == StateFailed })
+		waitFor(t, itemsPath, func(sf stateFile) bool { return sf.Items["a"].State == StateDone })
 		cancel2()
 		if err := <-done; err != nil {
 			t.Fatalf("the clean interrupt should end the run without an error, got %v", err)
@@ -461,12 +344,11 @@ func TestIntegration_TheLifecycleEndsTheSpecSays(t *testing.T) {
 	t.Run("a clean interrupt re-queues and the next start picks the item up", func(t *testing.T) {
 		agent := argsAgent(t)
 		n := newFakeNode(t, string(daemon.StateRunning), "org/m")
-		gw := startLiveGateway(t, "nodes:\n"+nodeEntry("n", addrOf(n.srv), map[string]string{"gpu": "a100"})+
-			"concurrency:\n  total: 1\n", nil)
+		gw := startLiveGateway(t, "nodes:\n"+nodeEntry("n", addrOf(n.srv), nil))
 
 		workdir := t.TempDir()
 		itemsPath := writeItems(t, itemsFile(itemSpec{
-			id: "a", dir: workdir, extra: []string{"  tags:", "    - gpu=a100"},
+			id: "a", dir: workdir, model: "org/m",
 		}))
 
 		// The first run: the agent is long, the interrupt ends the run.
@@ -483,7 +365,8 @@ func TestIntegration_TheLifecycleEndsTheSpecSays(t *testing.T) {
 			t.Fatalf("the interrupt should put the in-flight item back in the backlog, got %v", sf.Items)
 		}
 
-		// The second run: the same item runs to the end.
+		// The second run: the same item runs to the end, against the same
+		// gateway — it never went away.
 		t.Setenv("AGENT_SLEEP", "0.05")
 		ctx2, cancel2 := context.WithCancel(context.Background())
 		defer cancel2()
@@ -503,14 +386,13 @@ func TestIntegration_TheLifecycleEndsTheSpecSays(t *testing.T) {
 		agent := argsAgent(t)
 		t.Setenv("AGENT_SLEEP", "0.05")
 		n := newFakeNode(t, string(daemon.StateRunning), "org/m")
-		gw := startLiveGateway(t, "nodes:\n"+nodeEntry("n", addrOf(n.srv), map[string]string{"gpu": "a100"})+
-			"concurrency:\n  total: 2\n", nil)
+		gw := startLiveGateway(t, "nodes:\n"+nodeEntry("n", addrOf(n.srv), nil))
 
 		good := t.TempDir()
 		bad := filepath.Join(t.TempDir(), "nowhere")
 		itemsPath := writeItems(t, itemsFile(
-			itemSpec{id: "bad", dir: bad},
-			itemSpec{id: "good", dir: good},
+			itemSpec{id: "bad", dir: bad, model: "org/m"},
+			itemSpec{id: "good", dir: good, model: "org/m"},
 		))
 
 		ctx, cancel := context.WithCancel(context.Background())
@@ -533,12 +415,11 @@ func TestIntegration_TheLifecycleEndsTheSpecSays(t *testing.T) {
 		agent := argsAgent(t)
 		t.Setenv("AGENT_SLEEP", "0.05")
 		n := newFakeNode(t, string(daemon.StateRunning), "org/m")
-		gw := startLiveGateway(t, "nodes:\n"+nodeEntry("n", addrOf(n.srv), map[string]string{"gpu": "a100"})+
-			"concurrency:\n  total: 2\n", nil)
+		gw := startLiveGateway(t, "nodes:\n"+nodeEntry("n", addrOf(n.srv), nil))
 
 		missing := filepath.Join(t.TempDir(), "not", "there", "yet")
 		itemsPath := writeItems(t, itemsFile(
-			itemSpec{id: "fresh", dir: missing},
+			itemSpec{id: "fresh", dir: missing, model: "org/m"},
 		))
 
 		ctx, cancel := context.WithCancel(context.Background())

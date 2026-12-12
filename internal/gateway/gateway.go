@@ -176,21 +176,8 @@ type Topology struct {
 	// Prefer is how the fleet ranks several matching nodes, as the file
 	// declares it: absent where the file declares nothing.
 	Prefer string `json:"prefer,omitempty"`
-	// Concurrency is the fleet's declared capacity, as the file declares it:
-	// absent where the file declares no limits.
-	Concurrency *Concurrency `json:"concurrency,omitempty"`
 	// Nodes is the fleet, in the file's order.
 	Nodes []NodeTopology `json:"nodes"`
-}
-
-// Concurrency is the fleet's declared capacity as the topology reports it.
-type Concurrency struct {
-	// Total is the most work items the fleet may have in flight at once;
-	// absent where the file declares no fleet-wide limit.
-	Total *int `json:"total,omitempty"`
-	// Tags bounds the items carrying each tag, keyed the way tags are named
-	// — a key and a value joined by =.
-	Tags map[string]int `json:"tags,omitempty"`
 }
 
 // NodeTopology is one node as the topology reports it: the file's claims
@@ -417,9 +404,6 @@ func (h *Handler) handleTopology(w http.ResponseWriter, r *http.Request) {
 	wakeable := h.wakeableModels(r.Context())
 
 	topo := Topology{Wake: h.cfg.Wakes(), Prefer: string(h.cfg.Prefer)}
-	if c := h.cfg.Concurrency; c != nil {
-		topo.Concurrency = &Concurrency{Total: c.Total, Tags: c.Tags}
-	}
 	topo.Nodes = make([]NodeTopology, 0, len(results))
 	for _, res := range results {
 		entry, ok := h.cfg.Node(res.Name)

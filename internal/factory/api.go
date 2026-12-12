@@ -249,6 +249,7 @@ type addItemBody struct {
 	ID           string   `json:"id"`
 	Instructions string   `json:"instructions"`
 	Dir          string   `json:"dir"`
+	Model        string   `json:"model"`
 	Tags         []string `json:"tags"`
 	Priority     int      `json:"priority"`
 }
@@ -270,7 +271,7 @@ func (h *Handler) handleAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	item := Item{
 		ID: body.ID, Instructions: body.Instructions, Dir: body.Dir,
-		Tags: body.Tags, Priority: body.Priority,
+		Model: body.Model, Tags: body.Tags, Priority: body.Priority,
 	}
 	if err := h.wl.Add(item); err != nil {
 		writeError(w, apiStatus(err), err)

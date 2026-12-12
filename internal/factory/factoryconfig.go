@@ -8,6 +8,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/spinloop-ai/spinloop/internal/catalog"
+	"github.com/spinloop-ai/spinloop/internal/fleet"
 )
 
 // FactoryConfig is what an operator's factory.yaml carries: environment
@@ -63,6 +64,53 @@ type FactoryConfig struct {
 	MaxIterations  int    `yaml:"max-iterations"`
 	MaxTokens      int    `yaml:"max-tokens"`
 	TimeoutSeconds int    `yaml:"timeout-seconds"`
+
+	// Concurrency is the pace the run works its backlog at: the limits the
+	// items are admitted under. Nil means the file declares no limits, and
+	// the run admits without a declared bound.
+	Concurrency *Concurrency `yaml:"concurrency"`
+}
+
+// Concurrency is the pace the run works its backlog at: the most items it
+// may have in flight at once, fleet-wide and per tag. The limits bound work
+// items, not nodes — which is why they live in the run's own config rather
+// than in the fleet file — and the gateway's routing is no concern of
+// theirs.
+type Concurrency struct {
+	// Total is the most items the run may have in flight at once; absent
+	// where no limit is declared, which bounds nothing.
+	Total *int `yaml:"total"`
+	// Tags bounds the items carrying each tag, keyed the way tags are named
+	// — a key and a value joined by =. A bound on a tag no item carries is
+	// accepted: it simply bounds nothing.
+	Tags map[string]int `yaml:"tags"`
+}
+
+// Validate checks what the limits can decide on their own: a total that is
+// declared is a positive whole number, and a per-tag limit is a positive
+// whole number keyed the way tags are named. A section that names nothing is
+// accepted and bounds nothing. Each refusal names the entry it refuses.
+func (c *Concurrency) Validate() error {
+	if c.Total != nil {
+		if *c.Total <= 0 {
+			return fmt.Errorf(
+				"the concurrency total is %d: a limit is how many items may be in flight at once, and must be a positive number",
+				*c.Total)
+		}
+	}
+	for tag, limit := range c.Tags {
+		if limit <= 0 {
+			return fmt.Errorf(
+				"the concurrency limit on %q is %d: a limit is how many items may be in flight at once, and must be a positive number",
+				tag, limit)
+		}
+		if _, _, ok := fleet.SplitTag(tag); !ok {
+			return fmt.Errorf(
+				"the concurrency limit is keyed by %q: a limit is keyed by a tag, a key and a value joined by =",
+				tag)
+		}
+	}
+	return nil
 }
 
 // hasLifecycle reports whether hc names a startup or shutdown script — the
@@ -93,6 +141,11 @@ func LoadFactoryConfig(flagPath, itemsPath string) (FactoryConfig, error) {
 	var cfg FactoryConfig
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return FactoryConfig{}, fmt.Errorf("parsing %s: %v", path, err)
+	}
+	if cfg.Concurrency != nil {
+		if err := cfg.Concurrency.Validate(); err != nil {
+			return FactoryConfig{}, fmt.Errorf("%s: %v", path, err)
+		}
 	}
 	if cfg.BaseDir != "" && !filepath.IsAbs(cfg.BaseDir) {
 		cfg.BaseDir = filepath.Join(filepath.Dir(path), cfg.BaseDir)

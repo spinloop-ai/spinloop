@@ -1,10 +1,12 @@
 package factory
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,6 +44,9 @@ type itemSpec struct {
 	id    string
 	dir   string
 	instr string
+	// model is the model the item's agent runs against; empty takes the
+	// fixtures' default, so a spec that does not care need not name one.
+	model string
 	// extra are additional field lines, already indented two spaces.
 	extra []string
 }
@@ -50,8 +55,11 @@ func (s itemSpec) render() string {
 	if s.instr == "" {
 		s.instr = "do"
 	}
+	if s.model == "" {
+		s.model = "org/m"
+	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "- id: %s\n  instructions: %s\n  dir: %s", s.id, s.instr, s.dir)
+	fmt.Fprintf(&b, "- id: %s\n  instructions: %s\n  dir: %s\n  model: %s", s.id, s.instr, s.dir, s.model)
 	for _, line := range s.extra {
 		b.WriteString("\n" + line)
 	}
@@ -92,36 +100,53 @@ func readState(t *testing.T, itemsPath string) stateFile {
 	return sf
 }
 
-// fakeTopo is a Topologist whose reply the test holds.
-type fakeTopo struct {
+// fakeHealth is a Health whose answer the test holds: healthy by default,
+// failing where the test says so.
+type fakeHealth struct {
 	mu   sync.Mutex
-	topo Topology
 	fail bool
 	err  error
 }
 
-func (f *fakeTopo) set(topo Topology) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.topo = topo
-	f.fail = false
-	f.err = nil
-}
-
-func (f *fakeTopo) failWith(err error) {
+func (f *fakeHealth) failWith(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.fail = true
 	f.err = err
 }
 
-func (f *fakeTopo) Topology(context.Context) (Topology, error) {
+func (f *fakeHealth) Healthy(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail {
-		return Topology{}, f.err
+		return f.err
 	}
-	return f.topo, nil
+	return nil
+}
+
+// interruptDuringCheck is a Health that answers the run's first checks and
+// lets every later one run until its context ends, reporting the end as a
+// failure: the interrupt lands as a check runs while an item is in flight,
+// the way a stop that coincides with a gateway failure looks. The run must
+// take it as the clean end the interrupt asks for, not as the gateway stopped
+// answering.
+type interruptDuringCheck struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (h *interruptDuringCheck) Healthy(ctx context.Context) error {
+	h.mu.Lock()
+	h.calls++
+	// The startup check and the first pass's check answer, so the item is
+	// in flight before the check the interrupt lands in.
+	first := h.calls <= 2
+	h.mu.Unlock()
+	if first {
+		return nil
+	}
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 // appliedRecord is one apply the fake harness was asked to make.
@@ -304,17 +329,6 @@ func holdingFactory() (
 	return factory, end
 }
 
-// runningNode is a node the gateway reports running the named model.
-func runningNode(name, model string, tags map[string]string) Node {
-	return Node{Name: name, Kind: "daemon", Tags: tags, State: "running", Model: model, Ready: "ready"}
-}
-
-// stoppedNode is a node the gateway reports stopped; a request would start it
-// with the named model.
-func stoppedNode(name, wakeable string, tags map[string]string) Node {
-	return Node{Name: name, Kind: "daemon", Tags: tags, State: "stopped", WakeableModel: wakeable}
-}
-
 // --- 3.1: the work items file ------------------------------------------------
 
 func TestParseItems_MinimalItem(t *testing.T) {
@@ -326,11 +340,21 @@ func TestParseItems_MinimalItem(t *testing.T) {
 		t.Fatalf("one item should parse, got %d", len(items))
 	}
 	it := items[0]
-	if it.ID != "a" || it.Instructions != "do a" || it.Dir != "./a" {
+	if it.ID != "a" || it.Instructions != "do a" || it.Dir != "./a" || it.Model != "org/m" {
 		t.Errorf("the item's fields should be the file's, got %+v", it)
 	}
 	if len(it.Tags) != 0 || it.Priority != 0 {
-		t.Errorf("a minimal item matches any node, at the lowest priority, got %+v", it)
+		t.Errorf("a minimal item carries no tags, at the lowest priority, got %+v", it)
+	}
+}
+
+func TestParseItems_MissingModelFailsNamingTheItem(t *testing.T) {
+	_, err := ParseItems([]byte("- id: a\n  instructions: do a\n  dir: ./a\n"))
+	if err == nil {
+		t.Fatal("an item with no model should be refused")
+	}
+	if !strings.Contains(err.Error(), `item "a"`) || !strings.Contains(err.Error(), "model") {
+		t.Errorf("the refusal should name the item and the missing model, got %v", err)
 	}
 }
 
@@ -425,161 +449,56 @@ func TestLoadItems_ZeroPriorityIsStated(t *testing.T) {
 	}
 }
 
-// --- 3.2: matching and admission --------------------------------------------
-
-func TestMatch_NoTagsMatchesAny(t *testing.T) {
-	item := Item{ID: "a", Tags: nil}
-	topo := Topology{Wake: true, Nodes: []Node{
-		runningNode("run", "org/m", nil),
-		stoppedNode("stop", "org/s", nil),
-		{Name: "dead", Kind: "daemon", State: "unreachable", Detail: "no route to host"},
-	}}
-	got := Match(item, topo)
-	if len(got) != 2 || got[0].Name != "run" || got[1].Name != "stop" {
-		t.Errorf("an untagged item matches any answered node, running first, got %+v", got)
-	}
-}
-
-func TestMatch_TagsMustAllBeCarried(t *testing.T) {
-	// The spec's scenario: two nodes each carry one of the item's two tags,
-	// a third carries both — the item matches only the third.
-	item := Item{ID: "a", Tags: []string{"gpu=a100", "os=linux"}}
-	topo := Topology{Wake: true, Nodes: []Node{
-		runningNode("gpu-only", "org/m", map[string]string{"gpu": "a100"}),
-		runningNode("os-only", "org/m", map[string]string{"os": "linux"}),
-		runningNode("both", "org/m", map[string]string{"gpu": "a100", "os": "linux"}),
-	}}
-	got := Match(item, topo)
-	if len(got) != 1 || got[0].Name != "both" {
-		t.Errorf("every tag the item carries must be the node's, got %+v", got)
-	}
-}
-
-func TestMatch_RunningOfferedBeforeStopped(t *testing.T) {
-	item := Item{ID: "a"}
-	topo := Topology{Wake: true, Nodes: []Node{
-		stoppedNode("stop", "org/s", nil),
-		runningNode("run", "org/m", nil),
-	}}
-	got := Match(item, topo)
-	if len(got) != 2 || got[0].Name != "run" || got[1].Name != "stop" {
-		t.Errorf("a running node is offered before one to be started, got %+v", got)
-	}
-}
-
-func TestMatch_StoppedOnlyWhereTheFleetWakes(t *testing.T) {
-	item := Item{ID: "a"}
-	topo := Topology{Wake: false, Nodes: []Node{
-		stoppedNode("stop", "org/s", nil),
-	}}
-	if got := Match(item, topo); len(got) != 0 {
-		t.Errorf("a stopped node is no candidate where the fleet does not wake, got %+v", got)
-	}
-}
-
-func TestMatch_DeadNodeIsNoCandidate(t *testing.T) {
-	item := Item{ID: "a"}
-	topo := Topology{Wake: true, Nodes: []Node{
-		{Name: "dead", Kind: "daemon", Tags: map[string]string{}, State: "unreachable", Detail: "no route to host"},
-	}}
-	if got := Match(item, topo); len(got) != 0 {
-		t.Errorf("a node the gateway did not reach is no candidate, got %+v", got)
-	}
-}
-
-func TestMatch_RankedByTheFleetsPreference(t *testing.T) {
-	item := Item{ID: "a"}
-	nodes := []Node{
-		runningNode("recent", "org/m", nil),
-		runningNode("stale", "org/m", nil),
-		runningNode("never", "org/m", nil),
-	}
-	nodes[0].LastActiveAt = "2026-01-02T00:00:00Z"
-	nodes[1].LastActiveAt = "2026-01-01T00:00:00Z"
-
-	// Idle: the node inactive longest comes first, a never-active node most
-	// idle of all.
-	idle := Match(item, Topology{Wake: true, Nodes: nodes})
-	if idle[0].Name != "never" || idle[1].Name != "stale" || idle[2].Name != "recent" {
-		t.Errorf("idle ranks the inactive longest first, got %+v", idle)
-	}
-	// Active: the most recently active comes first, a never-active node last.
-	topo := Topology{Wake: true, Prefer: "active", Nodes: nodes}
-	active := Match(item, topo)
-	if active[0].Name != "recent" || active[1].Name != "stale" || active[2].Name != "never" {
-		t.Errorf("active ranks the most recently active first, got %+v", active)
-	}
-}
-
-func TestMatch_NamesTheWakeableModel(t *testing.T) {
-	item := Item{ID: "a"}
-	topo := Topology{Wake: true, Nodes: []Node{
-		stoppedNode("stop", "org/served", nil),
-	}}
-	got := Match(item, topo)
-	if len(got) != 1 || got[0].ModelName() != "org/served" {
-		t.Errorf("a stopped node is offered the model a request would start it with, got %+v", got)
-	}
-	run := runningNode("run", "org/id", nil)
-	run.ServedName = "the-alias"
-	if run.ModelName() != "the-alias" {
-		t.Errorf("a running node is offered its served name, got %q", run.ModelName())
-	}
-	run.ServedName = ""
-	if run.ModelName() != "org/id" {
-		t.Errorf("without a served name the model id stands, got %q", run.ModelName())
-	}
-}
+// --- 3.2: admission -----------------------------------------------------------
 
 func total(n int) *int { return &n }
 
 func TestAdmits_TotalBoundsTheInFlight(t *testing.T) {
-	topo := Topology{Concurrency: &Concurrency{Total: total(3)}}
+	c := &Concurrency{Total: total(3)}
 	three := []Item{{ID: "a"}, {ID: "b"}, {ID: "c"}}
-	if Admits(topo, three, Item{ID: "d"}) {
+	if Admits(c, three, Item{ID: "d"}) {
 		t.Error("at the total, no further item is admitted, whatever its tags")
 	}
-	if !Admits(topo, three[:2], Item{ID: "d"}) {
+	if !Admits(c, three[:2], Item{ID: "d"}) {
 		t.Error("below the total, an item is admitted")
 	}
 }
 
 func TestAdmits_TagLimitBoundsItsOwnItems(t *testing.T) {
-	topo := Topology{Concurrency: &Concurrency{
+	c := &Concurrency{
 		Total: total(10),
 		Tags:  map[string]int{"gpu=a100": 2},
-	}}
+	}
 	carrying := []Item{
 		{ID: "a", Tags: []string{"gpu=a100"}},
 		{ID: "b", Tags: []string{"gpu=a100"}},
 	}
-	if Admits(topo, carrying, Item{ID: "c", Tags: []string{"gpu=a100"}}) {
+	if Admits(c, carrying, Item{ID: "c", Tags: []string{"gpu=a100"}}) {
 		t.Error("at its tag limit, a further item carrying the tag waits")
 	}
-	if !Admits(topo, carrying, Item{ID: "d", Tags: []string{"cpu=big"}}) {
+	if !Admits(c, carrying, Item{ID: "d", Tags: []string{"cpu=big"}}) {
 		t.Error("an item carrying no such tag may still be admitted")
 	}
-	if !Admits(topo, carrying, Item{ID: "e"}) {
+	if !Admits(c, carrying, Item{ID: "e"}) {
 		t.Error("an untagged item counts against no tag limit")
 	}
 }
 
 func TestAdmits_AnItemCountsAgainstEveryTagItCarries(t *testing.T) {
-	topo := Topology{Concurrency: &Concurrency{Tags: map[string]int{"gpu=a100": 1, "os=linux": 1}}}
+	c := &Concurrency{Tags: map[string]int{"gpu=a100": 1, "os=linux": 1}}
 	inflight := []Item{{ID: "a", Tags: []string{"gpu=a100", "os=linux"}}}
-	if Admits(topo, inflight, Item{ID: "b", Tags: []string{"os=linux"}}) {
+	if Admits(c, inflight, Item{ID: "b", Tags: []string{"os=linux"}}) {
 		t.Error("an in-flight item counts against every tag it carries")
 	}
 }
 
 func TestAdmits_NoLimitsNoBounding(t *testing.T) {
-	topo := Topology{}
 	many := make([]Item, 50)
 	for i := range many {
 		many[i] = Item{ID: fmt.Sprintf("a%d", i)}
 	}
-	if !Admits(topo, many, Item{ID: "next"}) {
-		t.Error("where the fleet declares no limits, every item a node will take is admitted")
+	if !Admits(nil, many, Item{ID: "next"}) {
+		t.Error("where the run declares no limits, every item is admitted")
 	}
 }
 
@@ -599,8 +518,8 @@ func writeState(t *testing.T, itemsPath string, sf stateFile) {
 func TestStore_RestartRecordsARunningItemFailed(t *testing.T) {
 	path := writeItems(t, itemsFile(itemSpec{id: "a", dir: "./a"}))
 	writeState(t, path, stateFile{Items: map[string]ItemState{
-		"a":  {State: StateRunning, Node: "n1"},
-		"ok": {State: StateDone, Node: "n1"},
+		"a":  {State: StateRunning},
+		"ok": {State: StateDone},
 		"no": {State: StateFailed, Why: "the agent ended in error"},
 	}})
 
@@ -702,8 +621,7 @@ func TestDispatch_RunsTheAgentOneShotInTheItemsWorkspaceDirectory(t *testing.T) 
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "fix the parser", Dir: work},
-		runningNode("gpu-a", "org/model", nil),
+		Item{ID: "a", Instructions: "fix the parser", Dir: work, Model: "org/model"},
 		filepath.Join(work, "a.log"),
 	)
 	if err != nil {
@@ -762,7 +680,7 @@ func TestDispatch_RunsTheAgentOneShotInTheItemsWorkspaceDirectory(t *testing.T) 
 		}
 	}
 	if ap.sel.Model != "org/model" || ap.sel.BaseURL != "http://gateway:4000/v1" {
-		t.Errorf("the selection names the node's model and the gateway's OpenAI-compatible address, got %+v", ap.sel)
+		t.Errorf("the selection names the item's model and the gateway's OpenAI-compatible address, got %+v", ap.sel)
 	}
 	if ap.setDefault {
 		t.Error("a dispatch does not make its model the harness's default")
@@ -781,8 +699,7 @@ func TestDispatch_TheKeptLogIsAlsoCopiedToTheItemsOwnDirectory(t *testing.T) {
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	logPath := filepath.Join(work, "a.log")
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "fix the parser", Dir: work},
-		runningNode("gpu-a", "org/model", nil),
+		Item{ID: "a", Instructions: "fix the parser", Dir: work, Model: "org/model"},
 		logPath,
 	)
 	if err != nil {
@@ -819,8 +736,7 @@ func TestDispatch_ABaseDirResolvesTheItemsRelativeDirectory(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false).WithBaseDir(base)
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "fix the parser", Dir: "parser"},
-		runningNode("gpu-a", "org/model", nil),
+		Item{ID: "a", Instructions: "fix the parser", Dir: "parser", Model: "org/model"},
 		filepath.Join(work, "a.log"),
 	)
 	if err != nil {
@@ -852,8 +768,7 @@ func TestDispatch_ABaseDirLeavesAnAbsoluteItemDirUnaffected(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false).WithBaseDir(base)
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "fix the parser", Dir: work},
-		runningNode("gpu-a", "org/model", nil),
+		Item{ID: "a", Instructions: "fix the parser", Dir: work, Model: "org/model"},
 		filepath.Join(work, "a.log"),
 	)
 	if err != nil {
@@ -892,8 +807,7 @@ func TestDispatch_TheChildsPWDVariableCarriesTheItemsWorkspaceDirectory(t *testi
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "fix the parser", Dir: itemDir},
-		runningNode("gpu-a", "org/model", nil),
+		Item{ID: "a", Instructions: "fix the parser", Dir: itemDir, Model: "org/model"},
 		filepath.Join(work, "a.log"),
 	)
 	if err != nil {
@@ -915,8 +829,7 @@ func TestDispatch_MissingDirectoryFailsNamingTheItem(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: stubAgent(t)}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	_, _, err := d.Launch(
-		Item{ID: "ghost", Instructions: "do", Dir: "/nonexistent/dir"},
-		runningNode("n", "org/m", nil),
+		Item{ID: "ghost", Instructions: "do", Dir: "/nonexistent/dir", Model: "org/m"},
 		filepath.Join(t.TempDir(), "ghost.log"),
 	)
 	if err == nil {
@@ -941,8 +854,7 @@ func TestDispatch_AMissingDirectoryIsCreatedWhereTheCommandSaysTo(t *testing.T) 
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", true)
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "do", Dir: missing},
-		runningNode("n", "org/m", nil),
+		Item{ID: "a", Instructions: "do", Dir: missing, Model: "org/m"},
 		filepath.Join(work, "a.log"),
 	)
 	if err != nil {
@@ -976,8 +888,7 @@ func TestDispatch_ADirectoryItCannotCreateFailsNamingTheItem(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", true)
 	_, _, err := d.Launch(
-		Item{ID: "a", Instructions: "do", Dir: filepath.Join(takeThePath, "dir")},
-		runningNode("n", "org/m", nil),
+		Item{ID: "a", Instructions: "do", Dir: filepath.Join(takeThePath, "dir"), Model: "org/m"},
 		filepath.Join(work, "a.log"),
 	)
 	if err == nil {
@@ -992,8 +903,7 @@ func TestDispatch_AHarnessWithoutASingleTaskFormFailsNamingIt(t *testing.T) {
 	h := &fakeHarness{name: "lucinate", bin: stubAgent(t)}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	_, _, err := d.Launch(
-		Item{ID: "a", Instructions: "do", Dir: t.TempDir()},
-		runningNode("n", "org/m", nil),
+		Item{ID: "a", Instructions: "do", Dir: t.TempDir(), Model: "org/m"},
 		filepath.Join(t.TempDir(), "a.log"),
 	)
 	if err == nil {
@@ -1004,16 +914,15 @@ func TestDispatch_AHarnessWithoutASingleTaskFormFailsNamingIt(t *testing.T) {
 	}
 }
 
-func TestDispatch_ANodeWithNoModelFailsNamingIt(t *testing.T) {
+func TestDispatch_AnItemWithNoModelFailsNamingIt(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: stubAgent(t)}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	_, _, err := d.Launch(
 		Item{ID: "a", Instructions: "do", Dir: t.TempDir()},
-		stoppedNode("n", "", nil),
 		filepath.Join(t.TempDir(), "a.log"),
 	)
-	if err == nil || !strings.Contains(err.Error(), "node n") {
-		t.Errorf("a node with no model to run against should fail naming it, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), `item "a"`) {
+		t.Errorf("an item with no model to run against should fail naming it, got %v", err)
 	}
 }
 
@@ -1044,8 +953,7 @@ func TestDispatch_OpencodeRunsUnderTheSessionTheRunMints(t *testing.T) {
 	d.start = seam.start
 
 	_, sessionID, err := d.Launch(
-		Item{ID: "a", Instructions: "do a", Dir: t.TempDir()},
-		runningNode("n", "org/m", nil),
+		Item{ID: "a", Instructions: "do a", Dir: t.TempDir(), Model: "org/m"},
 		filepath.Join(t.TempDir(), "a.log"),
 	)
 	if err != nil {
@@ -1066,8 +974,7 @@ func TestDispatch_PiLaunchesCarryNoSession(t *testing.T) {
 	d.start = seam.start
 
 	_, sessionID, err := d.Launch(
-		Item{ID: "a", Instructions: "do a", Dir: t.TempDir()},
-		runningNode("n", "org/m", nil),
+		Item{ID: "a", Instructions: "do a", Dir: t.TempDir(), Model: "org/m"},
 		filepath.Join(t.TempDir(), "a.log"),
 	)
 	if err != nil {
@@ -1089,8 +996,7 @@ func TestDispatch_StrandsRunsUnderTheSessionTheRunMints(t *testing.T) {
 	d.start = seam.start
 
 	_, sessionID, err := d.Launch(
-		Item{ID: "a", Instructions: "do a", Dir: t.TempDir()},
-		runningNode("n", "org/m", nil),
+		Item{ID: "a", Instructions: "do a", Dir: t.TempDir(), Model: "org/m"},
 		filepath.Join(t.TempDir(), "a.log"),
 	)
 	if err != nil {
@@ -1109,14 +1015,13 @@ func TestDispatch_EachLaunchRunsAsItsOwnSession(t *testing.T) {
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	d.start = (&argsSeam{}).start
 
-	item := Item{ID: "a", Instructions: "do a", Dir: t.TempDir()}
-	node := runningNode("n", "org/m", nil)
+	item := Item{ID: "a", Instructions: "do a", Dir: t.TempDir(), Model: "org/m"}
 	logPath := filepath.Join(t.TempDir(), "a.log")
-	_, first, err := d.Launch(item, node, logPath)
+	_, first, err := d.Launch(item, logPath)
 	if err != nil {
 		t.Fatalf("the first launch should succeed: %v", err)
 	}
-	_, second, err := d.Launch(item, node, logPath)
+	_, second, err := d.Launch(item, logPath)
 	if err != nil {
 		t.Fatalf("the second launch should succeed: %v", err)
 	}
@@ -1156,7 +1061,7 @@ func loopRun(t *testing.T, cfg Config, cond func(stateFile) bool) error {
 
 // testConfig builds a loop config over the fixtures, with the items file at
 // path. The returned config's ItemsPath is the file's path.
-func testConfig(t *testing.T, topo *fakeTopo, h *fakeHarness, rec *launchRecorder, content string) (Config, string) {
+func testConfig(t *testing.T, health Health, h *fakeHarness, rec *launchRecorder, content string) (Config, string) {
 	t.Helper()
 	path := writeItems(t, content)
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
@@ -1164,20 +1069,19 @@ func testConfig(t *testing.T, topo *fakeTopo, h *fakeHarness, rec *launchRecorde
 	return Config{
 		Gateway:    "http://gateway:4000",
 		ItemsPath:  path,
-		Topologist: topo,
+		Health:     health,
 		Dispatcher: d,
 		Tick:       2 * time.Millisecond,
 	}, path
 }
 
 func TestLoop_ItemsFlowBacklogRunningDone(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}})
+	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
 		return newFakeChild(nil, nil), nil
 	}}
-	cfg, _ := testConfig(t, topo, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+	cfg, _ := testConfig(t, health, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
 
 	err := loopRun(t, cfg, func(sf stateFile) bool {
 		return sf.Items["a"].State == StateDone
@@ -1186,8 +1090,8 @@ func TestLoop_ItemsFlowBacklogRunningDone(t *testing.T) {
 		t.Fatalf("the loop should end on the cancel, not an error: %v", err)
 	}
 	sf := readState(t, cfg.ItemsPath)
-	if sf.Items["a"].State != StateDone || sf.Items["a"].Node != "n" {
-		t.Errorf("the item should be recorded done on its node, got %+v", sf.Items["a"])
+	if sf.Items["a"].State != StateDone {
+		t.Errorf("the item should be recorded done, got %+v", sf.Items["a"])
 	}
 	if rec.launchCount() != 1 {
 		t.Errorf("one item, one launch, got %d", rec.launchCount())
@@ -1195,12 +1099,7 @@ func TestLoop_ItemsFlowBacklogRunningDone(t *testing.T) {
 }
 
 func TestLoop_TheTotalHoldsTheLine(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{
-		Wake:        true,
-		Nodes:       []Node{runningNode("n", "org/m", nil)},
-		Concurrency: &Concurrency{Total: total(2)},
-	})
+	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	factory, end := holdingFactory()
 	rec := &launchRecorder{factory: factory}
@@ -1208,7 +1107,8 @@ func TestLoop_TheTotalHoldsTheLine(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		specs = append(specs, itemSpec{id: fmt.Sprintf("a%d", i), dir: t.TempDir()})
 	}
-	cfg, _ := testConfig(t, topo, h, rec, itemsFile(specs...))
+	cfg, _ := testConfig(t, health, h, rec, itemsFile(specs...))
+	cfg.Concurrency = &Concurrency{Total: total(2)}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1245,12 +1145,7 @@ func TestLoop_TheTotalHoldsTheLine(t *testing.T) {
 }
 
 func TestLoop_ATagLimitHoldsItsOwnItems(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{
-		Wake:        true,
-		Nodes:       []Node{runningNode("n", "org/m", map[string]string{"gpu": "a100"})},
-		Concurrency: &Concurrency{Tags: map[string]int{"gpu=a100": 1}},
-	})
+	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	factory, _ := holdingFactory()
 	rec := &launchRecorder{factory: factory}
@@ -1259,7 +1154,8 @@ func TestLoop_ATagLimitHoldsItsOwnItems(t *testing.T) {
 		itemSpec{id: "g2", dir: t.TempDir(), extra: []string{"  tags:", "    - gpu=a100"}},
 		itemSpec{id: "c1", dir: t.TempDir()},
 	)
-	cfg, _ := testConfig(t, topo, h, rec, items)
+	cfg, _ := testConfig(t, health, h, rec, items)
+	cfg.Concurrency = &Concurrency{Tags: map[string]int{"gpu=a100": 1}}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1289,12 +1185,7 @@ func TestLoop_ATagLimitHoldsItsOwnItems(t *testing.T) {
 }
 
 func TestLoop_AdmitsByPriorityFirst(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{
-		Wake:        true,
-		Nodes:       []Node{runningNode("n", "org/m", nil)},
-		Concurrency: &Concurrency{Total: total(1)},
-	})
+	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	factory, _ := holdingFactory()
 	rec := &launchRecorder{factory: factory}
@@ -1302,7 +1193,8 @@ func TestLoop_AdmitsByPriorityFirst(t *testing.T) {
 		itemSpec{id: "low", instr: "low work", dir: t.TempDir()},
 		itemSpec{id: "high", instr: "high work", dir: t.TempDir(), extra: []string{"  priority: 10"}},
 	)
-	cfg, _ := testConfig(t, topo, h, rec, items)
+	cfg, _ := testConfig(t, health, h, rec, items)
+	cfg.Concurrency = &Concurrency{Total: total(1)}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1322,43 +1214,31 @@ func TestLoop_AdmitsByPriorityFirst(t *testing.T) {
 	}
 }
 
-func TestLoop_ANUnmatchedItemWaitsUntilANodeAppears(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{Wake: true, Nodes: []Node{
-		runningNode("cpu", "org/m", map[string]string{"cpu": "big"}),
-	}})
+func TestLoop_NoLimitsAdmitsWithoutABound(t *testing.T) {
+	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
-	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
-		return newFakeChild(nil, nil), nil
-	}}
-	items := itemsFile(itemSpec{
-		id: "a", dir: t.TempDir(), extra: []string{"  tags:", "    - gpu=a100"},
-	})
-	cfg, _ := testConfig(t, topo, h, rec, items)
+	factory, _ := holdingFactory()
+	rec := &launchRecorder{factory: factory}
+	var specs []itemSpec
+	for i := 0; i < 4; i++ {
+		specs = append(specs, itemSpec{id: fmt.Sprintf("a%d", i), dir: t.TempDir()})
+	}
+	cfg, _ := testConfig(t, health, h, rec, itemsFile(specs...))
 
-	// No matching node: the item waits, not fails.
+	// No limits declared: every item is admitted, whatever its tags — the
+	// gateway routes by the model the item names, so there is nothing for
+	// the run to hold an item back for.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, cfg) }()
-	time.Sleep(30 * time.Millisecond)
-	if rec.launchCount() != 0 {
-		t.Fatalf("an item nothing matches is not launched, got %d", rec.launchCount())
-	}
-	if st := readState(t, cfg.ItemsPath).Items["a"]; st.State == StateFailed {
-		t.Fatalf("waiting is not failing, got %+v", st)
-	}
-	// A node carrying the tag appears: the item is admitted.
-	topo.set(Topology{Wake: true, Nodes: []Node{
-		runningNode("cpu", "org/m", map[string]string{"cpu": "big"}),
-		runningNode("gpu", "org/g", map[string]string{"gpu": "a100"}),
-	}})
 	deadline := time.Now().Add(10 * time.Second)
-	for rec.launchCount() < 1 && time.Now().Before(deadline) {
+	for rec.launchCount() < 4 && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Millisecond)
 	}
-	if rec.launchCount() != 1 {
-		t.Fatalf("a node appearing in the topology admits the waiting item, got %d launches", rec.launchCount())
+	time.Sleep(20 * time.Millisecond)
+	if got := rec.launchCount(); got != 4 {
+		t.Fatalf("without a declared limit the whole backlog is admitted, got %d launches", got)
 	}
 	cancel()
 	if err := <-done; err != nil {
@@ -1366,16 +1246,15 @@ func TestLoop_ANUnmatchedItemWaitsUntilANodeAppears(t *testing.T) {
 	}
 }
 
-func TestLoop_AGatewayThatStopsAnsweringEndsTheRunNamingIt(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}})
+func TestLoop_AGatewayThatDoesNotAnswerEndsTheRunNamingIt(t *testing.T) {
+	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
 		return newFakeChild(nil, nil), nil
 	}}
-	cfg, _ := testConfig(t, topo, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+	cfg, _ := testConfig(t, health, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
 
-	topo.failWith(errors.New("connection refused"))
+	health.failWith(errors.New("connection refused"))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	err := Run(ctx, cfg)
@@ -1385,21 +1264,29 @@ func TestLoop_AGatewayThatStopsAnsweringEndsTheRunNamingIt(t *testing.T) {
 	if !strings.Contains(err.Error(), "http://gateway:4000") {
 		t.Errorf("the failure should name the gateway, got %v", err)
 	}
+	if !strings.Contains(err.Error(), "did not answer") {
+		t.Errorf("a gateway that never answered is reported as such, got %v", err)
+	}
+	if rec.launchCount() != 0 {
+		t.Errorf("no item is launched into a gateway that does not answer, got %d", rec.launchCount())
+	}
 }
 
 func TestLoop_AMidRunGatewayFailureEndsTheRunNamingIt(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}})
+	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
+	var launched *fakeChild
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
-		return newFakeChild(nil, make(chan struct{})), nil
+		c := newFakeChild(nil, make(chan struct{}))
+		launched = c
+		return c, nil
 	}}
-	cfg, _ := testConfig(t, topo, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+	cfg, path := testConfig(t, health, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
 
 	// Let the first pass work, then the gateway stops answering.
 	go func() {
 		time.Sleep(10 * time.Millisecond)
-		topo.failWith(errors.New("connection refused"))
+		health.failWith(errors.New("connection refused"))
 	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1407,11 +1294,101 @@ func TestLoop_AMidRunGatewayFailureEndsTheRunNamingIt(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "http://gateway:4000") {
 		t.Errorf("a gateway that stops answering ends the run, naming it, got %v", err)
 	}
+	if !strings.Contains(err.Error(), "stopped answering") {
+		t.Errorf("the failure should say the gateway stopped answering, got %v", err)
+	}
+	// The run ends the clean way: its agent stopped, its item back in the
+	// backlog for a restarted run to pick up — no work lost, none run twice.
+	if launched == nil || !launched.wasStopped() {
+		t.Error("the run stops the agents it launched when the gateway goes")
+	}
+	if sf := readState(t, path); len(sf.Items) != 0 {
+		t.Errorf("the in-flight item is back in the backlog: no record stands, got %+v", sf.Items)
+	}
+}
+
+func TestLoop_AnInterruptDuringTheCheckIsNotTheFaultOfTheGateway(t *testing.T) {
+	health := &interruptDuringCheck{}
+	h := &fakeHarness{name: "opencode", bin: "unused"}
+	var launched *fakeChild
+	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
+		c := newFakeChild(nil, make(chan struct{}))
+		launched = c
+		return c, nil
+	}}
+	cfg, path := testConfig(t, health, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg) }()
+	// Let the item go in flight, then interrupt: the health check running
+	// as the run ends fails with the interrupt's own end, which is not the
+	// gateway's fault to report.
+	deadline := time.Now().Add(10 * time.Second)
+	for rec.launchCount() < 1 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("the run takes the clean end the interrupt asks for, got %v", err)
+	}
+	if launched == nil || !launched.wasStopped() {
+		t.Error("the interrupt stops the agents it launched")
+	}
+	if sf := readState(t, path); len(sf.Items) != 0 {
+		t.Errorf("re-queued items have no record: back in the backlog, got %+v", sf.Items)
+	}
+}
+
+func TestLoop_TheLogsNameTheModelAndNoNode(t *testing.T) {
+	health := &fakeHealth{}
+	h := &fakeHarness{name: "opencode", bin: "unused"}
+	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
+		return newFakeChild(nil, nil), nil
+	}}
+	cfg, _ := testConfig(t, health, h, rec, itemsFile(itemSpec{
+		id: "a", dir: t.TempDir(), model: "org/model",
+	}))
+	var buf lockedBuffer
+	cfg.Log = slog.New(slog.NewTextHandler(&buf, nil))
+
+	err := loopRun(t, cfg, func(sf stateFile) bool {
+		return sf.Items["a"].State == StateDone
+	})
+	if err != nil {
+		t.Fatalf("the loop should end on the cancel: %v", err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, `msg="item launched"`) || !strings.Contains(out, `item=a`) ||
+		!strings.Contains(out, `model=org/model`) {
+		t.Errorf("the launch line should name the item's model, got:\n%s", out)
+	}
+	if strings.Contains(out, "node=") {
+		t.Errorf("the run's lines name no node, got:\n%s", out)
+	}
+}
+
+// lockedBuffer is a bytes.Buffer safe for the loop's logging goroutine and
+// the test's read to share.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func TestLoop_AMissingDirectoryFailsOneItemAlone(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}})
+	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
 		return newFakeChild(nil, nil), nil
@@ -1420,7 +1397,7 @@ func TestLoop_AMissingDirectoryFailsOneItemAlone(t *testing.T) {
 		itemSpec{id: "ghost", dir: "/nonexistent/dir"},
 		itemSpec{id: "live", dir: t.TempDir()},
 	)
-	cfg, _ := testConfig(t, topo, h, rec, items)
+	cfg, _ := testConfig(t, health, h, rec, items)
 
 	err := loopRun(t, cfg, func(sf stateFile) bool {
 		return sf.Items["live"].State == StateDone && sf.Items["ghost"].State == StateFailed
@@ -1438,13 +1415,12 @@ func TestLoop_AMissingDirectoryFailsOneItemAlone(t *testing.T) {
 }
 
 func TestLoop_ANAgentThatEndsInErrorIsRecordedFailed(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}})
+	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
 		return newFakeChild(errors.New("exit status 1"), nil), nil
 	}}
-	cfg, _ := testConfig(t, topo, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+	cfg, _ := testConfig(t, health, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
 
 	err := loopRun(t, cfg, func(sf stateFile) bool {
 		return sf.Items["a"].State == StateFailed
@@ -1458,8 +1434,7 @@ func TestLoop_ANAgentThatEndsInErrorIsRecordedFailed(t *testing.T) {
 }
 
 func TestLoop_ACleanInterruptRequeuesItsItems(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}})
+	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	var launched *fakeChild
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
@@ -1471,7 +1446,7 @@ func TestLoop_ACleanInterruptRequeuesItsItems(t *testing.T) {
 		itemSpec{id: "a", dir: t.TempDir()},
 		itemSpec{id: "b", dir: t.TempDir()},
 	)
-	cfg, path := testConfig(t, topo, h, rec, items)
+	cfg, path := testConfig(t, health, h, rec, items)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -1501,7 +1476,7 @@ func TestLoop_ACleanInterruptRequeuesItsItems(t *testing.T) {
 	cfg2 := Config{
 		Gateway:    cfg.Gateway,
 		ItemsPath:  path,
-		Topologist: topo,
+		Health:     health,
 		Dispatcher: d2,
 		Tick:       2 * time.Millisecond,
 	}
@@ -1517,13 +1492,12 @@ func TestLoop_ACleanInterruptRequeuesItsItems(t *testing.T) {
 }
 
 func TestLoop_ARestartDoesNotRerunACrashedItem(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}})
+	health := &fakeHealth{}
 	items := itemsFile(itemSpec{id: "a", dir: t.TempDir()})
 	path := writeItems(t, items)
 	// The state a crash left: the item running when the process died.
 	writeState(t, path, stateFile{Items: map[string]ItemState{
-		"a": {State: StateRunning, Node: "n"},
+		"a": {State: StateRunning},
 	}})
 
 	h := &fakeHarness{name: "opencode", bin: "unused"}
@@ -1535,7 +1509,7 @@ func TestLoop_ARestartDoesNotRerunACrashedItem(t *testing.T) {
 	cfg := Config{
 		Gateway:    "http://gateway:4000",
 		ItemsPath:  path,
-		Topologist: topo,
+		Health:     health,
 		Dispatcher: d,
 		Tick:       2 * time.Millisecond,
 	}
@@ -1558,15 +1532,14 @@ func TestLoop_ARestartDoesNotRerunACrashedItem(t *testing.T) {
 }
 
 func TestLoop_ANewItemInTheFileEntersTheBacklog(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}})
+	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
 		return newFakeChild(nil, nil), nil
 	}}
 	dir := t.TempDir()
 	items := itemsFile(itemSpec{id: "a", dir: dir})
-	cfg, path := testConfig(t, topo, h, rec, items)
+	cfg, path := testConfig(t, health, h, rec, items)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1594,15 +1567,14 @@ func TestLoop_ANewItemInTheFileEntersTheBacklog(t *testing.T) {
 }
 
 func TestLoop_ANUnparseableFileStopsTheRunNamingTheFile(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}})
+	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
 		return newFakeChild(nil, make(chan struct{})), nil
 	}}
 	dir := t.TempDir()
 	items := itemsFile(itemSpec{id: "a", dir: dir})
-	cfg, path := testConfig(t, topo, h, rec, items)
+	cfg, path := testConfig(t, health, h, rec, items)
 
 	go func() {
 		time.Sleep(10 * time.Millisecond)

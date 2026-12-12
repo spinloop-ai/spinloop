@@ -83,9 +83,9 @@ func (l *agentcoreLauncher) WithBaseDir(dir string) *agentcoreLauncher {
 // cause — a missing directory — and the caller records it failed rather
 // than retrying it; a resolution or invocation failure ends the child, and
 // Wait reports it. The second answer is the session ID the invocation runs
-// under: the run notes it beside the node, the way a launched harness's
-// does, and the kept log carries it in the invocation's own JSON.
-func (l *agentcoreLauncher) Launch(item Item, node Node, logPath string) (Child, string, error) {
+// under: the run notes it in the item's kept log, the way a launched
+// harness's does, and the kept log carries it in the invocation's own JSON.
+func (l *agentcoreLauncher) Launch(item Item, logPath string) (Child, string, error) {
 	dir, err := resolveItemDir(l.dispatchConfig, item)
 	if err != nil {
 		return nil, "", err
@@ -431,7 +431,7 @@ func CheckAgentcoreDeployment(project string) error {
 // invocations, and well inside the service's 33-to-100-character bounds. A
 // fresh session per item: one item's work never continues another's
 // conversation. The launch returns it, so the item's log notes the session
-// beside the node, the way a launched harness's does.
+// beside the model the item runs against, the way a launched harness's does.
 func newAgentcoreSessionID() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {

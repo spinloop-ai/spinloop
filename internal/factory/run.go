@@ -10,16 +10,28 @@ import (
 // before it is killed hard. A variable so tests do not wait.
 var stopGrace = 5 * time.Second
 
+// tickInterval is how often the loop checks the gateway and re-reads the
+// items file. A variable so tests do not wait.
+var tickInterval = 2 * time.Second
+
 // Config is what the loop runs on: the gateway it names in its failures,
-// the items file it works, the gateway it reads the fleet from, and the
-// launcher that starts an admitted item's harness.
+// the items file it works, the gateway's health it checks, the limits its
+// items are admitted under, and the launcher that starts an admitted item's
+// harness.
 type Config struct {
-	Gateway    string
-	ItemsPath  string
-	Topologist Topologist
-	Dispatcher Launcher
-	// Tick is how often the loop re-reads the topology and the items file;
-	// zero takes the default.
+	Gateway   string
+	ItemsPath string
+	// Health is the run's one contact with the fleet: whether the gateway
+	// it dispatches to answers. Checked before the first pass and on each
+	// pass after.
+	Health Health
+	// Concurrency is the pace the run works its backlog at — harness.yaml's
+	// limits, with the --concurrency flag's total resolved over them. Nil
+	// means no declared limit, and items are admitted without a bound.
+	Concurrency *Concurrency
+	Dispatcher  Launcher
+	// Tick is how often the loop checks the gateway and re-reads the items
+	// file; zero takes the default.
 	Tick time.Duration
 	// Log receives the loop's lines; nil discards them.
 	Log *slog.Logger
@@ -37,13 +49,14 @@ type result struct {
 	err error
 }
 
-// Run works the items file's backlog against the fleet the gateway reports,
-// until the context ends. It is the whole lifecycle: the state it keeps
-// beside the items file, the lock that keeps a second factory off the
-// file, admission under the fleet's declared limits, and the clean
+// Run works the items file's backlog at the run's own declared pace, until
+// the context ends. It is the whole lifecycle: the state it keeps beside
+// the items file, the lock that keeps a second factory off the file,
+// admission under the limits the run's own config declares, and the clean
 // interrupt that stops its agents and re-queues their items. A gateway that
-// stops answering ends the run, naming the gateway; the items are safe in
-// the file and the state, and a restarted run picks them up.
+// stops answering ends the run, naming the gateway, its agents stopped and
+// their items back in the backlog; the items are safe in the file and the
+// state, and a restarted run picks them up.
 func Run(ctx context.Context, cfg Config) error {
 	log := cfg.Log
 	if log == nil {

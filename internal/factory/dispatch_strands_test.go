@@ -57,10 +57,9 @@ func TestDockerLaunch_Strands(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	item := Item{ID: "item-1", Instructions: "do the thing", Dir: dir}
-	node := runningNode("n", "org/model", nil)
+	item := Item{ID: "item-1", Instructions: "do the thing", Dir: dir, Model: "org/model"}
 
-	if _, _, err := l.Launch(item, node, filepath.Join(work, "item-1.log")); err != nil {
+	if _, _, err := l.Launch(item, filepath.Join(work, "item-1.log")); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
 	if len(rec.calls) != 1 {

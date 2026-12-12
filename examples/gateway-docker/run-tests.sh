@@ -621,15 +621,14 @@ state_count() {
 
 #######################################
 # Work a small backlog against the stack's gateway with a stub agent: the
-# items end done, the fleet's declared concurrency holds the in-flight count,
-# a tagged item takes only the node carrying its tag, each agent runs in its
-# item's own directory with the gateway's token as its key, and the signal
-# ends the run cleanly.
+# items end done, the run's declared concurrency holds the in-flight count,
+# each agent runs against the model it names and in its item's own directory
+# with the gateway's token as its key, and the signal ends the run cleanly.
 # Globals:
 #   HERE, SPINLOOP_BIN, GATEWAY_TOKEN, GATEWAY_URL
 #######################################
 test_factory_works_the_backlog() {
-  echo "The factory works the backlog at the fleet's pace"
+  echo "The factory works the backlog at the pace it declares"
   local sandbox="${HERE}/.orch-sandbox"
   rm -rf "${sandbox}"
   mkdir -p "${sandbox}/bin" "${sandbox}/home" "${sandbox}/work/a" \
@@ -668,14 +667,15 @@ STUB
 - id: a
   instructions: do a
   dir: ${sandbox}/work/a
-  tags:
-    - engine=fake
+  model: fake-model
 - id: b
   instructions: do b
   dir: ${sandbox}/work/b
+  model: fake-model
 - id: c
   instructions: do c
   dir: ${sandbox}/work/c
+  model: fake-model
 EOF
 
   local out="${sandbox}/factory.out"
@@ -688,13 +688,14 @@ EOF
         --gateway "${GATEWAY_URL}" \
         --items "${sandbox}/work.yaml" \
         --harness opencode \
+        --concurrency 2 \
         -l \
         > "${out}" 2>&1
   ) &
   local orch_pid=$!
 
   # Poll the state the factory keeps beside the items file: the in-
-  # flight count must never pass the fleet's declared total, and the run
+  # flight count must never pass the run's declared total, and the run
   # ends with all three items done.
   local max_inflight=0 inflight
   local deadline=$((SECONDS + 90))
@@ -712,10 +713,9 @@ EOF
   assert_contains "the banner names the file and the backlog" \
     "$(cat "${out}")" "in the backlog"
   assert_equals "the items ended done" "$(state_count done)" "3"
-  assert_equals "the fleet's total held the in-flight count" "${max_inflight}" "2"
-  assert_contains "the tagged item took the node carrying its tag" \
-    "$(grep -A7 '"a": {' "${HERE}/.orch-sandbox/work.yaml.state.json")" \
-    '"node": "node-a"'
+  assert_equals "the run's total held the in-flight count" "${max_inflight}" "2"
+  assert_contains "the run works each item against the model it names" \
+    "$(cat "${out}")" "model=fake-model"
   assert_contains "the dispatch's provider is keyed by the gateway, not the node" \
     "$(cat "${sandbox}/work/b/workspace/args.txt")" "gateway-127-0-0-1-4000/"
   assert_contains "the agent was given the gateway's token as its key" \
@@ -763,6 +763,7 @@ STUB
 - id: a
   instructions: do a
   dir: ${sandbox}/work/a
+  model: fake-model
 EOF
 
   local out="${sandbox}/factory.out"
@@ -815,7 +816,7 @@ EOF
   # item the run reads from the file.
   local add
   add="$(curl -fsS -X POST -H 'Content-Type: application/json' \
-    -d "{\"id\":\"b\",\"instructions\":\"do b\",\"dir\":\"${sandbox}/work/b\"}" \
+    -d "{\"id\":\"b\",\"instructions\":\"do b\",\"dir\":\"${sandbox}/work/b\",\"model\":\"fake-model\"}" \
     "${base}/v1/items")"
   assert_contains "the add is answered with the item it created" "${add}" '"id":"b"'
   deadline=$((SECONDS + 60))
@@ -834,7 +835,7 @@ EOF
 
   # An item the agent holds: it goes running, and stays there.
   add="$(curl -fsS -X POST -H 'Content-Type: application/json' \
-    -d "{\"id\":\"c\",\"instructions\":\"hold the line\",\"dir\":\"${sandbox}/work/c\"}" \
+    -d "{\"id\":\"c\",\"instructions\":\"hold the line\",\"dir\":\"${sandbox}/work/c\",\"model\":\"fake-model\"}" \
     "${base}/v1/items")"
   assert_contains "the add is answered with the item it created" "${add}" '"id":"c"'
   deadline=$((SECONDS + 60))

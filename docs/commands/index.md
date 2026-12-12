@@ -17,7 +17,7 @@ help` the usage summary.
 | [`spinloop up`](up.md) | Start the engine this directory holds: the fleet, or the `Spinloop`'s server |
 | [`spinloop fleet`](fleet.md) | Drive the engines on every machine you run: start, stop, deploy, route |
 | [`spinloop gateway`](gateway.md) | Serve the fleet under one OpenAI-compatible endpoint |
-| [`spinloop factory`](factory.md) | Work a backlog of items against the fleet, at the fleet's declared pace |
+| [`spinloop factory`](factory.md) | Work a backlog of items against the fleet, at the pace the run declares |
 | [`spinloop work`](work.md) | Drive the factory's work list from the shell: add, list, logs, abort, retry, remove, priority — or watch it live on `board` |
 | [`spinloop cloud`](cloud.md) | Run the model on a cloud GPU that stops when you do |
 | [`spinloop runtime`](runtime.md) | Deploy the strands harness onto an existing Bedrock AgentCore project |

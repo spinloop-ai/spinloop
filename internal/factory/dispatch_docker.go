@@ -159,20 +159,20 @@ func (l *dockerLauncher) WithBaseDir(dir string) *dockerLauncher {
 	return l
 }
 
-// Launch runs the item against the node inside a container. A failure
-// names the item and the cause — a missing directory, a harness without a
-// single-task form or a docker config mount, a docker failure — and the
-// caller records it failed rather than retrying it. The second answer is
-// the session ID the launch ran under, empty where the harness's form takes
-// no session.
-func (l *dockerLauncher) Launch(item Item, node Node, logPath string) (Child, string, error) {
+// Launch runs the item inside a container, its agent asking the gateway for
+// the model the item names. A failure names the item and the cause — a
+// missing directory, a harness without a single-task form or a docker
+// config mount, a docker failure — and the caller records it failed rather
+// than retrying it. The second answer is the session ID the launch ran
+// under, empty where the harness's form takes no session.
+func (l *dockerLauncher) Launch(item Item, logPath string) (Child, string, error) {
 	// resolvePlan is shared with the bare backend, which needs the
 	// factory host's own gateway address unchanged — so the
 	// substitution happens on a local copy of the config, not on
 	// l.dispatchConfig itself.
 	cfg := l.dispatchConfig
 	cfg.gateway = dockerReachableGateway(l.gateway)
-	plan, err := cfg.resolvePlan(item, node)
+	plan, err := cfg.resolvePlan(item)
 	if err != nil {
 		return nil, "", err
 	}

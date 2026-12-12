@@ -92,7 +92,7 @@ func TestLoadStateFile_And_SaveStateFile(t *testing.T) {
 	}
 
 	err = SaveStateFile(path, map[string]ItemState{
-		"a": {State: StateDone, Node: "n", EndedAt: "2026-09-14T00:00:00Z"},
+		"a": {State: StateDone, EndedAt: "2026-09-14T00:00:00Z"},
 		"b": {State: StateFailed, Why: "it failed", EndedAt: "2026-09-14T00:00:00Z"},
 	})
 	if err != nil {
@@ -102,7 +102,7 @@ func TestLoadStateFile_And_SaveStateFile(t *testing.T) {
 	if err != nil || len(records) != 2 {
 		t.Fatalf("the record round-trips: %v (%v)", records, err)
 	}
-	if st := records["a"]; st.State != StateDone || st.Node != "n" || st.EndedAt != "2026-09-14T00:00:00Z" {
+	if st := records["a"]; st.State != StateDone || st.EndedAt != "2026-09-14T00:00:00Z" {
 		t.Errorf("the done record stands: %+v", st)
 	}
 	if st := records["b"]; st.State != StateFailed || st.Why != "it failed" {
@@ -118,6 +118,28 @@ func TestLoadStateFile_And_SaveStateFile(t *testing.T) {
 	}
 }
 
+// TestLoadStateFile_AStateFileFromBeforeTheChangeLoadsUnchanged is the
+// migration the design owes: a state file written before the node field went
+// away carries a `node` key, and the unknown key is ignored — the record
+// loads, and a record left running still reads as interrupted on the next
+// start.
+func TestLoadStateFile_AStateFileFromBeforeTheChangeLoadsUnchanged(t *testing.T) {
+	path := writeItems(t, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+	legacy := `{"items":{"a":{"state":"done","node":"gpu-1","endedAt":"2026-09-14T00:00:00Z"}}}`
+	if err := os.WriteFile(path+".state.json", []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	records, err := LoadStateFile(path)
+	if err != nil {
+		t.Fatalf("a state file from before the change loads: %v", err)
+	}
+	st := records["a"]
+	if st.State != StateDone || st.EndedAt != "2026-09-14T00:00:00Z" {
+		t.Errorf("the record's fields stand, the node key ignored: %+v", st)
+	}
+}
+
 func TestLogPathFor_TheLogsBesideTheFile(t *testing.T) {
 	path := writeItems(t, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
 	if got, want := LogPathFor(path, "a"), filepath.Join(path+".logs", "a.log"); got != want {
@@ -126,19 +148,22 @@ func TestLogPathFor_TheLogsBesideTheFile(t *testing.T) {
 }
 
 func TestValidateItem_TheFields(t *testing.T) {
-	if err := ValidateItem(Item{ID: "a", Instructions: "", Dir: t.TempDir()}); err == nil {
+	if err := ValidateItem(Item{ID: "a", Instructions: "", Dir: t.TempDir(), Model: "org/m"}); err == nil {
 		t.Error("an item with no instructions is a fault")
 	}
-	if err := ValidateItem(Item{ID: "a", Instructions: "do"}); err == nil {
+	if err := ValidateItem(Item{ID: "a", Instructions: "do", Model: "org/m"}); err == nil {
 		t.Error("an item with no working directory is a fault")
 	}
-	if err := ValidateItem(Item{ID: "a", Instructions: "do", Dir: t.TempDir(), Tags: []string{"plain"}}); err == nil {
+	if err := ValidateItem(Item{ID: "a", Instructions: "do", Dir: t.TempDir()}); err == nil {
+		t.Error("an item with no model is a fault")
+	}
+	if err := ValidateItem(Item{ID: "a", Instructions: "do", Dir: t.TempDir(), Model: "org/m", Tags: []string{"plain"}}); err == nil {
 		t.Error("a tag that is not key=value is a fault")
 	}
-	if err := ValidateItem(Item{ID: "a", Instructions: "do", Dir: t.TempDir(), Tags: []string{"k=v", "k=2"}}); err == nil {
+	if err := ValidateItem(Item{ID: "a", Instructions: "do", Dir: t.TempDir(), Model: "org/m", Tags: []string{"k=v", "k=2"}}); err == nil {
 		t.Error("a tag key named twice is a fault")
 	}
-	if err := ValidateItem(Item{ID: "a", Instructions: "do", Dir: t.TempDir(), Tags: []string{"k=v", "n=2"}}); err != nil {
+	if err := ValidateItem(Item{ID: "a", Instructions: "do", Dir: t.TempDir(), Model: "org/m", Tags: []string{"k=v", "n=2"}}); err != nil {
 		t.Errorf("a well-formed item passes: %v", err)
 	}
 }
@@ -150,7 +175,7 @@ func TestSaveItems_AValidItemsFileThroughTheWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	items = append(items, Item{ID: "b", Instructions: "do b", Dir: t.TempDir()})
+	items = append(items, Item{ID: "b", Instructions: "do b", Dir: t.TempDir(), Model: "org/m"})
 	if err := SaveItems(path, items); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +187,7 @@ func TestSaveItems_AValidItemsFileThroughTheWrite(t *testing.T) {
 		t.Errorf("both items stand, in the file's order: %+v", items)
 	}
 
-	dup := append(append([]Item{}, items...), Item{ID: "a", Instructions: "again", Dir: t.TempDir()})
+	dup := append(append([]Item{}, items...), Item{ID: "a", Instructions: "again", Dir: t.TempDir(), Model: "org/m"})
 	if err := SaveItems(path, dup); err == nil {
 		t.Error("an id named twice is a fault the save refuses")
 	}
@@ -170,19 +195,19 @@ func TestSaveItems_AValidItemsFileThroughTheWrite(t *testing.T) {
 		t.Fatalf("the refused save leaves the file as it stood: %+v (%v)", items, err)
 	}
 
-	if err := SaveItems(path, []Item{{ID: "c", Dir: t.TempDir()}}); err == nil {
+	if err := SaveItems(path, []Item{{ID: "c", Dir: t.TempDir(), Model: "org/m"}}); err == nil {
 		t.Error("an item that fails the file's validation is refused")
 	}
 }
 
 func TestJoin_TheFileJoinedWithTheRecord(t *testing.T) {
 	items := []Item{
-		{ID: "a", Instructions: "do a", Dir: "da"},
-		{ID: "b", Instructions: "do b", Dir: "db", Tags: []string{"k=v"}, Priority: 3},
-		{ID: "c", Instructions: "do c", Dir: "dc"},
+		{ID: "a", Instructions: "do a", Dir: "da", Model: "org/a"},
+		{ID: "b", Instructions: "do b", Dir: "db", Model: "org/b", Tags: []string{"k=v"}, Priority: 3},
+		{ID: "c", Instructions: "do c", Dir: "dc", Model: "org/c"},
 	}
 	records := map[string]ItemState{
-		"b": {State: StateRunning, Node: "n", StartedAt: "2026-09-14T00:00:00Z"},
+		"b": {State: StateRunning, StartedAt: "2026-09-14T00:00:00Z"},
 		"c": {State: StateFailed, Why: "it failed", EndedAt: "2026-09-14T00:00:01Z"},
 	}
 
@@ -191,10 +216,13 @@ func TestJoin_TheFileJoinedWithTheRecord(t *testing.T) {
 		t.Fatalf("one view per item, in the file's order: %+v", views)
 	}
 	a, b, c := views[0], views[1], views[2]
-	if a.State != StateBacklog || a.Node != "" || a.StartedAt != "" || a.EndedAt != "" {
+	if a.State != StateBacklog || a.StartedAt != "" || a.EndedAt != "" {
 		t.Errorf("no record is backlog, nothing else: %+v", a)
 	}
-	if b.State != StateRunning || b.Node != "n" || b.StartedAt != "2026-09-14T00:00:00Z" ||
+	if a.Model != "org/a" {
+		t.Errorf("the view carries the item's model: %+v", a)
+	}
+	if b.State != StateRunning || b.StartedAt != "2026-09-14T00:00:00Z" ||
 		b.Tags == nil || b.Priority != 3 {
 		t.Errorf("the running record joins its item: %+v", b)
 	}

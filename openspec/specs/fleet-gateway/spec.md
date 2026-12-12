@@ -716,7 +716,7 @@ the token gets it, a caller without does not, exactly as on its other paths.
 
 - **WHEN** a caller sends the gateway's token to the topology endpoint
 - **THEN** it gets every node with its tags, state, and serving facts, and
-  the file's wake policy, ranking, and concurrency limits
+  the file's wake policy and ranking
 
 #### Scenario: A caller without the token is refused
 
@@ -771,18 +771,18 @@ fail the whole reply.
 
 
 The reply SHALL carry the fleet file's fleet-level settings the way the file
-declares them: whether the fleet wakes, how it ranks, and its concurrency
-limits where it declares any, with each absent where the file declares it
-not. The gateway's fleet file remains the single source of truth for the
-topology: the reply is what the file says and what the nodes report, and the
-gateway holds no copy of either beyond what it already holds.
+declares them: whether the fleet wakes and how it ranks, each absent where
+the file declares it not. The gateway's fleet file remains the single source
+of truth for the topology: the reply is what the file says and what the
+nodes report, and the gateway holds no copy of either beyond what it already
+holds.
 
 
 #### Scenario: Absent settings are absent
 
-- **WHEN** the fleet file declares no concurrency limits
-- **THEN** the topology carries none, rather than a default the file never
-  named
+- **WHEN** the fleet file declares no preference
+- **THEN** the topology names no ranking, rather than one the file never
+  declared
 
 ### Requirement: Refreshing a cloud node's engine key
 

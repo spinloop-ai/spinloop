@@ -1,7 +1,7 @@
 // The work items file: the backlog the factory works. A file is a list
 // of items in file order; each names the work its agent is given, its own
-// directory (see Item.Dir), and — where the item is bound to a kind of
-// node — the tags of the nodes it can run on.
+// directory (see Item.Dir), the model its agent runs against, and the tags
+// that pace it — labels the run's concurrency limits count, not nodes.
 package factory
 
 import (
@@ -26,9 +26,13 @@ type Item struct {
 	// and, under the docker backend, its scoped config under a `config`
 	// subdirectory (ItemConfigDir).
 	Dir string
-	// Tags are the nodes the item can run on, named the way node tags are
-	// named — a key and a value joined by =. An item that names none
-	// matches any node.
+	// Model is the model the item's agent runs against, named the way the
+	// fleet's gateway serves it: the agent's requests carry this name, and
+	// the gateway routes them to whichever node serves it.
+	Model string
+	// Tags are the item's pacing labels, named key=value: the run's
+	// per-tag concurrency limits count the items carrying them. They match
+	// no node — the gateway routes by model alone.
 	Tags []string
 	// Priority ranks the backlog: higher first. It defaults to the lowest,
 	// and among equals file order wins.
@@ -40,6 +44,7 @@ type fileItem struct {
 	ID           string   `yaml:"id"`
 	Instructions string   `yaml:"instructions"`
 	Dir          string   `yaml:"dir"`
+	Model        string   `yaml:"model"`
 	Tags         []string `yaml:"tags"`
 	// Priority is a pointer, so a stated zero — the lowest rank — is told
 	// apart from one the file never stated.
@@ -60,8 +65,8 @@ func LoadItems(path string) ([]Item, error) {
 }
 
 // ParseItems parses and validates the file's contents: a list of items, each
-// with a unique id, instructions, and a working directory. A file the
-// factory cannot parse is an error naming the fault, so the command
+// with a unique id, instructions, a working directory, and a model. A file
+// the factory cannot parse is an error naming the fault, so the command
 // stops before it works an item.
 func ParseItems(data []byte) ([]Item, error) {
 	var file []fileItem
@@ -93,6 +98,7 @@ func ParseItems(data []byte) ([]Item, error) {
 			ID:           f.ID,
 			Instructions: f.Instructions,
 			Dir:          f.Dir,
+			Model:        f.Model,
 			Tags:         f.Tags,
 			Priority:     priority,
 		})
@@ -101,22 +107,25 @@ func ParseItems(data []byte) ([]Item, error) {
 }
 
 // checkItem is the validation one item's fields pass: a present id,
-// instructions, and working directory, and tags that are well-formed key
-// =value pairs, no key named twice. The file's parse applies it, and the
+// instructions, working directory, and model, and tags that are well-formed
+// key=value pairs, no key named twice. The file's parse applies it, and the
 // work list API's add and the work add command apply the same.
 func checkItem(f fileItem) error {
-	return validateItemFields(f.ID, f.Instructions, f.Dir, f.Tags)
+	return validateItemFields(f.ID, f.Instructions, f.Dir, f.Model, f.Tags)
 }
 
 // validateItemFields is the fields' validation, the item's form agnostic:
-// the instructions and working directory present, and the tags that are
-// well-formed key=value pairs, no key named twice.
-func validateItemFields(id, instructions, dir string, tags []string) error {
+// the instructions, working directory and model present, and the tags that
+// are well-formed key=value pairs, no key named twice.
+func validateItemFields(id, instructions, dir, model string, tags []string) error {
 	if instructions == "" {
 		return fmt.Errorf("item %q has no instructions", id)
 	}
 	if dir == "" {
 		return fmt.Errorf("item %q has no working directory", id)
+	}
+	if model == "" {
+		return fmt.Errorf("item %q has no model", id)
 	}
 	for _, tag := range tags {
 		if _, _, ok := fleet.SplitTag(tag); !ok {
@@ -132,7 +141,7 @@ func validateItemFields(id, instructions, dir string, tags []string) error {
 // fileItemFromItem is the item's file form: the priority rendered where it
 // is not the default (absent in the file), absent where it is the default.
 func fileItemFromItem(it Item) fileItem {
-	f := fileItem{ID: it.ID, Instructions: it.Instructions, Dir: it.Dir, Tags: it.Tags}
+	f := fileItem{ID: it.ID, Instructions: it.Instructions, Dir: it.Dir, Model: it.Model, Tags: it.Tags}
 	if it.Priority != 0 {
 		p := it.Priority
 		f.Priority = &p
@@ -141,8 +150,9 @@ func fileItemFromItem(it Item) fileItem {
 }
 
 // duplicateTagKeys reports the tag keys an item names more than once, as a
-// comma-separated suffix for the error: a node cannot carry two values for
-// one key, so such an item would match nothing and wait forever.
+// comma-separated suffix for the error: the run's limits are keyed by tag,
+// and an item carrying one key twice would count against two limits under
+// one label — a label has to name one thing.
 func duplicateTagKeys(tags []string) string {
 	seen := map[string]bool{}
 	var dups []string

@@ -55,8 +55,7 @@ func TestDispatch_WrapperRunsStartupThenHarnessThenShutdown(t *testing.T) {
 
 	logPath := filepath.Join(work, "a.log")
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "fix the parser", Dir: work},
-		runningNode("gpu-a", "org/model", nil),
+		Item{ID: "a", Instructions: "fix the parser", Dir: work, Model: "org/model"},
 		logPath,
 	)
 	if err != nil {
@@ -95,8 +94,7 @@ func TestDispatch_AFailingStartupScriptFailsBeforeTheHarnessRuns(t *testing.T) {
 
 	logPath := filepath.Join(work, "a.log")
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "fix the parser", Dir: work},
-		runningNode("gpu-a", "org/model", nil),
+		Item{ID: "a", Instructions: "fix the parser", Dir: work, Model: "org/model"},
 		logPath,
 	)
 	if err != nil {
@@ -138,8 +136,7 @@ func TestDispatch_AbortRunsShutdownAfterStoppingTheHarness(t *testing.T) {
 
 	logPath := filepath.Join(work, "a.log")
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "do", Dir: work},
-		runningNode("gpu-a", "org/model", nil),
+		Item{ID: "a", Instructions: "do", Dir: work, Model: "org/model"},
 		logPath,
 	)
 	if err != nil {

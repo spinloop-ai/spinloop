@@ -139,7 +139,7 @@ func TestWorkTarget_NoAddressNamesBothSources(t *testing.T) {
 func TestWorkAdd_SendsTheFieldsAndReportsTheAdd(t *testing.T) {
 	base, got := workAPIStub(t, http.StatusCreated, map[string]any{"object": "item", "id": "b"})
 	out, err := runWork(t, "add", "--url", base,
-		"--id", "b", "--instructions", "do b", "--dir", ".",
+		"--id", "b", "--instructions", "do b", "--dir", ".", "--model", "org/m",
 		"--tag", "kind=gpu", "--tag", "org=me", "--priority", "3")
 	if err != nil {
 		t.Fatalf("the add: %v (out %s)", err, out)
@@ -154,7 +154,7 @@ func TestWorkAdd_SendsTheFieldsAndReportsTheAdd(t *testing.T) {
 	if err := json.Unmarshal(got.body, &body); err != nil {
 		t.Fatalf("the add sends a JSON item: %v\n%s", err, got.body)
 	}
-	if body.ID != "b" || body.Instructions != "do b" || body.Dir != "." ||
+	if body.ID != "b" || body.Instructions != "do b" || body.Dir != "." || body.Model != "org/m" ||
 		len(body.Tags) != 2 || body.Tags[0] != "kind=gpu" || body.Tags[1] != "org=me" || body.Priority != 3 {
 		t.Errorf("the fields go as the API takes them: %+v", body)
 	}
@@ -180,6 +180,15 @@ func TestWorkAdd_TheRefusalsReadTheWayTheAPIStatesThem(t *testing.T) {
 	_, err = runWork(t, "add", "--url", base, "--id", "a", "--instructions", "do")
 	if err == nil || !strings.Contains(err.Error(), "has no working directory") {
 		t.Errorf("a field the validation refuses is refused, naming the fault: %v", err)
+	}
+
+	// The model is the API's to require: an add with none is refused by the
+	// API's own words, the way it refuses any other missing field.
+	base, _ = workAPIStub(t, http.StatusBadRequest,
+		workAPIErrorReply(`item "a" has no model`))
+	_, err = runWork(t, "add", "--url", base, "--id", "a", "--instructions", "do", "--dir", ".")
+	if err == nil || !strings.Contains(err.Error(), `item "a" has no model`) {
+		t.Errorf("an add with no model is refused by the API, naming it: %v", err)
 	}
 }
 
@@ -289,11 +298,11 @@ func TestWorkRetry_NeedsOneIDAndAnAddress(t *testing.T) {
 
 func TestWorkList_PlainLinesInFileOrder(t *testing.T) {
 	reply := map[string]any{"object": "list", "data": []any{
-		map[string]any{"id": "a", "instructions": "do a", "dir": ".", "state": "backlog"},
+		map[string]any{"id": "a", "instructions": "do a", "dir": ".", "state": "backlog", "model": "org/m"},
 		map[string]any{"id": "b", "instructions": "do b", "dir": ".", "state": "running",
-			"node": "n", "startedAt": "2026-09-14T00:00:00Z"},
+			"model": "org/m", "startedAt": "2026-09-14T00:00:00Z"},
 		map[string]any{"id": "c", "instructions": "do c", "dir": ".", "state": "done",
-			"node": "n", "startedAt": "2026-09-14T00:00:00Z", "endedAt": "2026-09-14T00:01:00Z"},
+			"model": "org/m", "startedAt": "2026-09-14T00:00:00Z", "endedAt": "2026-09-14T00:01:00Z"},
 		map[string]any{"id": "d", "instructions": "do d", "dir": ".", "state": "failed",
 			"why": "it failed", "endedAt": "2026-09-14T00:02:00Z"},
 	}}
@@ -309,13 +318,13 @@ func TestWorkList_PlainLinesInFileOrder(t *testing.T) {
 	if len(lines) != 4 {
 		t.Fatalf("one line per item:\n%s", out)
 	}
-	if lines[0] != "a\tbacklog\t-\t-\t-" {
+	if lines[0] != "a\tbacklog\torg/m\t-\t-" {
 		t.Errorf("no record is backlog, dashes where the values are absent: %q", lines[0])
 	}
-	if lines[1] != "b\trunning\tn\t2026-09-14T00:00:00Z\t-" {
+	if lines[1] != "b\trunning\torg/m\t2026-09-14T00:00:00Z\t-" {
 		t.Errorf("the running record joins its item: %q", lines[1])
 	}
-	if lines[2] != "c\tdone\tn\t2026-09-14T00:00:00Z\t2026-09-14T00:01:00Z" {
+	if lines[2] != "c\tdone\torg/m\t2026-09-14T00:00:00Z\t2026-09-14T00:01:00Z" {
 		t.Errorf("the done record joins its item: %q", lines[2])
 	}
 	if lines[3] != "d\tfailed\t-\t-\t2026-09-14T00:02:00Z" {
@@ -357,9 +366,9 @@ func TestWorkListLine_TheStateColourWhereThereIsATerminal(t *testing.T) {
 
 func TestWorkListTable_LongIDsStayAligned(t *testing.T) {
 	items := []factory.ItemView{
-		factoryItemView("describe-fleet-yaml", "done", "dev-4", "", "2026-09-14T08:36:17Z"),
+		factoryItemView("describe-fleet-yaml", "done", "org/model-4", "", "2026-09-14T08:36:17Z"),
 		factoryItemView("a", "backlog", "", "", ""),
-		factoryItemView("mark-fleet-yaml-pr-ready2", "running", "dev-1", "2026-09-14T21:42:23Z", ""),
+		factoryItemView("mark-fleet-yaml-pr-ready2", "running", "org/model-1", "2026-09-14T21:42:23Z", ""),
 	}
 	table := workListTable(items)
 	lines := strings.Split(strings.TrimRight(table, "\n"), "\n")
@@ -367,28 +376,28 @@ func TestWorkListTable_LongIDsStayAligned(t *testing.T) {
 		t.Fatalf("one line per item, plus the heading row:\n%s", table)
 	}
 	if !strings.Contains(lines[0], "ID") || !strings.Contains(lines[0], "STATE") ||
-		!strings.Contains(lines[0], "NODE") || !strings.Contains(lines[0], "STARTED") || !strings.Contains(lines[0], "ENDED") {
+		!strings.Contains(lines[0], "MODEL") || !strings.Contains(lines[0], "STARTED") || !strings.Contains(lines[0], "ENDED") {
 		t.Errorf("the table opens with a heading row naming the columns:\n%s", lines[0])
 	}
 	// Strip the state's colour codes before measuring: the column widths are
 	// computed on the plain text, so the visible columns must line up once
 	// the codes are gone.
 	strip := strings.NewReplacer(ansiGreen, "", ansiRed, "", ansiYellow, "", ansiGrey, "", ansiReset, "")
-	nodeCol := -1
+	modelCol := -1
 	for i, line := range lines[1:] {
 		plain := strip.Replace(line)
-		idx := strings.Index(plain, "dev-") // the node column, present on 2 of 3 rows
+		idx := strings.Index(plain, "org/model-") // the model column, present on 2 of 3 rows
 		if idx == -1 {
 			continue
 		}
-		if nodeCol == -1 {
-			nodeCol = idx
-		} else if idx != nodeCol {
-			t.Errorf("row %d: node column starts at %d, want %d (long id threw the table out of line):\n%s", i, idx, nodeCol, table)
+		if modelCol == -1 {
+			modelCol = idx
+		} else if idx != modelCol {
+			t.Errorf("row %d: model column starts at %d, want %d (long id threw the table out of line):\n%s", i, idx, modelCol, table)
 		}
 	}
-	if nodeCol == -1 {
-		t.Fatalf("no row carried a node to check alignment against:\n%s", table)
+	if modelCol == -1 {
+		t.Fatalf("no row carried a model to check alignment against:\n%s", table)
 	}
 }
 
@@ -602,6 +611,6 @@ func TestWork_TheRefusedBearerIsReported(t *testing.T) {
 }
 
 // factoryItemView builds a work list view for the line's tests.
-func factoryItemView(id, state, node, started, ended string) factory.ItemView {
-	return factory.ItemView{ID: id, State: state, Node: node, StartedAt: started, EndedAt: ended}
+func factoryItemView(id, state, model, started, ended string) factory.ItemView {
+	return factory.ItemView{ID: id, State: state, Model: model, StartedAt: started, EndedAt: ended}
 }

@@ -7,7 +7,7 @@ output, stop a running item, re-queue a failed one, remove an item, set an
 item's priority — or watch the whole run on a live board.
 
 ```sh
-spinloop work add --url http://127.0.0.1:4010 --id fix-parser --instructions "fix the failing tests" --dir ./parser
+spinloop work add --url http://127.0.0.1:4010 --id fix-parser --instructions "fix the failing tests" --dir ./parser --model qwen3-27b
 spinloop work list --url http://127.0.0.1:4010
 spinloop work logs --url http://127.0.0.1:4010 fix-parser -f
 spinloop work abort --url http://127.0.0.1:4010 fix-parser
@@ -36,13 +36,14 @@ address — the cue to start the run, or to fix the reach.
 
 ```sh
 spinloop work add --url http://127.0.0.1:4010 --id fix-parser \
-  --instructions "fix the failing tests" --dir ./parser \
+  --instructions "fix the failing tests" --dir ./parser --model qwen3-27b \
   --tag gpu=a100 --priority 10
 ```
 
 The item's fields come from the flags and go to the API's add path, where the
-API applies the items file's validation on them — the instructions and working
-directory present, the tags well-formed `key=value` pairs, no key named twice —
+API applies the items file's validation on them — the instructions, working
+directory and model present, the tags well-formed `key=value` pairs, no key
+named twice —
 and the file stays a valid items file after the write. An id the file already
 carries is refused, naming it, and an id the state beside the file has recorded
 `done` or `failed` is refused too, naming the record: an ended item is not
@@ -55,26 +56,26 @@ Piped or redirected:
 
 ```sh
 spinloop work list --url http://127.0.0.1:4010
-# a           backlog   -       -               -
-# b           running   n       2026-09-14T10:00:00Z  -
-# c           done      n       2026-09-14T09:00:00Z  2026-09-14T09:30:00Z
-# d           failed    -       -               2026-09-14T08:00:00Z
+# a           backlog   -          -                     -
+# b           running   qwen3-27b  2026-09-14T10:00:00Z  -
+# c           done      qwen3-27b  2026-09-14T09:00:00Z  2026-09-14T09:30:00Z
+# d           failed    -          -                     2026-09-14T08:00:00Z
 ```
 
 On a terminal, a heading row and the columns aligned:
 
 ```sh
 spinloop work list --url http://127.0.0.1:4010
-# ID  STATE    NODE  STARTED               ENDED
-# a   backlog  -     -                     -
-# b   running  n     2026-09-14T10:00:00Z  -
-# c   done     n     2026-09-14T09:00:00Z  2026-09-14T09:30:00Z
-# d   failed   -     -                     2026-09-14T08:00:00Z
+# ID  STATE    MODEL      STARTED               ENDED
+# a   backlog  -          -                     -
+# b   running  qwen3-27b  2026-09-14T10:00:00Z  -
+# c   done     qwen3-27b  2026-09-14T09:00:00Z  2026-09-14T09:30:00Z
+# d   failed   -          -                     2026-09-14T08:00:00Z
 ```
 
 Every item in the work list with its record, in the file's order: the id, its
-state — `backlog`, `running`, `done` or `failed` — the node a running item is
-on, and when it started and ended. Piped or redirected, one plain line per
+state — `backlog`, `running`, `done` or `failed` — the model it runs against,
+and when it started and ended. Piped or redirected, one plain line per
 item, a dash where a value is absent, so a program can split the columns; on a
 terminal, the columns line up as a table instead, each as wide as its widest
 value — the heading included — and the state in its colour. An item with no
@@ -180,8 +181,8 @@ writes no file, and every action it offers goes through the same paths
 the one-shot commands call.
 
 Each card carries the item's id, its instructions clipped to the card's
-width, and its priority where it has one; a running card adds the node
-it is on and how long it has been up, counting up as you watch. States
+width, and its priority where it has one; a running card adds the model
+it runs against and how long it has been up, counting up as you watch. States
 wear the colours `work list` gives them.
 
 Keys are offered in the footer only where they would do something for
@@ -189,7 +190,7 @@ what the cursor stands on:
 
 - `↑`/`↓`/`←`/`→` move the selection — sideways to the next column
   holding a card.
-- `enter` opens the item's detail: its full instructions, dir, tags,
+- `enter` opens the item's detail: its full instructions, dir, tags, model,
   timings and failure reason, with its kept output tailed beneath as
   `work logs -f` tails it, ending when the item ends or drops out.
   `esc` returns; the board cannot be quit from inside the detail.
@@ -198,8 +199,8 @@ what the cursor stands on:
   sends nothing. A refusal from the API
   reads on the status line the way the API states it.
 - `n` opens the add form — the same add `work add` sends, through the
-  API's add path. Its five fields stand before you at once (id,
-  instructions and dir marked required); `up`/`down` step the field
+  API's add path. Its six fields stand before you at once (id,
+  instructions, dir and model marked required); `up`/`down` step the field
   cursor, `enter` advances, and on the last field sends. The form
   keeps the API's refusal visible for a corrected send; `esc` closes
   an empty form and, with anything typed, asks before discarding.

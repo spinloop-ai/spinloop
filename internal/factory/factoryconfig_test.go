@@ -23,6 +23,69 @@ func TestLoadFactoryConfig_DefaultBesideItemsFile(t *testing.T) {
 	}
 }
 
+// The concurrency section parses into the limits the run admits under: a
+// total and per-tag limits, each as declared.
+func TestLoadFactoryConfig_TheConcurrencySectionParses(t *testing.T) {
+	dir := t.TempDir()
+	itemsPath := filepath.Join(dir, "work.yaml")
+	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"),
+		[]byte("concurrency:\n  total: 2\n  tags:\n    kind=batch: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hc, err := LoadFactoryConfig("", itemsPath)
+	if err != nil {
+		t.Fatalf("LoadFactoryConfig: %v", err)
+	}
+	if hc.Concurrency == nil {
+		t.Fatal("the concurrency section was not read")
+	}
+	if hc.Concurrency.Total == nil || *hc.Concurrency.Total != 2 {
+		t.Errorf("the total should parse, got %+v", hc.Concurrency.Total)
+	}
+	if hc.Concurrency.Tags["kind=batch"] != 1 {
+		t.Errorf("the per-tag limit should parse, got %+v", hc.Concurrency.Tags)
+	}
+}
+
+// A file that declares no concurrency section declares no limits: the run
+// admits without a declared bound.
+func TestLoadFactoryConfig_NoConcurrencySectionMeansNoLimits(t *testing.T) {
+	dir := t.TempDir()
+	itemsPath := filepath.Join(dir, "work.yaml")
+	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"),
+		[]byte("dispatch: bare\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hc, err := LoadFactoryConfig("", itemsPath)
+	if err != nil {
+		t.Fatalf("LoadFactoryConfig: %v", err)
+	}
+	if hc.Concurrency != nil {
+		t.Errorf("no section should mean no limits, got %+v", hc.Concurrency)
+	}
+}
+
+// Each limit the run cannot honour is refused before the command works an
+// item, naming the entry it refuses: a non-positive total, a non-positive
+// per-tag limit, and a key that is not a tag.
+func TestLoadFactoryConfig_ARefusedLimitNamesTheEntry(t *testing.T) {
+	dir := t.TempDir()
+	itemsPath := filepath.Join(dir, "work.yaml")
+	for name, body := range map[string]string{
+		"a non-positive total":         "concurrency:\n  total: 0\n",
+		"a non-positive per-tag limit": "concurrency:\n  tags:\n    kind=batch: -1\n",
+		"a key that is not a tag":      "concurrency:\n  tags:\n    batch: 1\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadFactoryConfig("", itemsPath)
+		if err == nil || !strings.Contains(err.Error(), "concurrency") {
+			t.Errorf("%s should be refused naming the entry, got %v", name, err)
+		}
+	}
+}
+
 func TestLoadFactoryConfig_ExplicitFlagOverridesDefault(t *testing.T) {
 	dir := t.TempDir()
 	itemsPath := filepath.Join(dir, "work.yaml")

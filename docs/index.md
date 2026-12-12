@@ -36,7 +36,7 @@ Four words carry the whole tool:
 | [Deploy to a cloud GPU](guides/cloud.md) | The same `Spinloop`, on a machine that stops when you do |
 | [Run a fleet](guides/fleet.md) | One spinloop observing and driving every machine you run |
 | [Serve the fleet as a gateway](guides/gateway.md) | The whole fleet under one OpenAI-compatible endpoint |
-| [Work a backlog](guides/work-items.md) | A file of work items, worked by one-shot agents at the pace the fleet allows |
+| [Work a backlog](guides/work-items.md) | A file of work items, worked by one-shot agents at the pace the run declares |
 | [Command reference](commands/index.md) | A page per command |
 | [Troubleshooting](troubleshooting.md) | The things that go wrong, and how to tell which |
 | [FAQ](faq.md) | The questions asked most |

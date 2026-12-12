@@ -62,7 +62,7 @@ spinloop logs --node qwen        # its engine's log
 ```
 
 Because such a fleet has no file, it carries none of the settings a fleet file
-supplies — no `prefer`, no wake policy, no `gateway`, no concurrency limits —
+supplies — no `prefer`, no wake policy, no `gateway` —
 and takes each of their defaults. All of them describe how several nodes are
 used, which a fleet of one has no occasion for; put the cloud node in a
 `fleet.yaml` when you want any of them.
@@ -106,8 +106,8 @@ The full format reference — every field, a
 node's [Spinloop source](../fleet-file.md#a-nodes-spinloop-source),
 [cloud nodes](../fleet-file.md#cloud-nodes),
 [`prefer`](../fleet-file.md#spreading-or-consolidating) and
-[`wake`](../fleet-file.md#waking), [tags](../fleet-file.md#tags) and
-[concurrency](../fleet-file.md#concurrency), the [gateway section](../fleet-file.md#gateway),
+[`wake`](../fleet-file.md#waking), [tags](../fleet-file.md#tags), the
+[gateway section](../fleet-file.md#gateway),
 and [tokens](../fleet-file.md#tokens) — is [the `fleet.yaml` file](../fleet-file.md).
 
 ## A node that is down never blanks the view

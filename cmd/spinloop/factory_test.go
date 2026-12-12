@@ -35,6 +35,7 @@ func TestFactoryHelpReadsPerTheCliConventions(t *testing.T) {
 		"-f, --fleet",
 		"-H, --harness",
 		"--create-item-dirs",
+		"--concurrency",
 		"--listen",
 		"-l, --loopback",
 		"--api-token",
@@ -52,7 +53,7 @@ func TestCmdFactory_NeitherFlagNorFileNamesBothWays(t *testing.T) {
 	isolateConfig(t)
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory(nil)
 	if err == nil {
 		t.Fatal("a run with no gateway should fail")
@@ -71,7 +72,7 @@ func TestCmdFactory_AFleetFileWithoutAGatewaySectionNamesIt(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	fleetFileIn(t, dir, "nodes:\n"+node.entry("gpu-box"))
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory(nil)
 	if err == nil || !strings.Contains(err.Error(), "fleet.yaml") || !strings.Contains(err.Error(), "--gateway") {
 		t.Errorf("a file without a gateway section should fail naming the file and the flag, got %v", err)
@@ -86,7 +87,7 @@ func TestCmdFactory_TheSectionsTokenVariableIsHonoured(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	fleetFileIn(t, dir, "gateway:\n  name: the-fleet\n  url: http://gw:4000\n  tokenEnv: ORCH_FILE_TOKEN\nnodes:\n"+node.entry("gpu-box"))
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	t.Setenv("ORCH_FILE_TOKEN", "")
 	t.Setenv("GW_ORCH_TOKEN", "")
 	t.Setenv("OPENAI_API_KEY", "")
@@ -104,8 +105,8 @@ func TestCmdFactory_TheSectionsTokenVariableIsHonoured(t *testing.T) {
 // The fleet file in the working directory names the gateway: with no
 // gateway flag, the run works against the section's address, and the banner
 // names it. The token sits only in the .env beside the file, the way a
-// gateway-routed launch reads it. The item names a tag no node carries, so
-// nothing is launched.
+// gateway-routed launch reads it. The item's directory does not exist, so
+// its launch fails on the directory alone and no agent is run.
 func TestCmdFactory_AFleetFileNamesTheGateway(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("ORCH_FILE_TOKEN", "")
@@ -115,7 +116,7 @@ func TestCmdFactory_AFleetFileNamesTheGateway(t *testing.T) {
 	t.Chdir(dir)
 	fleetFileIn(t, dir, "nodes:\n"+node.entry("gpu-box"))
 	mustWrite(t, filepath.Join(dir, ".env"), "ORCH_FILE_TOKEN=the-token\n")
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  tags:\n    - gpu=a100\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: ./nowhere\n  model: org/m\n")
 
 	srv, ln, err := newGatewayServer("", "127.0.0.1:0", "", "", 0)
 	if err != nil {
@@ -173,7 +174,7 @@ func TestCmdFactory_AnUnsetTokenVariableNamesTheGatewayAndTheVariable(t *testing
 	t.Setenv("GW_ORCH_TOKEN", "")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "--token-env", "GW_ORCH_TOKEN"})
 	if err == nil {
 		t.Fatal("an unset token variable should fail the run")
@@ -192,7 +193,7 @@ func TestCmdFactory_AHarnessWithoutASingleTaskFormNamesIt(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "--harness", "lucinate"})
 	if err == nil || !strings.Contains(err.Error(), "lucinate") {
 		t.Errorf("a harness without a single-task form should fail naming it, got %v", err)
@@ -220,7 +221,7 @@ func TestCmdFactory_AGatewayThatDoesNotAnswerEndsTheRunNamingIt(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l"})
 	if err == nil {
 		t.Fatal("a gateway that does not answer should end the run")
@@ -244,7 +245,7 @@ func TestCmdFactory_AGatewayThatRefusesTheTokenEndsTheRunNamingIt(t *testing.T) 
 	defer srv.Close()
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", srv.URL, "-l"})
 	if err == nil {
 		t.Fatal("a gateway that refuses the token should end the run")
@@ -255,8 +256,9 @@ func TestCmdFactory_AGatewayThatRefusesTheTokenEndsTheRunNamingIt(t *testing.T) 
 }
 
 // The command works against a real gateway on loopback: the banner names the
-// file and the gateway, the loop reads the topology, and the interrupt ends
-// it cleanly. The item names a tag no node carries, so nothing is launched.
+// file and the gateway, the loop works the item against the gateway, and the
+// interrupt ends it cleanly. The item's directory does not exist, so its
+// launch fails on the directory alone and no agent is run.
 func TestCmdFactory_WorksAgainstAGatewayOnLoopback(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "the-token")
@@ -264,7 +266,7 @@ func TestCmdFactory_WorksAgainstAGatewayOnLoopback(t *testing.T) {
 	dir := t.TempDir()
 	fleetFileIn(t, dir, "nodes:\n"+node.entry("gpu-box"))
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  tags:\n    - gpu=a100\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: ./nowhere\n  model: org/m\n")
 
 	srv, ln, err := newGatewayServer("", "127.0.0.1:0", "", "", 0)
 	if err != nil {
@@ -307,10 +309,18 @@ func TestCmdFactory_WorksAgainstAGatewayOnLoopback(t *testing.T) {
 		t.Fatalf("the banner should name the items file and the backlog, got:\n%s", data)
 	}
 
-	// Give the loop a few passes to read the topology and find no match.
-	time.Sleep(200 * time.Millisecond)
-	if st, err := os.ReadFile("work.yaml.state.json"); err == nil && strings.Contains(string(st), `"running"`) {
-		t.Fatalf("an item no node matches should not be launched, state:\n%s", st)
+	// The loop admits the item: the run works it against the gateway knowing
+	// no node, and the launch fails on the missing directory alone.
+	worked := time.Now().Add(10 * time.Second)
+	for time.Now().Before(worked) {
+		if st, err := os.ReadFile("work.yaml.state.json"); err == nil && strings.Contains(string(st), `"failed"`) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	st, err := os.ReadFile("work.yaml.state.json")
+	if err != nil || !strings.Contains(string(st), `"failed"`) {
+		t.Fatalf("the admitted item should be worked and recorded failed on its missing directory, state:\n%s", string(st))
 	}
 
 	interruptSelf(t)
@@ -330,7 +340,7 @@ func TestCmdFactory_LoopbackConflictsWithAnExplicitListen(t *testing.T) {
 	isolateConfig(t)
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--loopback", "--listen", "127.0.0.1:4010"})
 	if err == nil || !strings.Contains(err.Error(), "--loopback") || !strings.Contains(err.Error(), "--listen") {
 		t.Errorf("the conflict should name both flags, got %v", err)
@@ -345,7 +355,7 @@ func TestCmdFactory_RefusesATokenlessNonLoopbackBind(t *testing.T) {
 	t.Setenv(factory.TokenEnvVar, "")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "--listen", "0.0.0.0:4010"})
 	if err == nil {
 		t.Fatal("a tokenless non-loopback bind should be refused")
@@ -365,7 +375,7 @@ func TestCmdFactory_TheAPITokenIsResolvedTheDaemonsWay(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 
 	// The environment: a non-loopback bind with it gets past the refusal,
 	// and the run ends on the gateway, not the token. Every interface on a
@@ -412,8 +422,9 @@ func TestCmdFactory_LoopbackServesTheWorkListWithoutAToken(t *testing.T) {
 	dir := t.TempDir()
 	fleetFileIn(t, dir, "nodes:\n"+node.entry("gpu-box"))
 	t.Chdir(dir)
-	// The item names a tag no node carries, so nothing is launched.
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  tags:\n    - gpu=a100\n")
+	// The item's directory does not exist, so its launch fails on the
+	// directory alone and no agent is run.
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: ./nowhere\n  model: org/m\n")
 
 	srv, ln, err := newGatewayServer("", "127.0.0.1:0", "", "", 0)
 	if err != nil {
@@ -458,20 +469,22 @@ func TestCmdFactory_LoopbackServesTheWorkListWithoutAToken(t *testing.T) {
 	}
 	// Stdout is redirected to a file, not a terminal, so the startup work
 	// list is the plain tab-separated line spinloop work list prints off a
-	// pipe: the item's id and its state, backlog since no node carries the
-	// tag it names.
+	// pipe: the item's id and its state, backlog before the run's first pass.
 	if !strings.Contains(string(data), "a\tbacklog") {
 		t.Fatalf("the startup output should carry the work list, item %q backlog, got:\n%s", "a", data)
 	}
 
-	// A tokenless caller reads the work list while the run works.
+	// A tokenless caller reads the work list while the run works. By now the
+	// run's first pass may have admitted the item — its directory does not
+	// exist, so it is recorded failed — so the answer is checked for the
+	// item, whatever state it has reached.
 	resp, err := http.Get("http://" + apiAddr + "/v1/items")
 	if err != nil {
 		t.Fatalf("the work list API should answer on loopback: %v", err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"a"`) || !strings.Contains(string(body), `"backlog"`) {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"a"`) {
 		t.Fatalf("a tokenless caller should read the work list, got %d: %s", resp.StatusCode, body)
 	}
 
@@ -506,12 +519,13 @@ func TestCmdFactory_StartupShowsARestartsRecoveredState(t *testing.T) {
 	dir := t.TempDir()
 	fleetFileIn(t, dir, "nodes:\n"+node.entry("gpu-box"))
 	t.Chdir(dir)
-	// Both items name a tag no node carries, so neither is launched: the
-	// backlog one stays backlog, and the recorded one keeps its record.
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  tags:\n    - gpu=a100\n"+
-		"- id: b\n  instructions: do\n  dir: .\n  tags:\n    - gpu=a100\n")
+	// Item a is recorded done, so the run does not run it again. Item b is
+	// backlog: the run admits it, and its directory does not exist, so its
+	// launch fails on the directory alone and no agent is run.
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n"+
+		"- id: b\n  instructions: do\n  dir: ./nowhere\n  model: org/m\n")
 	if err := factory.SaveStateFile("work.yaml", map[string]factory.ItemState{
-		"a": {State: factory.StateDone, Node: "gpu-box", EndedAt: "2026-01-01T00:00:00Z"},
+		"a": {State: factory.StateDone, EndedAt: "2026-01-01T00:00:00Z"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -577,7 +591,7 @@ func TestCmdFactory_AnUnrecognisedDispatchBackendNamesIt(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "vm"})
 	if err == nil {
 		t.Fatal("an unrecognised --dispatch should stop the command")
@@ -599,7 +613,7 @@ func TestCmdFactory_FactoryYamlDispatchIsUsedWhenFlagNotGiven(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "dispatch: vm\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l"})
 	if err == nil {
@@ -617,7 +631,7 @@ func TestCmdFactory_ExplicitDispatchFlagWinsOverFactoryYaml(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "dispatch: vm\n")
 	// bare, explicitly, reaches the (unreachable) gateway's own failure —
 	// not factory.yaml's unrecognised value, which --dispatch bare never
@@ -639,7 +653,7 @@ func TestCmdFactory_DispatchDockerChecksTheDaemonAtStartup(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "docker"})
 	if err == nil {
 		t.Fatal("an unreachable docker daemon should stop the command")
@@ -660,7 +674,7 @@ func TestCmdFactory_FactoryYamlEnvCollisionNamesTheVariable(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "env:\n  OPENAI_API_KEY: nope\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l"})
 	if err == nil || !strings.Contains(err.Error(), "OPENAI_API_KEY") {
@@ -678,7 +692,7 @@ func TestCmdFactory_FactoryConfigFlagOverridesTheDefault(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "env:\n  OPENAI_API_KEY: nope\n")
 	mustWrite(t, "other.yaml", "env:\n  FOO: bar\n")
 	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--factory-config", "other.yaml"})
@@ -696,7 +710,7 @@ func TestCmdFactory_FactoryYamlHarnessIsUsedWhenFlagNotGiven(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "harness: not-a-real-harness\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l"})
 	if err == nil {
@@ -714,7 +728,7 @@ func TestCmdFactory_ExplicitHarnessFlagWinsOverFactoryYaml(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "harness: not-a-real-harness\n")
 	// opencode, explicitly, reaches the (unreachable) gateway's own
 	// failure — not factory.yaml's unrecognised value, which an explicit
@@ -732,7 +746,7 @@ func TestCmdFactory_AgentcoreBackendRequiresAProject(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore"})
 	if err == nil {
@@ -763,7 +777,7 @@ func TestCmdFactory_AgentcoreBackendRequiresAHarnessName(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -786,7 +800,7 @@ func TestCmdFactory_FactoryYamlAgentcoreFieldsAreUsedWhenFlagsNotGiven(t *testin
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -819,7 +833,7 @@ func TestCmdFactory_AgentcoreBackendRequiresADeployedProject(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -841,7 +855,7 @@ func TestCmdFactory_ExplicitAgentcoreFlagWinsOverFactoryYaml(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -858,3 +872,61 @@ func TestCmdFactory_ExplicitAgentcoreFlagWinsOverFactoryYaml(t *testing.T) {
 		t.Errorf("the failure should come from the explicit project, got %v", err)
 	}
 }
+
+// The run's pace: --concurrency's total wins over harness.yaml's
+// concurrency total the way --harness and --dispatch win over their fields,
+// and the section's per-tag limits stand whatever the flag says.
+func TestResolveConcurrency_TheFlagWinsOverTheSectionsTotal(t *testing.T) {
+	limits, err := resolveConcurrency(factory.FactoryConfig{
+		Concurrency: &factory.Concurrency{
+			Total: intPtr(5),
+			Tags:  map[string]int{"gpu=a100": 2},
+		},
+	}, 2, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if limits == nil || limits.Total == nil || *limits.Total != 2 {
+		t.Errorf("the flag's total should win, got %+v", limits)
+	}
+	if limits.Tags["gpu=a100"] != 2 {
+		t.Errorf("the section's per-tag limits should stand, got %+v", limits.Tags)
+	}
+}
+
+// Where the flag is absent, harness.yaml's concurrency total stands.
+func TestResolveConcurrency_TheSectionsTotalStandsWhereTheFlagIsAbsent(t *testing.T) {
+	limits, err := resolveConcurrency(factory.FactoryConfig{
+		Concurrency: &factory.Concurrency{Total: intPtr(5)},
+	}, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if limits == nil || limits.Total == nil || *limits.Total != 5 {
+		t.Errorf("the section's total should stand, got %+v", limits)
+	}
+}
+
+// The flag with no section is the whole limit; no section and no flag is no
+// limit at all.
+func TestResolveConcurrency_TheFlagAloneAndNothing(t *testing.T) {
+	limits, err := resolveConcurrency(factory.FactoryConfig{}, 3, true)
+	if err != nil || limits == nil || limits.Total == nil || *limits.Total != 3 {
+		t.Errorf("the flag alone is the limit, got %+v (%v)", limits, err)
+	}
+	limits, err = resolveConcurrency(factory.FactoryConfig{}, 0, false)
+	if err != nil || limits != nil {
+		t.Errorf("no section and no flag is no limit, got %+v (%v)", limits, err)
+	}
+}
+
+// A total the run cannot honour is refused, naming the flag, before an item
+// is worked.
+func TestResolveConcurrency_ARefusedTotalIsNamed(t *testing.T) {
+	_, err := resolveConcurrency(factory.FactoryConfig{}, 0, true)
+	if err == nil || !strings.Contains(err.Error(), "--concurrency") {
+		t.Errorf("a non-positive total should be refused naming the flag, got %v", err)
+	}
+}
+
+func intPtr(n int) *int { return &n }

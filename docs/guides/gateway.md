@@ -29,7 +29,7 @@ The same gateway can be hosted on AWS Lambda instead of on a machine — see
 | `GET /v1/models` | What a request can reach: what running nodes serve, plus what a woken stopped node would start with — each item carrying the context size the gateway knows for that model |
 | `POST /v1/chat/completions` | Routed to the node serving the request's `model` |
 | `POST /v1/completions` | The same, for the completions endpoint |
-| `GET /v1/fleet` | The fleet's topology — what the [factory](work-items.md) reads |
+| `GET /v1/fleet` | The fleet's topology — what the fleet dashboard and `gateway show` read |
 
 The body goes out unmodified and streamed replies flush as they are produced.
 The caller's authorisation never travels past the gateway: the engine is
@@ -160,5 +160,5 @@ gains for it.
 
 - [`spinloop gateway`](../commands/gateway.md) — the full reference
 - [`spinloop gateway`](../commands/gateway.md#hosting-it-on-aws-lambda) — the Lambda hosting path, and `show` for the deployed gateway's URL and diagnostics
-- [Work a backlog](work-items.md) — one-shot agents against the gateway, at the fleet's declared pace
+- [Work a backlog](work-items.md) — one-shot agents against the gateway, at the pace the run declares
 - [The `Spinloop` file](../spinloop-file.md#running-the-model-on-another-machine-you-own) — the `fleet` and `gateway` fields

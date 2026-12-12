@@ -2,60 +2,67 @@ package factory
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"strings"
 	"time"
 )
 
-// gatewayTimeout bounds one topology read: the gateway's own worst case is a
-// single fan-out over its fleet, so this is room for the read, not a second
-// opinion on the fleet.
-var gatewayTimeout = 30 * time.Second
+// gatewayTimeout bounds one health check: the check is the gateway's
+// liveness and nothing else, so it gets a short bound — a gateway that
+// hangs is as gone as one that refuses.
+var gatewayTimeout = 10 * time.Second
 
-// GatewayTopologist is the Topologist the command runs on: the fleet's
-// gateway, read at its topology endpoint. The gateway is the factory's
-// only view of the fleet, so an error from Topology is the gateway not
+// Health is the run's one contact with the fleet: whether the gateway it
+// dispatches to answers. The run reads no topology from the gateway and
+// holds no fact about the fleet's nodes — the gateway routes each agent's
+// requests by the model they name — so the health check is the whole of
+// the run's knowledge that the fleet is there to serve them.
+type Health interface {
+	// Healthy reports whether the gateway answers. An error means the
+	// gateway did not answer — the run's contract ends on it, naming the
+	// gateway.
+	Healthy(ctx context.Context) error
+}
+
+// GatewayHealth is the Health the command runs on: the gateway the run
+// dispatches to, checked at its health endpoint. The gateway is the run's
+// only contact with the fleet, so an error from Healthy is the gateway not
 // answering, and the run's contract ends on it, naming the gateway.
-type GatewayTopologist struct {
+type GatewayHealth struct {
 	// Gateway is the gateway's address, as the command was given it.
 	Gateway string
 	// Token is the gateway's bearer token, resolved by the caller.
 	Token string
-	// Client issues the reads; a variable so a test stands in.
+	// Client issues the checks; a variable so a test stands in.
 	Client *http.Client
 }
 
-// NewGatewayTopologist builds the topologist pointed at the gateway, holding
-// the token it presents.
-func NewGatewayTopologist(gateway, token string) *GatewayTopologist {
-	return &GatewayTopologist{
+// NewGatewayHealth builds the health checker pointed at the gateway,
+// holding the token it presents.
+func NewGatewayHealth(gateway, token string) *GatewayHealth {
+	return &GatewayHealth{
 		Gateway: gateway,
 		Token:   token,
 		Client:  &http.Client{Timeout: gatewayTimeout},
 	}
 }
 
-// Topology reads the fleet's current topology from the gateway.
-func (g *GatewayTopologist) Topology(ctx context.Context) (Topology, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(g.Gateway, "/")+"/v1/fleet", nil)
+// Healthy reports whether the gateway answers its health endpoint. The
+// check is liveness of the endpoint the run dispatches to, not fleet
+// state: it contacts no node and reads nothing about the fleet.
+func (g *GatewayHealth) Healthy(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.Gateway+"/health", nil)
 	if err != nil {
-		return Topology{}, fmt.Errorf("the gateway %s is not an address: %v", g.Gateway, err)
+		return fmt.Errorf("the gateway %s is not an address: %v", g.Gateway, err)
 	}
 	req.Header.Set("Authorization", "Bearer "+g.Token)
 	resp, err := g.Client.Do(req)
 	if err != nil {
-		return Topology{}, err
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return Topology{}, fmt.Errorf("the gateway %s answered %s", g.Gateway, resp.Status)
+		return fmt.Errorf("the gateway %s answered %s", g.Gateway, resp.Status)
 	}
-	var topo Topology
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&topo); err != nil {
-		return Topology{}, fmt.Errorf("the gateway %s's topology is not a record: %v", g.Gateway, err)
-	}
-	return topo, nil
+	return nil
 }

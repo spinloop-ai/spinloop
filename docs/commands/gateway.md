@@ -284,7 +284,7 @@ default. A model the gateway reports no size for is listed unlimited. See
 | `GET /v1/models` | The OpenAI list of what a request can reach: what the running nodes report (the served name when a node reports one, else the model id), and, for a stopped node [waking can reach](#waking-a-node), the model it would start with — its own Spinloop source for a `kind: daemon` node, its own stats reply for a `kind: cloud` one. Each item carries the context size the gateway knows for that model — the running node's own report, or the size the config a stopped node would start with declares — where it knows one; an extra field, which OpenAI-compatible clients ignore. Duplicates once. Nothing reachable is an empty list, not an error. |
 | `POST /v1/chat/completions` | Routed to the node serving the request's `model`, the way a launch routes. |
 | `POST /v1/completions` | The same, for the completions endpoint. |
-| `GET /v1/fleet` | The fleet's [topology](#the-fleets-topology) — what a [`spinloop factory`](factory.md) reads to work its backlog. |
+| `GET /v1/fleet` | The fleet's [topology](#the-fleets-topology) — what the fleet dashboard and `gateway show` read. |
 
 A request naming no `model` is refused saying so, and a path the gateway does
 not serve is refused with a `404` naming the ones it does.
@@ -334,14 +334,14 @@ engine reports one, else the model id), whether it has answered its own health
 check, when it last did work — and, for a node that is not running, the model
 a request would start it with, where the node describes one and
 [waking is allowed](../fleet-file.md#waking) for it. The file's `wake` and
-`prefer` settings and its [concurrency](../fleet-file.md#concurrency) limits ride
-along, each absent where the file declares none. A node that does not answer
-is reported in its place — the way the fleet's own views report it — rather
-than failing the whole reply.
+`prefer` settings ride along, each absent where the file declares none. A node
+that does not answer is reported in its place — the way the fleet's own views
+report it — rather than failing the whole reply.
 
 It is behind the [gateway's token](#the-gateways-token) like everything else it
-serves, and it is the [`spinloop factory`](factory.md)'s only view
-of the fleet: the factory takes no fleet file of its own.
+serves, and it is the fleet dashboard's and `gateway show`'s view of the fleet.
+The [`spinloop factory`](factory.md) reads none of it: the run knows
+no node, and works its items against the gateway by the model they name.
 
 ### Waking a node
 

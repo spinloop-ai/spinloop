@@ -87,23 +87,23 @@ type workBoardAction struct {
 	since time.Time
 }
 
-// workBoardForm is the add form: five fields, the cursor on one of them,
+// workBoardForm is the add form: six fields, the cursor on one of them,
 // and — where the API refused the last send — the refusal itself, kept
 // visibly for the corrected send to replace.
 type workBoardForm struct {
-	fields []textinput.Model // id, instructions, dir, tags, priority — workFormLabel's order
+	fields []textinput.Model // id, instructions, dir, model, tags, priority — workFormLabel's order
 	cursor int               // the field taking keystrokes
 	err    string            // the API's refusal of the last send; cleared by the next
 }
 
 // The form's fields, in the order the form draws them and the labels it
-// draws beside them. Required marks the three an item cannot do without —
+// draws beside them. Required marks the four an item cannot do without —
 // a mark, not a validator: the API stays the only judge of an item's
 // shape, and says so itself.
 var (
-	workFormLabels   = []string{"id*", "instructions*", "dir*", "tags", "priority"}
+	workFormLabels   = []string{"id*", "instructions*", "dir*", "model*", "tags", "priority"}
 	workFormPromptW  = 13
-	workFormPriority = 4 // the index of the one field the form guards itself
+	workFormPriority = 5 // the index of the one field the form guards itself
 )
 
 // newWorkBoardForm builds the form with its inputs sized and blink off:
@@ -157,13 +157,14 @@ func (f *workBoardForm) values() (workAddBody, error) {
 		priority = n
 	}
 	var tags []string
-	if v := strings.Join(strings.Fields(f.fields[3].Value()), " "); v != "" {
+	if v := strings.Join(strings.Fields(f.fields[4].Value()), " "); v != "" {
 		tags = strings.Fields(v)
 	}
 	return workAddBody{
 		ID:           f.fields[0].Value(),
 		Instructions: f.fields[1].Value(),
 		Dir:          f.fields[2].Value(),
+		Model:        f.fields[3].Value(),
 		Tags:         tags,
 		Priority:     priority,
 	}, nil

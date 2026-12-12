@@ -21,10 +21,8 @@ const (
 type ItemState struct {
 	// State is one of running, done, failed — backlog has no record.
 	State string `json:"state"`
-	// Why is the record's reason: the failure's text for a failed item,
-	// the node's name for a running one.
-	Why  string `json:"why,omitempty"`
-	Node string `json:"node,omitempty"`
+	// Why is the record's reason: the failure's text for a failed item.
+	Why string `json:"why,omitempty"`
 	// StartedAt and EndedAt are RFC 3339, set as the item moves.
 	StartedAt string `json:"startedAt,omitempty"`
 	EndedAt   string `json:"endedAt,omitempty"`

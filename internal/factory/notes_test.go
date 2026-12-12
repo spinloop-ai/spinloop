@@ -129,20 +129,19 @@ func TestNoteState_AFailedAppendIsReported(t *testing.T) {
 
 func TestWorkList_TheLaunchIsNoted(t *testing.T) {
 	pinNoteClock(t, "2026-12-06T12:00:00Z")
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	factory, _ := holdingFactory()
 	rec := &launchRecorder{factory: factory}
 	itemDir := t.TempDir()
 	wl, store, _ := noteWorkList(t, h, rec, itemsFile(itemSpec{id: "a", dir: itemDir}))
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 1 {
 		t.Fatalf("the item should be in flight, got %d launches", rec.launchCount())
 	}
 	log := readNoteLog(t, store.LogPath("a"))
-	if !strings.HasPrefix(log, "spinloop: 2026-12-06T12:00:00Z a: running on n, session ses_") {
-		t.Errorf("the launch should be noted with its node and session, got %q", log)
+	if !strings.HasPrefix(log, "spinloop: 2026-12-06T12:00:00Z a: running against org/m, session ses_") {
+		t.Errorf("the launch should be noted with its model and session, got %q", log)
 	}
 	// The item's own copy is written when the agent ends, so a launch —
 	// made before the first end — finds none to update, and creates none.
@@ -153,7 +152,6 @@ func TestWorkList_TheLaunchIsNoted(t *testing.T) {
 
 func TestWorkList_TheEndIsNotedAfterTheAgentsOutput(t *testing.T) {
 	pinNoteClock(t, "2026-12-06T12:00:00Z")
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	factory, end := holdingFactory()
 	rec := &launchRecorder{factory: factory}
@@ -164,7 +162,7 @@ func TestWorkList_TheEndIsNotedAfterTheAgentsOutput(t *testing.T) {
 	if err := os.WriteFile(store.LogPath("a"), []byte("the agent's output\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	end(0)
 	waitState(t, wl, "a", StateDone)
 
@@ -175,7 +173,7 @@ func TestWorkList_TheEndIsNotedAfterTheAgentsOutput(t *testing.T) {
 	if lines[0] != "the agent's output" {
 		t.Errorf("the agent's output should stand first, got %q", lines[0])
 	}
-	if !strings.HasPrefix(lines[1], "spinloop: 2026-12-06T12:00:00Z a: running on n, session ses_") {
+	if !strings.HasPrefix(lines[1], "spinloop: 2026-12-06T12:00:00Z a: running against org/m, session ses_") {
 		t.Errorf("the launch note should follow the output, got %q", lines[1])
 	}
 	if lines[2] != "spinloop: 2026-12-06T12:00:00Z a: done" {
@@ -185,14 +183,13 @@ func TestWorkList_TheEndIsNotedAfterTheAgentsOutput(t *testing.T) {
 
 func TestWorkList_AFailedEndIsNotedWithItsWhy(t *testing.T) {
 	pinNoteClock(t, "2026-12-06T12:00:00Z")
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
 		return newFakeChild(errors.New("the agent ended in error"), nil), nil
 	}}
 	wl, store, _ := noteWorkList(t, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	waitState(t, wl, "a", StateFailed)
 
 	want := "spinloop: 2026-12-06T12:00:00Z a: failed: the agent ended in error\n"
@@ -203,7 +200,6 @@ func TestWorkList_AFailedEndIsNotedWithItsWhy(t *testing.T) {
 
 func TestWorkList_AFailedLaunchIsNotedWithItsCause(t *testing.T) {
 	pinNoteClock(t, "2026-12-06T12:00:00Z")
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
 		return newFakeChild(nil, nil), nil
@@ -211,7 +207,7 @@ func TestWorkList_AFailedLaunchIsNotedWithItsCause(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	wl, store, _ := noteWorkList(t, h, rec, itemsFile(itemSpec{id: "a", dir: missing}))
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if v := wl.List()[0]; v.State != StateFailed {
 		t.Fatalf("the item should be failed, got %+v", v)
 	}
@@ -227,7 +223,6 @@ func TestWorkList_AFailedLaunchIsNotedWithItsCause(t *testing.T) {
 
 func TestWorkList_AnAbortIsNotedAfterTheAgentsOutput(t *testing.T) {
 	pinNoteClock(t, "2026-12-06T12:00:00Z")
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	factory, _ := holdingFactory()
 	rec := &launchRecorder{factory: factory}
@@ -238,7 +233,7 @@ func TestWorkList_AnAbortIsNotedAfterTheAgentsOutput(t *testing.T) {
 	if err := os.WriteFile(store.LogPath("a"), []byte("the agent's output\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if err := RequestAbort(path, "a"); err != nil {
 		t.Fatal(err)
 	}
@@ -280,13 +275,12 @@ func TestWorkList_ARetryIsNoted(t *testing.T) {
 
 func TestWorkList_AnInterruptIsNoted(t *testing.T) {
 	pinNoteClock(t, "2026-12-06T12:00:00Z")
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	factory, _ := holdingFactory()
 	rec := &launchRecorder{factory: factory}
 	wl, store, _ := noteWorkList(t, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if err := wl.shutdown(); err != nil {
 		t.Fatal(err)
 	}
@@ -301,14 +295,13 @@ func TestWorkList_AnInterruptIsNoted(t *testing.T) {
 
 func TestWorkList_TheItemCopyStaysInStep(t *testing.T) {
 	pinNoteClock(t, "2026-12-06T12:00:00Z")
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	factory, end := holdingFactory()
 	rec := &launchRecorder{factory: factory}
 	itemDir := t.TempDir()
 	wl, store, _ := noteWorkList(t, h, rec, itemsFile(itemSpec{id: "a", dir: itemDir}))
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	// The agent ends and its kept output is copied into the item's own
 	// directory, the way logCopyChild writes it.
 	data, err := os.ReadFile(store.LogPath("a"))
@@ -335,7 +328,7 @@ func TestStore_TheRecoveryIsNotedInTheItemsLog(t *testing.T) {
 	pinNoteClock(t, "2026-12-06T12:00:00Z")
 	path := writeItems(t, itemsFile(itemSpec{id: "a", dir: "./a"}))
 	writeState(t, path, stateFile{Items: map[string]ItemState{
-		"a": {State: StateRunning, Node: "n1"},
+		"a": {State: StateRunning},
 	}})
 
 	store, err := OpenStore(path)

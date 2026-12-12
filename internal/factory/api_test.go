@@ -129,8 +129,8 @@ func TestAPI_TheWorkListShowsEveryItemWithItsRecord(t *testing.T) {
 		itemSpec{id: "b", instr: "do b", dir: "./b"},
 		itemSpec{id: "c", instr: "do c", dir: "./c"},
 	), func(s *memStore) {
-		s.seedRecord("b", ItemState{State: StateRunning, Node: "n1", StartedAt: "2026-01-01T00:00:00Z"})
-		s.seedRecord("c", ItemState{State: StateFailed, Node: "n1", Why: "the agent ended in error", StartedAt: "2026-01-01T00:00:00Z", EndedAt: "2026-01-01T00:10:00Z"})
+		s.seedRecord("b", ItemState{State: StateRunning, StartedAt: "2026-01-01T00:00:00Z"})
+		s.seedRecord("c", ItemState{State: StateFailed, Why: "the agent ended in error", StartedAt: "2026-01-01T00:00:00Z", EndedAt: "2026-01-01T00:10:00Z"})
 	})
 	srv := workListServer(t, wl, "")
 	defer srv.Close()
@@ -158,10 +158,10 @@ func TestAPI_TheWorkListShowsEveryItemWithItsRecord(t *testing.T) {
 	if a["instructions"] != "do a" || a["dir"] != "./a" {
 		t.Errorf("the item's fields are the file's, got %s", raw)
 	}
-	// Running with its node and its start.
+	// Running with its model and its start.
 	b := data[1].(map[string]any)
-	if b["state"] != StateRunning || b["node"] != "n1" || b["startedAt"] != "2026-01-01T00:00:00Z" {
-		t.Errorf("a running item shows its node and its start, got %s", raw)
+	if b["state"] != StateRunning || b["model"] != "org/m" || b["startedAt"] != "2026-01-01T00:00:00Z" {
+		t.Errorf("a running item shows its model and its start, got %s", raw)
 	}
 	// Failed with its end and its why.
 	c := data[2].(map[string]any)
@@ -328,7 +328,7 @@ func TestAPI_AnAddedItemEntersTheBacklog(t *testing.T) {
 	defer srv.Close()
 
 	code, raw := apiDo(t, srv, "", http.MethodPost, "/v1/items",
-		`{"id":"b","instructions":"do b","dir":"./b","tags":["gpu=a100"],"priority":3}`)
+		`{"id":"b","instructions":"do b","dir":"./b","model":"org/m","tags":["gpu=a100"],"priority":3}`)
 	if code != http.StatusCreated {
 		t.Fatalf("an add the file accepts is created, got %d: %s", code, raw)
 	}
@@ -357,7 +357,7 @@ func TestAPI_ADuplicateIDIsRefusedNamingIt(t *testing.T) {
 	defer srv.Close()
 
 	code, raw := apiDo(t, srv, "", http.MethodPost, "/v1/items",
-		`{"id":"a","instructions":"again","dir":"./a"}`)
+		`{"id":"a","instructions":"again","dir":"./a","model":"org/m"}`)
 	if code != http.StatusConflict || !strings.Contains(raw, `\"a\"`) {
 		t.Fatalf("a duplicate id is refused, naming it, got %d: %s", code, raw)
 	}
@@ -373,21 +373,21 @@ func TestAPI_AFinishedIDIsRefusedNamingTheRecord(t *testing.T) {
 	// record refusal is for.
 	wl, _, path := testWorkList(t, itemsFile(itemSpec{id: "b", instr: "do b", dir: "./b"}),
 		func(s *memStore) {
-			s.seedRecord("a", ItemState{State: StateDone, Node: "n1", EndedAt: "2026-01-01T00:10:00Z"})
+			s.seedRecord("a", ItemState{State: StateDone, EndedAt: "2026-01-01T00:10:00Z"})
 		})
 	srv := workListServer(t, wl, "")
 	defer srv.Close()
 
 	code, raw := apiDo(t, srv, "", http.MethodPost, "/v1/items",
-		`{"id":"a","instructions":"again","dir":"./a"}`)
+		`{"id":"a","instructions":"again","dir":"./a","model":"org/m"}`)
 	if code != http.StatusConflict || !strings.Contains(raw, "done") {
 		t.Fatalf("an id the state records done is refused, naming the record, got %d: %s", code, raw)
 	}
 	wl.mu.Lock()
-	wl.records["a"] = ItemState{State: StateFailed, Node: "n1", Why: "it failed"}
+	wl.records["a"] = ItemState{State: StateFailed, Why: "it failed"}
 	wl.mu.Unlock()
 	code, raw = apiDo(t, srv, "", http.MethodPost, "/v1/items",
-		`{"id":"a","instructions":"again","dir":"./a"}`)
+		`{"id":"a","instructions":"again","dir":"./a","model":"org/m"}`)
 	if code != http.StatusConflict || !strings.Contains(raw, "failed") {
 		t.Fatalf("an id the state records failed is refused, naming the record, got %d: %s", code, raw)
 	}
@@ -403,10 +403,11 @@ func TestAPI_ANInvalidAddIsRefusedNamingTheFault(t *testing.T) {
 	defer srv.Close()
 
 	for name, body := range map[string]string{
-		"no id":           `{"instructions":"do","dir":"./b"}`,
-		"no instructions": `{"id":"b","dir":"./b"}`,
-		"no directory":    `{"id":"b","instructions":"do"}`,
-		"bad tag":         `{"id":"b","instructions":"do","dir":"./b","tags":["notatag"]}`,
+		"no id":           `{"instructions":"do","dir":"./b","model":"org/m"}`,
+		"no instructions": `{"id":"b","dir":"./b","model":"org/m"}`,
+		"no directory":    `{"id":"b","instructions":"do","model":"org/m"}`,
+		"no model":        `{"id":"b","instructions":"do","dir":"./b"}`,
+		"bad tag":         `{"id":"b","instructions":"do","dir":"./b","model":"org/m","tags":["notatag"]}`,
 		"not json":        `not: [a json body`,
 	} {
 		code, raw := apiDo(t, srv, "", http.MethodPost, "/v1/items", body)
@@ -421,7 +422,7 @@ func TestAPI_ARemovalTakesTheItemItsRecordAndItsOutput(t *testing.T) {
 		itemSpec{id: "a", instr: "do a", dir: "./a"},
 		itemSpec{id: "b", instr: "do b", dir: "./b"},
 	), func(s *memStore) {
-		s.seedRecord("a", ItemState{State: StateDone, Node: "n1"})
+		s.seedRecord("a", ItemState{State: StateDone})
 	})
 	if err := os.WriteFile(store.LogPath("a"), []byte("the agent's output"), 0o600); err != nil {
 		t.Fatal(err)
@@ -525,10 +526,10 @@ func TestAPI_ARemovalItCannotMakeIsRefused(t *testing.T) {
 		func(s *memStore) {
 			// A running item: the refusal names it and the abort that goes
 			// first.
-			s.seedRecord("a", ItemState{State: StateRunning, Node: "n1"})
+			s.seedRecord("a", ItemState{State: StateRunning})
 		})
 	wl.mu.Lock()
-	wl.inflight["a"] = &flight{item: Item{ID: "a"}, node: Node{Name: "n1"}, child: newFakeChild(nil, make(chan struct{})), done: make(chan struct{})}
+	wl.inflight["a"] = &flight{item: Item{ID: "a"}, child: newFakeChild(nil, make(chan struct{})), done: make(chan struct{})}
 	wl.mu.Unlock()
 
 	srv := workListServer(t, wl, "")
@@ -547,10 +548,10 @@ func TestAPI_ARemovalItCannotMakeIsRefused(t *testing.T) {
 func TestAPI_AnAbortReturnsTheItemToTheBacklog(t *testing.T) {
 	wl, store, path := testWorkList(t, itemsFile(itemSpec{id: "a", instr: "do a", dir: "./a"}),
 		func(s *memStore) {
-			s.seedRecord("a", ItemState{State: StateRunning, Node: "n1"})
+			s.seedRecord("a", ItemState{State: StateRunning})
 		})
 	child := newFakeChild(nil, make(chan struct{}))
-	fl := &flight{item: Item{ID: "a"}, node: Node{Name: "n1"}, child: child, done: make(chan struct{})}
+	fl := &flight{item: Item{ID: "a"}, child: child, done: make(chan struct{})}
 	wl.mu.Lock()
 	wl.inflight["a"] = fl
 	wl.mu.Unlock()
@@ -595,7 +596,7 @@ func TestAPI_AnAbortOfANonRunningItemIsRefused(t *testing.T) {
 	}
 	// Done: the refusal names the record's state.
 	wl.mu.Lock()
-	wl.records["a"] = ItemState{State: StateDone, Node: "n1"}
+	wl.records["a"] = ItemState{State: StateDone}
 	wl.mu.Unlock()
 	code, raw = apiDo(t, srv, "", http.MethodPost, "/v1/items/a/abort", "")
 	if code != http.StatusConflict || !strings.Contains(raw, StateDone) {
@@ -619,7 +620,7 @@ func TestAPI_AnAbortOfANonRunningItemIsRefused(t *testing.T) {
 func TestAPI_ARetryReturnsAFailedItemToTheBacklog(t *testing.T) {
 	wl, store, path := testWorkList(t, itemsFile(itemSpec{id: "a", instr: "do a", dir: "./a"}),
 		func(s *memStore) {
-			s.seedRecord("a", ItemState{State: StateFailed, Why: "it failed", Node: "n1"})
+			s.seedRecord("a", ItemState{State: StateFailed, Why: "it failed"})
 		})
 	before, err := os.ReadFile(path)
 	if err != nil {
@@ -661,7 +662,7 @@ func TestAPI_ARetryOfAnItemThatHasNotFailedIsRefused(t *testing.T) {
 	}
 	for _, state := range []string{StateDone, StateRunning} {
 		wl.mu.Lock()
-		wl.records["a"] = ItemState{State: state, Node: "n1"}
+		wl.records["a"] = ItemState{State: state}
 		wl.mu.Unlock()
 		code, raw = apiDo(t, srv, "", http.MethodPost, "/v1/items/a/retry", "")
 		if code != http.StatusConflict || !strings.Contains(raw, state) {
@@ -815,8 +816,7 @@ func TestWorkList_APrioritySetKeepsTheItemOtherwiseUntouched(t *testing.T) {
 
 // A retried item is admitted again by the run's loop, like any backlog item.
 func TestWorkList_ARetriedItemIsAdmittedAgain(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}})
+	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	var mu sync.Mutex
 	launches := 0
@@ -852,7 +852,7 @@ func TestWorkList_ARetriedItemIsAdmittedAgain(t *testing.T) {
 		done <- Run(ctx, Config{
 			Gateway:    "http://gateway:4000",
 			ItemsPath:  path,
-			Topologist: topo,
+			Health:     health,
 			Dispatcher: d,
 			Tick:       2 * time.Millisecond,
 			WorkList:   wl,
@@ -880,8 +880,7 @@ func TestWorkList_ARetriedItemIsAdmittedAgain(t *testing.T) {
 // driving the same work list. The shared state must stay consistent under
 // both, so the test runs under -race and leaves the work list to check.
 func TestWorkList_TheLoopAndTheAPIShareOneState(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}})
+	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
 		return newFakeChild(nil, nil), nil
@@ -907,7 +906,7 @@ func TestWorkList_TheLoopAndTheAPIShareOneState(t *testing.T) {
 		done <- Run(ctx, Config{
 			Gateway:    "http://gateway:4000",
 			ItemsPath:  path,
-			Topologist: topo,
+			Health:     health,
 			Dispatcher: d,
 			Tick:       2 * time.Millisecond,
 			WorkList:   wl,
@@ -928,7 +927,7 @@ func TestWorkList_TheLoopAndTheAPIShareOneState(t *testing.T) {
 		defer wg.Done()
 		for i := 0; i < 15; i++ {
 			id := fmt.Sprintf("x%d", i)
-			if err := wl.Add(Item{ID: id, Instructions: "do", Dir: dir}); err != nil {
+			if err := wl.Add(Item{ID: id, Instructions: "do", Dir: dir, Model: "org/m"}); err != nil {
 				t.Errorf("an add from the API is accepted: %v", err)
 				return
 			}
@@ -1001,8 +1000,7 @@ func TestAPI_EveryCallIsLoggedWithItsOutcome(t *testing.T) {
 // again, and a remove the API accepts leaves the file, the state, and the
 // output all without the item.
 func TestAPI_TheRunsChangesReachTheRun(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}})
+	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	// A child that holds where its instructions say hold; the rest end at
 	// once.
@@ -1040,7 +1038,7 @@ func TestAPI_TheRunsChangesReachTheRun(t *testing.T) {
 		done <- Run(ctx, Config{
 			Gateway:    "http://gateway:4000",
 			ItemsPath:  path,
-			Topologist: topo,
+			Health:     health,
 			Dispatcher: d,
 			Tick:       2 * time.Millisecond,
 			WorkList:   wl,
@@ -1053,7 +1051,7 @@ func TestAPI_TheRunsChangesReachTheRun(t *testing.T) {
 	}
 	// An add over the API is worked to done, like any item the run reads.
 	code, raw := apiDo(t, srv, "", http.MethodPost, "/v1/items",
-		fmt.Sprintf(`{"id":"b","instructions":"do b","dir":"%s"}`, dir))
+		fmt.Sprintf(`{"id":"b","instructions":"do b","dir":"%s","model":"org/m"}`, dir))
 	if code != http.StatusCreated {
 		t.Fatalf("the add is accepted: %d: %s", code, raw)
 	}
@@ -1062,7 +1060,7 @@ func TestAPI_TheRunsChangesReachTheRun(t *testing.T) {
 	}
 	// An item the agent holds: it goes running, and stays there.
 	code, raw = apiDo(t, srv, "", http.MethodPost, "/v1/items",
-		fmt.Sprintf(`{"id":"c","instructions":"hold the line","dir":"%s"}`, dir))
+		fmt.Sprintf(`{"id":"c","instructions":"hold the line","dir":"%s","model":"org/m"}`, dir))
 	if code != http.StatusCreated {
 		t.Fatalf("the add is accepted: %d: %s", code, raw)
 	}

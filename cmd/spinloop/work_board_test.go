@@ -93,7 +93,8 @@ func (a *wbAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		a.items = append(a.items, factory.ItemView{
 			ID: body.ID, Instructions: body.Instructions, Dir: body.Dir,
-			Tags: body.Tags, Priority: body.Priority, State: factory.StateBacklog,
+			Model: body.Model,
+			Tags:  body.Tags, Priority: body.Priority, State: factory.StateBacklog,
 		})
 		out(http.StatusOK, map[string]any{"ok": true})
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/retry"):
@@ -107,7 +108,7 @@ func (a *wbAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				a.items[i].State = factory.StateBacklog
-				a.items[i].Node, a.items[i].EndedAt, a.items[i].Why = "", "", ""
+				a.items[i].EndedAt, a.items[i].Why = "", ""
 				out(http.StatusOK, map[string]any{"ok": true})
 				return
 			}
@@ -146,7 +147,6 @@ func (a *wbAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				a.items[i].State = factory.StateBacklog
-				a.items[i].Node = ""
 				out(http.StatusOK, map[string]any{"ok": true})
 				return
 			}
@@ -322,10 +322,9 @@ var wbANSI = regexp.MustCompile("\x1b\\[[0-9;]*m")
 func wbPlain(s string) string { return wbANSI.ReplaceAllString(s, "") }
 
 func wbItem(id, state string) factory.ItemView {
-	v := factory.ItemView{ID: id, Instructions: "do the " + id, Dir: "./" + id, State: state}
+	v := factory.ItemView{ID: id, Instructions: "do the " + id, Dir: "./" + id, State: state, Model: "org/" + id}
 	switch state {
 	case factory.StateRunning:
-		v.Node = "node-1"
 		v.StartedAt = time.Unix(1700000000, 0).Add(-125 * time.Second).UTC().Format(time.RFC3339)
 	case factory.StateDone, factory.StateFailed:
 		v.EndedAt = time.Unix(1700000000, 0).Add(-40 * time.Minute).UTC().Format(time.RFC3339)
@@ -510,7 +509,7 @@ func TestWorkBoard_PriorityThatCouldNotParseIsCaughtBeforeTheAPI(t *testing.T) {
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "n")
-	wbKeys(t, m, "later", "enter", "someday", "enter", "./d", "enter", "enter", "1-3")
+	wbKeys(t, m, "later", "enter", "someday", "enter", "./d", "enter", "enter", "enter", "1-3")
 	cmd := wbKeys(t, m, "enter") // the filter allows 1-3; the parser does not
 	if cmd != nil {
 		t.Error("an unparseable priority was sent to the API")
@@ -685,8 +684,13 @@ func TestWorkBoard_ColumnsHoldTheirStatesWithCounts(t *testing.T) {
 	}
 }
 
-func TestWorkBoard_RunningCardCarriesNodeElapsedAndStateColour(t *testing.T) {
-	a := newWBAPI(t, []factory.ItemView{wbItem("crank", factory.StateRunning)}, nil)
+func TestWorkBoard_RunningCardCarriesModelElapsedAndStateColour(t *testing.T) {
+	// The item carries a short model: the card's meta line clips to the
+	// card's width, and this test's board is narrow enough that the state
+	// word, the model and the elapsed must all fit inside it together.
+	item := wbItem("crank", factory.StateRunning)
+	item.Model = "org/m"
+	a := newWBAPI(t, []factory.ItemView{item}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	view := m.View()
@@ -694,8 +698,8 @@ func TestWorkBoard_RunningCardCarriesNodeElapsedAndStateColour(t *testing.T) {
 		t.Error("a running card does not carry the amber the work list gives running")
 	}
 	plain := wbPlain(view)
-	if !strings.Contains(plain, "node-1") {
-		t.Errorf("running card missing node:\n%s", plain)
+	if !strings.Contains(plain, "org/m") {
+		t.Errorf("running card missing the model it runs against:\n%s", plain)
 	}
 	if !strings.Contains(plain, "2m 5s") {
 		t.Errorf("running card missing elapsed:\n%s", plain)
@@ -1358,7 +1362,7 @@ func TestWorkBoard_FormOpensSizedAndStill(t *testing.T) {
 		}
 	}
 	view := wbPlain(m.View())
-	for _, want := range []string{"new work item", "id*", "instructions*", "dir*", "tags", "priority", "❯"} {
+	for _, want := range []string{"new work item", "id*", "instructions*", "dir*", "model*", "tags", "priority", "❯"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("form missing %q:\n%s", want, view)
 		}
@@ -1375,7 +1379,7 @@ func TestWorkBoard_PriorityFieldTakesOnlyNumbers(t *testing.T) {
 	wbRound(t, m)
 	wbKeys(t, m, "n")
 	calls := len(a.calls)
-	wbKeys(t, m, "down", "down", "down", "down") // to priority
+	wbKeys(t, m, "down", "down", "down", "down", "down") // to priority
 	wbKeys(t, m, "12")
 	wbKeys(t, m, "abc")
 	wbKeys(t, m, "3")
@@ -1392,7 +1396,7 @@ func TestWorkBoard_FormAddsEndToEnd(t *testing.T) {
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "n")
-	wbKeys(t, m, "karma", "enter", "make it so", "enter", "./repo", "enter", "enter")
+	wbKeys(t, m, "karma", "enter", "make it so", "enter", "./repo", "enter", "org/model", "enter", "enter")
 	cmd := wbKeys(t, m, "7", "enter") // enter on the last field sends
 	if cmd == nil {
 		t.Fatal("the last enter sent nothing")
@@ -1402,7 +1406,7 @@ func TestWorkBoard_FormAddsEndToEnd(t *testing.T) {
 		t.Fatal("the send reached no POST")
 	}
 	body := a.lastBody()
-	if body.ID != "karma" || body.Instructions != "make it so" || body.Dir != "./repo" || body.Priority != 7 {
+	if body.ID != "karma" || body.Instructions != "make it so" || body.Dir != "./repo" || body.Model != "org/model" || body.Priority != 7 {
 		t.Errorf("the API was sent %+v", body)
 	}
 	if m.formOpen {
@@ -1422,7 +1426,7 @@ func TestWorkBoard_FormRefusalIsCorrectedInPlace(t *testing.T) {
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	wbKeys(t, m, "n")
-	wbKeys(t, m, "dup", "enter", "again", "enter", "./d", "enter", "enter")
+	wbKeys(t, m, "dup", "enter", "again", "enter", "./d", "enter", "enter", "enter")
 	cmd := wbKeys(t, m, "enter") // send with the id the list already carries
 	if cmd == nil {
 		t.Fatal("the first enter sent nothing")
@@ -1436,9 +1440,9 @@ func TestWorkBoard_FormRefusalIsCorrectedInPlace(t *testing.T) {
 	}
 	// Correct the id in the form and send again: up to the first field,
 	// rub it out, type the new one, walk back down.
-	wbKeys(t, m, "up", "up", "up", "up")
+	wbKeys(t, m, "up", "up", "up", "up", "up")
 	wbKeys(t, m, "backspace", "backspace", "backspace", "fresh")
-	cmd = wbKeys(t, m, "down", "down", "down", "down", "enter")
+	cmd = wbKeys(t, m, "down", "down", "down", "down", "down", "enter")
 	if cmd == nil {
 		t.Fatal("the second enter sent nothing")
 	}
