@@ -26,8 +26,7 @@ address of a fleet's gateway and the path of its work items file.
 
 - **WHEN** the operator runs the command naming a reachable gateway and an
   items file, with the gateway's token in the environment
-- **THEN** it reads the fleet's topology from the gateway and works the
-  items file's backlog
+- **THEN** it checks the gateway answers and works the items file's backlog
 
 #### Scenario: A fleet file names the gateway
 
@@ -164,7 +163,7 @@ inherited from any environment variable the command itself uses.
 - **WHEN** the command starts with standard output a terminal, and the
   items file carries items
 - **THEN** after the startup banner, the command prints the work list as a
-  table — a heading row and one aligned row per item, id, state, node,
+  table — a heading row and one aligned row per item, id, state, model,
   started and ended — the same table `spinloop work list` prints
 
 ### Requirement: Once the work list API is ready
@@ -216,7 +215,7 @@ address its `--listen` flag names.
 #### Scenario: The run's view answers the list
 
 - **WHEN** the run's loop admits an item and a request reads the list
-- **THEN** the list shows the item running, on the node it was matched to
+- **THEN** the list shows the item running, against the model it runs with
 
 #### Scenario: A new item enters through the API
 
@@ -227,11 +226,10 @@ address its `--listen` flag names.
 ### Requirement: The API's paths SHALL be
 
 The API's paths SHALL be: - `GET /` — the list of the items file's items as
-the run holds them: each item's id, state, and the node it runs on, where it
-is running. - `GET /log/<id>` — the output of the item named, where the run
-keeps it. - `POST /` — a new item: the run admits it to the backlog, writes
-it to the items file, and the items file stays the source of truth. -
-`DELETE /<id>`
+the run holds them: each item's id, state, and the model it runs against. -
+`GET /log/<id>` — the output of the item named, where the run keeps it. -
+`POST /` — a new item: the run admits it to the backlog, writes it to the
+items file, and the items file stays the source of truth. - `DELETE /<id>`
 
 #### Scenario: An item comes out through the API
 
@@ -301,21 +299,27 @@ log at its default level, not only in the caller's reply.
 
 
 A work items file SHALL declare a list of items. Each item SHALL carry a
-unique `id`, the instructions its agent is given, and the directory the
-agent works in. An item MAY carry tags — a list of `key=value` pairs, the
-way node tags are named — describing the nodes it can run on, and a numeric
-priority, higher first, defaulting to last among equals by file order. An
-item's id SHALL be unique within the file; a duplicate SHALL be an error
-naming the collision.
+unique `id`, the instructions its agent is given, the directory the agent
+works in, and the `model` its agent runs against — the name as the fleet's
+gateway serves it. An item MAY carry tags — `key=value` pairs the run's
+concurrency limits count — and a numeric priority, higher first, defaulting
+to last among equals by file order. A duplicate id SHALL be an error naming
+the collision.
 
 
 
 #### Scenario: A minimal item
 
-- **WHEN** an items file lists an item with an id, instructions, and a
-  working directory and nothing else
-- **THEN** the item enters the backlog, matching any node, at the lowest
-  priority
+- **WHEN** an items file lists an item with an id, instructions, a working
+  directory, a model, and nothing else
+- **THEN** the item enters the backlog at the lowest priority, counting
+  only against the total limit
+
+#### Scenario: An item's model is what it runs against
+
+- **WHEN** the run admits an item naming a model
+- **THEN** its agent's requests to the gateway name that model, and the
+  gateway routes them to whichever node serves it
 
 #### Scenario: Duplicate ids are rejected
 
@@ -326,12 +330,18 @@ naming the collision.
 
 
 
-An item whose instructions or working directory is missing SHALL be an error
-naming the item. An item that names no tags SHALL match any node. A file the
-factory cannot parse SHALL stop the command naming the file, working no
-item.
+An item whose instructions, working directory, or model is missing SHALL be
+an error naming the item. An item that names no tags counts only against the
+total limit. A file the factory cannot parse SHALL stop the command naming
+the file, working no item.
 
 
+
+#### Scenario: An item with no model is refused
+
+- **WHEN** an items file lists an item with an id, instructions, and a
+  working directory and no model
+- **THEN** the command fails, naming the item, and works no item
 
 #### Scenario: A new item in the file enters the backlog
 
@@ -340,105 +350,22 @@ item.
 - **THEN** the item enters the backlog and is eligible for admission on the
   next pass
 
-### Requirement: Reading the fleet's topology
-
-
-
-The factory SHALL learn the fleet's nodes, tags, states, serving facts,
-and concurrency limits only from the gateway's topology: the run itself
-SHALL NOT hold a fleet file, a node's token, or an engine key, and it SHALL
-NOT contact a node's control API directly. The command may read a fleet file
-to find the gateway, and nothing else from it reaches the run.
-
-
-
-#### Scenario: The gateway is the only fleet view
-
-- **WHEN** the factory runs
-- **THEN** every fact it uses about the fleet — a node's tags, state, model,
-  and the limits — came from the gateway's topology
-
-### Requirement: It SHALL re-read
-
-
-
-It SHALL re-read the topology as the fleet changes, so a node that starts,
-stops, or changes what it serves is seen without the factory being
-restarted.
-
-
-
-#### Scenario: A changing fleet is seen
-
-- **WHEN** a node the factory last saw stopped comes back serving,
-  without the factory being restarted
-- **THEN** the factory's next pass sees it serving, and items that
-  match it become eligible
-
-### Requirement: Matching an item to a node
-
-
-
-An item SHALL match a node only where every tag the item carries is a tag
-the node carries: an item carrying `gpu=a100` and `os=linux` matches only a
-node carrying both. Among matching nodes, a node that is running and whose
-engine has answered SHALL be preferred over a node that would have to be
-started, and matching nodes SHALL be ranked the way the fleet file's
-preference ranks them.
-
-
-
-#### Scenario: An item takes a node carrying all its tags
-
-- **WHEN** an item carries two tags and two nodes each carry one of them,
-  while a third node carries both
-- **THEN** the item matches only the third node
-
-#### Scenario: A running node is offered before a stopped one
-
-- **WHEN** an item matches one running node and one stopped node, and the
-  fleet wakes
-- **THEN** the running node is offered first
-
-### Requirement: A node that is not running SHALL
-
-
-
-A node that is not running SHALL be eligible only where the fleet's wake
-policy allows starting it, and it SHALL be offered the model a request would
-start it with. An item no node matches SHALL wait in the backlog, not fail:
-a node may come up, or be tagged, later.
-
-
-
-#### Scenario: A stopped node is offered only where the fleet wakes
-
-- **WHEN** an item matches only a stopped node, and the fleet's wake policy
-  refuses to start
-- **THEN** the item waits in the backlog
-
-#### Scenario: An item nothing matches waits
-
-- **WHEN** an item's tags match no node
-- **THEN** the item stays in the backlog, and is tried again as the fleet
-  changes
-
 ### Requirement: Admitting items under the limits
 
 
 
 The factory SHALL admit an item to run only while every limit the item
-counts against has room: the fleet's total, where declared, against the
-items it has in flight, and each per-tag limit, against the items it has in
-flight that carry that tag. An item counts against every tag it carries, and
-against the total. Where the fleet declares no limits, the factory
-admits as many items as nodes will take.
+counts against has room: the total the run's own config declares, against
+the items it has in flight, and each per-tag limit it declares, against the
+items it has in flight that carry that tag. An item counts against every
+tag it carries, and against the total. Where the run declares no limits, the
+factory admits without a declared bound.
 
 
 
 #### Scenario: The total bounds the in-flight
 
-- **WHEN** the fleet's total is three and three items are in flight
+- **WHEN** the run's total is three and three items are in flight
 - **THEN** no further item is admitted, whatever its tags
 
 #### Scenario: A tag limit bounds its own items
@@ -465,8 +392,8 @@ the next pass.
 
 #### Scenario: No limits, no bounding
 
-- **WHEN** the fleet declares no concurrency limits
-- **THEN** items are admitted as nodes will take them
+- **WHEN** the run declares no concurrency limits
+- **THEN** items are admitted without a declared bound
 
 ### Requirement: Running an item
 
@@ -475,7 +402,7 @@ the next pass.
 An admitted item SHALL run as a one-shot agent: the active harness, in its
 non-interactive single-task form, given the item's instructions, working in
 a `workspace` subdirectory of the item's own directory, with its inference
-pointed at the gateway and the model of the node the item was matched to.
+pointed at the gateway and the model the item names.
 The agent's output SHALL be kept, per item, beside the items file, so a
 finished or failed item can be read after the fact.
 
@@ -483,10 +410,10 @@ finished or failed item can be read after the fact.
 
 #### Scenario: An admitted item runs against the gateway
 
-- **WHEN** the factory admits an item matched to a node
+- **WHEN** the factory admits an item
 - **THEN** its agent runs in a `workspace` subdirectory of the item's
   directory, one-shot, with its inference pointed at the gateway and the
-  node's model
+  item's model
 
 #### Scenario: A missing directory fails the item alone
 
@@ -566,22 +493,30 @@ lost and none runs twice.
 
 
 
-The factory SHALL NOT start an engine on a node: the only thing that
-ever does that is the gateway's behaviour for a request it holds. It SHALL
-NOT publish an item's result anywhere — no pull request, no comment on the
-work the item came from — beyond keeping the agent's output beside the items
-file. It SHALL NOT hold a fleet file or any credential but the gateway's
-token. Its limits SHALL bound how many items it admits, not which node the
-fleet's gateway serves each request to.
+The factory SHALL NOT start an engine on a node — that is the gateway's
+behaviour for a request it holds. It SHALL NOT read the fleet's topology or
+hold any fact about the fleet's nodes: the gateway routes by model. It SHALL
+NOT publish an item's result anywhere beyond keeping the agent's output
+beside the items file. It SHALL NOT hold a fleet file or any credential but
+the gateway's token. Its limits SHALL bound how many items it admits, not
+which node serves each request.
 
 
 
 
 #### Scenario: The factory never starts a node
 
-- **WHEN** an item is matched to a stopped node and admitted
+- **WHEN** an item naming a model nothing is serving is admitted, and the
+  fleet wakes
 - **THEN** the factory launches the agent and nothing else, and it is
   the gateway, for the agent's first request, that starts the node
+
+#### Scenario: The run holds no node fact
+
+- **WHEN** the factory runs
+- **THEN** nothing it holds, records, or logs names a node: the work list
+  shows items and the models they run against, and the gateway's routing is
+  the gateway's own
 
 #### Scenario: A finished item is not published
 
@@ -786,16 +721,16 @@ sort reads it wherever the item is backlog again.
 While working an item, every state change the factory makes SHALL be
 appended to the item's kept log as one line prefixed `spinloop: `,
 timestamped, and naming the item, interleaved with the agent's own output.
-The noted changes SHALL include: the item launched, on its node; the item
-failed to launch, with the cause; the item ended, done or failed with its
-reason; the item aborted, retried, or put back in the backlog; and a
-restart's recovery recording a left-running item failed.
+The noted changes SHALL include: the item launched, against the model it
+names; the item failed to launch, with the cause; the item ended, done or
+failed with its reason; the item aborted, retried, or put back in the
+backlog; and a restart's recovery recording a left-running item failed.
 
 #### Scenario: A launched item's log notes the launch
 
 - **WHEN** an item is admitted and its agent launched
-- **THEN** the item's log carries a `spinloop: ` line noting it runs on the
-  node it matched to
+- **THEN** the item's log carries a `spinloop: ` line noting it runs against
+  the model it names
 
 #### Scenario: A finished item's log notes its end
 
@@ -892,3 +827,48 @@ agentcore backend mints its own per invocation.
 - **WHEN** minting the session ID for a launch under a session fails
 - **THEN** the item is failed, naming the item and the cause, and no agent
   is launched
+
+### Requirement: The run's knowledge of the fleet
+
+The run SHALL know the fleet only as the gateway it dispatches to: it SHALL
+read no topology from it, hold no fleet file, node token, or engine key, and
+contact no node. The gateway is checked only for whether it answers — at
+startup, before the run's first pass, and on each pass after — and the
+agents' requests are the only other traffic the fleet sees from the run. The
+command may read a fleet file to find the gateway, and nothing else from it
+reaches the run.
+
+#### Scenario: The gateway is the run's only fleet contact
+
+- **WHEN** the factory runs
+- **THEN** every fact it acts on — an item's model, the run's limits — came
+  from the items file and its own config, and the gateway is contacted only
+  to check that it answers
+
+#### Scenario: A changing fleet is the gateway's business
+
+- **WHEN** a node starts, stops, or changes what it serves while the run
+  works
+- **THEN** nothing the run does changes: items are admitted against the
+  run's own limits, and the gateway routes each agent's requests to
+  whichever node serves the model it names
+
+### Requirement: A gateway that stops answering ends the run
+
+Where the gateway stops answering on a pass, and the stop is not the
+operator's interrupt, the run SHALL end naming the gateway, stopping the
+agents it launched and putting their items back in the backlog, the way a
+clean interrupt does — no work lost, none run twice.
+
+#### Scenario: A gateway gone mid-run loses no work
+
+- **WHEN** the gateway stops answering while items are in flight
+- **THEN** the run ends, naming the gateway, its agents are stopped, and
+  their items are back in the backlog for a restarted run to pick up
+
+#### Scenario: The interrupt is not the gateway's fault
+
+- **WHEN** the operator interrupts the run and the gateway's health check
+  fails as the run ends
+- **THEN** the run takes the clean end the interrupt asks for, and does not
+  report the gateway as stopped answering

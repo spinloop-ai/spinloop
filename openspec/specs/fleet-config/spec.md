@@ -497,10 +497,11 @@ describes the wanted model and the command that would start it.
 
 The behaviour described here SHALL apply. A node entry MAY declare `tags`: a
 mapping of key to value, both non-empty strings. Tags are the operator's
-description of what work a node can take on — capability (the model it
-serves, its context size), hardware, or anything else the operator wants a
-dispatcher to match on. A tag is a claim the file makes about the node: no
-node reads it, and it never changes what the node's engine runs.
+description of what work a node can take on — capability, hardware, or
+anything else worth reading about the node. A tag is a claim the file makes
+about the node: no node reads it, it never changes what the engine runs, and
+no command matches work against it — the gateway routes by model, and the
+factory's items pace by their own labels.
 
 
 #### Scenario: A node carries tags
@@ -520,61 +521,12 @@ node reads it, and it never changes what the node's engine runs.
 
 Tag keys SHALL be unique within a node's mapping; a duplicate key SHALL be
 rejected at parse time. A node declaring no tags SHALL behave exactly as it
-does today in every command, and SHALL match only work that names no tags.
+does today in every command.
 
 
 #### Scenario: No tags, no change
 
 - **WHEN** a fleet file's nodes declare no `tags`
-- **THEN** nothing about the file's behaviour changes
-
-### Requirement: Fleet-wide concurrency limits
-
-
-The behaviour described here SHALL apply. A fleet file MAY declare a
-top-level `concurrency` section: how much work the fleet may take at once.
-The section MAY set a `total`, the most work items the fleet may have in
-flight at once, and a `tags` mapping from a tag (a `key=value` pair, the way
-tags are named elsewhere) to the most items carrying that tag that may be in
-flight at once, across the fleet.
-
-
-#### Scenario: A fleet declares its limits
-
-- **WHEN** a fleet file declares `concurrency` with a `total` and one per-tag
-  limit, and the file is read
-- **THEN** both limits are available, with the per-tag limit keyed by the tag
-  it bounds
-
-### Requirement: The behaviour described here SHALL apply
-
-
-The behaviour described here SHALL apply. It belongs to the file for the
-reason `wake` and `prefer` do: it describes how this cluster is to be used —
-how much work its machines will take — which is a property of the fleet, not
-of any one machine in it. The limits are the fleet's declared capacity: a
-ceiling the operator sets, not a measurement of the engines' load.
-
-
-#### Scenario: A non-positive limit is rejected
-
-- **WHEN** a fleet file declares a `concurrency` limit of zero or a negative
-  number
-- **THEN** parsing fails, naming the entry and what a limit must be
-
-### Requirement: `total`, where declared, SHALL be a positive
-
-
-`total`, where declared, SHALL be a positive integer, as SHALL each per-tag
-limit; a non-positive or non-integer value SHALL fail to parse, naming the
-offending entry. A limit on a tag no node carries is accepted: it simply
-bounds items that can match nothing. A file declaring no `concurrency`
-section SHALL behave exactly as it does today.
-
-
-#### Scenario: No section, no change
-
-- **WHEN** a fleet file declares no `concurrency` section
 - **THEN** nothing about the file's behaviour changes
 
 ### Requirement: A cloud node is a fleet of one
@@ -604,10 +556,10 @@ no file of its own.
 
 
 It SHALL therefore carry none of the settings a fleet file supplies — no
-activity preference, no wake policy, no gateway, no concurrency limits, no
-fleet-wide key reference — and SHALL take each of those as its default.
-Where a command reports which fleet it acted on, it SHALL name the node and
-the plane it was resolved on rather than a path.
+activity preference, no wake policy, no gateway, no fleet-wide key reference
+— and SHALL take each of those as its default. Where a command reports which
+fleet it acted on, it SHALL name the node and the plane it was resolved on
+rather than a path.
 
 
 #### Scenario: A node that cannot be reached is a row
@@ -620,9 +572,8 @@ the plane it was resolved on rather than a path.
 #### Scenario: Fleet-wide settings are absent, not inherited
 
 - **WHEN** a command acts on a `--node` target
-- **THEN** no activity preference, wake policy, gateway or concurrency limit
-  is in force, and a `fleet.yaml` in the working directory supplies none of
-  them
+- **THEN** no activity preference, wake policy or gateway is in force, and a
+  `fleet.yaml` in the working directory supplies none of them
 
 ### Requirement: A token reference SHALL NOT be resolved
 
@@ -939,3 +890,23 @@ reservation is on the exact name: names that contain it are not refused by it.
 
 - **WHEN** a `fleet.yaml` lists a node named `gateway-box`
 - **THEN** parsing succeeds — the reservation covers the exact name `gateway`
+
+### Requirement: A file declaring concurrency is refused
+
+A fleet file that declares a `concurrency` section SHALL fail to parse,
+naming the section and the move: the limits are the factory's now,
+declared in the factory's factory.yaml. The refusal covers the key
+wherever it stands, carrying values or none — the file no longer reads it
+at all, and a declared limit silently honoured by nothing would pace the run
+at nothing while the operator believes it is paced.
+
+#### Scenario: A declared section is refused
+
+- **WHEN** a fleet file declares a `concurrency` section and the file is read
+- **THEN** parsing fails, naming the section and factory.yaml as where the
+  limits belong now
+
+#### Scenario: An empty declaration is refused too
+
+- **WHEN** a fleet file declares a `concurrency` key with nothing under it
+- **THEN** parsing fails the same way, naming the section
