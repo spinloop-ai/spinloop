@@ -49,6 +49,7 @@ A list of items, in the order they sit in the backlog:
 | -------------- | ---------------------------------------------------------------------- |
 | `id`           | The item's name: unique in the file, and the key of its record in the state beside it |
 | `instructions` | What the item's agent is told to do                                    |
+| `workflow`     | The named [workflow](workflows.md) the item runs — a sequence of steps defined in factory.yaml. An item carries exactly one of `instructions` and `workflow` |
 | `dir`          | The directory the agent works in — created where the factory runs with `--create-item-dirs` |
 | `model`        | The model the item's agent runs against, as the gateway serves it. The gateway routes by model; an item with no model fails, naming it |
 | `tags`         | `key=value` pacing labels the run's concurrency limits count — nothing else reads them |
@@ -56,6 +57,17 @@ A list of items, in the order they sit in the backlog:
 
 A file the factory cannot parse stops it before it works an item, naming
 the fault.
+
+## Workflows: an item's steps in order
+
+An item can be a named sequence of steps rather than one set of
+instructions — design, then implementation, then review — each step its own
+agent invocation in the item's workspace, the steps' files the handoff
+between them. The workflow is defined in factory.yaml, and the item
+references it with its `workflow` field.
+
+[The workflows guide](workflows.md) — the format, per-step tags, the
+failure and resume semantics, and what a workflow item keeps and shows.
 
 ## Starting the factory
 
@@ -93,7 +105,9 @@ spinloop work add --url http://127.0.0.1:4010 --id fix-parser \
 An item's `id` is its identity for life: the state beside the file keeps one
 record per `id`. To change what a finished item does, change its `instructions`
 and `dir` — the record is kept, so the factory will not work it again.
-To make it run once more, give it a new `id`.
+To make it run once more, give it a new `id`. An item naming a
+[workflows guide](workflows.md) enters through the items
+file: the add path carries plain items.
 
 While a run is working, the run's view of the items is the source of truth,
 and `spinloop work add` is that addition over the API — an item the run adds
@@ -109,24 +123,32 @@ Beside the items file `spinloop` keeps:
 
 - `<file>.state.json` — each item's state: `running` (with when it started),
   `done`, or `failed` (with the reason). An item with no entry is still
-  in the backlog.
+  in the backlog. A workflow item's record also carries its steps: the step
+  it is on, and each step's state and times.
 - `<file>.logs/<id>.log` — what the item's agent wrote, kept per item, plus
   the factory's own notes about the item: state changes appended as
   lines prefixed `spinloop: ` and stamped with a timestamp, so they read
   beside the agent's output. A clean interrupt and an abort's notes are
   there too — `interrupted, back in the backlog` — while a crash's recovery
-  notes the item's fate there.
+  notes the item's fate there. A workflow item's log reads its steps in
+  order, each step's output under the notes that marked its launch and its
+  end.
+- `<file>.logs/<id>/<step>.log` — a workflow step's own output, live while
+  the step runs; the step's re-run stands beside the attempt before it in
+  the item's log, its own file holding its latest attempt.
 - `<file>.lock` — marks the factory working the file.
 
 A failure is a record, not a retry: the item stays `failed` with its reason in
 the state, and the factory moves on to the next. Read the state and the
 item's log to see what went wrong; fix the item and give it a new `id` to work
-it again.
+it again — or, for a workflow item that failed a step, `work retry <id>`,
+which resumes at the failed step.
 
 From the shell, the [`spinloop work`](../commands/work.md) family drives this
 backlog through the run's [work list API](../commands/factory.md#the-work-list-api):
-`work list` reports every item with its state — one plain line per item, a
-dash where a value is absent; `work logs <id>` (`-f` to follow) prints an
+`work list` reports every item with its state — one plain line per item, the
+step a workflow item is on beside them, a dash where a value is absent;
+`work logs <id>` (`-f` to follow) prints an
 item's kept output, the agent's own and the factory's notes; `work abort <id>` stops a running item and puts
 it back in the backlog; `work retry <id>` does the same for a failed item; `work remove <id>` takes an item out of the file, its
 state, and its log; `work priority <id> <n>` sets an item's priority.
@@ -140,8 +162,12 @@ the way the API states it.
 
 Interrupt the factory (Ctrl-C) and it stops its running agents cleanly:
 the items go back to the backlog, and the next run picks them up where the
-file left off. A factory that dies uncleanly leaves its items marked
-`running`; the next run records them `failed` rather than work them twice.
+file left off. A workflow item goes back at the step it was on, the steps
+before it standing done — the next run runs the unfinished step, not the
+workflow again. A factory that dies uncleanly leaves its items marked
+`running`; the next run records plain items `failed` rather than work them
+twice, and resumes a workflow item at its first step not done, noting the
+resumption in the item's log.
 
 ## What it does not do
 

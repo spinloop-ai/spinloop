@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,11 +15,15 @@ import (
 )
 
 // flight is one in-flight item: the item, its child, and the done channel
-// the child's wait closes when the agent ends.
+// the child's wait closes when the agent ends. A workflow item's flight
+// also carries the step it runs: the definition of the step the launch
+// carries — its instructions the launch's prompt, its name the record's
+// step and its log's name. Zero where the item names no workflow.
 type flight struct {
-	item  Item
-	child Child
-	done  chan struct{}
+	item    Item
+	child   Child
+	done    chan struct{}
+	stepDef WorkflowStep
 }
 
 // WorkList is the work the factory is working: the items the items file
@@ -34,6 +39,12 @@ type WorkList struct {
 	dispatch  Launcher
 	gateway   string
 	log       *slog.Logger
+
+	// workflows are factory.yaml's workflow definitions, read at startup and
+	// held for the run: an item naming a workflow runs the steps these
+	// define, in their order. An edit to factory.yaml takes effect on a
+	// restart. Nil where factory.yaml carries no workflows section.
+	workflows map[string][]WorkflowStep
 
 	// baseDir is factory.yaml's own baseDir — see dispatchConfig's field of
 	// the same name. Remove's own cleanup needs it to resolve an item's
@@ -68,9 +79,10 @@ type WorkList struct {
 }
 
 // NewWorkList reads the work a run works from: the items file's items, the
-// record the store keeps, and the file's last-modified facts the re-read
-// checks against. The store's lock is the one it took opening.
-func NewWorkList(itemsPath string, store Store, dispatch Launcher, gateway string, log *slog.Logger) (*WorkList, error) {
+// record the store keeps, factory.yaml's workflow definitions, and the file's
+// last-modified facts the re-read checks against. The store's lock is the one
+// it took opening.
+func NewWorkList(itemsPath string, store Store, dispatch Launcher, gateway string, workflows map[string][]WorkflowStep, log *slog.Logger) (*WorkList, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
@@ -88,6 +100,7 @@ func NewWorkList(itemsPath string, store Store, dispatch Launcher, gateway strin
 		dispatch:  dispatch,
 		gateway:   gateway,
 		log:       log,
+		workflows: workflows,
 		items:     items,
 		records:   records,
 		inflight:  map[string]*flight{},
@@ -252,7 +265,9 @@ func (w *WorkList) pruneLocked() {
 // the API's operations — an add, a remove, an abort — never interleave a
 // launch mid-way. suppressed is the ids this pass took up from an abort
 // marker: the take-out is not undone on the same pass, and the item is
-// eligible on the next.
+// eligible on the next. A workflow item is admitted at the step it is to
+// run: its next step not done, paced on the step's effective tags — and an
+// item recorded running between steps is admissible exactly as it is.
 func (w *WorkList) pass(suppressed map[string]bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -270,37 +285,116 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 		if w.stopping[item.ID] {
 			continue // an abort detached this item, and its old agent has not exited yet
 		}
+		// The work to admit: a plain item's own instructions on its own
+		// tags, or — where the item names a workflow — the step it is to
+		// run, its instructions and its effective tags.
+		instructions, tags := item.Instructions, item.Tags
+		var stepDef WorkflowStep
+		var steps []StepState
+		stepIdx := -1
+		if item.Workflow != "" {
+			var ok bool
+			instructions, tags, stepDef, steps, stepIdx, ok = w.workflowStepForAdmission(item)
+			if !ok {
+				continue // the item waits, or the pass has failed it naming the change
+			}
+		} else if st, recorded := w.records[item.ID]; recorded && len(st.Steps) > 0 {
+			// The item no longer names a workflow, but its record holds
+			// step progress: the record's steps are a workflow the item
+			// no longer works. Fail it, naming the change.
+			w.failLocked(item, "the item no longer names a workflow, but its record holds step progress")
+			continue
+		}
+		// The pacing is the step's too: a workflow item counts and is
+		// counted against the limits under its step's effective tags.
+		paceItem := item
+		paceItem.Tags = tags
 		// Rebuilt per item: an item admitted earlier this pass is in
-		// flight and counts against the limits for the rest of it.
+		// flight and counts against the limits for the rest of it. A
+		// workflow item in flight counts against the effective tags of
+		// its in-flight step — the step's own where it declares them, the
+		// item's otherwise — and against nothing between its steps.
 		inflightItems := make([]Item, 0, len(w.inflight))
 		for _, fl := range w.inflight {
-			inflightItems = append(inflightItems, fl.item)
+			it := fl.item
+			it.Tags = stepTags(fl.stepDef, fl.item)
+			inflightItems = append(inflightItems, it)
 		}
-		if !Admits(w.limits, inflightItems, item) {
+		if !Admits(w.limits, inflightItems, paceItem) {
 			continue // the limits hold the line until a slot frees
 		}
-		child, sessionID, err := w.dispatch.Launch(item, w.store.LogPath(item.ID))
-		if err != nil {
-			w.records[item.ID] = ItemState{
+		// The dispatcher learns nothing of steps: it is handed an Item
+		// whose Instructions is the step's, at the step's own log path —
+		// the existing seam carries everything.
+		launchItem := item
+		launchItem.Instructions = instructions
+		logPath := w.store.LogPath(item.ID)
+		var child Child
+		var sessionID string
+		var launchErr error
+		if item.Workflow != "" {
+			logPath = w.store.StepLogPath(item.ID, stepDef.Name)
+			// The step's log stands in the item's own log directory:
+			// created here, so every backend opens the step's file
+			// without knowing of steps.
+			if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+				launchErr = fmt.Errorf("creating the item's step log directory: %v", err)
+			}
+		}
+		if launchErr == nil {
+			child, sessionID, launchErr = w.dispatch.Launch(launchItem, logPath)
+		}
+		if launchErr != nil {
+			err := launchErr
+			st := ItemState{
 				State: StateFailed, Why: err.Error(),
 				EndedAt: time.Now().UTC().Format(time.RFC3339),
 			}
+			note := "failed to launch: " + err.Error()
+			if item.Workflow != "" {
+				// The step stands failed in the record: a retry resumes
+				// at it, the steps before it standing done.
+				steps[stepIdx] = StepState{Name: stepDef.Name, State: StepFailed, Why: err.Error()}
+				st.Steps = steps
+				st.Why = fmt.Sprintf("step %q failed to launch: %v", stepDef.Name, err)
+				syncStep(&st)
+				note = st.Why
+			}
+			w.records[item.ID] = st
 			w.log.Info("item failed to launch",
 				slog.String("item", item.ID),
 				slog.String("error", err.Error()))
-			w.note(item, "failed to launch: "+err.Error())
+			w.note(item, note)
 			continue // the rest of the backlog goes on
 		}
-		fl := &flight{item: item, child: child, done: make(chan struct{})}
+		fl := &flight{item: item, child: child, done: make(chan struct{}), stepDef: stepDef}
 		w.inflight[item.ID] = fl
-		w.records[item.ID] = ItemState{
-			State:     StateRunning,
-			StartedAt: time.Now().UTC().Format(time.RFC3339),
+		now := time.Now().UTC().Format(time.RFC3339)
+		// A workflow item's record stands between its steps: the launch
+		// moves its state and its step, the started time keeps its first.
+		// A plain item's record is fresh, as the loop has always written it.
+		st := w.records[item.ID]
+		st.State = StateRunning
+		st.Why = ""
+		st.EndedAt = ""
+		if st.StartedAt == "" {
+			st.StartedAt = now
 		}
-		w.log.Info("item launched",
-			slog.String("item", item.ID),
-			slog.String("model", item.Model))
+		if item.Workflow != "" {
+			steps[stepIdx] = StepState{Name: stepDef.Name, State: StepRunning, StartedAt: now}
+			st.Steps = steps
+		}
+		syncStep(&st)
+		w.records[item.ID] = st
+		attrs := []any{slog.String("item", item.ID), slog.String("model", item.Model)}
+		if stepDef.Name != "" {
+			attrs = append(attrs, slog.String("step", stepDef.Name))
+		}
+		w.log.Info("item launched", attrs...)
 		launchNote := "running against " + item.Model
+		if item.Workflow != "" {
+			launchNote = fmt.Sprintf("step %q running against %s", stepDef.Name, item.Model)
+		}
 		if sessionID != "" {
 			launchNote += ", session " + sessionID
 		}
@@ -311,6 +405,71 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 			w.results <- result{id: id, err: err}
 		}(item.ID, fl)
 	}
+}
+
+// workflowStepForAdmission resolves the work a workflow item's next
+// admission runs: the step's instructions and effective tags, the step's
+// definition, the record's step progress with the step's index in it. ok
+// false means the item is not admissible this pass: the pass has failed it
+// naming the change — an unknown workflow, steps that no longer match the
+// record — or there is no step left to run. The caller holds the lock.
+func (w *WorkList) workflowStepForAdmission(item Item) (instructions string, tags []string, stepDef WorkflowStep, steps []StepState, idx int, ok bool) {
+	defs, defined := w.workflows[item.Workflow]
+	if !defined {
+		// An unknown workflow fails the item alone, naming the item and
+		// the name: the run goes on with the rest of the backlog. The
+		// record carries no steps, so a retry starts the item's current
+		// workflow fresh once there is one.
+		w.failLocked(item, fmt.Sprintf("item %q names the workflow %q, which factory.yaml does not define", item.ID, item.Workflow))
+		return "", nil, WorkflowStep{}, nil, -1, false
+	}
+	st, recorded := w.records[item.ID]
+	if recorded && len(st.Steps) > 0 && !sameStepNames(recordedStepNames(st.Steps), definitionStepNames(defs)) {
+		// The record's steps no longer match the workflow the item names —
+		// the item's field changed under the record, or the definitions
+		// changed across a restart. Fail it, naming the change: the run
+		// works the steps the record holds until the record is gone, and a
+		// record that no longer stands is a fresh start.
+		w.failLocked(item, fmt.Sprintf("the item's workflow %q no longer matches the steps its record holds", item.Workflow))
+		return "", nil, WorkflowStep{}, nil, -1, false
+	}
+	if !recorded || len(st.Steps) == 0 {
+		steps = initSteps(defs)
+	} else {
+		steps = st.Steps
+	}
+	idx = nextPendingIndex(steps)
+	if idx < 0 {
+		// Every step stands done. The record's own end should stand where
+		// the steps' ends earned it; a crash between the last step's end
+		// and the record's write leaves this, and the done the steps
+		// earned is recorded.
+		st.State = StateDone
+		st.Why = ""
+		if st.EndedAt == "" {
+			st.EndedAt = time.Now().UTC().Format(time.RFC3339)
+		}
+		syncStep(&st)
+		w.records[item.ID] = st
+		return "", nil, WorkflowStep{}, nil, -1, false
+	}
+	stepDef = defs[idx]
+	return stepDef.Instructions, stepTags(stepDef, item), stepDef, steps, idx, true
+}
+
+// failLocked fails an item where the pass finds it cannot be worked — an
+// unknown workflow, steps that no longer match the record — naming the item
+// and the change: the item alone fails, and the rest of the backlog goes on.
+// The caller holds the lock.
+func (w *WorkList) failLocked(item Item, why string) {
+	w.records[item.ID] = ItemState{
+		State: StateFailed, Why: why,
+		EndedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	w.log.Info("item failed",
+		slog.String("item", item.ID),
+		slog.String("error", why))
+	w.note(item, "failed: "+why)
 }
 
 // reap takes every finished child the waits have reported: done where the
@@ -328,7 +487,8 @@ func (w *WorkList) reap() {
 
 // finish records one finished child and frees its slot. A result the abort
 // has already taken up is skipped: the slot is gone, and with it the
-// record.
+// record. A workflow step's end advances the record — see
+// finishStepLocked; a plain item's end is the item's own.
 func (w *WorkList) finish(r result) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -337,7 +497,12 @@ func (w *WorkList) finish(r result) {
 		return
 	}
 	delete(w.inflight, r.id)
-	st := ItemState{EndedAt: time.Now().UTC().Format(time.RFC3339)}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if fl.stepDef.Name != "" {
+		w.finishStepLocked(fl, r.err, now)
+		return
+	}
+	st := ItemState{EndedAt: now}
 	if r.err == nil {
 		st.State = StateDone
 	} else {
@@ -353,6 +518,136 @@ func (w *WorkList) finish(r result) {
 	} else {
 		w.note(fl.item, "failed: "+r.err.Error())
 	}
+}
+
+// finishStepLocked records one workflow step's end and the item's state
+// after it: the step done where its agent ended successfully, failed where
+// it did not — the item failed, naming the step and the reason; the record
+// running with the next step pending where steps remain, the item no
+// longer in flight and its next step admitted through the same machinery as
+// any backlog item; done where the last step ended successfully. The step's
+// output moves into the item's canonical log under the notes that marked
+// it, the run's note follows the output, and the item's own directory copy
+// is rewritten from the assembly. The caller holds the lock.
+func (w *WorkList) finishStepLocked(fl *flight, stepErr error, now string) {
+	st := w.records[fl.item.ID]
+	for i := range st.Steps {
+		if st.Steps[i].Name != fl.stepDef.Name {
+			continue
+		}
+		if stepErr == nil {
+			st.Steps[i] = StepState{Name: fl.stepDef.Name, State: StepDone, EndedAt: now}
+		} else {
+			st.Steps[i] = StepState{Name: fl.stepDef.Name, State: StepFailed, Why: stepErr.Error(), EndedAt: now}
+		}
+	}
+	w.appendStepOutputLocked(fl.item, fl.stepDef.Name)
+	note := fmt.Sprintf("step %q done", fl.stepDef.Name)
+	switch {
+	case stepErr != nil:
+		st.State = StateFailed
+		st.Why = fmt.Sprintf("step %q failed: %v", fl.stepDef.Name, stepErr)
+		st.EndedAt = now
+		note = fmt.Sprintf("step %q failed: %v", fl.stepDef.Name, stepErr)
+	case nextPendingIndex(st.Steps) >= 0:
+		// Steps remain: the record stays running, the next step pending,
+		// the item holding no slot until the next pass admits it.
+		st.State = StateRunning
+		st.EndedAt = ""
+	default:
+		st.State = StateDone
+		st.EndedAt = now
+	}
+	syncStep(&st)
+	w.records[fl.item.ID] = st
+	w.log.Info("item ended",
+		slog.String("item", fl.item.ID),
+		slog.String("step", fl.stepDef.Name),
+		slog.String("state", st.State))
+	w.note(fl.item, note)
+	w.rewriteItemCopyLocked(fl.item)
+}
+
+// appendStepOutputLocked moves one ended step's kept output into the
+// item's canonical log: the step's own log holds its latest attempt's
+// output, live while the step runs; the item's canonical log is the run's
+// own, carrying every step's output in step order, under the notes that
+// marked each step. A step's re-run stands beside the attempt before it.
+// Best-effort: a step whose output cannot be read or appended keeps its own
+// file, and the run goes on. The caller holds the lock.
+func (w *WorkList) appendStepOutputLocked(item Item, stepName string) {
+	data, err := os.ReadFile(w.store.StepLogPath(item.ID, stepName))
+	if err != nil {
+		if !os.IsNotExist(err) {
+			w.log.Error("reading the step's kept output",
+				slog.String("item", item.ID),
+				slog.String("step", stepName),
+				slog.String("error", err.Error()))
+		}
+		return
+	}
+	if len(data) == 0 {
+		return
+	}
+	f, err := os.OpenFile(w.store.LogPath(item.ID), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		w.log.Error("appending the step's output to the item's log",
+			slog.String("item", item.ID),
+			slog.String("error", err.Error()))
+		return
+	}
+	defer f.Close()
+	if _, err := f.Write(data); err != nil {
+		w.log.Error("appending the step's output to the item's log",
+			slog.String("item", item.ID),
+			slog.String("error", err.Error()))
+	}
+}
+
+// rewriteItemCopyLocked rewrites the item's own directory copy of its log
+// from the assembly: the backend's copy ran for the step's own output when
+// the step's child ended, and the item's copy for a workflow item is the
+// whole assembly — every step's output in order, the run's notes with it.
+// Best-effort: the item's directory gone, a permissions problem — the
+// recorded outcome stands. The caller holds the lock.
+func (w *WorkList) rewriteItemCopyLocked(item Item) {
+	text, ok, err := w.assembledLogLocked(item.ID)
+	if err != nil || !ok {
+		return
+	}
+	dir := ResolveItemDir(w.baseDir, item.Dir)
+	if err := os.WriteFile(ItemLogFile(dir), []byte(text), 0o600); err != nil {
+		w.log.Error("rewriting the item's own copy of its log",
+			slog.String("item", item.ID),
+			slog.String("error", err.Error()))
+	}
+}
+
+// assembledLogLocked is a workflow item's kept log: the canonical log's
+// contents — the run's notes and every ended step's output, in order —
+// plus the in-flight step's own log appended while a step runs. The
+// assembly only grows: a step's output moves from the live file into the
+// canonical at the step's end, in the same order, so a follow tail's
+// prefix-suffix logic holds unchanged. ok false where nothing has been
+// written yet — an item that has not run a step — which is an answer, not
+// a fault. The caller holds the lock.
+func (w *WorkList) assembledLogLocked(id string) (string, bool, error) {
+	var b strings.Builder
+	if data, err := os.ReadFile(w.store.LogPath(id)); err == nil {
+		b.Write(data)
+	} else if !os.IsNotExist(err) {
+		return "", false, fmt.Errorf("reading the output kept for item %q: %v", id, err)
+	}
+	if fl, running := w.inflight[id]; running && fl.stepDef.Name != "" {
+		if data, err := os.ReadFile(w.store.StepLogPath(id, fl.stepDef.Name)); err == nil {
+			b.Write(data)
+		}
+	}
+	text := b.String()
+	if text == "" {
+		return "", false, nil
+	}
+	return text, true, nil
 }
 
 // save writes the records to the store; a failure is logged, the way the
@@ -372,13 +667,21 @@ func (w *WorkList) saveLocked() {
 
 // shutdown is the clean interrupt: stop the agents, put their items back in
 // the backlog — no work lost, none run twice — and give them the grace
-// before the hard end.
+// before the hard end. A workflow item keeps its progress: the in-flight
+// step back to pending, the steps before it standing done, the item back in
+// the backlog at the step it was on.
 func (w *WorkList) shutdown() error {
 	w.mu.Lock()
 	for _, fl := range w.inflight {
 		fl.child.Stop()
 	}
-	for id := range w.inflight {
+	for id, fl := range w.inflight {
+		if fl.stepDef.Name != "" {
+			if st, recorded := w.records[id]; recorded {
+				w.records[id] = backToBacklogLocked(st, fl.stepDef.Name)
+			}
+			continue
+		}
 		delete(w.records, id)
 	}
 	w.saveLocked()
@@ -441,12 +744,21 @@ func (w *WorkList) List() []ItemView {
 // Log is one item's kept agent output: the output's bytes as text, and ok
 // false where there is none — an item in the backlog, an agent that has not
 // written yet — which is an answer, not a fault. An id the file does not
-// carry is a miss the API answers 404.
+// carry is a miss the API answers 404. A workflow item's log is the
+// assembly: the canonical log's contents — the run's notes and every ended
+// step's output, in order — plus the in-flight step's own log while a step
+// runs.
 func (w *WorkList) Log(id string) (string, bool, error) {
 	w.mu.Lock()
 	if !w.carries(id) {
 		w.mu.Unlock()
 		return "", false, &errMissing{msg: fmt.Sprintf("the items file carries no item with id %q", id)}
+	}
+	it, _ := w.itemByIDLocked(id)
+	if it.Workflow != "" {
+		text, ok, err := w.assembledLogLocked(id)
+		w.mu.Unlock()
+		return text, ok, err
 	}
 	path := w.store.LogPath(id)
 	w.mu.Unlock()
@@ -564,6 +876,11 @@ func (w *WorkList) Remove(id string) error {
 	w.log.Info("item removed", slog.String("item", id))
 	// The kept output goes with it; an item that wrote none has no file.
 	os.Remove(w.store.LogPath(id))
+	// A workflow item's step logs go with it too: the item's own log
+	// directory under the logs directory, holding every step's latest
+	// attempt. A plain item has none — RemoveAll of a directory that is
+	// not there is a silent no-op.
+	os.RemoveAll(filepath.Join(filepath.Dir(w.store.LogPath(id)), id))
 	dir := ResolveItemDir(w.baseDir, removed.Dir)
 	// The docker backend's scoped config goes with it too — a config
 	// subdirectory of the item's own directory, left behind by the item's
@@ -622,8 +939,11 @@ func (w *WorkList) Abort(id string) error {
 }
 
 // Retry puts a failed item back in the backlog: its record is removed from
-// the state, so the run admits it again on a later pass. The items file and
-// the item's kept output are left as they are; the output is replaced when
+// the state, so the run admits it again on a later pass. A workflow item's
+// record stands instead: the failed step is back to pending, the steps
+// before it standing done, and the item's next admission runs the failed
+// step — the completed steps are not run twice. The items file and the
+// item's kept output are left as they are; the output is replaced when
 // the new attempt starts. An item that has not failed is refused, naming the
 // item and its state, and an id the file does not carry is refused, naming it.
 func (w *WorkList) Retry(id string) error {
@@ -639,6 +959,27 @@ func (w *WorkList) Retry(id string) error {
 	if state != StateFailed {
 		return &errConflict{msg: fmt.Sprintf("item %q is not failed: it is %s", id, state)}
 	}
+	if r, recorded := w.records[id]; recorded && len(r.Steps) > 0 {
+		// A workflow item returns to the backlog at its failed step: the
+		// failed step pending again, the record standing with its step
+		// progress, the item eligible at the step it failed on.
+		for i := range r.Steps {
+			if r.Steps[i].State == StepFailed {
+				r.Steps[i] = StepState{Name: r.Steps[i].Name, State: StepPending}
+			}
+		}
+		r.State = StateBacklog
+		r.Why = ""
+		r.EndedAt = ""
+		syncStep(&r)
+		w.records[id] = r
+		w.saveLocked()
+		w.log.Info("item retried", slog.String("item", id))
+		if it, found := w.itemByIDLocked(id); found {
+			w.note(it, "retried, back in the backlog")
+		}
+		return nil
+	}
 	delete(w.records, id)
 	w.saveLocked()
 	w.log.Info("item retried", slog.String("item", id))
@@ -652,8 +993,11 @@ func (w *WorkList) Retry(id string) error {
 
 // detachLocked removes the in-flight flight and its record and saves the
 // state, the caller holding the lock: ok false where the id is not in
-// flight. The API's abort and the marker's consumption both take the item
-// out this way, and the stop of the child goes on after the lock is free.
+// flight. A workflow item's record stands — its in-flight step back to
+// pending, the steps before it standing done, the item back in the backlog
+// at the step it was on — a plain item's record is removed as it always was.
+// The API's abort and the marker's consumption both take the item out this
+// way, and the stop of the child goes on after the lock is free.
 // The item's log is noted once the child has ended — the abort's paths note
 // it themselves, after the wait, so the line follows the agent's final
 // output rather than splitting it.
@@ -663,11 +1007,35 @@ func (w *WorkList) detachLocked(id string) (*flight, bool) {
 		return nil, false
 	}
 	delete(w.inflight, id)
-	delete(w.records, id)
+	if fl.stepDef.Name != "" {
+		if st, recorded := w.records[id]; recorded {
+			w.records[id] = backToBacklogLocked(st, fl.stepDef.Name)
+		}
+	} else {
+		delete(w.records, id)
+	}
 	w.saveLocked()
 	w.log.Info("item aborted",
 		slog.String("item", id))
 	return fl, true
+}
+
+// backToBacklogLocked returns a workflow item's record to the backlog at
+// the step it names: that step pending again — the half-finished attempt's
+// record cleared, the step runs again — the steps before it standing done,
+// the item's state back in the backlog. The record stands: the step
+// progress is the workflow's, and the item resumes at it.
+func backToBacklogLocked(st ItemState, stepName string) ItemState {
+	for i := range st.Steps {
+		if st.Steps[i].Name == stepName || st.Steps[i].State == StepRunning {
+			st.Steps[i] = StepState{Name: st.Steps[i].Name, State: StepPending}
+		}
+	}
+	st.State = StateBacklog
+	st.Why = ""
+	st.EndedAt = ""
+	syncStep(&st)
+	return st
 }
 
 // note appends one state-change line about an item to its kept logs: the
@@ -739,7 +1107,9 @@ func writeItemsFileData(path string, data []byte) error {
 type ItemView struct {
 	ID           string `json:"id"`
 	Instructions string `json:"instructions"`
-	Dir          string `json:"dir"`
+	// Workflow is the workflow the item's steps run, the item's own field.
+	Workflow string `json:"workflow,omitempty"`
+	Dir      string `json:"dir"`
 	// Model is the model the item runs against, the item's own field.
 	Model    string   `json:"model"`
 	Tags     []string `json:"tags,omitempty"`
@@ -751,6 +1121,13 @@ type ItemView struct {
 	// StartedAt and EndedAt are the record's, RFC 3339.
 	StartedAt string `json:"startedAt,omitempty"`
 	EndedAt   string `json:"endedAt,omitempty"`
+	// Step is the step a workflow item is on: the step in flight where one
+	// runs, the next pending step otherwise. Empty where the item names no
+	// workflow.
+	Step string `json:"step,omitempty"`
+	// Steps is a workflow item's step progress, in the workflow's order.
+	// Empty where the item names no workflow.
+	Steps []StepState `json:"steps,omitempty"`
 }
 
 // The API's refusal errors, the status the API answers each with: a

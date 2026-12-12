@@ -2,7 +2,7 @@
 
 Work a backlog of items against a [fleet](fleet.md) at a pace the run
 declares. The factory holds the backlog, admits an item while its
-[concurrency](#harnessyaml-environment-and-lifecycle-scripts) limits allow,
+[concurrency](#factoryyaml-environment-and-lifecycle-scripts) limits allow,
 and runs each admitted item as a one-shot agent of the [active
 harness](harness.md) in the item's own workspace directory — the agent's
 inference going through the fleet's [gateway](gateway.md), which routes each
@@ -59,6 +59,10 @@ own directory, and the model it runs against:
 
 - **`id`** — unique in the file; the state and the per-item log are keyed by it.
 - **`instructions`** — the task the agent is given, whole.
+- **`workflow`** — the name of a [workflow](#workflows-an-items-steps-in-order)
+  from factory.yaml: a named sequence of steps, each its own agent
+  invocation in the item's workspace. An item carries exactly one of
+  `instructions` and `workflow`; both or neither is a fault naming the item.
 - **`dir`** — the item's own directory: everything the factory keeps
   about that item's launch lives under it (see [What it
   keeps](#what-it-keeps)). A missing directory fails that item and only that
@@ -71,12 +75,75 @@ own directory, and the model it runs against:
 - **`priority`** — an integer, higher first; items of one rank go in file
   order.
 - **`tags`** — `key=value` pairs, pure pacing labels: the run's
-  [concurrency](#harnessyaml-environment-and-lifecycle-scripts) limits count
+  [concurrency](#factoryyaml-environment-and-lifecycle-scripts) limits count
   the items carrying a tag against that tag's limit, and nothing else reads
   them. An item with no tags counts only against the total.
 
 The file is re-read while the factory runs: a new item enters the
 backlog, and an item dropped from the file keeps its recorded end.
+
+## Workflows: an item's steps in order
+
+An item can be a named sequence of steps rather than one set of
+instructions — design, then implementation, then review. [The workflows
+guide](../guides/workflows.md) carries the per-step tags, the failure and
+resume semantics, and what a workflow item keeps and shows; this section is
+the file's own format.
+
+factory.yaml's `workflows` section is a map of workflow name to an ordered
+list of steps:
+
+```yaml
+workflows:
+  design-build:
+    - name: design
+      instructions: Design the thing; write the design to DESIGN.md.
+    - name: implement
+      instructions: Implement the design in DESIGN.md.
+      tags: [gpu=a100]
+    - name: review
+      instructions: Review the implementation against the design.
+```
+
+- **`name`** — the step's name: unique within the workflow, and safe as a
+  file name, since the step's output is kept under it.
+- **`instructions`** — the task that step's agent is given, whole.
+- **`tags`** — optional `key=value` pairs, the way an item's are: a step
+  that declares them is paced, for its own run, under the limits carrying
+  them; a step that declares none is paced on the item's own `tags`.
+
+An item references a workflow by name, in place of its own instructions:
+
+```yaml
+- id: add-retry
+  workflow: design-build
+  dir: ./parser
+```
+
+Each step runs as its own agent invocation — its own launch, its own
+session, its own kept log — in the item's own workspace, in the workflow's
+order. The workspace's files are the handoff between steps: a step's agent
+sees what the steps before it left, and no conversation is carried between
+them. The item counts against the run's concurrency limits only while a
+step is in flight, and is paced on the step's effective tags — its
+own where it declares them, the item's otherwise.
+
+A failed step fails the item, naming the step and the reason; the steps
+after it never run, and the failure is noted in the item's log.
+[`work retry`](work.md#retrying-a-failed-item) resumes at the failed step:
+the steps before it stand done, and the completed steps are not run twice.
+A clean interrupt — Ctrl-C, `work abort` — puts the item back in the
+backlog at its in-flight step; a restart finding a workflow item recorded
+`running` resumes it at its first step not done, noting the resumption in
+the item's log, rather than recording it failed.
+
+The definitions are read once when the command starts and held for the run:
+an item naming a workflow factory.yaml does not define fails the command
+before it works an item, naming the item and the name; an item gained
+mid-run naming one fails alone when it is admitted, the rest of the backlog
+going on. Where the file changes an item's workflow under a record that
+holds step progress, the item is failed on the next admission, naming the
+change.
 
 ## What it keeps
 
@@ -87,7 +154,8 @@ work.yaml            the items
 work.yaml.state.json the record: one entry per item that is running or has ended
 work.yaml.lock       what keeps a second factory off the file
 work.yaml.logs/      one log per item: its agent's output, and the run's own
-                     notes about the item
+                     notes about the item; a workflow item's steps stand under
+                     work.yaml.logs/<id>/, one log per step
 work.yaml.aborts/    the abort markers left beside the file, while they stand
 ```
 
@@ -100,8 +168,11 @@ session ID it ran under — see [How an item runs](#how-an-item-runs)),
 `failed to launch: <cause>`, `done` or `failed: <why>`,
 `aborted`/`retried`/`interrupted, back in the backlog`,
 and the recovery's own line where a crashed run's left-running item is
-recorded failed. The notes are best-effort: one that cannot be written is
-carried in the run's own log and changes nothing about the item.
+recorded failed — or, for a workflow item, resumed: `resumed at step
+<step>: <the interruption>`. A workflow item's notes name the step they are
+about: `step "<name>" running against <model>`, `step "<name>" done`, `step
+"<name>" failed: <why>`. The notes are best-effort: one that cannot be
+written is carried in the run's own log and changes nothing about the item.
 
 And inside each item's own directory (`dir` in the items file):
 
@@ -127,10 +198,14 @@ wants to keep.
 
 The state holds each item's `running`/`done`/`failed` record — the reason a
 failed one failed — and an item with no entry
-is in the backlog. A run that ends in a crash leaves its in-flight items
-recorded `running`; the next start for the same file records them `failed`,
-naming the interruption, and does not run them again. A clean interrupt does
-the re-queueing itself: its items simply lose their records.
+is in the backlog. A workflow item's record also carries its steps: the step
+it is on, and each step's state and times. A run that ends in a crash leaves
+its in-flight items recorded `running`; the next start for the same file
+records plain items `failed`, naming the interruption, and does not run them
+again — and resumes a workflow item at its first step not done, noting the
+resumption in the item's log. A clean interrupt does the re-queueing itself:
+a plain item simply loses its record, and a workflow item goes back to the
+backlog at its in-flight step, the steps before it standing done.
 
 One factory per items file: a second one for the same file is refused,
 naming the holder.
@@ -145,12 +220,13 @@ accepts reaches the run on its next pass, and a pass the run takes shows in the
 list before it returns.
 
 ```
-Working work.yaml against http://gateway.internal:4000: 3 items in the backlog
+Working work.yaml against http://gateway.internal:4000: 4 items in the backlog
 Work list on 127.0.0.1:4010
 
-a   backlog  -            -                     -
-b   running  qwen3-27b    2026-09-14T10:00:00Z  -
-c   done     qwen3-27b    2026-09-14T09:00:00Z  2026-09-14T09:30:00Z
+a   backlog  qwen3-27b    -           -                     -
+b   running  qwen3-27b    -           2026-09-14T10:00:00Z  -
+c   done     qwen3-27b    -           2026-09-14T09:00:00Z  2026-09-14T09:30:00Z
+d   running  qwen3-27b    implement   2026-09-14T10:00:00Z  -
 ```
 
 After the banner, the startup output is the work list itself, the run's own
@@ -163,12 +239,12 @@ shows in that state, not `backlog`.
 | Path | Meaning |
 | ---- | ------- |
 | `GET /health` | That the factory is up. It touches no file and no work on purpose — it is how you tell the factory down from the fleet down. |
-| `GET /v1/items` | The work list: every item the file carries, in the file's order, each with its record — the item's fields, its `backlog`/`running`/`done`/`failed` state, the model it runs against, when it started and ended, and the reason a failed one failed. An item with no record is `backlog`. |
+| `GET /v1/items` | The work list: every item the file carries, in the file's order, each with its record — the item's fields, its `backlog`/`running`/`done`/`failed` state, the model it runs against, when it started and ended, and the reason a failed one failed. A workflow item's view also carries its `workflow`, the `step` it is on, and its `steps` — each one's name, state and times. An item with no record is `backlog`. |
 | `GET /v1/items/{id}/log` | The item's kept output, as it was kept — the agent's own, plus the run's `spinloop: `-prefixed state notes. An item that wrote none is answered as having none (`"log": null`), not as a fault. |
-| `POST /v1/items` | Add an item to the file and the backlog: the file's validation on its fields, and the file stays a valid items file after the write. |
+| `POST /v1/items` | Add an item to the file and the backlog: the file's validation on its fields, and the file stays a valid items file after the write. An add naming a workflow is refused a `400`: workflow items enter through the items file — the add path carries plain items. |
 | `DELETE /v1/items/{id}` | Take an item out of the work list: the items file, its record, and its kept output, all of it. |
 | `POST /v1/items/{id}/abort` | Stop a running item's agent the way a clean interrupt stops it — the polite signal, the grace, then the hard end — and put the item back in the backlog, where the run admits it again on a later pass. |
-| `POST /v1/items/{id}/retry` | Put a failed item back in the backlog: its record is removed, so the run admits it again on a later pass. The items file is unchanged and the failed attempt's output stays until the new attempt writes over it. |
+| `POST /v1/items/{id}/retry` | Put a failed item back in the backlog: its record is removed, so the run admits it again on a later pass. A workflow item's record stands instead, its failed step pending again and the steps before it standing done — the retry resumes at the failed step. The items file is unchanged and the failed attempt's output stays until the new attempt writes over it. |
 | `POST /v1/items/{id}/priority` | Set the item's priority: the number the request carries, re-written into the items file with the run's view of every other item unchanged, and carried by the view too, so the loop's next admission pass reads the item at the rank the request set. |
 | Any other path or method | A `404` naming the paths the API serves. |
 
@@ -391,6 +467,11 @@ shutdown: |
   item's `dir` that is already absolute is unaffected. A relative
   `baseDir` resolves against `factory.yaml`'s own directory, so the file
   stays portable together with the items it describes.
+- **`workflows`** — the named [workflows](#workflows-an-items-steps-in-order)
+  items reference by name: a map of workflow name to an ordered list of
+  steps, each with a `name`, `instructions` and optional `tags`. The
+  definitions are read once when the command starts and held for the run; a
+  fault in the section fails the command before it works an item.
 - **`env`** — a map added to every launch's environment, under the bare and
   docker backends. An entry naming the same variable the gateway's token is
   presented under is refused, naming it, before the command works an item.
@@ -421,9 +502,11 @@ neither applies under the agentcore backend.
   answering ends the run, naming the gateway — the items are safe in the
   file and the state, and a restarted run picks them up.
 - It never re-runs an ended item. `done` stands, and a `failed` one —
-  including the ones a crash left in flight — stands.
+  including the ones a crash left in flight — stands, except a workflow
+  item a crash left `running`, which a restart resumes at its first step
+  not done rather than recording failed.
 - It is not the fleet's scheduler. The pace it works to is the run's own
-  declared [concurrency](#harnessyaml-environment-and-lifecycle-scripts); it
+  declared [concurrency](#factoryyaml-environment-and-lifecycle-scripts); it
   measures nothing and estimates no load.
 
 ## Flags

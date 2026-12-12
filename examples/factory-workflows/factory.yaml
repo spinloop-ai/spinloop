@@ -1,0 +1,55 @@
+# spinloop factory's own way to shape the item's environment and lifecycle
+# — and to name the workflows its items can run. Read automatically, because
+# it sits beside work.yaml — the default --items — in this directory;
+# --factory-config names one explicitly elsewhere.
+#
+# The fields and the precedence rules are documented in
+# ../../docs/commands/factory.md; the workflows themselves in
+# ../../docs/guides/workflows.md.
+
+# The backend, the way --dispatch names one. Set here so the walkthrough
+# runs bare on whatever machine runs it — an explicit --dispatch still wins.
+dispatch: bare
+
+# The harness the run uses, the way --harness/-H does — set here so the
+# walkthrough runs against opencode regardless of a stored preference.
+harness: opencode
+
+# The directory an item's own relative dir resolves against, in place of
+# wherever the factory command happens to be started from. `.` here is a
+# no-op — factory.yaml already lives in this directory — but it keeps the
+# items' dirs pointing here if this file and work.yaml are copied elsewhere.
+baseDir: .
+
+# The named sequences of steps a work item can run instead of carrying its
+# own instructions: a map of workflow name to an ordered list of steps, each
+# with a name (unique within the workflow, safe as a file name — the step's
+# output is kept under it), its own instructions, and optional tags.
+#
+# A step's tags pace it: the run counts the item, while that step runs,
+# against the concurrency limits carrying them. The steps here declare none,
+# because this example is one workflow working alone with nothing to pace
+# against. Where a heavy step should not run beside its like, say so:
+#
+#   - name: implement
+#     instructions: implement the design
+#     tags: [gpu=a100]
+#
+# ...and pair it with a `concurrency:` section limiting `gpu=a100`, so two
+# such steps take turns while everything else runs freely. A step that names
+# no tags is paced on the item's own tags.
+workflows:
+  design-build:
+    - name: design
+      instructions: >
+        Design the release notes for the last release. Write the outline —
+        the sections, and what goes in each — to DESIGN.md in this directory.
+    - name: implement
+      instructions: >
+        Write the release notes from the outline in DESIGN.md, in this
+        directory, to RELEASE_NOTES.md.
+    - name: review
+      instructions: >
+        Review RELEASE_NOTES.md against DESIGN.md, in this directory. Fix
+        anything in the notes that disagrees with the design, and note what
+        you changed at the end of RELEASE_NOTES.md.
