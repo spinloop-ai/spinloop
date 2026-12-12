@@ -21,14 +21,14 @@ docker and agentcore.
 
 ## What Changes
 
-- **BREAKING** — items start clean: a work item whose record shows no
+- Items start clean: a work item whose record shows no
   step progress begins its first attempt from an empty workspace. A
   pre-populated workspace directory is no longer inherited; anything found
   standing there at item start is relocated aside (never silently
   deleted) and noted in the item's log. Items that need an existing
   repository must bring it themselves — the instructions say `git clone`,
   the item's `dir` no longer carries code into the agent's view.
-- **BREAKING** — a failed or stopped step's partial files are gone: its
+- A failed or stopped step's partial files are gone: its
   scratch is discarded, the store never saw them, and the retry mirrors a
   clean copy from the store. Today's bare "retry sees the wreck" behaviour
   is removed deliberately.
@@ -46,7 +46,7 @@ docker and agentcore.
   (`<prefix>/items/<item-id>.tar.gz`); agentcore sessions transfer it with
   `curl` and `tar` over short-TTL presigned URLs the factory signs — no
   AWS CLI, no execution-role grants, no VPC, no mounts.
-- **BREAKING** — docker and startup/shutdown scripts keep running in the
+- Docker and startup/shutdown scripts keep running in the
   (now-ephemeral) `workspace` mount/directory; anything written by a
   failed container run or script no longer survives into a retry.
 - Syncs are noted in the item's kept log (mirrored, synced, discarded —

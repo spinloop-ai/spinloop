@@ -55,7 +55,7 @@ the store is reset empty. Anything standing in `workspace` or
 pre-seeded repo — is **relocated** to `<dir>/relocated-<UTC-stamp>/`
 rather than deleted, and the item log notes the move. Deleting the only
 copy of someone's checkout is a different class of accident than
-silently inheriting it; relocation makes the breaking change loud and
+silently inheriting it; relocation makes the change loud and
 reversible.
 
 The consequence for real use: an item that needs an existing repo must
@@ -123,7 +123,7 @@ which is a guard rail, not an import.)
 A failed push failing a clean agent turn is deliberate: durability is the
 step's contract; a step whose work cannot be stored did not succeed.
 
-## What BREAKS (and why each is the point)
+## Behaviour changes (and why each is the point)
 
 | today | after | why it's the point |
 | --- | --- | --- |
