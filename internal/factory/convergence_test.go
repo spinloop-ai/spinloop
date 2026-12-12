@@ -65,6 +65,16 @@ func TestConsumeAborts_TheMarkerStopsTheItemAndHoldsThePass(t *testing.T) {
 		t.Errorf("the next pass admits it again: %d launches", rec.launchCount())
 	}
 	end(1)
+	// Join the ended agent's watcher before returning: its Wait copies the
+	// log into the item's own directory before the done closes, and the
+	// TempDir cleanup behind this test must not race that copy.
+	wl.mu.Lock()
+	fl := wl.inflight["a"]
+	wl.mu.Unlock()
+	if fl == nil {
+		t.Fatal("the second pass does not hold the item in flight")
+	}
+	<-fl.done
 }
 
 // stubbornChild is a launched agent the polite signal does not end: Stop
@@ -170,6 +180,19 @@ func TestAPIAbort_APassMidStopDoesNotRelaunch(t *testing.T) {
 	if rec.launchCount() != 2 {
 		t.Errorf("once the old agent has ended, the next pass admits it again: %d launches", rec.launchCount())
 	}
+	// Join the relaunched agent's watcher before the test ends: its Wait
+	// copies the log into the item's own directory, and the TempDir cleanup
+	// behind this test must not race that copy. The flight's done closes
+	// once the copy has landed, so waiting on it is waiting on the write —
+	// and then the result can be reaped the way the run would take it.
+	wl.mu.Lock()
+	fl := wl.inflight["a"]
+	wl.mu.Unlock()
+	if fl == nil {
+		t.Fatal("the relaunch does not hold the item in flight")
+	}
+	<-fl.done
+	wl.reap()
 }
 
 // TestPrune_AnInFlightItemTheFileLetGoKeepsItsRecord: the file lets go of an

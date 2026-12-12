@@ -36,6 +36,75 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// quietTB wraps a testing.TB so output stops landing after the test has
+// finished. teatest keeps a process-wide SIGINT watcher alive for the life
+// of the binary once it starts a program — it only unregisters the watcher
+// that an interrupt actually wakes — and a later SIGINT from the in-process
+// interrupt tests (which signal the test binary itself) can reach a
+// watcher whose test is long done and log on its completed TB, which makes
+// testing panic. The quiet wrapper turns such a late wake-up into nothing.
+type quietTB struct {
+	testing.TB
+	done atomic.Bool
+}
+
+// quiet passes t to teatest wrapped so its output dies with it. The cleanup
+// runs while the test is still live, just before testing arms the panic.
+func quiet(t *testing.T) testing.TB {
+	q := &quietTB{TB: t}
+	t.Cleanup(func() { q.done.Store(true) })
+	return q
+}
+
+func (q *quietTB) Log(args ...any) {
+	if q.done.Load() {
+		return
+	}
+	q.TB.Log(args...)
+}
+
+func (q *quietTB) Logf(format string, args ...any) {
+	if q.done.Load() {
+		return
+	}
+	q.TB.Logf(format, args...)
+}
+
+func (q *quietTB) Error(args ...any) {
+	if q.done.Load() {
+		return
+	}
+	q.TB.Error(args...)
+}
+
+func (q *quietTB) Errorf(format string, args ...any) {
+	if q.done.Load() {
+		return
+	}
+	q.TB.Errorf(format, args...)
+}
+
+func (q *quietTB) Fatal(args ...any) {
+	if q.done.Load() {
+		return
+	}
+	q.TB.Fatal(args...)
+}
+
+func (q *quietTB) Fatalf(format string, args ...any) {
+	if q.done.Load() {
+		return
+	}
+	q.TB.Fatalf(format, args...)
+}
+
+func (q *quietTB) Fail() {
+	if q.done.Load() {
+		return
+	}
+	q.TB.Fail()
+}
+
 // captureStdout runs fn with os.Stdout redirected and returns what it wrote.
 func captureStdout(t *testing.T, fn func()) string {
 	t.Helper()

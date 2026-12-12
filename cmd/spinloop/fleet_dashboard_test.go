@@ -2517,7 +2517,7 @@ func TestDashProgramStartsAndStopsANode(t *testing.T) {
 			}
 		},
 	}
-	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(120, 40))
+	tm := teatest.NewTestModel(quiet(t), m, teatest.WithInitialTermSize(120, 40))
 	send := tm.GetProgram().Send
 	door.Store(&send)
 	out := tm.Output()
@@ -3406,7 +3406,7 @@ func TestDashProgramDetailFollowToggle(t *testing.T) {
 		results:   []fleet.NodeResult{{Name: "alpha"}},
 		actions:   make([]dashAction, 1),
 	}
-	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(120, 40))
+	tm := teatest.NewTestModel(quiet(t), m, teatest.WithInitialTermSize(120, 40))
 	out := tm.Output()
 	seen := func(what string, d time.Duration) {
 		teatest.WaitFor(t, out, func(b []byte) bool { return bytes.Contains(b, []byte(what)) }, teatest.WithDuration(d))
@@ -3793,7 +3793,7 @@ func TestDashProgramDetailViewLogAndBack(t *testing.T) {
 		results:   []fleet.NodeResult{{Name: "alpha"}},
 		actions:   make([]dashAction, 1),
 	}
-	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(120, 40))
+	tm := teatest.NewTestModel(quiet(t), m, teatest.WithInitialTermSize(120, 40))
 	out := tm.Output()
 	seen := func(what string, d time.Duration) {
 		teatest.WaitFor(t, out, func(b []byte) bool { return bytes.Contains(b, []byte(what)) }, teatest.WithDuration(d))
