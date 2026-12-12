@@ -10,7 +10,7 @@ import "testing"
 func TestStore_ALegacyStateFileLoadsWithoutSteps(t *testing.T) {
 	path := writeItems(t, itemsFile(itemSpec{id: "a", dir: "./a"}))
 	writeState(t, path, stateFile{Items: map[string]ItemState{
-		"a": {State: StateDone, Node: "n1", StartedAt: "2026-01-01T00:00:00Z", EndedAt: "2026-01-01T00:10:00Z"},
+		"a": {State: StateDone, StartedAt: "2026-01-01T00:00:00Z", EndedAt: "2026-01-01T00:10:00Z"},
 	}})
 
 	store, err := OpenStore(path)
@@ -20,7 +20,7 @@ func TestStore_ALegacyStateFileLoadsWithoutSteps(t *testing.T) {
 	defer store.Close()
 
 	st := readState(t, path).Items["a"]
-	if st.State != StateDone || st.Node != "n1" {
+	if st.State != StateDone {
 		t.Errorf("the legacy record stands as it was written, got %+v", st)
 	}
 	if len(st.Steps) != 0 || st.Step != "" {
@@ -34,11 +34,11 @@ func TestStore_ASteppedStateFileLoadsItsSteps(t *testing.T) {
 	path := writeItems(t, itemsFile(itemSpec{id: "a", dir: "./a", workflow: "design-build"}))
 	writeState(t, path, stateFile{Items: map[string]ItemState{
 		"a": {
-			State: StateDone, Node: "n1", Step: "",
+			State: StateDone, Step: "",
 			StartedAt: "2026-01-01T00:00:00Z", EndedAt: "2026-01-01T00:20:00Z",
 			Steps: []StepState{
-				{Name: "design", State: StepDone, Node: "n1", StartedAt: "2026-01-01T00:00:00Z", EndedAt: "2026-01-01T00:08:00Z"},
-				{Name: "implement", State: StepDone, Node: "n1", StartedAt: "2026-01-01T00:08:00Z", EndedAt: "2026-01-01T00:20:00Z"},
+				{Name: "design", State: StepDone, StartedAt: "2026-01-01T00:00:00Z", EndedAt: "2026-01-01T00:08:00Z"},
+				{Name: "implement", State: StepDone, StartedAt: "2026-01-01T00:08:00Z", EndedAt: "2026-01-01T00:20:00Z"},
 			},
 		},
 	}})
@@ -75,11 +75,11 @@ func TestOpenStore_ARestartResumesAWorkflowItemAtItsStep(t *testing.T) {
 	path := writeItems(t, itemsFile(itemSpec{id: "a", dir: "./a", workflow: "design-build"}))
 	writeState(t, path, stateFile{Items: map[string]ItemState{
 		"a": {
-			State: StateRunning, Node: "n1", Step: "implement",
+			State: StateRunning, Step: "implement",
 			StartedAt: "2026-01-01T00:00:00Z",
 			Steps: []StepState{
-				{Name: "design", State: StepDone, Node: "n1", StartedAt: "2026-01-01T00:00:00Z", EndedAt: "2026-01-01T00:08:00Z"},
-				{Name: "implement", State: StepRunning, Node: "n1", StartedAt: "2026-01-01T00:08:00Z"},
+				{Name: "design", State: StepDone, StartedAt: "2026-01-01T00:00:00Z", EndedAt: "2026-01-01T00:08:00Z"},
+				{Name: "implement", State: StepRunning, StartedAt: "2026-01-01T00:08:00Z"},
 			},
 		},
 	}})
@@ -111,7 +111,7 @@ func TestOpenStore_ARestartResumesAWorkflowItemAtItsStep(t *testing.T) {
 	}
 
 	// The recovery is noted in the item's kept log, naming the step.
-	want := "spinloop: 2026-12-10T08:00:00Z resumed at step implement: the factory stopped while it was running\n"
+	want := "spinloop: 2026-12-10T08:00:00Z a: resumed at step implement: the factory stopped while it was running\n"
 	if got := readNoteLog(t, LogPathFor(path, "a")); got != want {
 		t.Errorf("the recovery should be noted naming the step, got %q", got)
 	}
@@ -127,11 +127,11 @@ func TestOpenStore_ARestartOfAMixedBacklogResumesOnlyTheWorkflowItem(t *testing.
 		itemSpec{id: "wf", dir: "./wf", workflow: "design-build"},
 	))
 	writeState(t, path, stateFile{Items: map[string]ItemState{
-		"plain": {State: StateRunning, Node: "n1"},
+		"plain": {State: StateRunning},
 		"wf": {
-			State: StateRunning, Node: "n1", Step: "design",
+			State: StateRunning, Step: "design",
 			Steps: []StepState{
-				{Name: "design", State: StepRunning, Node: "n1", StartedAt: "2026-01-01T00:00:00Z"},
+				{Name: "design", State: StepRunning, StartedAt: "2026-01-01T00:00:00Z"},
 				{Name: "implement", State: StepPending},
 			},
 		},
@@ -151,11 +151,11 @@ func TestOpenStore_ARestartOfAMixedBacklogResumesOnlyTheWorkflowItem(t *testing.
 	if wf.State == StateFailed || wf.Step != "design" || wf.Steps[0].State != StepPending {
 		t.Errorf("the workflow item resumes at its first step not done, got %+v", wf)
 	}
-	plainNote := "spinloop: 2026-12-10T09:30:00Z failed: the factory stopped while it was running\n"
+	plainNote := "spinloop: 2026-12-10T09:30:00Z plain: failed: the factory stopped while it was running\n"
 	if got := readNoteLog(t, LogPathFor(path, "plain")); got != plainNote {
 		t.Errorf("the plain item's recovery note is unchanged, got %q", got)
 	}
-	wfNote := "spinloop: 2026-12-10T09:30:00Z resumed at step design: the factory stopped while it was running\n"
+	wfNote := "spinloop: 2026-12-10T09:30:00Z wf: resumed at step design: the factory stopped while it was running\n"
 	if got := readNoteLog(t, LogPathFor(path, "wf")); got != wfNote {
 		t.Errorf("the workflow item's recovery names the step, got %q", got)
 	}

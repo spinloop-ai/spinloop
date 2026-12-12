@@ -70,7 +70,7 @@ is admitted.
 
 - **WHEN** an items file lists an item with an id, a workflow the
   definitions define, and a working directory
-- **THEN** the item enters the backlog, matching the way any item matches
+- **THEN** the item enters the backlog, paced the way any item is paced
 
 #### Scenario: An item carrying both instructions and a workflow is refused
 
@@ -123,7 +123,7 @@ steps the record holds until the record is gone.
 An admitted workflow item SHALL run its steps in the order the definition
 declares them, one at a time. Each step SHALL run as a one-shot agent of the
 active harness, in the item's `workspace`, pointed at the gateway and the
-model of the node it matched to, given that step's instructions as its
+model the item names, given that step's instructions as its
 prompt. Each step is its own launch, with a session ID of its own where the
 harness runs under a session. The steps are linked by their files alone: no
 output is fed to another step's agent.
@@ -158,42 +158,36 @@ output is fed to another step's agent.
 - **WHEN** the last step's agent ends successfully
 - **THEN** the item is recorded done
 
-### Requirement: A step matches the nodes it names
+### Requirement: A step is paced on its own tags
 
-A step SHALL match a node only on its effective tags: the tags the step
-declares, or — where it declares none — the tags the item carries. Each step
-matches independently: a later step may run on a different node than the
-step before it, and a step may wait while its predecessor stands done. A
-step whose effective tags match no node SHALL wait, not fail: the fleet may
-change, and a node may come up, or be tagged, later.
+A step SHALL be paced on its effective tags: the tags the step declares, or
+— where it declares none — the tags the item carries. Each step is paced
+independently: the item counts, for its in-flight step, against the limits
+carrying the step's effective tags, and against nothing between its steps.
 
-#### Scenario: A step's own tags place the step
+#### Scenario: A step's own tags pace the step
 
-- **WHEN** a step declares tags that only one node carries
-- **THEN** that step matches only that node
+- **WHEN** a step declares `gpu=a100` and the limit on it is full
+- **THEN** that step waits on that limit, though the item's own tags carry
+  no such bound
 
 #### Scenario: A step with no tags uses the item's
 
 - **WHEN** a step declares no tags, and the item carries tags
-- **THEN** the step matches the nodes the item's tags match
+- **THEN** the step is paced under those tags' limits
 
-#### Scenario: Steps may run on different nodes
+#### Scenario: One step's tag does not pace the next
 
-- **WHEN** the first step runs on one node, and the second step's effective
-  tags match only a different node
-- **THEN** the second step runs on the different node
-
-#### Scenario: A step nothing matches waits
-
-- **WHEN** a step's effective tags match no node
-- **THEN** the item waits with that step pending, and is tried again as the
-  fleet changes
+- **WHEN** the first step was paced on `gpu=a100` and the second step's
+  effective tags carry no such tag, and the `gpu=a100` limit is full
+- **THEN** the second step is admitted on the pass the limits allow,
+  uncoupled from the first step's tag
 
 ### Requirement: An item's record carries its step progress
 
 The record beside the items file SHALL carry, for a workflow item, which step
-it is on and each step's state — pending, running, done or failed — with the
-node it ran on and its times. The item's state stands over its steps: running
+it is on and each step's state — pending, running, done or failed — with its
+times. The item's state stands over its steps: running
 while any step is in progress or pending, done where the last stands done,
 failed where a step has failed. The run's view SHALL carry the current step
 and the steps' progress, so the API's list and the table show them.
@@ -222,18 +216,19 @@ and the steps' progress, so the API's list and the table show them.
 
 ### Requirement: An item counts against the limits only while a step runs
 
-A workflow item SHALL count against the fleet's limits only while a step is
-in flight: against the fleet's total, and against every tag its in-flight
+A workflow item SHALL count against the run's limits only while a step is
+in flight: against the run's total, and against every tag its in-flight
 step's effective tags carry. Between steps the item is not in flight and
 counts against nothing. The next step of an item recorded running whose
 steps are not all done, and that is not in flight, SHALL be admitted through
-the same matching, limits and wake machinery as any backlog item, on an
+the same limits machinery as any backlog item, on an
 admission pass that sees the step's end.
 
 #### Scenario: An in-flight step counts against the limits
 
-- **WHEN** a workflow item's step is running on a node tagged `gpu=a100`
-- **THEN** the item counts against the fleet's total and against the
+- **WHEN** a workflow item's step is in flight with effective tags carrying
+  `gpu=a100`
+- **THEN** the item counts against the run's total and against the
   `gpu=a100` limit
 
 #### Scenario: Between steps the item holds no slot
@@ -244,8 +239,7 @@ admission pass that sees the step's end.
 
 #### Scenario: The next step competes like any item
 
-- **WHEN** the next step's effective tags match a node and the limits have
-  room
+- **WHEN** the limits have room for the next step's effective tags
 - **THEN** the pass admits it, and where the limits are full the step waits
   for a slot the way any backlog item waits
 

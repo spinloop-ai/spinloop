@@ -13,7 +13,7 @@ item's workspace, with per-step state so a restart resumes rather than fails.
 
 - `factory.yaml` MAY carry a `workflows:` section — named, ordered step
   definitions. Each step has a `name`, its own `instructions`, and optional
-  `tags` naming the nodes that step needs.
+  `tags` pacing that step.
 - A work item MAY name a workflow (`workflow: <name>`) instead of carrying
   `instructions`. An item carries exactly one of the two.
 - An admitted workflow item runs its steps in order, one at a time, each step
@@ -21,9 +21,9 @@ item's workspace, with per-step state so a restart resumes rather than fails.
   visible to step N+1 with nothing extra wired up. No step's output is fed
   into another step's prompt; steps are linked by their files. The sequence
   is a straight line: no loops, no branches.
-- Each step matches nodes on its effective tags — its own where it declares
-  them, the item's otherwise — and is admitted through the same matching,
-  limits and wake machinery as any item. An item counts against the fleet's
+- Each step is paced on its effective tags — its own where it declares
+  them, the item's otherwise — and is admitted through the same limits
+  machinery as any item. An item counts against the run's
   limits only while a step is in flight; between steps it holds no slot.
 - Step-level state lives beside the items file: which step the item is on and
   each step's outcome. A failed step fails the item, naming the step;

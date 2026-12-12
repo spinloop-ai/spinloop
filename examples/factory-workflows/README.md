@@ -57,13 +57,12 @@ the step and the reason; `spinloop work retry --url
 http://127.0.0.1:4010 add-release-notes` resumes at the failed step, the
 completed steps not run twice.
 
-The steps declare no node tags, because this example's gateway has none on
-its nodes — a step that named a tag no node carried would wait, not fail,
-and the item would never run. Where the fleet carries
-[tags](../../docs/fleet-file.md#tags), a step that needs them declares them
-in [`factory.yaml`](factory.yaml) and runs only on the nodes carrying them —
-see the [workflows guide](../../docs/guides/workflows.md#per-step-tags) for
-the rule.
+The steps declare no tags: a step's tags pace it against the run's
+[concurrency](../../docs/commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
+limits, and this example is one workflow working alone with nothing to pace
+against. Where a heavy step should not run beside its like, give it a tag —
+`tags: [gpu=a100]` — and cap that tag in `factory.yaml`; see the [workflows
+guide](../../docs/guides/workflows.md#per-step-tags) for the rule.
 
 ## The files
 

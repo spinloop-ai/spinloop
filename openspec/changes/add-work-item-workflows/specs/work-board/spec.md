@@ -6,11 +6,11 @@
 
 Each card SHALL show its item's id and its instructions, clipped to the
 card's width rather than wrapped, and its priority where it has one. An item
-naming a workflow SHALL show the step it is on in place of instructions: its
-name and position among the item's steps. A running card SHALL also show the
-node it runs on and the time since it started. A card's state SHALL be told
-by the colour that reports it — the amber of running, the green of done, the
-red of failed — never by the brand accent.
+naming a workflow SHALL show its current step in place of instructions: its
+name and position among the steps. A running card SHALL also show the model
+it runs against and the time since it started. A card's state SHALL be told
+by the colour that reports it — amber for running, green for done, red for
+failed — never the brand accent.
 
 #### Scenario: Long instructions are clipped, not wrapped
 
@@ -52,7 +52,7 @@ mark the selected card with the brand accent alone. Enter SHALL open that
 item's detail: its instructions, directory, tags, every time its record
 carries, and, where it failed, the reason — each wrapped to the frame's
 width. Where the item names a workflow, the detail SHALL show its steps
-instead: each step's name, state, node and times, in order.
+instead: each step's name, state and times, in order.
 
 #### Scenario: The detail shows the whole item
 
@@ -73,5 +73,5 @@ instead: each step's name, state, node and times, in order.
 #### Scenario: The detail of a workflow item shows its steps
 
 - **WHEN** the operator opens the detail of an item naming a workflow
-- **THEN** the detail shows each step's name, state, node and timings, in
+- **THEN** the detail shows each step's name, state and timings, in
   the workflow's order, in place of a single set of instructions

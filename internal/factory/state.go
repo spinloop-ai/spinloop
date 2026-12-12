@@ -333,7 +333,7 @@ func OpenStore(itemsPath string) (Store, error) {
 			_ = noteState(id, "failed: "+interruptedWhy, LogPathFor(itemsPath, id))
 		}
 		for _, r := range resumed {
-			_ = noteState("resumed at step "+r.step+": "+interruptedWhy, LogPathFor(itemsPath, r.id))
+			_ = noteState(r.id, "resumed at step "+r.step+": "+interruptedWhy, LogPathFor(itemsPath, r.id))
 		}
 	}
 	return s, nil

@@ -2,7 +2,7 @@
 
 Work a backlog of items against a [fleet](fleet.md) at a pace the run
 declares. The factory holds the backlog, admits an item while its
-[concurrency](#harnessyaml-environment-and-lifecycle-scripts) limits allow,
+[concurrency](#factoryyaml-environment-and-lifecycle-scripts) limits allow,
 and runs each admitted item as a one-shot agent of the [active
 harness](harness.md) in the item's own workspace directory — the agent's
 inference going through the fleet's [gateway](gateway.md), which routes each
@@ -75,7 +75,7 @@ own directory, and the model it runs against:
 - **`priority`** — an integer, higher first; items of one rank go in file
   order.
 - **`tags`** — `key=value` pairs, pure pacing labels: the run's
-  [concurrency](#harnessyaml-environment-and-lifecycle-scripts) limits count
+  [concurrency](#factoryyaml-environment-and-lifecycle-scripts) limits count
   the items carrying a tag against that tag's limit, and nothing else reads
   them. An item with no tags counts only against the total.
 
@@ -109,8 +109,8 @@ workflows:
   file name, since the step's output is kept under it.
 - **`instructions`** — the task that step's agent is given, whole.
 - **`tags`** — optional `key=value` pairs, the way an item's are: a step
-  that declares them runs only on nodes carrying them; a step that declares
-  none runs on the nodes the item's own `tags` match.
+  that declares them is paced, for its own run, under the limits carrying
+  them; a step that declares none is paced on the item's own `tags`.
 
 An item references a workflow by name, in place of its own instructions:
 
@@ -124,8 +124,8 @@ Each step runs as its own agent invocation — its own launch, its own
 session, its own kept log — in the item's own workspace, in the workflow's
 order. The workspace's files are the handoff between steps: a step's agent
 sees what the steps before it left, and no conversation is carried between
-them. The item counts against the fleet's concurrency limits only while a
-step is in flight, and matches nodes on the step's effective tags — its
+them. The item counts against the run's concurrency limits only while a
+step is in flight, and is paced on the step's effective tags — its
 own where it declares them, the item's otherwise.
 
 A failed step fails the item, naming the step and the reason; the steps
@@ -170,7 +170,7 @@ session ID it ran under — see [How an item runs](#how-an-item-runs)),
 and the recovery's own line where a crashed run's left-running item is
 recorded failed — or, for a workflow item, resumed: `resumed at step
 <step>: <the interruption>`. A workflow item's notes name the step they are
-about: `step "<name>" running on <node>`, `step "<name>" done`, `step
+about: `step "<name>" running against <model>`, `step "<name>" done`, `step
 "<name>" failed: <why>`. The notes are best-effort: one that cannot be
 written is carried in the run's own log and changes nothing about the item.
 

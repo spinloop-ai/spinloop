@@ -1108,8 +1108,8 @@ type ItemView struct {
 	ID           string `json:"id"`
 	Instructions string `json:"instructions"`
 	// Workflow is the workflow the item's steps run, the item's own field.
-	Workflow     string `json:"workflow,omitempty"`
-	Dir          string `json:"dir"`
+	Workflow string `json:"workflow,omitempty"`
+	Dir      string `json:"dir"`
 	// Model is the model the item runs against, the item's own field.
 	Model    string   `json:"model"`
 	Tags     []string `json:"tags,omitempty"`

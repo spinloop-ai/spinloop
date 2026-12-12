@@ -6,16 +6,16 @@
 
 `spinloop work list` SHALL read the API's list and show every item the run
 holds with its record, in the file's order: each item's id, its state —
-backlog, running, done or failed — the step an item naming a workflow is on,
-the node a running item runs on, and when it started and ended. An item with
+backlog, running, done or failed — the model it runs against, the step an
+item naming a workflow is on, and when it started and ended. An item with
 no record SHALL show as backlog, and one naming no workflow shows no step.
 
 #### Scenario: Every item shows its state
 
 - **WHEN** the API's list carries items the run records running, done, failed
   and not at all
-- **THEN** the list shows them, in the file's order, running with its node and
-  start, done and failed with their ends, and the unrecorded one backlog
+- **THEN** the list shows them, in the file's order, running with its model
+  and start, done and failed with their ends, and the unrecorded one backlog
 
 #### Scenario: A workflow item shows its step
 

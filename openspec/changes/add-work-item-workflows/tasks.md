@@ -20,7 +20,7 @@
 
 ## 4. Per-step admission, finish and the item lifecycle
 
-- [x] 4.1 Give the flight its step, and admit a workflow item at its next step: resolve the definition by the item's current `workflow` name, initialise or match the record's steps (a mismatch fails the item, naming the change), match on the step's effective tags (the step's own where it declares them, the item's otherwise) through the existing `Match`. Verify: unit tests for a step's own tags, a step with none using the item's, a step matching no node waiting, and a record/definition mismatch failing the item.
+- [x] 4.1 Give the flight its step, and admit a workflow item at its next step: resolve the definition by the item's current `workflow` name, initialise or match the record's steps (a mismatch fails the item, naming the change), and pace the admission on the step's effective tags (the step's own where it declares them, the item's otherwise) through the existing `Admits`. Verify: unit tests for a step paced on its own tags, a step with none paced on the item's, and a record/definition mismatch failing the item.
 - [x] 4.2 Count an in-flight workflow item against the total and the effective tags of its in-flight step in `Admits`, and admit the next step of a running, non-in-flight record through the same machinery. Verify: unit tests — an in-flight step counts against its tags; between steps the item counts against nothing and another item may be admitted; the next step competes for a slot under full limits.
 - [x] 4.3 Advance the record in `finish()`: a step's success marks it done — the record stays running with the next step pending where steps remain (the item no longer in flight), the last step ends the item done; a step's error fails the item, naming the step and the reason. Verify: unit tests for chaining (the next step admitted on the same pass where the fleet allows), a mid-workflow failure, and the done end.
 - [x] 4.4 Preserve step progress on a clean interrupt, an abort marker, the API's abort and a retry: the in-flight (or failed) step back to pending, completed steps done, the item back in the backlog — a plain item's record removed as today. Verify: unit tests for each path, asserting the record's steps after the interrupt/abort/retry and the resumed admission running the right step.
@@ -33,7 +33,7 @@
 ## 6. The work commands and the board
 
 - [x] 6.1 Add the STEP column to `spinloop work list`'s table and plain line (after STATE, a dash where an item names no workflow), and the same table in the factory's startup print. Verify: unit tests for the table's alignment with a long step name, the plain line's fields, and the dash for a plain item.
-- [x] 6.2 Show the step on the board's card in place of instructions for a workflow item — the step's name and its position among the steps — and the steps' name, state, node and times in the detail. Verify: unit tests for the card and detail rendering, including between steps (the next pending) and on a failed item (the failed step).
+- [x] 6.2 Show the step on the board's card in place of instructions for a workflow item — the step's name and its position among the steps — and the steps' name, state and times in the detail. Verify: unit tests for the card and detail rendering, including between steps (the next pending) and on a failed item (the failed step).
 
 ## 7. Integration and verification
 
