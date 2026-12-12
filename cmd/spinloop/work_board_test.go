@@ -1901,7 +1901,7 @@ func TestWorkBoard_ProgramSmoke(t *testing.T) {
 		}
 	}()
 	m := newWorkBoardModel(a.srv.URL, "tok")
-	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(140, 30))
+	tm := teatest.NewTestModel(quiet(t), m, teatest.WithInitialTermSize(140, 30))
 	feed := newWBFeed(t, tm.Output())
 	feed.until(t, "Backlog 1")
 	feed.until(t, "crank")
