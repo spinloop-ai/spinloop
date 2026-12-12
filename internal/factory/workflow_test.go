@@ -143,14 +143,13 @@ var errFailedStep = errors.New("the agent ended in error")
 // the next is admitted in the same item's workspace — each step its own
 // launch, its own instructions, and the last step ends the item done.
 func TestPass_AWorkflowItemRunsItsStepsInOrder(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	dir := t.TempDir()
 	wl, _ := workflowWorkList(t, h, &launchRecorder{factory: rec.start},
 		itemsFile(itemSpec{id: "a", dir: dir, workflow: "design-build"}), twoStepWorkflows())
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 1 {
 		t.Fatalf("the first step is in flight: %d launches", rec.launchCount())
 	}
@@ -183,7 +182,7 @@ func TestPass_AWorkflowItemRunsItsStepsInOrder(t *testing.T) {
 
 	// The next pass admits the second step: its own launch, its own
 	// instructions, the same item's workspace.
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 2 {
 		t.Fatalf("the second step is admitted on a later pass: %d launches", rec.launchCount())
 	}
@@ -207,78 +206,86 @@ func TestPass_AWorkflowItemRunsItsStepsInOrder(t *testing.T) {
 	}
 }
 
-// TestPass_AStepWithItsOwnTagsMatchesOnlyThatNode: a step declares tags only
-// one node carries — the step matches only that node, for that step — and a
-// step that names no tags runs on the nodes the item's tags match.
-func TestPass_AStepWithItsOwnTagsMatchesOnlyThatNode(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{
-		runningNode("a100-box", "org/m", map[string]string{"gpu": "a100"}),
-		runningNode("h100-box", "org/m", map[string]string{"gpu": "h100"}),
-	}}
+// TestPass_AStepPacesUnderItsOwnTags: a step declares its own tags — the
+// item is paced, for that step, under those tags' limits, holding a
+// same-tagged item out — and the step no longer names them once it ends.
+func TestPass_AStepPacesUnderItsOwnTags(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	wl, _ := workflowWorkList(t, h, &launchRecorder{factory: rec.start},
-		itemsFile(itemSpec{id: "a", dir: t.TempDir(), workflow: "tagged"}),
+		itemsFile(
+			itemSpec{id: "wf", dir: t.TempDir(), workflow: "tagged"},
+			itemSpec{id: "plain", dir: t.TempDir(), extra: []string{"  tags:", "    - gpu=a100"}},
+		),
 		map[string][]WorkflowStep{
 			"tagged": {
 				{Name: "gpu-step", Instructions: "do", Tags: []string{"gpu=a100"}},
 				{Name: "anywhere", Instructions: "do more"},
 			},
 		})
+	wl.limits = &Concurrency{Tags: map[string]int{"gpu=a100": 1}}
 
-	wl.pass(topo, nil)
+	// The gpu-step holds the tagged slot: the same-tagged item waits.
+	wl.pass(nil)
 	if rec.launchCount() != 1 {
-		t.Fatalf("the step launches where it matches: %d launches", rec.launchCount())
+		t.Fatalf("the gpu step takes the tagged slot and the same-tagged item waits: %d launches", rec.launchCount())
 	}
-	// The first step ran on the a100 node: the launch's args carry the
-	// matched node's model, and only that node's entry leads with it —
-	// both nodes report the same model here, so the record's node names it.
-	st, _ := recordOf(wl, "a")
-	if st.Node != "a100-box" {
-		t.Errorf("the step matched only the node carrying its tags, got %+v", st)
+	if got := rec.at(0).prompt(); got != "do" {
+		t.Errorf("the workflow item's step is the one admitted, got %q", got)
 	}
 
-	// The first step ends; the second names no tags: it runs on the item's
-	// tags — none here, so any node takes it.
+	// The gpu-step ends: between its steps the item is paced under
+	// nothing, and its next step runs in the freed slot — the same pass
+	// admits the waiting item at last.
 	rec.end(0)
-	awaitRecord(t, wl, "a", func(st ItemState) bool { return st.Step == "anywhere" && st.Steps[0].State == StepDone })
-	wl.pass(topo, nil)
-	if rec.launchCount() != 2 {
-		t.Errorf("a step with no tags uses the item's tags: %d launches", rec.launchCount())
+	awaitRecord(t, wl, "wf", func(st ItemState) bool { return st.Step == "anywhere" && st.Steps[0].State == StepDone })
+	wl.pass(nil)
+	if rec.launchCount() != 3 {
+		t.Fatalf("the freed slot admits the next step and the waiting item: %d launches", rec.launchCount())
+	}
+	if got := rec.at(1).prompt(); got != "do more" {
+		t.Errorf("the workflow's next step runs next, got %q", got)
 	}
 }
 
-// TestPass_AStepMatchingNoNodeWaits: a step whose effective tags match no
-// node waits, not fails, and is tried again as the fleet changes.
-func TestPass_AStepMatchingNoNodeWaits(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("h100-box", "org/m", map[string]string{"gpu": "h100"})}}
+// TestPass_AStepWithoutItsOwnTagsPacesOnTheItems: a step that names no tags
+// carries the item's — the item's tag limits pace the step, holding a
+// same-tagged item out while the step runs.
+func TestPass_AStepWithoutItsOwnTagsPacesOnTheItems(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	wl, _ := workflowWorkList(t, h, &launchRecorder{factory: rec.start},
-		itemsFile(itemSpec{id: "a", dir: t.TempDir(), workflow: "tagged"}),
+		itemsFile(
+			itemSpec{id: "wf", dir: t.TempDir(), workflow: "plain-steps", extra: []string{"  tags:", "    - gpu=a100"}},
+			itemSpec{id: "other", dir: t.TempDir(), extra: []string{"  tags:", "    - gpu=a100"}},
+		),
 		map[string][]WorkflowStep{
-			"tagged": {{Name: "gpu-step", Instructions: "do", Tags: []string{"gpu=a100"}}},
+			"plain-steps": {
+				{Name: "first", Instructions: "do"},
+				{Name: "second", Instructions: "do more"},
+			},
 		})
+	wl.limits = &Concurrency{Tags: map[string]int{"gpu=a100": 1}}
 
-	wl.pass(topo, nil)
-	if rec.launchCount() != 0 {
-		t.Errorf("a step nothing matches waits: %d launches", rec.launchCount())
-	}
-	if _, recorded := recordOf(wl, "a"); recorded {
-		t.Error("a waiting item stands in the backlog, not the record")
-	}
-
-	// The fleet changes: an a100 node comes up, and the step is tried
-	// again on the next pass.
-	wl.pass(Topology{Wake: true, Nodes: []Node{
-		runningNode("h100-box", "org/m", map[string]string{"gpu": "h100"}),
-		runningNode("a100-box", "org/m", map[string]string{"gpu": "a100"}),
-	}}, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 1 {
-		t.Fatalf("the step is tried again as the fleet changes: %d launches", rec.launchCount())
+		t.Fatalf("the item's tags pace its untagged step, and the same-tagged item waits: %d launches", rec.launchCount())
 	}
 	if got := rec.at(0).prompt(); got != "do" {
-		t.Errorf("the step runs on the node that came up, got %q", got)
+		t.Errorf("the workflow item goes first, got %q", got)
+	}
+
+	// The step ends; between steps the item is paced under nothing — but
+	// the next step picks the item's tags up again, and the waiting item
+	// waits on.
+	rec.end(0)
+	awaitRecord(t, wl, "wf", func(st ItemState) bool { return st.Step == "second" })
+	wl.pass(nil)
+	if rec.launchCount() != 2 {
+		t.Fatalf("the next step is paced on the item's tags, still holding the slot: %d launches", rec.launchCount())
+	}
+	if got := rec.at(1).prompt(); got != "do more" {
+		t.Errorf("the workflow item runs its next step, got %q", got)
 	}
 }
 
@@ -286,7 +293,6 @@ func TestPass_AStepMatchingNoNodeWaits(t *testing.T) {
 // an undefined workflow fails when it is admitted, naming the item and the
 // name, and the other items still run.
 func TestPass_AnUnknownWorkflowFailsTheItemAlone(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	wl, _ := workflowWorkList(t, h, &launchRecorder{factory: rec.start},
@@ -295,7 +301,7 @@ func TestPass_AnUnknownWorkflowFailsTheItemAlone(t *testing.T) {
 			itemSpec{id: "plain", dir: t.TempDir()},
 		), twoStepWorkflows())
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	st, _ := recordOf(wl, "wf")
 	if st.State != StateFailed {
 		t.Fatalf("the item naming an undefined workflow fails alone, got %+v", st)
@@ -316,7 +322,6 @@ func TestPass_AnUnknownWorkflowFailsTheItemAlone(t *testing.T) {
 // is failed on the next admission, naming the change, and no further step of
 // the old workflow runs.
 func TestPass_AWorkflowChangeUnderARecordFailsTheItem(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	workflows := twoStepWorkflows()
@@ -325,7 +330,7 @@ func TestPass_AWorkflowChangeUnderARecordFailsTheItem(t *testing.T) {
 		itemsFile(itemSpec{id: "a", dir: t.TempDir(), workflow: "design-build"}), workflows)
 
 	// Run the first step, so the record holds step progress.
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	rec.end(0)
 	awaitRecord(t, wl, "a", func(st ItemState) bool { return st.Steps[0].State == StepDone })
 
@@ -338,7 +343,7 @@ func TestPass_AWorkflowChangeUnderARecordFailsTheItem(t *testing.T) {
 	if err := wl.refreshItems(); err != nil {
 		t.Fatal(err)
 	}
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	st, _ := recordOf(wl, "a")
 	if st.State != StateFailed {
 		t.Fatalf("the changed workflow fails the item on the next admission, got %+v", st)
@@ -355,13 +360,12 @@ func TestPass_AWorkflowChangeUnderARecordFailsTheItem(t *testing.T) {
 // its workflow while its record holds step progress — the change fails the
 // item rather than silently reinterpreting the record.
 func TestPass_APlainItemUnderASteppedRecordFailsNamingTheChange(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	wl, path := workflowWorkList(t, h, &launchRecorder{factory: rec.start},
 		itemsFile(itemSpec{id: "a", dir: t.TempDir(), workflow: "design-build"}), twoStepWorkflows())
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	rec.end(0)
 	awaitRecord(t, wl, "a", func(st ItemState) bool { return st.Steps[0].State == StepDone })
 
@@ -373,7 +377,7 @@ func TestPass_APlainItemUnderASteppedRecordFailsNamingTheChange(t *testing.T) {
 	if err := wl.refreshItems(); err != nil {
 		t.Fatal(err)
 	}
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	st, _ := recordOf(wl, "a")
 	if st.State != StateFailed || !strings.Contains(st.Why, "no longer names a workflow") {
 		t.Errorf("the dropped workflow fails the item naming the change, got %+v", st)
@@ -387,13 +391,6 @@ func TestPass_APlainItemUnderASteppedRecordFailsNamingTheChange(t *testing.T) {
 // the effective tags of its in-flight step — and between steps against
 // nothing, another item admitted in its place.
 func TestAdmits_AnInFlightStepCountsAgainstItsTagsOnly(t *testing.T) {
-	topo := Topology{
-		Wake:  true,
-		Nodes: []Node{runningNode("n", "org/m", map[string]string{"gpu": "a100"})},
-		Concurrency: &Concurrency{
-			Tags: map[string]int{"gpu=a100": 1},
-		},
-	}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	wl, _ := workflowWorkList(t, h, &launchRecorder{factory: rec.start},
@@ -407,17 +404,18 @@ func TestAdmits_AnInFlightStepCountsAgainstItsTagsOnly(t *testing.T) {
 				{Name: "cpu-step", Instructions: "do more"},
 			},
 		})
+	wl.limits = &Concurrency{Tags: map[string]int{"gpu=a100": 1}}
 
 	// The workflow item's first step carries gpu=a100 and is in flight:
 	// the limit on gpu=a100 is full against it, and the plain item waits.
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 1 {
 		t.Fatalf("the in-flight step launches: %d launches", rec.launchCount())
 	}
 	if rec.at(0).prompt() != "do" {
 		t.Fatalf("the in-flight launch is the step carrying the tag, got %q", rec.at(0).prompt())
 	}
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 1 {
 		t.Errorf("the tag limit holds against the in-flight step: %d launches", rec.launchCount())
 	}
@@ -427,7 +425,7 @@ func TestAdmits_AnInFlightStepCountsAgainstItsTagsOnly(t *testing.T) {
 	// place on the same pass.
 	rec.end(0)
 	awaitRecord(t, wl, "wf", func(st ItemState) bool { return st.Steps[0].State == StepDone })
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 3 {
 		t.Fatalf("between steps the item counts against nothing: %d launches", rec.launchCount())
 	}
@@ -444,11 +442,6 @@ func TestAdmits_AnInFlightStepCountsAgainstItsTagsOnly(t *testing.T) {
 // waits, and runs when the slot frees.
 func TestAdmits_AStepWaitsForASlotTheWayAnyItemDoes(t *testing.T) {
 	one := 1
-	topo := Topology{
-		Wake:        true,
-		Nodes:       []Node{runningNode("n", "org/m", nil)},
-		Concurrency: &Concurrency{Total: &one},
-	}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	wl, _ := workflowWorkList(t, h, &launchRecorder{factory: rec.start},
@@ -456,13 +449,14 @@ func TestAdmits_AStepWaitsForASlotTheWayAnyItemDoes(t *testing.T) {
 			itemSpec{id: "b", dir: t.TempDir()},
 			itemSpec{id: "a", dir: t.TempDir(), workflow: "design-build"},
 		), twoStepWorkflows())
+	wl.limits = &Concurrency{Total: &one}
 
 	// The plain item holds the only slot; the workflow item waits.
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 1 {
 		t.Fatalf("the plain item holds the slot: %d launches", rec.launchCount())
 	}
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 1 {
 		t.Errorf("the full limit holds the workflow item's step: %d launches", rec.launchCount())
 	}
@@ -470,7 +464,7 @@ func TestAdmits_AStepWaitsForASlotTheWayAnyItemDoes(t *testing.T) {
 	// The slot frees: the workflow item's first step runs.
 	rec.end(0)
 	awaitRecord(t, wl, "b", func(st ItemState) bool { return st.State == StateDone })
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 2 {
 		t.Fatalf("the step runs when the slot frees: %d launches", rec.launchCount())
 	}
@@ -486,19 +480,18 @@ func TestAdmits_AStepWaitsForASlotTheWayAnyItemDoes(t *testing.T) {
 // never run, and the failure is noted in the item's kept log the way any
 // failure is noted.
 func TestFinish_AMidWorkflowFailureFailsTheItem(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	wl, _ := workflowWorkList(t, h, &launchRecorder{factory: rec.start},
 		itemsFile(itemSpec{id: "a", dir: t.TempDir(), workflow: "design-build"}), twoStepWorkflows())
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	rec.end(0)
 	awaitRecord(t, wl, "a", func(st ItemState) bool { return st.Steps[0].State == StepDone })
 
 	// The second step's agent ends in error.
 	rec.fail(1, errFailedStep)
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 2 {
 		t.Fatalf("the second step is in flight: %d launches", rec.launchCount())
 	}
@@ -515,7 +508,7 @@ func TestFinish_AMidWorkflowFailureFailsTheItem(t *testing.T) {
 	}
 
 	// The steps after it never run, and the failure is noted in the log.
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 2 {
 		t.Errorf("a failed item is not retried on its own: %d launches", rec.launchCount())
 	}
@@ -530,19 +523,18 @@ func TestFinish_AMidWorkflowFailureFailsTheItem(t *testing.T) {
 // the steps before it standing done — and the next admission runs the failed
 // step, the completed steps not run twice.
 func TestRetry_AWorkflowItemResumesAtItsFailedStep(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	wl, _ := workflowWorkList(t, h, &launchRecorder{factory: rec.start},
 		itemsFile(itemSpec{id: "a", dir: t.TempDir(), workflow: "design-build"}), twoStepWorkflows())
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	rec.end(0)
 	awaitRecord(t, wl, "a", func(st ItemState) bool { return st.Steps[0].State == StepDone })
 
 	// Fail the second step.
 	rec.fail(1, errFailedStep)
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	rec.end(1)
 	awaitRecord(t, wl, "a", func(st ItemState) bool { return st.State == StateFailed })
 
@@ -560,7 +552,7 @@ func TestRetry_AWorkflowItemResumesAtItsFailedStep(t *testing.T) {
 
 	// The next admission runs the failed step alone: three launches in
 	// all, the third the failed step again.
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 3 {
 		t.Fatalf("the next admission runs the failed step: %d launches", rec.launchCount())
 	}
@@ -578,16 +570,15 @@ func TestRetry_AWorkflowItemResumesAtItsFailedStep(t *testing.T) {
 // workflow item back in the backlog at its in-flight step — the step before
 // it standing done, the interrupted step pending to run again.
 func TestShutdown_AWorkflowItemKeepsItsProgress(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	wl, _ := workflowWorkList(t, h, &launchRecorder{factory: rec.start},
 		itemsFile(itemSpec{id: "a", dir: t.TempDir(), workflow: "design-build"}), twoStepWorkflows())
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	rec.end(0)
 	awaitRecord(t, wl, "a", func(st ItemState) bool { return st.Steps[0].State == StepDone })
-	wl.pass(topo, nil) // the second step in flight
+	wl.pass(nil) // the second step in flight
 	if rec.launchCount() != 2 {
 		t.Fatalf("the second step is in flight: %d launches", rec.launchCount())
 	}
@@ -611,16 +602,15 @@ func TestShutdown_AWorkflowItemKeepsItsProgress(t *testing.T) {
 // item back in the backlog at its in-flight step, the record standing with
 // its step progress — a plain item's record is removed as it always was.
 func TestAbort_AWorkflowItemKeepsItsProgress(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	wl, _ := workflowWorkList(t, h, &launchRecorder{factory: rec.start},
 		itemsFile(itemSpec{id: "a", dir: t.TempDir(), workflow: "design-build"}), twoStepWorkflows())
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	rec.end(0)
 	awaitRecord(t, wl, "a", func(st ItemState) bool { return st.Steps[0].State == StepDone })
-	wl.pass(topo, nil) // the second step in flight
+	wl.pass(nil) // the second step in flight
 
 	if err := wl.Abort("a"); err != nil {
 		t.Fatal(err)
@@ -641,7 +631,6 @@ func TestAbort_AWorkflowItemKeepsItsProgress(t *testing.T) {
 // and while a step runs, its output as it arrives. No output yet is empty,
 // not a fault.
 func TestLog_AWorkflowItemReadsInStepOrder(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	wl, _ := workflowWorkList(t, h, &launchRecorder{factory: rec.start},
@@ -655,7 +644,7 @@ func TestLog_AWorkflowItemReadsInStepOrder(t *testing.T) {
 
 	// The first step runs: the log is the launch note, and the step's
 	// output as it arrives.
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if err := os.WriteFile(rec.at(0).logPath, []byte("the design's output\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -663,7 +652,7 @@ func TestLog_AWorkflowItemReadsInStepOrder(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("the log reads: %q %v %v", text, ok, err)
 	}
-	if !strings.Contains(text, `step "design" running on n`) {
+	if !strings.Contains(text, `step "design" running against org/m`) {
 		t.Errorf("the launch is noted with its step, got %q", text)
 	}
 	if !strings.Contains(text, "the design's output") {
@@ -682,7 +671,7 @@ func TestLog_AWorkflowItemReadsInStepOrder(t *testing.T) {
 	}
 
 	// The second step runs: its output stands after the first's.
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if err := os.WriteFile(rec.at(1).logPath, []byte("the implementation's output\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -696,13 +685,12 @@ func TestLog_AWorkflowItemReadsInStepOrder(t *testing.T) {
 // TestRemove_AWorkflowItemLeavesNothingBesideTheFile: the item's record, its
 // canonical log and its step log directory all go with it.
 func TestRemove_AWorkflowItemLeavesNothingBesideTheFile(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	wl, _ := workflowWorkList(t, h, &launchRecorder{factory: rec.start},
 		itemsFile(itemSpec{id: "a", dir: t.TempDir(), workflow: "design-build"}), twoStepWorkflows())
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	stepLog := wl.store.StepLogPath("a", "design")
 	if err := os.WriteFile(stepLog, []byte("the design's output\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -748,8 +736,7 @@ func awaitLaunches(t *testing.T, rec *stepRecorder, n int) {
 // kept log reads in step order, and an interrupt mid-workflow resumes at the
 // unfinished step — the completed step not run twice.
 func TestLoop_ATwoStepWorkflowRunsInOrderAndResumesAfterAnInterrupt(t *testing.T) {
-	topo := &fakeTopo{}
-	topo.set(Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}})
+	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	dir := t.TempDir()
 	rec := &stepRecorder{}
@@ -760,7 +747,7 @@ func TestLoop_ATwoStepWorkflowRunsInOrderAndResumesAfterAnInterrupt(t *testing.T
 	cfg := Config{
 		Gateway:    "http://gateway:4000",
 		ItemsPath:  path,
-		Topologist: topo,
+		Health:     health,
 		Dispatcher: d,
 		Tick:       2 * time.Millisecond,
 		Workflows:  twoStepWorkflows(),
@@ -835,7 +822,7 @@ func TestLoop_ATwoStepWorkflowRunsInOrderAndResumesAfterAnInterrupt(t *testing.T
 	cfg2 := Config{
 		Gateway:    "http://gateway:4000",
 		ItemsPath:  path,
-		Topologist: topo,
+		Health:     health,
 		Dispatcher: d2,
 		Tick:       2 * time.Millisecond,
 		Workflows:  twoStepWorkflows(),
@@ -875,7 +862,6 @@ func TestLoop_ATwoStepWorkflowRunsInOrderAndResumesAfterAnInterrupt(t *testing.T
 // output — the run's notes and the step's output assembled, not the bare
 // step file the child's own end copied there first.
 func TestFinish_AWorkflowItemUpdatesItsOwnDirectoryCopy(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	dir := t.TempDir()
@@ -886,7 +872,7 @@ func TestFinish_AWorkflowItemUpdatesItsOwnDirectoryCopy(t *testing.T) {
 
 	// The first step ends: the copy carries its output and the notes that
 	// marked the launch and the end.
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if err := os.WriteFile(rec.at(0).logPath, []byte("the design's output\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -901,7 +887,7 @@ func TestFinish_AWorkflowItemUpdatesItsOwnDirectoryCopy(t *testing.T) {
 	}
 
 	// The second step ends: the copy carries both steps' output.
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if err := os.WriteFile(rec.at(1).logPath, []byte("the implementation's output\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -920,13 +906,12 @@ func TestFinish_AWorkflowItemUpdatesItsOwnDirectoryCopy(t *testing.T) {
 // (a crash between the last step's end and the record's write) is recorded
 // done where the pass finds it, not run again.
 func TestPass_ARecordWithEveryStepDoneIsRecordedDone(t *testing.T) {
-	topo := Topology{Wake: true, Nodes: []Node{runningNode("n", "org/m", nil)}}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	path := writeItems(t, itemsFile(itemSpec{id: "a", dir: t.TempDir(), workflow: "design-build"}))
 	store := newMemStore(t)
 	store.seedRecord("a", ItemState{
-		State: StateRunning, Node: "n1",
+		State: StateRunning,
 		Steps: []StepState{
 			{Name: "design", State: StepDone},
 			{Name: "implement", State: StepDone},
@@ -939,7 +924,7 @@ func TestPass_ARecordWithEveryStepDoneIsRecordedDone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wl.pass(topo, nil)
+	wl.pass(nil)
 	if rec.launchCount() != 0 {
 		t.Errorf("the earned work is not run again: %d launches", rec.launchCount())
 	}

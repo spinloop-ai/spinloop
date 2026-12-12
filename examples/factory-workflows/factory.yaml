@@ -24,19 +24,20 @@ baseDir: .
 # The named sequences of steps a work item can run instead of carrying its
 # own instructions: a map of workflow name to an ordered list of steps, each
 # with a name (unique within the workflow, safe as a file name — the step's
-# output is kept under it), its own instructions, and optional node tags.
+# output is kept under it), its own instructions, and optional tags.
 #
-# The steps here declare no tags, because this example's gateway
-# (examples/gateway-docker) has none on its nodes — a step that named a tag
-# no node carried would wait, not fail, and the item would never run.
-# Where the fleet carries tags, a step that needs them says so:
+# A step's tags pace it: the run counts the item, while that step runs,
+# against the concurrency limits carrying them. The steps here declare none,
+# because this example is one workflow working alone with nothing to pace
+# against. Where a heavy step should not run beside its like, say so:
 #
 #   - name: implement
 #     instructions: implement the design
 #     tags: [gpu=a100]
 #
-# ...and runs on the fleet's A100 node wherever it sits; a step that names
-# no tags runs on the nodes the item's own tags match.
+# ...and pair it with a `concurrency:` section limiting `gpu=a100`, so two
+# such steps take turns while everything else runs freely. A step that names
+# no tags is paced on the item's own tags.
 workflows:
   design-build:
     - name: design

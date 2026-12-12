@@ -311,7 +311,7 @@ func TestWorkList_PlainLinesInFileOrder(t *testing.T) {
 				map[string]any{"name": "design", "state": "done"},
 				map[string]any{"name": "implementation", "state": "running"},
 			},
-			"node": "n", "startedAt": "2026-09-14T00:00:00Z"},
+			"model": "org/m", "startedAt": "2026-09-14T00:00:00Z"},
 	}}
 	base, got := workAPIStub(t, http.StatusOK, reply)
 	out, err := runWork(t, "list", "--url", base)
@@ -337,7 +337,7 @@ func TestWorkList_PlainLinesInFileOrder(t *testing.T) {
 	if lines[3] != "d\tfailed\t-\t-\t-\t2026-09-14T00:02:00Z" {
 		t.Errorf("the failed record joins its item: %q", lines[3])
 	}
-	if lines[4] != "e\trunning\timplementation\tn\t2026-09-14T00:00:00Z\t-" {
+	if lines[4] != "e\trunning\torg/m\timplementation\t2026-09-14T00:00:00Z\t-" {
 		t.Errorf("the workflow item's step joins its line: %q", lines[4])
 	}
 	// No state colour off a terminal.

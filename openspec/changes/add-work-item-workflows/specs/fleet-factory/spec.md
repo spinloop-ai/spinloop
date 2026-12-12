@@ -7,24 +7,30 @@
 A work items file SHALL declare a list of items. Each item SHALL carry a
 unique `id`, the instructions its agent is given — or the name of a workflow
 whose steps the factory runs in their place — and the directory the agent
-works in; an item SHALL carry exactly one of the two. An item MAY carry tags
-— `key=value` pairs, the way node tags are named — describing the nodes it
-can run on, and a numeric priority, higher first. A duplicate id SHALL be an
-error naming the collision.
+works in, and the `model` its agent runs against; exactly one of
+instructions or workflow. An item MAY carry tags — `key=value` pairs the
+run's concurrency limits count — and a numeric priority, higher first. A
+duplicate id is an error naming the collision.
 
 #### Scenario: A minimal item
 
-- **WHEN** an items file lists an item with an id, instructions, and a
-  working directory and nothing else
-- **THEN** the item enters the backlog, matching any node, at the lowest
-  priority
+- **WHEN** an items file lists an item with an id, instructions, a working
+  directory, a model, and nothing else
+- **THEN** the item enters the backlog at the lowest priority, counting
+  only against the total limit
 
 #### Scenario: An item naming a workflow
 
 - **WHEN** an items file lists an item with an id, a `workflow` naming a
-  defined workflow, and a working directory, and no instructions
+  defined workflow, a working directory, a model, and no instructions
 - **THEN** the item enters the backlog, and the factory runs its steps the
   way the work-workflows capability requires
+
+#### Scenario: An item's model is what it runs against
+
+- **WHEN** the run admits an item naming a model
+- **THEN** its agent's requests to the gateway name that model, and the
+  gateway routes them to whichever node serves it
 
 #### Scenario: Duplicate ids are rejected
 
@@ -39,9 +45,10 @@ error naming the collision.
 ### Requirement: An item whose instructions or working directory
 
 An item carrying neither `instructions` nor `workflow`, one carrying both at
-once, or one whose working directory is missing SHALL be an error naming the
-item. An item that names no tags SHALL match any node. A file the factory
-cannot parse SHALL stop the command naming the file, working no item.
+once, one whose working directory is missing, or one whose model is missing
+SHALL be an error naming the item. An item that names no tags counts only
+against the total limit. A file the factory cannot parse SHALL stop the
+command naming the file, working no item.
 
 #### Scenario: A new item in the file enters the backlog
 
@@ -50,52 +57,30 @@ cannot parse SHALL stop the command naming the file, working no item.
 - **THEN** the item enters the backlog and is eligible for admission on the
   next pass
 
+#### Scenario: An item with no model is refused
+
+- **WHEN** an items file lists an item with an id, instructions, and a
+  working directory and no model
+- **THEN** the command fails, naming the item, and works no item
+
 #### Scenario: An item carrying both is refused
 
 - **WHEN** an item carries `instructions` and `workflow` at once
 - **THEN** the command fails, naming the item, and works no item
 
-### Requirement: Matching an item to a node
-
-An item SHALL match a node only where every tag the item carries is a tag
-the node carries. Where an item names a workflow, it matches — for the step
-it is to run — on that step's effective tags: the tags the step declares, or
-the item's where it declares none. Among matching nodes, a node that is
-running and whose engine has answered SHALL be preferred over a node that
-would have to be started, and matching nodes SHALL be ranked the way the
-fleet file's preference ranks them.
-
-#### Scenario: An item takes a node carrying all its tags
-
-- **WHEN** an item carries two tags and two nodes each carry one of them,
-  while a third node carries both
-- **THEN** the item matches only the third node
-
-#### Scenario: A running node is offered before a stopped one
-
-- **WHEN** an item matches one running node and one stopped node, and the
-  fleet wakes
-- **THEN** the running node is offered first
-
-#### Scenario: A step's own tags match its step
-
-- **WHEN** a workflow item's step declares tags that one node carries and
-  the item's own tags do not name
-- **THEN** the step matches only that node, for that step
-
 ### Requirement: Admitting items under the limits
 
-The factory SHALL admit an item to run only while every limit the item
-counts against has room: the fleet's total, where declared, and each per-tag
-limit, against the items in flight carrying the tag. A workflow item counts
-against the total and the effective tags of its in-flight step only, while
-that step runs; between steps it counts against nothing, and its next step
-is admitted through the same machinery. Where no limits are declared, the
-factory admits as many items as nodes will take.
+The factory SHALL admit an item only while every limit it counts against has
+room: the total the run declares, against items in flight, and each per-tag
+limit, against in-flight items carrying that tag. A workflow item counts
+against the total and the effective tags of its in-flight step, and only
+while that step runs; between steps it counts against nothing, and its next
+step is admitted through the same machinery. Where the run declares no
+limits it admits without a bound.
 
 #### Scenario: The total bounds the in-flight
 
-- **WHEN** the fleet's total is three and three items are in flight
+- **WHEN** the run's total is three and three items are in flight
 - **THEN** no further item is admitted, whatever its tags
 
 #### Scenario: A tag limit bounds its own items
@@ -103,6 +88,13 @@ factory admits as many items as nodes will take.
 - **WHEN** the limit on `gpu=a100` is two and two in-flight items carry it
 - **THEN** a third item carrying it waits, while an item carrying no such
   tag may still be admitted
+
+#### Scenario: A step's own tags pace its step
+
+- **WHEN** a workflow item's step declares tags the item's own tags do not
+  name, and the limit on one of them is full
+- **THEN** that step waits, paced as a carrying item, while the item's
+  untagged steps are paced under the total alone
 
 #### Scenario: A workflow item counts only while its step runs
 
@@ -117,16 +109,16 @@ An admitted item SHALL run as a one-shot agent: the active harness, in its
 non-interactive single-task form, given the instructions of the work it is
 to do — the item's, or where it names a workflow the step it is to run's —
 working in a `workspace` subdirectory of the item's own directory, with its
-inference pointed at the gateway and the matched node's model. A workflow
+inference pointed at the gateway and the model the item names. A workflow
 item SHALL run one step at a time. The agent's output SHALL be kept beside
 the items file, per item or per step.
 
 #### Scenario: An admitted item runs against the gateway
 
-- **WHEN** the factory admits an item matched to a node
+- **WHEN** the factory admits an item
 - **THEN** its agent runs in a `workspace` subdirectory of the item's
   directory, one-shot, with its inference pointed at the gateway and the
-  node's model
+  item's model
 
 #### Scenario: A missing directory fails the item alone
 
@@ -135,9 +127,9 @@ the items file, per item or per step.
 
 #### Scenario: A workflow item's step runs against the gateway
 
-- **WHEN** the factory admits a workflow item's step matched to a node
+- **WHEN** the factory admits a workflow item's step
 - **THEN** the step's agent runs in the item's `workspace` subdirectory,
-  one-shot, with its inference pointed at the gateway and the node's model
+  one-shot, with its inference pointed at the gateway and the item's model
 
 ### Requirement: Item lifecycle and state
 
@@ -252,18 +244,18 @@ step, as the work-workflows capability requires.
 ### Requirement: The run notes an item's state changes in its kept log
 
 While working an item, every state change the factory makes SHALL be
-appended to the item's kept log as one line prefixed `spinloop: ` and
-timestamped, interleaved with the agent's own output. The noted changes
-SHALL include: the item launched, on its node; failed to launch, with the
-cause; the item ended, done or failed with its reason; the item aborted,
-retried, or put back in the backlog; a restart's recovery; and, where the
-item names a workflow, the step each launch and end belongs to.
+appended to the item's kept log as a timestamped `spinloop: ` line,
+interleaved with the agent's own output. The noted changes SHALL include:
+the item launched, against its model; failed to launch, with the cause; the
+item ended, done or failed, with its reason; the item aborted, retried, or
+returned to the backlog; a restart's recovery; and, for a workflow item, the
+step each launch and end belongs to.
 
 #### Scenario: A launched item's log notes the launch
 
 - **WHEN** an item is admitted and its agent launched
-- **THEN** the item's log carries a `spinloop: ` line noting it runs on the
-  node it matched to
+- **THEN** the item's log carries a `spinloop: ` line noting it runs
+  against the model it names
 
 #### Scenario: A finished item's log notes its end
 
@@ -304,7 +296,7 @@ item names a workflow, the step each launch and end belongs to.
 
 - **WHEN** a workflow item's step is admitted and its agent launched
 - **THEN** the item's log carries a `spinloop: ` line naming the step, and
-  the node it runs on
+  the model it runs against
 
 #### Scenario: A workflow item's step end is noted with the step
 

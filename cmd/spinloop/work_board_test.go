@@ -753,7 +753,7 @@ func TestWorkBoard_AWorkflowCardShowsTheStepInPlaceOfInstructions(t *testing.T) 
 	wf.Workflow = "design-build"
 	wf.Step = "implementation"
 	wf.Steps = []factory.StepState{
-		{Name: "design", State: factory.StepDone, Node: "node-1"},
+		{Name: "design", State: factory.StepDone},
 		{Name: "implementation", State: factory.StepPending},
 		{Name: "review", State: factory.StepPending},
 	}
@@ -777,8 +777,8 @@ func TestWorkBoard_AWorkflowCardBetweenStepsShowsTheNextPendingStep(t *testing.T
 	wf.Workflow = "design-build"
 	wf.Step = "review"
 	wf.Steps = []factory.StepState{
-		{Name: "design", State: factory.StepDone, Node: "node-1"},
-		{Name: "implementation", State: factory.StepDone, Node: "node-1"},
+		{Name: "design", State: factory.StepDone},
+		{Name: "implementation", State: factory.StepDone},
 		{Name: "review", State: factory.StepPending},
 	}
 	a := newWBAPI(t, []factory.ItemView{wf}, nil)
@@ -864,16 +864,16 @@ func TestWorkBoard_AWorkflowDetailBeforeItsStepsNamesTheWorkflow(t *testing.T) {
 
 func TestWorkBoard_AWorkflowDetailShowsTheSteps(t *testing.T) {
 	// A failed workflow item's detail shows its steps in the workflow's
-	// order — each one's name, state, node and times — in place of a set of
+	// order — each one's name, state and times — in place of a set of
 	// instructions, the failed step's reason beside it.
 	wf := wbItem("wf", factory.StateFailed)
 	wf.Instructions = ""
 	wf.Workflow = "design-build"
 	wf.Step = "implement"
 	wf.Steps = []factory.StepState{
-		{Name: "design", State: factory.StepDone, Node: "node-1",
+		{Name: "design", State: factory.StepDone,
 			StartedAt: "2026-01-01T00:00:00Z", EndedAt: "2026-01-01T00:08:00Z"},
-		{Name: "implement", State: factory.StepFailed, Node: "node-1", Why: "the agent ended in error",
+		{Name: "implement", State: factory.StepFailed, Why: "the agent ended in error",
 			StartedAt: "2026-01-01T00:08:00Z", EndedAt: "2026-01-01T00:20:00Z"},
 	}
 	a := newWBAPI(t, []factory.ItemView{wf}, nil)
@@ -884,7 +884,7 @@ func TestWorkBoard_AWorkflowDetailShowsTheSteps(t *testing.T) {
 		t.Fatal("the detail did not open")
 	}
 	view := wbPlain(m.View())
-	for _, want := range []string{"steps", "design", "done", "implement", "failed", "node-1", "the agent ended in error", "esc back"} {
+	for _, want := range []string{"steps", "design", "done", "implement", "failed", "the agent ended in error", "esc back"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("detail missing %q:\n%s", want, view)
 		}

@@ -442,7 +442,7 @@ func TestAPI_AnAddNamingAWorkflowIsRefusedNamingIt(t *testing.T) {
 
 	// A plain add still succeeds the way it always did.
 	code, raw = apiDo(t, srv, "", http.MethodPost, "/v1/items",
-		`{"id":"c","instructions":"do c","dir":"./c"}`)
+		`{"id":"c","instructions":"do c","dir":"./c","model":"org/m"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("a plain add still succeeds, got %d: %s", code, raw)
 	}
@@ -454,11 +454,11 @@ func TestAPI_AWorkflowItemViewCarriesItsStepAndSteps(t *testing.T) {
 		itemSpec{id: "plain", instr: "do plain", dir: "./plain"},
 	), func(s *memStore) {
 		s.seedRecord("a", ItemState{
-			State: StateRunning, Node: "n1", Step: "implement",
+			State: StateRunning, Step: "implement",
 			StartedAt: "2026-01-01T00:00:00Z",
 			Steps: []StepState{
-				{Name: "design", State: StepDone, Node: "n1", StartedAt: "2026-01-01T00:00:00Z", EndedAt: "2026-01-01T00:08:00Z"},
-				{Name: "implement", State: StepRunning, Node: "n1", StartedAt: "2026-01-01T00:08:00Z"},
+				{Name: "design", State: StepDone, StartedAt: "2026-01-01T00:00:00Z", EndedAt: "2026-01-01T00:08:00Z"},
+				{Name: "implement", State: StepRunning, StartedAt: "2026-01-01T00:08:00Z"},
 			},
 		})
 	})
@@ -482,7 +482,7 @@ func TestAPI_AWorkflowItemViewCarriesItsStepAndSteps(t *testing.T) {
 		t.Fatalf("the view carries the item's steps, got %v", item["steps"])
 	}
 	first := steps[0].(map[string]any)
-	if first["name"] != "design" || first["state"] != StepDone || first["node"] != "n1" {
+	if first["name"] != "design" || first["state"] != StepDone {
 		t.Errorf("the step's fields ride on the step, got %v", first)
 	}
 	second := steps[1].(map[string]any)

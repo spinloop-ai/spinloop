@@ -8,11 +8,12 @@ See proposal.md — Why. The current shape that shapes this design:
   items, the records (`state.go`, beside the items file), the in-flight
   children and one mutex; `pass()` admits, `finish()` records ends, the
   loop reaps → re-reads → passes → saves on a tick.
-- A launch is `Launcher.Launch(item Item, node Node, logPath string)` — the
+- A launch is `Launcher.Launch(item Item, logPath string)` — the
   bare and docker backends exec with the item's `Instructions` as the prompt
   and stream the child's output to `logPath`; the agentcore backend invokes
   the deployed harness and writes the invocation's JSON to `logPath`.
   `resolvePlan` (dispatch.go) is shared by the bare and docker backends.
+  The gateway routes by the model the item names — the run knows no nodes.
 - The item's log is one file, `<items>.logs/<id>.log`, opened append-only so
   the run's `spinloop: ` notes interleave with the agent's output (#346);
   the item's own directory keeps a copy, `<dir>/log`, written once the agent
@@ -83,16 +84,17 @@ never silently strand a record.
 
 `flight` gains the step it is running. `pass()` admits a workflow item when
 its next step's **effective tags** — the step's own where it declares them,
-the item's otherwise — match a node and the limits have room, through the
-existing `Match`/`Admits` machinery; an item recorded running whose next
+the item's otherwise — leave the limits room, through the
+existing `Admits` machinery; an item recorded running whose next
 step is pending and that is not in flight is admissible exactly like that.
 `Admits` counts an in-flight workflow item against the total and the
 effective tags of its in-flight step. The loop's order (reap before pass)
 lets a step's end chain into the next step's admission on the same pass
-where the fleet allows.
+where the limits allow.
 
-*Alternative considered:* holding the slot between steps (a step matching no
-node would park a slot; the user chose step-in-flight-only accounting).
+*Alternative considered:* holding the slot between steps (a step waiting on
+a full tag limit would park a slot the rest of the backlog could use; the
+user chose step-in-flight-only accounting).
 
 ### 4. `finish()` advances the record; the launch carries the step's instructions
 
@@ -142,7 +144,7 @@ contract change across three backends for no gain).
 
 `ItemState` gains `step` (the step the item is on — the one in flight, else
 the next pending) and `steps` (each step's name, state — pending/running/
-done/failed — node, times, why). Old state files load unchanged: empty
+done/failed — times, why). Old state files load unchanged: empty
 `steps` means a plain record. `OpenStore`'s recovery branches on it: a
 record with steps left running resumes — the running step goes back to
 pending, the record stands, the recovery note lands in the canonical log
@@ -156,10 +158,10 @@ workflow item and removes the record for a plain one.
 
 `ItemView` gains `step` and `steps`; `Join` fills them from the record. The
 API's list carries them; the table (`work list`, the factory's startup
-table) gains a STEP column after STATE, a dash where an item names no
+table) gains a STEP column, a dash where an item names no
 workflow, in the table and the tab-separated line alike. The board's card
 shows the step and its position in place of instructions for a workflow
-item; the detail shows each step's name, state, node and times. The API's
+item; the detail shows each step's name, state and times. The API's
 add path refuses a body naming a workflow (bad request, naming the items
 file); `work add` grows no workflow flag.
 

@@ -66,8 +66,8 @@ admission, naming the change.
 ## What each step does
 
 Each step is the same one-shot launch any item is — the active harness's
-single-task form, through the [gateway](../commands/gateway.md), on the node
-the fleet's routing offers — with the step's own instructions, at the
+single-task form, through the [gateway](../commands/gateway.md), against the
+model the item names — with the step's own instructions, at the
 step's own log path:
 
 - **its own invocation** — its own launch, its own session, its own kept
@@ -75,25 +75,26 @@ step's own log path:
 - **the workspace's files are the handoff** — a step's agent sees what the
   steps before it left, and nothing else of their conversation: no output
   is captured into the next step's prompt.
-- **a step nothing matches waits, not fails** — the way an item does: a
-  step whose tags no node carries waits for the fleet to change rather
-  than failing the item.
 
-The item counts against the fleet's [concurrency
-limits](../fleet-file.md#concurrency) only while a step is in flight:
+The item counts against the run's [concurrency
+limits](../commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
+only while a step is in flight:
 between steps the item holds no slot, and another item may be admitted in
 the gap.
 
 ## Per-step tags
 
-A step that declares `tags` runs only on nodes carrying them — the
-`implement` step above runs on the fleet's A100 node wherever it sits —
-and a step that declares none runs on the nodes the item's own `tags`
-match. A step's effective tags are its own where it declares them, the
-item's otherwise, and the fleet's routing — and the limits' tag counts —
-work on the effective tags of the step in flight. Per-step model selection
-is not a thing yet: a step takes the node's model the way the item's tags
-take the node.
+A step MAY declare `tags` — and the step is then paced, for its own run,
+under the limits carrying them: the `implement` step above counts against
+the `gpu=a100` limit while it runs, so two such workflows' heavy steps take
+turns while everything else runs freely. A step that declares none is paced
+on the item's own `tags`. A step's effective tags are its own where it
+declares them, the item's otherwise; between steps the item is paced under
+nothing at all.
+
+Per-step model selection is not a thing yet: every step of an item runs
+against the item's `model`, the gateway routing each step's requests the
+way it routes any item's. A follow-up may let a step name its own.
 
 ## When a step fails
 
@@ -135,13 +136,13 @@ item's does, one level deeper:
   that marked its launch and its end.
 - the record in `<file>.state.json` carries the item's step — the step in
   flight where one runs, the next pending step otherwise — and each
-  step's state, node and times.
+  step's state and times.
 
 And the run's views show the step, not just the state: `spinloop work
 list`'s STEP column, the [board](../commands/work.md#watching-the-board)'s
 card — the step's name and its position among the item's steps, as
 `implementation (2/3)` — and its detail, where the steps stand in the
-workflow's order with each one's name, state, node and times, and the work
+workflow's order with each one's name, state and times, and the work
 list API's view of the item, which carries `workflow`, `step` and `steps`.
 The add path carries plain items only — an add naming a workflow is
 refused, naming that workflow items enter through the items file.
@@ -162,5 +163,5 @@ log in step order, and interrupt mid-workflow to see the resume.
   reference, and the [work list API](../commands/factory.md#the-work-list-api)
 - [`spinloop work`](../commands/work.md) — the backlog driven from the
   shell, and the board the workflow's steps show on
-- [The fleet file](../fleet-file.md) — tags and concurrency, the fleet's
-  side of the step's matching and limits
+- [The fleet file](../fleet-file.md) — the fleet the gateway routes through,
+  and where the tags the steps pace under are named

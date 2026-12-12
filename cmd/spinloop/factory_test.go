@@ -223,7 +223,7 @@ func TestCmdFactory_AnItemsFileNamingAnUndefinedWorkflowEndsTheRun(t *testing.T)
 	dir := t.TempDir()
 	t.Chdir(dir)
 	mustWrite(t, "factory.yaml", "workflows:\n  design-build:\n    - name: design\n      instructions: design the thing\n")
-	mustWrite(t, "work.yaml", "- id: a\n  workflow: missing-workflow\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  workflow: missing-workflow\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1"})
 	if err == nil {
 		t.Fatal("an items file naming an undefined workflow should end the run")
@@ -244,7 +244,7 @@ func TestCmdFactory_AWorkflowSectionWithAFaultNamesIt(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	mustWrite(t, "factory.yaml", "workflows:\n  design-build:\n    - name: design\n")
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1"})
 	if err == nil {
 		t.Fatal("a workflow section with a fault should end the run")
@@ -263,7 +263,7 @@ func TestCmdFactory_AnItemsFileNamingADefinedWorkflowStartsPastTheChecks(t *test
 	dir := t.TempDir()
 	t.Chdir(dir)
 	mustWrite(t, "factory.yaml", "workflows:\n  design-build:\n    - name: design\n      instructions: design the thing\n")
-	mustWrite(t, "work.yaml", "- id: a\n  workflow: design-build\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  workflow: design-build\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l"})
 	if err == nil {
 		t.Fatal("the unreachable gateway should still end the run")
