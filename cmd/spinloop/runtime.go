@@ -288,13 +288,17 @@ var runRuntimeStep = func(project string, args []string, stdin []byte) error {
 }
 
 // runRuntimeCapture runs one `agentcore <args...>` invocation in project,
-// capturing its output — the seam tests replace.
+// capturing its stdout — the seam tests replace. The CLI's own chatter
+// (the update notice, progress lines) rides stderr and streams to the
+// terminal: a reply this command parses as JSON must never carry it, or
+// the parse trips over the notice the CLI only prints once a day —
+// which is exactly the bug that makes deploys fail on Mondays.
 var runRuntimeCapture = func(project string, args []string) (string, error) {
 	cmd := exec.Command("agentcore", args...)
 	cmd.Dir = project
 	var out bytes.Buffer
 	cmd.Stdout = &out
-	cmd.Stderr = &out
+	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		return out.String(), err
 	}
@@ -304,7 +308,8 @@ var runRuntimeCapture = func(project string, args []string) (string, error) {
 // runRuntimeCaptureStdin runs one `agentcore <args...>` invocation in project,
 // piping stdin to it and capturing its stdout — the seam tests replace. The
 // gateway's token is piped this way: never an argument, never in the output
-// the caller prints.
+// the caller prints. As in runRuntimeCapture, stderr streams past: the
+// captured stdout is parsed as JSON and the CLI's notices are not JSON.
 var runRuntimeCaptureStdin = func(project string, args []string, stdin []byte) (string, error) {
 	cmd := exec.Command("agentcore", args...)
 	cmd.Dir = project
@@ -313,7 +318,7 @@ var runRuntimeCaptureStdin = func(project string, args []string, stdin []byte) (
 	}
 	var out bytes.Buffer
 	cmd.Stdout = &out
-	cmd.Stderr = &out
+	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		return out.String(), err
 	}
