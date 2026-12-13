@@ -78,8 +78,9 @@ const factoryConfigName = "factory.yaml"
 // the operator's starting point.
 const factoryConfigTemplate = `# factory.yaml — the config 'spinloop runtime deploy' and
 # 'spinloop factory' read: the harness the agents run with, how an
-# admitted item's agent runs, and what the deploy puts on the AgentCore
-# harness. An explicit flag always wins over the file.
+# admitted item's agent runs, where its files live between attempts, and
+# what the deploy puts on the AgentCore harness. An explicit flag always
+# wins over the file.
 
 # The harness the agents run with (the factory's --harness/-H).
 harness: strands
@@ -127,6 +128,36 @@ model: qwen3.6-27b
 # max-iterations: 25
 # max-tokens: 4096
 # timeout-seconds: 600
+
+# --- the workspace store ---
+
+# Where an item's files live between its attempts. Every attempt works a
+# scratch mirrored exactly from this store and syncs it back only on a
+# clean end — so a failed attempt's half-written files never reach the
+# next one, and an item starts clean. It is a second axis, chosen
+# independently of the dispatch above.
+#
+# The agentcore dispatch needs the s3 store: the agent runs on a session
+# microVM that cannot see this machine's disk, so the local store is
+# refused at startup. Create a bucket (or name one you have) below — its
+# snapshots land at <prefix>/items/<item-id>.tar.gz, moved by short-lived
+# presigned URLs, so the agent's execution role is asked for nothing and
+# the image needs no AWS CLI.
+workspace:
+  store: s3
+  bucket: my-workspaces
+
+# prefix (default 'workspaces') and excludes (default 'node_modules' and
+# '.venv') are optional:
+#   prefix: workspaces
+#   excludes:
+#     - node_modules
+#     - .venv
+
+# Switch dispatch to bare or docker and a local store becomes available —
+# a workspace-store directory beside each item's scratch on this machine,
+# no bucket involved, and the default where no workspace section stands:
+#   store: local
 
 # --- the bare and docker backends ---
 
@@ -187,8 +218,15 @@ func runRuntimeInit(force bool) error {
   5. Check the deployment:
        agentcore status --json
 
-  6. Run items on the deployed harness — the factory reads the
-     dispatch, the project and the harness name from factory.yaml:
+  6. Create — or point factory.yaml's workspace.bucket at — the S3
+     bucket the items' workspaces live in between attempts; the agent
+     never sees it, but a store that cannot be written fails the step
+     that ends in it:
+       aws s3api create-bucket --bucket my-workspaces
+
+  7. Run items on the deployed harness — the factory reads the
+     dispatch, the project, the harness name and the workspace store
+     from factory.yaml:
        spinloop factory
 
 see 'spinloop runtime deploy --help' for the full flag set, and the

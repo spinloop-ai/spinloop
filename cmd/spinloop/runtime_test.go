@@ -686,11 +686,19 @@ func TestRuntimeInit_CreatesFactoryYaml(t *testing.T) {
 		"spinloop gateway deploy --fleet ./fleet.yaml",
 		"spinloop runtime deploy --fleet ./fleet.yaml",
 		"agentcore status --json",
+		"aws s3api create-bucket --bucket my-workspaces",
 		"spinloop factory",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("runtime init missing %q:\n%s", want, out)
 		}
+	}
+	// The scaffold carries the workspace store the file's own agentcore
+	// dispatch requires: an active s3 section whose bucket the steps'
+	// instructions lead to. A scaffold without it would fail its first
+	// spinloop factory with the agentcore+local refusal.
+	if hc.Workspace.StoreName() != "s3" || hc.Workspace.Bucket != "my-workspaces" {
+		t.Errorf("the template should carry an active s3 workspace store, got %+v", hc.Workspace)
 	}
 	// The file carries commented examples of the other harness options,
 	// the way the operator's starting point reads.
@@ -698,6 +706,10 @@ func TestRuntimeInit_CreatesFactoryYaml(t *testing.T) {
 		"# dispatch: bare",
 		"# dispatch: docker",
 		"dispatch: agentcore",
+		"workspace:",
+		"  store: s3",
+		"  bucket: my-workspaces",
+		"#   store: local",
 		"# memory:",
 		"# instructions:",
 		"# skills:",
