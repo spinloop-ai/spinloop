@@ -477,7 +477,15 @@ The store itself is one of two kinds:
   in the bucket you name, `prefix` defaulting to `workspaces`. The
   snapshot skips `node_modules` and `.venv` by default (overridable with
   `excludes`); `.git` rides along. The factory signs short-lived URLs;
-  they are masked out of every log and error.
+  they are masked out of every log and error. The factory never creates
+  the bucket and proves it can work it at startup: a missing bucket, or
+  a missing `s3:GetObject` or `s3:PutObject` on `<prefix>/*`, refuses
+  the run before an item is admitted, naming the grant and its
+  resources; a bucket that only refuses *inspection* passes, so an
+  identity scoped to objects alone runs unchanged. Standing a missing
+  bucket up is [`spinloop runtime deploy`](runtime.md), and it does so
+  only where the file says `create-if-not-exists: true` — the default is
+  false.
 
 Under `--dispatch agentcore` the agent runs on a session microVM, and the
 only store it can reach is `s3`: the factory presigns, and the session
@@ -495,6 +503,7 @@ dispatch: agentcore
 workspace:
   store: s3
   bucket: my-fleet-workspaces
+  create-if-not-exists: true  # optional, default false — only `runtime deploy` creates, never the factory
   prefix: workspaces        # optional; items land under workspaces/items/<id>.tar.gz
   excludes:                 # optional; replaces the node_modules/.venv defaults
     - node_modules

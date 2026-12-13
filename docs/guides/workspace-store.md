@@ -52,6 +52,7 @@ clean end, or the reason the attempt stored nothing.
 workspace:
   store: s3          # or: local (the default)
   bucket: my-workspaces
+  create-if-not-exists: true # optional; default false — 'runtime deploy' creates the bucket
   prefix: workspaces       # optional
   excludes:                # optional; replaces the defaults
     - node_modules         # defaults: node_modules, .venv
@@ -69,6 +70,47 @@ you turn on versioning, every step boundary becomes a restore point.
 The snapshot omits `node_modules` and `.venv` by default — installed
 trees are not state, and the next attempt installs what it needs — while
 `.git` rides along: a repository the work cloned *is* state.
+
+## The bucket's permissions
+
+Three identities touch the bucket, and each is asked for exactly its
+own job:
+
+| Identity | Touches it | Needs |
+| --- | --- | --- |
+| `spinloop runtime deploy` | checks the bucket stands; creates it only where `create-if-not-exists: true` | `s3:ListBucket` (the check), plus `s3:CreateBucket` to honour the option |
+| `spinloop factory` | reads and writes item snapshots | `s3:GetObject` and `s3:PutObject` on `<prefix>/*` — nothing else |
+| the AgentCore execution role | nothing | nothing — sessions transfer through presigned URLs signed by the factory's own identity |
+
+**Creation is the deploy's, alone.** The factory never creates a
+bucket; `create-if-not-exists` is its permission *alone*, and a
+backlog that finds its bucket missing fails rather than quietly
+provisioning cloud resources. The deploy asks once, before any IAM
+secrets or harnesses exist, so a refusal costs nothing; a created
+bucket is narrated with the versioning hint, and versioning stays the
+operator's choice.
+
+**The factory's check is the work item's, not more.** At startup —
+before admitting an item — it proves the bucket stands and that its
+identity can read and write the items' prefix: a missing bucket, a
+missing `s3:GetObject`, or a missing `s3:PutObject` each fail the
+startup naming the grant and the resources to grant it on. The probe's
+own write is a zero-byte key it removes immediately, and its cleanup
+tolerates a missing `s3:DeleteObject` — a scoped identity that can
+never delete anything still works the backlog, leaving at worst an
+empty key beside the items. Likewise a HeadBucket that answers "not
+yours to see" (403) passes: the object-level probe answers whether the
+identity can *work*, so an identity scoped to objects alone — the
+minimum policy above, nothing bucket-level at all — runs unchanged.
+
+A minimum policy for a factory identity, no more than items need:
+
+```json
+{"Version":"2012-10-17","Statement":[
+  {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],
+   "Resource":"arn:aws:s3:::my-workspaces/workspaces/*"}
+]}
+```
 
 ## An item brings what it works on
 
@@ -136,6 +178,9 @@ good snapshot:
 
 | What happens | What the item sees |
 | --- | --- |
+| factory cannot read the items' prefix | the run refuses at startup — `s3:GetObject`, named with its resources |
+| factory cannot write the items' prefix | the run refuses at startup — `s3:PutObject`, named likewise |
+| the bucket is missing when the factory starts | the run refuses, pointing at `runtime deploy` and `create-if-not-exists` |
 | mirror-in cannot read the store | the attempt fails *before the agent runs* — `workspace mirror-in failed` |
 | sync-back cannot write the store | the work is not durable, so the step did not succeed — `workspace sync-back failed` |
 | the attempt fails, aborts or is stopped | nothing syncs; the retry mirrors clean |
