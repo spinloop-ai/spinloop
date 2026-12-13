@@ -283,19 +283,21 @@ The mutations refuse rather than force:
 
 Callers present the API's token as a bearer token on every request,
 `/health` included — a wrong or missing one is a `401`. The token comes from
-one of three places, the same rules the
+one of four places, the same rules the
 [daemon's](serve.md#the-control-api-api-and-spinloop-daemon) token follows —
 but over the work list API's own environment variable, not the daemon's —
-and giving two at once is an error rather than a silent precedence:
+and giving two of the flags at once is an error rather than a silent
+precedence:
 
 | Source | Notes |
 | ------ | ----- |
 | `--api-token-file <path>` | The file's contents, trimmed. |
-| `SPINLOOP_WORK_API_TOKEN` | The environment — the API's own variable; the daemon's and the gateway's `SPINLOOP_API_TOKEN` is not a source of it. |
 | `--api-token <value>` | The token itself — readable by every local user through `ps`, like the daemon's. |
+| `SPINLOOP_WORK_API_TOKEN` | The environment — the API's own variable; the daemon's and the gateway's `SPINLOOP_API_TOKEN` is not a source of it. |
+| the `.env` beside `factory.yaml` | The same variable, filled only where the environment left it unset — the precedence every `.env` in spinloop keeps. Where no factory.yaml was read, the items file's directory stands in. |
 
 A non-loopback listen with no token refuses to start, naming the address and
-the three ways to supply one; a loopback listen (`-l`, or `--listen
+the ways to supply one; a loopback listen (`-l`, or `--listen
 127.0.0.1:4010`) needs none. The default, `:4010`, binds every interface.
 
 The API's token is a separate credential from the
