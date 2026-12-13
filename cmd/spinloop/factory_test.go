@@ -1076,3 +1076,57 @@ func TestCmdFactory_S3StoreRefusedWhenAccessCannotBeProven(t *testing.T) {
 		}
 	}
 }
+
+// The agentcore harness asks for the one model it was deployed with,
+// and factory.yaml's model is the run's only word on which that is: a
+// run without it is refused at startup rather than guessing per item —
+// the guess is a silent misroute.
+func TestCmdFactory_AgentcoreBackendRequiresTheHarnessModel(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "factory.yaml", "workspace:\n  store: s3\n  bucket: ws\n")
+	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
+	if err := os.MkdirAll(filepath.Join(dir, "agentcore", ".cli"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, "agentcore/.cli/deployed-state.json", `{"targets":{"default":{"stackArn":"arn:aws:cloudformation:us-east-1:123456789012:stack/AgentCore-p-default/abc"}}}`)
+
+	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore",
+		"--dispatch-agentcore-project", ".", "--dispatch-agentcore-harness", "my-harness"})
+	if err == nil {
+		t.Fatal("an agentcore run with no model in factory.yaml should be refused")
+	}
+	for _, want := range []string{"model", "factory.yaml"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal should name %q: %v", want, err)
+		}
+	}
+}
+
+// An item that names no model runs the run's default — and names none
+// with the file naming none is refused at the gate, the refusal naming
+// both places the operator can fix it.
+func TestCmdFactory_ModellessItemNeedsAModelSomewhere(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+
+	// No default: the gate refuses, naming the item and the fix.
+	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l"})
+	if err == nil {
+		t.Fatal("an item with no model and no default should be refused at startup")
+	}
+	for _, want := range []string{`"a"`, "model", "factory.yaml"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal should name %q: %v", want, err)
+		}
+	}
+}

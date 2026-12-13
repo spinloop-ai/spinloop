@@ -303,16 +303,6 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	if err != nil {
 		return err
 	}
-	// An S3 store the identity cannot work — no bucket, no read, no
-	// write — would otherwise surface item by item mid-run. Ask the
-	// store once, here, whether it is ready: it answers in the terms a
-	// work item lives by, and the factory creates nothing itself —
-	// standing the bucket up is 'spinloop runtime deploy', under
-	// workspace.create-if-not-exists. The probe carries its own bound:
-	// a startup check, not part of the run's lifetime.
-	if err := verifyWorkspaceStore(wsStore); err != nil {
-		return err
-	}
 
 	var dispatch factory.Launcher
 	switch backend {
@@ -343,6 +333,13 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		if err := factory.CheckWorkspaceDispatch(hc, backend); err != nil {
 			return err
 		}
+		// The harness asks for the one model it was deployed with, and
+		// factory.yaml's model is the run's only word on which that is:
+		// without it the run cannot say what its items will run on, so
+		// it says nothing at startup rather than guessing per item.
+		if hc.Model == "" {
+			return fmt.Errorf("the agentcore backend asks for the model the harness was deployed with: set model in factory.yaml to that model (it is also the run's default for items that name none)")
+		}
 		s3ws, ok := wsStore.(*workspace.S3Store)
 		if !ok {
 			// CheckWorkspaceDispatch refuses this combination above; the
@@ -360,6 +357,19 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	// the session instead.
 	dispatch = factory.WithWorkspace(dispatch, wsStore, hc.BaseDir, createItemDirs)
 
+	// An S3 store the identity cannot work — no bucket, no read, no
+	// write — would otherwise surface item by item mid-run. Ask the
+	// store once, here, whether it is ready: it answers in the terms a
+	// work item lives by, and the factory creates nothing itself —
+	// standing the bucket up is 'spinloop runtime deploy', under
+	// workspace.create-if-not-exists. Every local validation above has
+	// spoken by now, so this network probe is the run's last startup
+	// question, not the first thing that can fail it. The probe carries
+	// its own bound: a startup check, not part of the run's lifetime.
+	if err := verifyWorkspaceStore(wsStore); err != nil {
+		return err
+	}
+
 	store, err := factory.OpenStore(itemsPath)
 	if err != nil {
 		return err
@@ -369,6 +379,17 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		return err
 	}
 	wl = wl.WithBaseDir(hc.BaseDir)
+	// The run's model rules: factory.yaml's `model:` is the default an
+	// item may leave to it, and the agentcore harness speaks only the
+	// model it was deployed with — an item naming another is warned
+	// over, not silently re-pointed. Resolution refuses a model neither
+	// source names, before an item is admitted to fail for want of one.
+	if wl, err = wl.WithModelRules(factory.ModelRules{
+		Default:           hc.Model,
+		IgnoresItemModels: backend == "agentcore",
+	}); err != nil {
+		return err
+	}
 	// The store's lock goes with the process, after the server has gone
 	// down and with it any request that could still touch the store.
 	defer wl.Close()

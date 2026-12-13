@@ -97,11 +97,11 @@ type workBoardForm struct {
 }
 
 // The form's fields, in the order the form draws them and the labels it
-// draws beside them. Required marks the four an item cannot do without —
-// a mark, not a validator: the API stays the only judge of an item's
-// shape, and says so itself.
+// draws beside them. Required marks the three an item cannot do without —
+// the model is the run's to default — a mark, not a validator: the API
+// stays the only judge of an item's shape, and says so itself.
 var (
-	workFormLabels   = []string{"id*", "instructions*", "dir*", "model*", "tags", "priority"}
+	workFormLabels   = []string{"id*", "instructions*", "dir*", "model", "tags", "priority"}
 	workFormPromptW  = 13
 	workFormPriority = 5 // the index of the one field the form guards itself
 )

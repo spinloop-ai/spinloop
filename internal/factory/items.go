@@ -53,7 +53,7 @@ type fileItem struct {
 	Instructions string   `yaml:"instructions"`
 	Workflow     string   `yaml:"workflow"`
 	Dir          string   `yaml:"dir"`
-	Model        string   `yaml:"model"`
+	Model        string   `yaml:"model,omitempty"`
 	Tags         []string `yaml:"tags"`
 	// Priority is a pointer, so a stated zero — the lowest rank — is told
 	// apart from one the file never stated.
@@ -129,21 +129,19 @@ func checkItem(f fileItem) error {
 	if f.Instructions == "" && f.Workflow == "" {
 		return fmt.Errorf("item %q has neither instructions nor a workflow", f.ID)
 	}
-	return validateItemFields(f.ID, f.Dir, f.Model, f.Tags)
+	return validateItemFields(f.ID, f.Dir, f.Tags)
 }
 
 // validateItemFields is the fields' validation the file's own parse and the
-// work list API's add path share: the working directory and model present,
-// and the tags that are well-formed key=value pairs, no key named twice.
-// What the item is worked on — its instructions, or the workflow's steps —
-// is the caller's to check: the file's parse takes exactly one of the two,
-// and the add path takes instructions alone.
-func validateItemFields(id, dir, model string, tags []string) error {
+// work list API's add path share: the working directory present, and the
+// tags that are well-formed key=value pairs, no key named twice. What the
+// item is worked on — its instructions, or the workflow's steps — is the
+// caller's to check, and so is the model: an item may leave the model to
+// the run's default (see ModelRules), which the work list resolves at
+// intake and refuses where neither source names one.
+func validateItemFields(id, dir string, tags []string) error {
 	if dir == "" {
 		return fmt.Errorf("item %q has no working directory", id)
-	}
-	if model == "" {
-		return fmt.Errorf("item %q has no model", id)
 	}
 	for _, tag := range tags {
 		if _, _, ok := fleet.SplitTag(tag); !ok {
