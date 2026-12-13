@@ -51,7 +51,7 @@ A list of items, in the order they sit in the backlog:
 | `instructions` | What the item's agent is told to do                                    |
 | `workflow`     | The named [workflow](workflows.md) the item runs — a sequence of steps defined in factory.yaml. An item carries exactly one of `instructions` and `workflow` |
 | `dir`          | The item's directory — the agent works in its `workspace/` scratch (see [Self-contained items](#self-contained-items)). Created where the factory runs with `--create-item-dirs` |
-| `model`        | The model the item's agent runs against, as the gateway serves it. The gateway routes by model; an item with no model fails, naming it |
+| `model`        | The model the item's agent runs against, as the gateway serves it. The gateway routes by model; name none and the item runs the run's default — factory.yaml's `model:` — and an item neither source can name is refused, naming both |
 | `tags`         | `key=value` pacing labels the run's concurrency limits count — nothing else reads them |
 | `priority`     | Higher runs first. A file that states none runs in file order          |
 

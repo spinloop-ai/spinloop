@@ -1,7 +1,8 @@
 # A backlog that runs a workflow, not a single prompt. One item names the
 # design-build workflow in ./factory.yaml — three steps, each its own agent
 # invocation in the item's workspace, the steps' files the handoff between
-# them — and a plain item stands beside it, for contrast.
+# them — and a plain item stands beside it, for contrast. No item names a
+# model: they all run the `model:` factory.yaml sets for the run.
 #
 #   spinloop factory --fleet ../gateway-docker/fleet.yaml -l
 #

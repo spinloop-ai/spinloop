@@ -76,7 +76,7 @@ carries:
 | ------------------ | ------------------ |
 | `dispatch-agentcore-project` | The AgentCore project to deploy into — `--project`. |
 | `dispatch-agentcore-harness` | The harness name to deploy under — `--name`. |
-| `model` | The model alias the harness asks the gateway for — `--model`. |
+| `model` | The model alias the harness asks the gateway for — `--model`. This is also the run's default model for items naming none ([`factory`](factory.md#factoryyaml-environment-and-lifecycle-scripts)); an agentcore run without it is refused. |
 | `memory` | The harness's agent memory, `on` or `off` — `--memory`. |
 | `instructions` | The system prompt the harness carries — `--instructions`. Where factory.yaml's `workspace` store is `s3`, the deploy appends the workspace contract to it — the agent works in the directory its task names, where the session mirrors and stores its files ([the workspace store](factory.md#the-workspace-store)). |
 | `skills` | A JSON string of skill sources — `--skills`. |

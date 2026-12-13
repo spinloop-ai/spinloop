@@ -70,8 +70,10 @@ own directory, and the model it runs against:
   factory creates a missing directory instead.
 - **`model`** — the model the item's agent runs against, as the gateway
   serves it. The gateway routes by model, so the item names the one it
-  wants; an item with no model fails with `item … has no model`, and nothing
-  else.
+  wants — or names none and runs the run's default, factory.yaml's
+  [`model:`](#factoryyaml-environment-and-lifecycle-scripts). An item
+  and a run that together name no model fail at intake with
+  `item … has no model`, naming both places to set it.
 - **`priority`** — an integer, higher first; items of one rank go in file
   order.
 - **`tags`** — `key=value` pairs, pure pacing labels: the run's
@@ -402,7 +404,9 @@ whole run — not per node, not per item:
   with the `lite_llm` provider, pointing at the gateway the fleet file's
   `gateway` section names. The harness carries its own model endpoint and
   tools, so the model the item names is never applied to the deployed
-  harness. The lifecycle wrapper and
+  harness — which is why an agentcore run needs `model` in factory.yaml:
+  it is the harness's own name, and an item naming another is warned
+  over, the run taking the default. The lifecycle wrapper and
   `factory.yaml`'s `env` never apply — there is no local process to wrap.
   Every item runs under a fresh session, and its kept log is the invocation's
   JSON — the session, how the agent's turn ended, its usage and latency, and
@@ -548,6 +552,13 @@ shutdown: |
    `--dispatch-agentcore-harness` does. An explicit
    `--dispatch-agentcore-harness` wins over it. The same field names the
    harness `spinloop runtime deploy` deploys under.
+- **`model`** — the run's default model: items naming none run under it,
+  and the file rewrites of an item authored model-less keep it silent, so
+  a later run's default still takes it. Under `agentcore` it is required
+  and has the second, sharper meaning: it is the model the deployed
+  harness asks the gateway for, so an item naming another is warned over
+  and run under the default — the harness speaks only the name it was
+  deployed with ([`runtime`](runtime.md) deploys the two together).
 - **`workspace`** — the durable [workspace store](#the-workspace-store)
   every attempt mirrors from and syncs back to, an axis chosen
   independently of the backend: `store` is `local` (the default) or
