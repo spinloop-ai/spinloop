@@ -217,7 +217,7 @@ func TestLoadFactoryConfig_TheWorkspaceSectionParses(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(dir, "factory.yaml")
-	body := "workspace:\n  store: s3\n  bucket: my-workspaces\n  prefix: fleets/main\n  excludes:\n    - node_modules\n    - target\n"
+	body := "workspace:\n  store: s3\n  bucket: my-workspaces\n  prefix: fleets/main\n  create-if-not-exists: true\n  excludes:\n    - node_modules\n    - target\n"
 	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -233,6 +233,30 @@ func TestLoadFactoryConfig_TheWorkspaceSectionParses(t *testing.T) {
 	}
 	if len(hc.Workspace.Excludes) != 2 || hc.Workspace.Excludes[1] != "target" {
 		t.Errorf("the excludes were read wrong: %v", hc.Workspace.Excludes)
+	}
+	if !hc.Workspace.CreateIfNotExists {
+		t.Error("create-if-not-exists: true should read through to the deploy's permission")
+	}
+}
+
+// The word to create is the file's to give and nobody else's: absent,
+// the deploy creates nothing, however the store came to be s3.
+func TestLoadFactoryConfig_CreateBucketDefaultsToFalse(t *testing.T) {
+	dir := t.TempDir()
+	itemsPath := filepath.Join(dir, "work.yaml")
+	if err := os.WriteFile(itemsPath, []byte("- id: a\n  instructions: do\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "factory.yaml")
+	if err := os.WriteFile(cfgPath, []byte("workspace:\n  store: s3\n  bucket: my-workspaces\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hc, err := LoadFactoryConfig(cfgPath, itemsPath)
+	if err != nil {
+		t.Fatalf("LoadFactoryConfig: %v", err)
+	}
+	if hc.Workspace.CreateIfNotExists {
+		t.Error("the word to create must not be defaulted on: the default is false")
 	}
 }
 

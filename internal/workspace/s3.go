@@ -52,8 +52,9 @@ func NewS3(bucket, prefix string, excludes []string) *S3Store {
 // defaultS3Client resolves the standard chain, defaulting the region
 // where the chain names none — a presigned URL and an S3 call both need
 // one, and the bucket's own region is what the operator pins with
-// AWS_REGION.
-func defaultS3Client(ctx context.Context) (*s3.Client, error) {
+// AWS_REGION. A var so EnsureBucket — which works before any store
+// exists — has the same test seam the store's calls do.
+var defaultS3Client = func(ctx context.Context) (*s3.Client, error) {
 	cfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("resolving the AWS configuration for the workspace store: %v", err)
@@ -208,12 +209,128 @@ func isNotFound(err error) bool {
 	var api smithy.APIError
 	if errors.As(err, &api) {
 		switch api.ErrorCode() {
-		case "NotFound", "NoSuchKey", "404":
+		case "NotFound", "NoSuchKey", "NoSuchBucket", "404":
 			return true
 		}
 	}
 	var re *ResponseStatus
 	return errors.As(err, &re) && re.Status == http.StatusNotFound
+}
+
+// isForbidden says whether an S3 error is the identity not being allowed
+// — the answer that names which permission to go and ask for.
+func isForbidden(err error) bool {
+	var api smithy.APIError
+	if errors.As(err, &api) {
+		switch api.ErrorCode() {
+		case "Forbidden", "AccessDenied", "403":
+			return true
+		}
+	}
+	var re *ResponseStatus
+	return errors.As(err, &re) && re.Status == http.StatusForbidden
+}
+
+// accessProbeKey is the key the factory's startup probe reads, writes
+// and removes: outside items/, so it stands beside no snapshot, and
+// empty, so a cleanup a scoped identity cannot perform strands nothing
+// but an empty key.
+func (s *S3Store) accessProbeKey() string {
+	return s.Prefix + "/.access-probe"
+}
+
+// VerifyAccess is the factory's startup question, answered once before
+// an item is admitted: does the bucket stand, and can this identity do
+// what working an item means — read a snapshot and write one. Nothing
+// here creates: standing a bucket up is `spinloop runtime deploy`'s,
+// under workspace.create-if-not-exists, and never a backlog's. Each
+// refusal names what is missing — the absent bucket and the command
+// that makes it stand, or the permission and the resources to grant it
+// — so the operator fixes one thing instead of reading item failures.
+//
+// Inspecting the bucket itself is the one permission the probe does not
+// demand: where HeadBucket answers "not yours to see", the object
+// probes below answer "yours to work", and an identity scoped to
+// objects alone runs the backlog unchanged.
+func (s *S3Store) VerifyAccess(ctx context.Context) error {
+	client, err := s.client(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(s.Bucket)}); err != nil && !isForbidden(err) {
+		if isNotFound(err) {
+			return fmt.Errorf("the workspace bucket %q does not exist — run 'spinloop runtime deploy' where factory.yaml sets create-if-not-exists, or create it; the factory never creates one", s.Bucket)
+		}
+		return MaskURLsErr(fmt.Errorf("reaching the workspace bucket %q: %w", s.Bucket, err))
+	}
+	// A read of a key that is not there is the pass: it proves the
+	// bucket is reachable and GetObject is granted. A refusal answers
+	// otherwise, and no other answer passes.
+	if _, err := client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(s.Bucket), Key: aws.String(s.accessProbeKey()),
+	}); err != nil && !isNotFound(err) {
+		if isForbidden(err) {
+			return fmt.Errorf("the workspace bucket %q refuses reads: the factory's identity needs s3:GetObject on arn:aws:s3:::%s/%s/*", s.Bucket, s.Bucket, s.Prefix)
+		}
+		return MaskURLsErr(fmt.Errorf("probing reads of the workspace bucket %q: %w", s.Bucket, err))
+	}
+	if _, err := client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String(s.Bucket), Key: aws.String(s.accessProbeKey()), Body: bytes.NewReader(nil),
+	}); err != nil {
+		if isForbidden(err) {
+			return fmt.Errorf("the workspace bucket %q refuses writes: the factory's identity needs s3:PutObject on arn:aws:s3:::%s/%s/*", s.Bucket, s.Bucket, s.Prefix)
+		}
+		return MaskURLsErr(fmt.Errorf("probing writes of the workspace bucket %q: %w", s.Bucket, err))
+	}
+	// The cleanup is best-effort by rule, not by taste: working items
+	// never delete, so the probe must not ask for s3:DeleteObject it
+	// would never otherwise need. A key left behind is empty, outside
+	// items/, overwritten by the next probe — harmless.
+	_, _ = client.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: aws.String(s.Bucket), Key: aws.String(s.accessProbeKey()),
+	})
+	return nil
+}
+
+// EnsureBucket is the deploy's guarantee, and the only place in spinloop
+// that creates a bucket: the deploy checks the named one stands, making
+// it stand where create says so and refusing where it does not — the
+// default, so a bucket appears only where an operator asked. A bucket
+// that will not be inspected (403) but could exist passes: the deploy
+// raises no scene over a policy that merely stays quiet, and the first
+// real read or write will speak plainly if the bucket is truly absent.
+// It reports whether it created.
+func EnsureBucket(ctx context.Context, bucket string, create bool) (bool, error) {
+	client, err := defaultS3Client(ctx)
+	if err != nil {
+		return false, err
+	}
+	_, err = client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucket)})
+	switch {
+	case err == nil:
+		return false, nil
+	case isForbidden(err):
+		return false, nil
+	case !isNotFound(err):
+		return false, MaskURLsErr(fmt.Errorf("reaching the workspace bucket %q: %w", bucket, err))
+	}
+	if !create {
+		return false, fmt.Errorf("the workspace bucket %q does not exist — create it, or set workspace.create-if-not-exists: true to have the deploy create it", bucket)
+	}
+	region := client.Options().Region
+	if region == "" {
+		region = "us-east-1"
+	}
+	in := &s3.CreateBucketInput{Bucket: aws.String(bucket)}
+	if region != "us-east-1" {
+		in.CreateBucketConfiguration = &types.CreateBucketConfiguration{
+			LocationConstraint: types.BucketLocationConstraint(region),
+		}
+	}
+	if _, err := client.CreateBucket(ctx, in); err != nil {
+		return false, MaskURLsErr(fmt.Errorf("creating the workspace bucket %q in %s: the identity deploying needs s3:CreateBucket, or create the bucket and unset workspace.create-if-not-exists — %v", bucket, region, err))
+	}
+	return true, nil
 }
 
 // ResponseStatus is the seam's shape for a raw HTTP status: the in-memory

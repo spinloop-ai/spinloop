@@ -201,6 +201,20 @@ func factoryListenAddr(listen string, listenExplicit, loopback bool) (string, er
 // and then the work list API standing before the run's first pass, the way
 // the gateway has its handler in before a signal can arrive, held until the
 // signal ends the run and the server goes down with it.
+// verifyWorkspaceStore asks the store once, at startup, whether it is
+// ready to be worked: a store that reaches a remote service answers for
+// its access there, and the local store has nothing to ask. The seam
+// tests replace.
+var verifyWorkspaceStore = func(store workspace.Store) error {
+	v, ok := store.(interface{ VerifyAccess(context.Context) error })
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return v.VerifyAccess(ctx)
+}
+
 func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName string, harnessChanged bool, logLevel string, createItemDirs bool, listenAddr, apiToken, apiTokenFile, dispatchBackend string, dispatchChanged bool, dispatchImage, factoryConfigPath, dispatchAgentcoreProject string, dispatchAgentcoreProjectChanged bool, dispatchAgentcoreHarness string, dispatchAgentcoreHarnessChanged bool, concurrencyFlag int, concurrencyChanged bool) error {
 	hc, err := factory.LoadFactoryConfig(factoryConfigPath, itemsPath)
 	if err != nil {
@@ -287,6 +301,16 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	// cannot reach, naming the fix, before an item is worked.
 	wsStore, err := workspace.New(hc.WorkspaceParams())
 	if err != nil {
+		return err
+	}
+	// An S3 store the identity cannot work — no bucket, no read, no
+	// write — would otherwise surface item by item mid-run. Ask the
+	// store once, here, whether it is ready: it answers in the terms a
+	// work item lives by, and the factory creates nothing itself —
+	// standing the bucket up is 'spinloop runtime deploy', under
+	// workspace.create-if-not-exists. The probe carries its own bound:
+	// a startup check, not part of the run's lifetime.
+	if err := verifyWorkspaceStore(wsStore); err != nil {
 		return err
 	}
 

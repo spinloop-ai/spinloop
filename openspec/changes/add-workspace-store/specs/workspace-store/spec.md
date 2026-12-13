@@ -141,3 +141,26 @@ mirror with its size, and the sync-back, discard or seed-free clean start
 - **WHEN** an attempt mirrors a store holding 4 MB, works, and syncs 4.1
   MB back
 - **THEN** the item's log notes both movements with sizes and no URL
+
+### Requirement: The factory verifies its bucket and creates nothing
+
+`spinloop factory` SHALL NOT create a bucket. With an S3 store it SHALL
+verify at startup, before admitting an item, that the bucket stands and
+its identity can read and write snapshots there, refusing a missing
+bucket or a missing `s3:GetObject` or `s3:PutObject` by name. A bucket
+that refuses inspection while permitting the item's reads and writes
+SHALL pass — the verification demands no grant working an item does not
+need.
+
+#### Scenario: The factory proves its access or refuses
+
+- **WHEN** the factory starts against a bucket whose items it cannot
+  read, or write, or whose bucket does not exist
+- **THEN** it refuses at startup naming the missing grant and the
+  resources to grant it on, and creates nothing itself
+
+#### Scenario: A scoped identity works unmoved
+
+- **WHEN** the factory's identity can read and write the items' prefix
+  but cannot inspect the bucket itself
+- **THEN** the startup verification passes and the run proceeds

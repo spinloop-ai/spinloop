@@ -152,6 +152,13 @@ type WorkspaceConfig struct {
 	// Excludes are name patterns the snapshot omits; the S3 store's
 	// defaults stand where the file names none.
 	Excludes []string `yaml:"excludes"`
+	// CreateIfNotExists is the deploy's permission to stand the bucket
+	// up: `spinloop runtime deploy` creates a missing bucket where the
+	// file says true. It is the deploy's alone — the factory never
+	// creates anything, verifying at startup that it can read and
+	// write the items' snapshots instead — and the default is false:
+	// no backlog silently takes it.
+	CreateIfNotExists bool `yaml:"create-if-not-exists"`
 }
 
 // Validate refuses what the section can decide on its own: an unknown

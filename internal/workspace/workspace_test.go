@@ -19,29 +19,102 @@ import (
 )
 
 // memS3 is an in-memory double for the S3 API the store uses: it answers
-// HEAD, GET and PUT for one bucket from a map, replying 404 the way the
-// wire does, so the store's real marshalling — and its real error
-// shapes — run under test.
+// HEAD, GET, PUT and DELETE for one bucket from a map, replying 404 the
+// way the wire does, so the store's real marshalling — and its real
+// error shapes — run under test. Its bucket stands by default; the deny
+// flags answer 403 per operation the way a scoped identity meets them,
+// so access probes can be tested against the permission that is actually
+// missing.
 type memS3 struct {
 	mu      sync.Mutex
 	objects map[string][]byte
 	gets    int
 	puts    int
+	bucket  bool // whether the bucket stands
+	creates int  // CreateBucket calls seen
+	// denied records the operations answered 403: keyed "head-bucket",
+	// "create-bucket", "get", "put" and "delete".
+	denied map[string]bool
+	// createBody is the CreateBucket request body, for asserting the
+	// region constraint rides along.
+	createBody string
 }
 
-func newMemS3() *memS3 { return &memS3{objects: map[string][]byte{}} }
+func newMemS3() *memS3 {
+	return &memS3{objects: map[string][]byte{}, bucket: true, denied: map[string]bool{}}
+}
+
+// deny makes the named operation answer 403, in the wire's shape: a
+// Forbidden error where the operation has one, an AccessDenied document
+// where the response carries a body.
+func (m *memS3) deny(op string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.denied[op] = true
+}
+
+func denied403(method string) *http.Response {
+	resp := &http.Response{StatusCode: 403, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}
+	if method != http.MethodHead {
+		resp.Body = io.NopCloser(strings.NewReader(`<?xml version="1.0"?><Error><Code>AccessDenied</Code><Message>no access</Message></Error>`))
+	}
+	return resp
+}
 
 func (m *memS3) Do(r *http.Request) (*http.Response, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := strings.TrimPrefix(r.URL.Path, "/")
+	if key == "" {
+		// Bucket level: HeadBucket answers the bucket's standing,
+		// PutBucket is CreateBucket.
+		switch r.Method {
+		case http.MethodHead:
+			switch {
+			case m.denied["head-bucket"]:
+				return denied403(r.Method), nil
+			case m.bucket:
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+			default:
+				return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+			}
+		case http.MethodPut:
+			if m.denied["create-bucket"] {
+				return denied403(r.Method), nil
+			}
+			var body []byte
+			if r.Body != nil {
+				body, _ = io.ReadAll(r.Body)
+			}
+			m.createBody = string(body)
+			m.bucket = true
+			m.creates++
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		return nil, fmt.Errorf("unexpected bucket method %s", r.Method)
+	}
 	switch r.Method {
 	case http.MethodPut:
-		body, _ := io.ReadAll(r.Body)
+		if m.denied["put"] {
+			return denied403(r.Method), nil
+		}
+		var body []byte
+		if r.Body != nil { // an empty PutObject arrives bodyless
+			body, _ = io.ReadAll(r.Body)
+		}
 		m.objects[key] = body
 		m.puts++
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+	case http.MethodDelete:
+		if m.denied["delete"] {
+			return denied403(r.Method), nil
+		}
+		delete(m.objects, key)
+		return &http.Response{StatusCode: 204, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
 	case http.MethodGet, http.MethodHead:
+		if m.denied["get"] {
+			return denied403(r.Method), nil
+		}
 		data, ok := m.objects[key]
 		if !ok {
 			resp := &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}
