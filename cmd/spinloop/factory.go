@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -265,7 +266,16 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	if err != nil {
 		return err
 	}
-	apiTok, err := apiTokenFrom(apiToken, apiTokenFile, factory.TokenEnvVar)
+	// The work list API's token, its own variable over the shared chain —
+	// and the .env beside the run's config fills a gap the way the fleet
+	// file's tokens do: factory.yaml's own directory where a factory.yaml
+	// was read, else the items file's, so a project's .env feeds the run
+	// from wherever its files sit.
+	tokenEnvDir := filepath.Dir(itemsPath)
+	if hc.Path != "" {
+		tokenEnvDir = filepath.Dir(hc.Path)
+	}
+	apiTok, err := apiTokenFrom(apiToken, apiTokenFile, factory.TokenEnvVar, tokenEnvDir)
 	if err != nil {
 		return err
 	}

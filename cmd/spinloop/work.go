@@ -25,6 +25,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/spinloop-ai/spinloop/internal/factory"
+	"github.com/spinloop-ai/spinloop/internal/opencode"
 )
 
 // workRequestBound bounds one call to the work list API. The API's abort
@@ -45,12 +46,13 @@ item, read the work, read an item's kept output, stop a running item,
 re-queue a failed item, remove an item, set an item's priority.
 
 Each subcommand takes the API's address from --url, else the SPINLOOP_WORK_API_URL
-environment, and presents the API's token — from --api-token, else
---api-token-file, else the SPINLOOP_WORK_API_TOKEN environment — as a bearer on
+environment, else the working directory's .env, and presents the API's token —
+from --api-token, else --api-token-file, else the SPINLOOP_WORK_API_TOKEN
+environment, else that same .env — as a bearer on
 every call it makes. The run's view of the items is the source of truth: the
 commands call the API and report its answer, and a refusal reads the way the
 API states it. A command that names no address fails before it calls the API,
-naming both --url and SPINLOOP_WORK_API_URL.`,
+naming --url, SPINLOOP_WORK_API_URL and the .env.`,
 	}
 	c.AddCommand(
 		workAddCmd(),
@@ -81,17 +83,27 @@ func workAPIFlags(fs *pflag.FlagSet, base, apiToken, apiTokenFile *string) {
 const workAPIURLEnv = "SPINLOOP_WORK_API_URL"
 
 // workTarget resolves a work command's --url and token flags into the API it
-// calls: the address, from --url else the SPINLOOP_WORK_API_URL environment,
-// named where neither is given, and the token, resolved the way the daemon
-// resolves its own — over the work list API's own environment variable.
+// calls: the address, from --url else the SPINLOOP_WORK_API_URL environment
+// else the working directory's .env, named where none is given, and the
+// token, resolved the way the daemon resolves its own — over the work list
+// API's own environment variable, with the same .env filling its gap. The
+// working directory is the project the operator stands in, the counterpart
+// factory.yaml's directory is for the run itself.
 func workTarget(use, base, apiToken, apiTokenFile string) (string, string, error) {
 	if base == "" {
 		base = os.Getenv(workAPIURLEnv)
 	}
 	if base == "" {
-		return "", "", fmt.Errorf("%s needs the work list API's address: --url or %s", use, workAPIURLEnv)
+		vars, err := opencode.ParseEnvFile(".env")
+		if err != nil {
+			return "", "", fmt.Errorf("reading %s from the .env: %w", workAPIURLEnv, err)
+		}
+		base = vars[workAPIURLEnv]
 	}
-	token, err := apiTokenFrom(apiToken, apiTokenFile, factory.TokenEnvVar)
+	if base == "" {
+		return "", "", fmt.Errorf("%s needs the work list API's address: --url, %s, or the .env", use, workAPIURLEnv)
+	}
+	token, err := apiTokenFrom(apiToken, apiTokenFile, factory.TokenEnvVar, ".")
 	if err != nil {
 		return "", "", err
 	}

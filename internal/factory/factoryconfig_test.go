@@ -21,6 +21,11 @@ func TestLoadFactoryConfig_DefaultBesideItemsFile(t *testing.T) {
 	if hc.Env["FOO"] != "bar" || hc.Startup != "echo hi" {
 		t.Errorf("the default factory.yaml beside the items file should be read, got %+v", hc)
 	}
+	// The read file's path rides along: it names the directory whose
+	// .env the run reads for its work list API's token.
+	if hc.Path != filepath.Join(dir, "factory.yaml") {
+		t.Errorf("the loaded file's path should be recorded, got %q", hc.Path)
+	}
 }
 
 // The concurrency section parses into the limits the run admits under: a

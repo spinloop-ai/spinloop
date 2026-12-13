@@ -76,7 +76,8 @@ func Listen(addr, token string) (net.Listener, error) {
 	if token == "" && !loopbackAddr(addr) {
 		return nil, fmt.Errorf(
 			"refusing to serve the work list API on non-loopback %q without a token: "+
-				"pass --api-token-file <path>, set %s, or pass --api-token — "+
+				"pass --api-token-file <path>, set %s (in the environment or the .env beside "+
+				"factory.yaml), or pass --api-token — "+
 				"or bind loopback, e.g. --listen 127.0.0.1:4010, which needs none",
 			addr, TokenEnvVar)
 	}
