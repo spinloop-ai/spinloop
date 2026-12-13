@@ -1,5 +1,16 @@
 # Spec Delta
 
+## Purpose
+
+The workspace store is the durable half of a work item's workspace: the
+place its files live between step attempts, wherever the attempt itself
+runs. Without it, steps on a session or in a container inherit nothing —
+or worse, inherit an earlier failed attempt's half-written wreck. It
+makes the handoff between steps a contract instead of a shared mount:
+every attempt starts from exactly what the last clean one ended with, on
+a host directory or a bucket, and nothing a failed attempt littered ever
+comes back.
+
 ## ADDED Requirements
 
 ### Requirement: Work happens in a mirrored copy of the workspace
