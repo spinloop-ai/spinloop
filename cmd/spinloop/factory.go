@@ -23,6 +23,7 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/harness"
 	"github.com/spinloop-ai/spinloop/internal/runtime"
+	"github.com/spinloop-ai/spinloop/internal/workspace"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -280,6 +281,15 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		agentcoreHarness = hc.DispatchAgentcoreHarness
 	}
 
+	// The workspace store: the durable half of every item's workspace,
+	// chosen independently of the backend. The absent section is the
+	// local store; the agentcore case refuses a combination the session
+	// cannot reach, naming the fix, before an item is worked.
+	wsStore, err := workspace.New(hc.WorkspaceParams())
+	if err != nil {
+		return err
+	}
+
 	var dispatch factory.Launcher
 	switch backend {
 	case "", "bare":
@@ -306,10 +316,25 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		if err := factory.CheckAgentcoreDeployment(agentcoreProject); err != nil {
 			return err
 		}
-		dispatch = factory.NewAgentcoreLauncher(h, gatewayAddr, token, agentcoreProject, agentcoreHarness, createItemDirs).WithBaseDir(hc.BaseDir)
+		if err := factory.CheckWorkspaceDispatch(hc, backend); err != nil {
+			return err
+		}
+		s3ws, ok := wsStore.(*workspace.S3Store)
+		if !ok {
+			// CheckWorkspaceDispatch refuses this combination above; the
+			// refusal here only keeps the two in step if they ever drift
+			// apart.
+			return fmt.Errorf("the agentcore backend needs workspace.store: s3")
+		}
+		dispatch = factory.NewAgentcoreLauncher(h, gatewayAddr, token, agentcoreProject, agentcoreHarness, createItemDirs).WithBaseDir(hc.BaseDir).WithWorkspace(s3ws)
 	default:
 		return fmt.Errorf("unknown %s %q: expected bare, docker or agentcore", backendSource, backend)
 	}
+	// Every launch runs inside the workspace contract: the attempt works
+	// a scratch mirrored from the store, and only a clean end syncs it
+	// back. The agentcore backend carries its own marker and syncs at
+	// the session instead.
+	dispatch = factory.WithWorkspace(dispatch, wsStore, hc.BaseDir, createItemDirs)
 
 	store, err := factory.OpenStore(itemsPath)
 	if err != nil {

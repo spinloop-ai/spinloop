@@ -854,6 +854,51 @@ func TestCmdFactory_AgentcoreBackendRequiresAHarnessName(t *testing.T) {
 	}
 }
 
+// --dispatch agentcore with the local workspace store is refused at
+// startup: the session cannot reach a directory on the factory host,
+// and the refusal names the field and the fix — whether the local store
+// was stated or merely defaulted.
+func TestCmdFactory_AgentcoreBackendRefusesTheLocalWorkspaceStore(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
+	if err := os.MkdirAll(filepath.Join(dir, "agentcore", ".cli"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, "agentcore/.cli/deployed-state.json", `{"targets":{"default":{"stackArn":"arn:aws:cloudformation:us-east-1:123456789012:stack/AgentCore-p-default/abc"}}}`)
+
+	for _, tc := range []struct{ name, factory string }{
+		{"the defaulted local store", ""},
+		{"the explicit local store", "workspace:\n  store: local\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.factory == "" {
+				if err := os.Remove("factory.yaml"); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+			} else {
+				mustWrite(t, "factory.yaml", tc.factory)
+			}
+			err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore",
+				"--dispatch-agentcore-project", ".", "--dispatch-agentcore-harness", "my-harness"})
+			if err == nil {
+				t.Fatal("an agentcore backend on the local store should be refused")
+			}
+			for _, want := range []string{"workspace.store", "workspace.bucket", "s3"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the refusal %v does not name %q", err, want)
+				}
+			}
+		})
+	}
+}
+
 // factory.yaml's dispatch-agentcore-project and dispatch-agentcore-harness are the
 // run's choice where the flags are not given: a run pointed at a valid, deployed
 // project gets past the backend's own checks and stops at the gateway instead.

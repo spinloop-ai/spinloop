@@ -9,6 +9,7 @@ import (
 
 	"github.com/spinloop-ai/spinloop/internal/catalog"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
+	"github.com/spinloop-ai/spinloop/internal/workspace"
 )
 
 // FactoryConfig is what an operator's factory.yaml carries: environment
@@ -60,6 +61,11 @@ type FactoryConfig struct {
 	// way dispatch-image configures the docker backend. An explicit
 	// --dispatch-agentcore-harness flag wins over it.
 	DispatchAgentcoreHarness string `yaml:"dispatch-agentcore-harness"`
+	// Workspace names the durable workspace store every attempt mirrors
+	// from and syncs back to — an axis chosen independently of the
+	// dispatch. Absent, the store is the local one: the item's
+	// `workspace-store` directory on the factory host.
+	Workspace *WorkspaceConfig `yaml:"workspace"`
 
 	// The agentcore deploy's configuration: what `spinloop runtime
 	// deploy` puts on the deployed harness. The factory never reads
@@ -129,6 +135,76 @@ func (hc FactoryConfig) hasLifecycle() bool {
 	return hc.Startup != "" || hc.Shutdown != ""
 }
 
+// WorkspaceConfig is factory.yaml's `workspace` section: the durable
+// workspace store the run mirrors every attempt from and syncs successful
+// attempts back to. The store is chosen independently of the dispatch —
+// see the workspace-store capability; the combination is checked where
+// the run starts.
+type WorkspaceConfig struct {
+	// Store is the store kind: "local" (the default) or "s3".
+	Store string `yaml:"store"`
+	// Bucket is the S3 bucket holding one snapshot per item; required
+	// where the store is s3 and meaningless where it is local.
+	Bucket string `yaml:"bucket"`
+	// Prefix is where in the bucket the snapshots stand, defaulting to
+	// `workspaces`.
+	Prefix string `yaml:"prefix"`
+	// Excludes are name patterns the snapshot omits; the S3 store's
+	// defaults stand where the file names none.
+	Excludes []string `yaml:"excludes"`
+}
+
+// Validate refuses what the section can decide on its own: an unknown
+// store kind, and an s3 store with no bucket to stand in. Each refusal
+// names the field that fixes it.
+func (w *WorkspaceConfig) Validate() error {
+	switch w.Store {
+	case "", "local":
+	case "s3":
+		if w.Bucket == "" {
+			return fmt.Errorf("the workspace store is s3 but names no bucket: set workspace.bucket")
+		}
+	default:
+		return fmt.Errorf("the workspace store %q is unknown: workspace.store is local or s3", w.Store)
+	}
+	return nil
+}
+
+// StoreName is the store kind the run works with, default resolved: the
+// absent section and an unstated store are both the local one.
+func (w *WorkspaceConfig) StoreName() string {
+	if w == nil || w.Store == "" {
+		return "local"
+	}
+	return w.Store
+}
+
+// WorkspaceParams resolves the section for the store's own constructor;
+// the absent section resolves to the local defaults.
+func (hc FactoryConfig) WorkspaceParams() workspace.Config {
+	if hc.Workspace == nil {
+		return workspace.Config{}
+	}
+	return workspace.Config{
+		Store:    hc.Workspace.Store,
+		Bucket:   hc.Workspace.Bucket,
+		Prefix:   hc.Workspace.Prefix,
+		Excludes: hc.Workspace.Excludes,
+	}
+}
+
+// CheckWorkspaceDispatch refuses a store and backend that cannot work
+// together before the run works an item: the agentcore backend's agent
+// runs on a session microVM, and the local store's durable half — a
+// directory on the factory host — never reaches it. The refusal names
+// the section and the fix; no combination silently degrades.
+func CheckWorkspaceDispatch(hc FactoryConfig, backend string) error {
+	if backend == "agentcore" && hc.Workspace.StoreName() != "s3" {
+		return fmt.Errorf("the agentcore backend needs a durable workspace it can reach: set workspace.store: s3 and workspace.bucket in factory.yaml (the local store lives on the factory host, where a session cannot see it)")
+	}
+	return nil
+}
+
 // LoadFactoryConfig reads flagPath where it is given, else factory.yaml
 // beside itemsPath — an empty itemsPath meaning factory.yaml in the
 // working directory, which is how `spinloop runtime deploy` reads it;
@@ -154,6 +230,11 @@ func LoadFactoryConfig(flagPath, itemsPath string) (FactoryConfig, error) {
 	if cfg.Concurrency != nil {
 		if err := cfg.Concurrency.Validate(); err != nil {
 			return FactoryConfig{}, fmt.Errorf("%s: %v", path, err)
+		}
+	}
+	if cfg.Workspace != nil {
+		if err := cfg.Workspace.Validate(); err != nil {
+			return FactoryConfig{}, fmt.Errorf("%s: workspace: %v", path, err)
 		}
 	}
 	if cfg.BaseDir != "" && !filepath.IsAbs(cfg.BaseDir) {

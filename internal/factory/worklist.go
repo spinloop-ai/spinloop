@@ -889,6 +889,14 @@ func (w *WorkList) Remove(id string) error {
 	// config directory — RemoveAll of one that is not there is a silent
 	// no-op.
 	os.RemoveAll(ItemConfigDir(dir))
+	// The local workspace store goes with it too — the factory's own
+	// durable directory beside the scratch. The scratch itself and any
+	// relocated-<stamp> directory hold the operator's and the agent's
+	// files, and stand as they always did.
+	os.RemoveAll(ItemWorkspaceStoreDir(dir))
+	// The workspace-contract marker goes with it: a re-added item id
+	// starts clean again, as a new item does.
+	os.Remove(workspaceStartedMarker(dir))
 	// The item's own copy of its log goes with it too, the same as the
 	// canonical one beside the items file; an item never launched has none.
 	os.Remove(ItemLogFile(dir))

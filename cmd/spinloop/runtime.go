@@ -481,6 +481,13 @@ func runRuntimeDeploy(f runtimeDeployFlags) error {
 	if instructions == "" {
 		instructions = hc.Instructions
 	}
+	// The workspace contract rides the system prompt where the run's
+	// store is the S3 one: the agent works in the directory its task
+	// names, because that is where the session puts its files. Without
+	// the S3 store the prompt carries no contract.
+	if hc.Workspace.StoreName() == "s3" {
+		instructions = runtime.WorkspaceContract(instructions)
+	}
 	maxIterations := f.maxIterations
 	if maxIterations == 0 {
 		maxIterations = hc.MaxIterations

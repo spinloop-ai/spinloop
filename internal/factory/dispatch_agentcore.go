@@ -18,6 +18,7 @@ import (
 	bedrocktypes "github.com/aws/aws-sdk-go-v2/service/bedrockagentcore/types"
 	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
 	"github.com/spinloop-ai/spinloop/internal/harness"
+	"github.com/spinloop-ai/spinloop/internal/workspace"
 )
 
 // agentcoreLauncher is the agentcore Launcher: it runs an admitted item on a
@@ -49,6 +50,17 @@ type agentcoreLauncher struct {
 	// invoke begins one InvokeHarness on the data plane and returns its
 	// event stream; a test seam standing in for the SDK call.
 	invoke func(ctx context.Context, inv agentcoreInvocation) (agentcoreStream, error)
+
+	// workspace is the S3 store the session's scratch mirrors from and
+	// syncs back to, through presigned commands in the session's own
+	// turn. Nil — the default — leaves the launcher exactly as it was:
+	// nothing runs locally and nothing syncs.
+	workspace sessionWorkspace
+
+	// exec runs one shell command in an invoked session; a test seam
+	// standing in for InvokeAgentRuntimeCommand. invokeCommand is the
+	// default.
+	exec func(ctx context.Context, cmd agentcoreCommand) (string, error)
 }
 
 // NewAgentcoreLauncher builds an agentcore launcher for the active harness,
@@ -66,8 +78,35 @@ func NewAgentcoreLauncher(h harness.Harness, gateway, token, project, harnessNam
 	}
 	l.resolve = l.resolveDeployment
 	l.invoke = invokeAgentcoreHarness
+	l.exec = invokeAgentcoreCommand
 	return l
 }
+
+// sessionWorkspace is what the agentcore launcher asks of the workspace
+// store: whether the item's snapshot stands, and signed URLs for
+// fetching and replacing it. The session's own curl and tar do the
+// transferring, so the store is never asked to move bytes through this
+// process.
+type sessionWorkspace interface {
+	HasSnapshot(ctx context.Context, s workspace.Scope) (bool, error)
+	PresignGet(ctx context.Context, itemID string) (string, error)
+	PresignPut(ctx context.Context, itemID string) (string, error)
+	SnapshotExcludes() []string
+}
+
+// WithWorkspace gives the launcher the S3 store the session's scratch
+// mirrors from and syncs back to: each attempt's invocation is bracketed
+// by presigned pull and push commands in the session's own identity,
+// and the step's prompt names the directory the pull unpacked to.
+func (l *agentcoreLauncher) WithWorkspace(store sessionWorkspace) *agentcoreLauncher {
+	l.workspace = store
+	return l
+}
+
+// sessionSyncedWorkspace marks the backend that moves its own
+// workspace — the bracket's mirror and sync-back live here, at the
+// session, not on the factory host.
+func (*agentcoreLauncher) sessionSyncedWorkspace() bool { return true }
 
 // WithBaseDir sets factory.yaml's own baseDir — see dispatchConfig's
 // baseDir field. Unset (empty) means unchanged behavior.
@@ -110,7 +149,11 @@ func (l *agentcoreLauncher) Launch(item Item, logPath string) (Child, string, er
 // the item and the cause, and the caller records it failed.
 func (l *agentcoreLauncher) runItem(ctx context.Context, item Item, logPath, sessionID string) error {
 	turn := newAgentcoreTurn()
-	err := l.work(ctx, item.Instructions, sessionID, turn)
+	prompt := item.Instructions
+	if l.workspace != nil {
+		prompt += "\n\n" + sessionWorkspaceNote(sessionWorkspaceDir(item.ID))
+	}
+	err := l.work(ctx, item.ID, prompt, sessionID, turn)
 	if werr := writeAgentcoreLog(logPath, turn); werr != nil && err == nil {
 		err = werr
 	}
@@ -124,13 +167,22 @@ func (l *agentcoreLauncher) runItem(ctx context.Context, item Item, logPath, ses
 // the transcript until the invocation ends, the stream fails, or the item
 // is stopped. The user's prompt stands in the transcript first, the way the
 // AgentCore CLI's own invoke keeps it.
-func (l *agentcoreLauncher) work(ctx context.Context, prompt, sessionID string, turn *agentcoreTurn) error {
+func (l *agentcoreLauncher) work(ctx context.Context, itemID, prompt, sessionID string, turn *agentcoreTurn) error {
 	turn.sessionID = sessionID
 	turn.add(&agentcoreTranscriptItem{Kind: "user", Text: prompt})
 	arn, region, err := l.harness(ctx)
 	if err != nil {
 		turn.fail(err)
 		return err
+	}
+	// The workspace syncs bracket the invoke: the pull runs before the
+	// agent sees a prompt, and the push only ever runs where the turn
+	// ended cleanly — a stopped or failing item syncs nothing.
+	if l.workspace != nil {
+		if err := l.pullWorkspace(ctx, arn, region, sessionID, itemID, turn); err != nil {
+			turn.fail(err)
+			return err
+		}
 	}
 	stream, err := l.invoke(ctx, agentcoreInvocation{arn: arn, region: region, sessionID: sessionID, prompt: prompt})
 	if err != nil {
@@ -149,6 +201,12 @@ func (l *agentcoreLauncher) work(ctx context.Context, prompt, sessionID string, 
 				if serr := stream.Err(); serr != nil {
 					turn.fail(serr)
 					return fmt.Errorf("the invocation's stream ended in error: %v", serr)
+				}
+				if l.workspace != nil {
+					if err := l.pushWorkspace(ctx, arn, region, sessionID, itemID, turn); err != nil {
+						turn.fail(err)
+						return err
+					}
 				}
 				return nil
 			}

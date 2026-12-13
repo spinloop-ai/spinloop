@@ -122,8 +122,10 @@ An item references a workflow by name, in place of its own instructions:
 
 Each step runs as its own agent invocation — its own launch, its own
 session, its own kept log — in the item's own workspace, in the workflow's
-order. The workspace's files are the handoff between steps: a step's agent
-sees what the steps before it left, and no conversation is carried between
+order. The item's [workspace store](#the-workspace-store) is the handoff
+between steps: each step's agent begins from exactly the files the steps
+before it ended cleanly with — a failed or aborted attempt contributes
+nothing to what comes after — and no conversation is carried between
 them. The item counts against the run's concurrency limits only while a
 step is in flight, and is paced on the step's effective tags — its
 own where it declares them, the item's otherwise.
@@ -177,24 +179,32 @@ written is carried in the run's own log and changes nothing about the item.
 And inside each item's own directory (`dir` in the items file):
 
 ```
-<dir>/workspace/      the harness's own working directory
-<dir>/config/         under --dispatch docker: one item's scoped config, while it runs
-<dir>/log             a second copy of the item's kept output, written once the agent ends
+<dir>/workspace/        the attempt's scratch: the harness's own working directory
+<dir>/workspace-store/  under the local workspace store: the durable half, while it stands
+<dir>/relocated-<stamp>/ where a clean start's pre-existing files were moved aside
+<dir>/config/           under --dispatch docker: one item's scoped config, while it runs
+<dir>/log               a second copy of the item's kept output, written once the agent ends
 ```
 
-`workspace/` is created on every launch, under every backend, if it is not
-already there — under `--dispatch agentcore` nothing runs in it, but it is
-created so the item's directory always holds the same shape; the operator's
-own files elsewhere in `dir` are left alone. `config/` only appears under
-the docker backend, and only while the item runs. `log` is a static copy, not a live one: `work logs`/the work list API
+`workspace/` is the attempt's scratch, and it is disposable: every attempt
+begins by wiping it and mirroring the item's durable
+[workspace store](#the-workspace-store) into it exactly — what earlier steps
+left comes back into it, what a failed attempt littered does not. The agent
+(and the docker container, which mounts it) works that scratch; only an
+attempt that ends cleanly syncs it back. Under `--dispatch agentcore` the
+agent works the session's own copy of the scratch, not this directory, but
+it is created locally too so the item's directory always holds the same
+shape; the operator's own files elsewhere in `dir` are left alone.
+`config/` only appears under the docker backend, and only while the item
+runs. `log` is a static copy, not a live one: `work logs`/the work list API
 read the canonical copy beside the items file, which streams while the
 agent runs; `<dir>/log` is written once the agent ends, so the item's own
 directory carries everything about its launch on its own. The run's
 state-change notes go to the canonical copy always, and to `<dir>/log` too
 where it already stands, so the two stay in step. `work remove`
-takes both `config/` and `log` out with the item's kept output —
-`workspace/` is left alone, since it can hold real output an operator
-wants to keep.
+takes `config/`, `log` and the local store's `workspace-store/` out with
+the item's kept output — `workspace/` and the `relocated-` directories are
+left alone, since they can hold real output an operator wants to keep.
 
 The state holds each item's `running`/`done`/`failed` record — the reason a
 failed one failed — and an item with no entry
@@ -397,6 +407,11 @@ whole run — not per node, not per item:
   Every item runs under a fresh session, and its kept log is the invocation's
   JSON — the session, how the agent's turn ended, its usage and latency, and
   the turn's transcript — the shape the AgentCore CLI's own invoke renders.
+  The item's files ride in and out of the session around the turn, from the
+  S3 [workspace store](#the-workspace-store) the run names: the step's
+  prompt tells the agent to work in `/workspace/<item-id>`, and the store
+  must be `s3` — the factory host's local store is out of the session's
+  reach, and the combination is refused at startup.
   Stopping an item ends the local invocation; the agent's turn, once the
   service holds it, is not interrupted by it.
 
@@ -412,6 +427,76 @@ Stopping an item — an abort, or the run's own clean interrupt — stops
 either the same way: the polite signal first, then, where the grace runs
 out, the hard end. See [`images/agent/README.md`](https://github.com/spinloop-ai/spinloop/blob/main/images/agent/README.md)
 for what the official image carries.
+
+## The workspace store
+
+Two axes shape where an item's work happens, chosen independently of each
+other: **where the agent runs** — `bare`, `docker`, `agentcore`, per
+[`--dispatch`](#where-an-items-agent-runs---dispatch) — and **where its
+files live between attempts** — the `workspace` section of
+[`factory.yaml`](#factoryyaml-environment-and-lifecycle-scripts), the
+item's durable *workspace store*. Every attempt works a **scratch**
+mirrored from the store, and the store is written back only when an
+attempt ends cleanly:
+
+- **An item starts clean.** Its store is empty until its first clean
+  attempt, whatever was ever standing in its directory. If the item's
+  `workspace/` already holds files when it is admitted for the very first
+  time — an old pre-seeded checkout, a manual run's remains — they are
+  moved to `<dir>/relocated-<stamp>/` intact, never deleted, and the move
+  is noted in the item's log. An item that needs a repository clones it:
+  its instructions say so, and the clone lands in the scratch and is
+  stored by the attempt that made it. (See
+  [the work-items guide](../guides/work-items.md).)
+- **The scratch is disposable; the store is the contract.** Every
+  attempt wipes the scratch and mirrors the store into it exactly, so a
+  failed attempt's half-written litter never reaches the agent again —
+  the retry sees the store as it stood, not the wreck.
+- **Only a clean end syncs back, and it syncs exactly.** A clean attempt
+  replaces the store with the scratch, deletion included: a file a step
+  removed is gone from the store and from every later step. A failed,
+  aborted or interrupted attempt syncs nothing at all — the store keeps
+  the last good snapshot.
+- **A sync that cannot complete fails the step.** Durability is part of
+  the step's contract: work that could not be stored did not succeed.
+  The failure names `workspace sync-back failed`, and the retry starts
+  from the last good snapshot. The same holds the mirror over: if the
+  store cannot be read at all, the attempt fails before the agent runs.
+
+The store itself is one of two kinds:
+
+- **`local`** (the default) — a `workspace-store/` directory beside the
+  scratch, on the factory host. The bare backend syncs it with host
+  copies; the docker backend mounts the scratch into the container
+  exactly as before and syncs from the host side — the container never
+  sees the store.
+- **`s3`** — one snapshot per item at `<prefix>/items/<item-id>.tar.gz`
+  in the bucket you name, `prefix` defaulting to `workspaces`. The
+  snapshot skips `node_modules` and `.venv` by default (overridable with
+  `excludes`); `.git` rides along. The factory signs short-lived URLs;
+  they are masked out of every log and error.
+
+Under `--dispatch agentcore` the agent runs on a session microVM, and the
+only store it can reach is `s3`: the factory presigns, and the session
+itself pulls and pushes its workspace (`/workspace/<item-id>`, named in
+the step's prompt) with plain `curl` and `tar` before and after the
+turn — no extra IAM, no AWS CLI in the image. A `local` store with that
+backend is refused at startup, naming `workspace.store` and the fix. The
+failure matrix is the same on all three backends: mirror failure fails
+the attempt before the agent runs; sync-back failure fails the step; a
+stopped or failing attempt stores nothing.
+
+```yaml
+# factory.yaml — items' files live in a bucket, and the agentcore backend works
+dispatch: agentcore
+workspace:
+  store: s3
+  bucket: my-fleet-workspaces
+  prefix: workspaces        # optional; items land under workspaces/items/<id>.tar.gz
+  excludes:                 # optional; replaces the node_modules/.venv defaults
+    - node_modules
+    - target
+```
 
 ## `factory.yaml`: environment and lifecycle scripts
 
@@ -451,6 +536,14 @@ shutdown: |
    `--dispatch-agentcore-harness` does. An explicit
    `--dispatch-agentcore-harness` wins over it. The same field names the
    harness `spinloop runtime deploy` deploys under.
+- **`workspace`** — the durable [workspace store](#the-workspace-store)
+  every attempt mirrors from and syncs back to, an axis chosen
+  independently of the backend: `store` is `local` (the default) or
+  `s3`; `s3` requires `bucket` and takes an optional `prefix`
+  (default `workspaces`) and `excludes` (default `node_modules`,
+  `.venv`); each refusal names the field that fixes it. The `agentcore`
+  backend requires `store: s3` — the combination is refused at startup,
+  before any item is worked, naming the fix.
 - **`harness`** — the harness the run uses, the way `--harness`/`-H` does.
   An explicit `--harness` wins over it; where the flag is not given, this
   is tried before the `HARNESS` environment variable and the stored

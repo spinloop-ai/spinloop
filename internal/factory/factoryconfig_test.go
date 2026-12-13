@@ -210,6 +210,108 @@ func TestResolveItemDir(t *testing.T) {
 	}
 }
 
+func TestLoadFactoryConfig_TheWorkspaceSectionParses(t *testing.T) {
+	dir := t.TempDir()
+	itemsPath := filepath.Join(dir, "work.yaml")
+	if err := os.WriteFile(itemsPath, []byte("- id: a\n  instructions: do\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "factory.yaml")
+	body := "workspace:\n  store: s3\n  bucket: my-workspaces\n  prefix: fleets/main\n  excludes:\n    - node_modules\n    - target\n"
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hc, err := LoadFactoryConfig(cfgPath, itemsPath)
+	if err != nil {
+		t.Fatalf("LoadFactoryConfig: %v", err)
+	}
+	if hc.Workspace == nil {
+		t.Fatal("the workspace section was not read")
+	}
+	if hc.Workspace.StoreName() != "s3" || hc.Workspace.Bucket != "my-workspaces" || hc.Workspace.Prefix != "fleets/main" {
+		t.Errorf("the workspace section was read wrong: %+v", hc.Workspace)
+	}
+	if len(hc.Workspace.Excludes) != 2 || hc.Workspace.Excludes[1] != "target" {
+		t.Errorf("the excludes were read wrong: %v", hc.Workspace.Excludes)
+	}
+}
+
+func TestLoadFactoryConfig_NoWorkspaceSectionMeansTheLocalStore(t *testing.T) {
+	dir := t.TempDir()
+	itemsPath := filepath.Join(dir, "work.yaml")
+	if err := os.WriteFile(itemsPath, []byte("- id: a\n  instructions: do\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hc, err := LoadFactoryConfig("", itemsPath)
+	if err != nil {
+		t.Fatalf("LoadFactoryConfig: %v", err)
+	}
+	if hc.Workspace.StoreName() != "local" {
+		t.Errorf("the absent section should be the local store, got %q", hc.Workspace.StoreName())
+	}
+}
+
+func TestLoadFactoryConfig_ARefusedWorkspaceNamesTheFix(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"unknown store", "workspace:\n  store: nfs\n", "workspace.store is local or s3"},
+		{"s3 without a bucket", "workspace:\n  store: s3\n", "set workspace.bucket"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			itemsPath := filepath.Join(dir, "work.yaml")
+			if err := os.WriteFile(itemsPath, []byte("- id: a\n  instructions: do\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfgPath := filepath.Join(dir, "factory.yaml")
+			if err := os.WriteFile(cfgPath, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadFactoryConfig(cfgPath, itemsPath)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("the refusal %v does not name %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckWorkspaceDispatch(t *testing.T) {
+	s3 := &WorkspaceConfig{Store: "s3", Bucket: "b"}
+	local := &WorkspaceConfig{Store: "local"}
+	none := &WorkspaceConfig{}
+	for _, tc := range []struct {
+		name      string
+		workspace *WorkspaceConfig
+		backend   string
+		wantErr   bool
+	}{
+		{"agentcore with the local store is refused", local, "agentcore", true},
+		{"agentcore with no section is refused", none, "agentcore", true},
+		{"agentcore with s3 stands", s3, "agentcore", false},
+		{"bare with the local store stands", local, "bare", false},
+		{"bare with s3 stands", s3, "bare", false},
+		{"docker with s3 stands", s3, "docker", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hc := FactoryConfig{Workspace: tc.workspace}
+			err := CheckWorkspaceDispatch(hc, tc.backend)
+			if tc.wantErr && err == nil {
+				t.Fatal("the combination was allowed")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("the combination was refused: %v", err)
+			}
+			if err != nil {
+				// The refusal names the field and the fix.
+				for _, want := range []string{"workspace.store", "workspace.bucket", "s3"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("the refusal %v does not name %q", err, want)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestCheckFactoryEnvCollision(t *testing.T) {
 	if err := CheckFactoryEnvCollision(map[string]string{"OPENAI_API_KEY": "x"}); err == nil {
 		t.Error("an entry naming the token's own variable should be refused")

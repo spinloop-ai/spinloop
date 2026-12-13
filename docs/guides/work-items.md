@@ -50,7 +50,7 @@ A list of items, in the order they sit in the backlog:
 | `id`           | The item's name: unique in the file, and the key of its record in the state beside it |
 | `instructions` | What the item's agent is told to do                                    |
 | `workflow`     | The named [workflow](workflows.md) the item runs — a sequence of steps defined in factory.yaml. An item carries exactly one of `instructions` and `workflow` |
-| `dir`          | The directory the agent works in — created where the factory runs with `--create-item-dirs` |
+| `dir`          | The item's directory — the agent works in its `workspace/` scratch (see [Self-contained items](#self-contained-items)). Created where the factory runs with `--create-item-dirs` |
 | `model`        | The model the item's agent runs against, as the gateway serves it. The gateway routes by model; an item with no model fails, naming it |
 | `tags`         | `key=value` pacing labels the run's concurrency limits count — nothing else reads them |
 | `priority`     | Higher runs first. A file that states none runs in file order          |
@@ -58,13 +58,46 @@ A list of items, in the order they sit in the backlog:
 A file the factory cannot parse stops it before it works an item, naming
 the fault.
 
+## Self-contained items
+
+An item's workspace starts clean. Every attempt begins by mirroring into
+the scratch exactly the files the item's last clean attempt ended with —
+and an empty directory where there is none yet. The factory never seeds
+a workspace: if `dir/workspace/` already holds files when an item is
+admitted for the very first time (an old pre-seeded checkout, a manual
+run's remains), they are moved whole to `dir/relocated-<stamp>/`, the
+move noted in the item's log, and the attempt starts without them.
+
+So an item brings what it works on in its instructions. A repository,
+for instance:
+
+```yaml
+- id: fix-parser
+  instructions: |
+    Clone https://github.com/acme/parser into ./repo and work there.
+    The parser rejects a trailing newline in .spin files. Fix it and add
+    a regression test.
+  dir: ./parser
+  model: qwen3-27b
+```
+
+What a clean attempt ends with — the clone, the fix, the test — is the
+item's durable state: a workflow's next step finds the repository already
+mirrored in and must not clone it again; an item that fails or is stopped
+stores nothing, and its retry starts clean, clone included. The store
+itself is the run's choice — a directory beside the item on the factory
+host, or a bucket the agent reaches wherever it runs — and
+[the factory's workspace store](../commands/factory.md#the-workspace-store)
+says how each works.
+
 ## Workflows: an item's steps in order
 
 An item can be a named sequence of steps rather than one set of
 instructions — design, then implementation, then review — each step its own
-agent invocation in the item's workspace, the steps' files the handoff
-between them. The workflow is defined in factory.yaml, and the item
-references it with its `workflow` field.
+agent invocation in the item's workspace, the steps' files, carried by the
+item's durable [workspace store](../commands/factory.md#the-workspace-store),
+the handoff between them. The workflow is defined in factory.yaml, and the
+item references it with its `workflow` field.
 
 [The workflows guide](workflows.md) — the format, per-step tags, the
 failure and resume semantics, and what a workflow item keeps and shows.

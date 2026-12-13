@@ -1,0 +1,233 @@
+package workspace
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+)
+
+// S3Store keeps the item's durable workspace as one snapshot object per
+// item — <prefix>/items/<item-id>.tar.gz — in the operator's bucket. The
+// factory moves snapshots with the S3 API under its own credentials;
+// where the attempt runs on a session microVM, the store instead signs
+// short-TTL URLs and the session's own curl and tar do the transfer, so
+// the execution role is asked for nothing and the image needs no AWS
+// CLI. The bucket is the artifact store for free: every step boundary
+// overwrites the object, and versioning, if the operator turns it on,
+// makes every boundary a restore point.
+type S3Store struct {
+	Bucket   string
+	Prefix   string
+	Excludes []string
+
+	// client resolves the S3 client a call signs with; a test seam. The
+	// default resolves the standard chain once per call, the way the
+	// agentcore launcher resolves its data-plane clients.
+	client func(ctx context.Context) (*s3.Client, error)
+}
+
+// NewS3 builds the store for one bucket. An empty prefix takes the
+// default; nil excludes take theirs.
+func NewS3(bucket, prefix string, excludes []string) *S3Store {
+	if prefix == "" {
+		prefix = DefaultPrefix
+	}
+	if excludes == nil {
+		excludes = DefaultExcludes
+	}
+	return &S3Store{Bucket: bucket, Prefix: prefix, Excludes: excludes, client: defaultS3Client}
+}
+
+// defaultS3Client resolves the standard chain, defaulting the region
+// where the chain names none — a presigned URL and an S3 call both need
+// one, and the bucket's own region is what the operator pins with
+// AWS_REGION.
+func defaultS3Client(ctx context.Context) (*s3.Client, error) {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("resolving the AWS configuration for the workspace store: %v", err)
+	}
+	if cfg.Region == "" {
+		cfg.Region = "us-east-1"
+	}
+	return s3.NewFromConfig(cfg), nil
+}
+
+// staticS3Client builds the offline client the presign tests sign with:
+// static credentials, no network, a real signer.
+func staticS3Client(region string) *s3.Client {
+	return s3.New(s3.Options{
+		Region:      region,
+		Credentials: credentials.NewStaticCredentialsProvider("AKIDTEST", "SECRET", ""),
+		HTTPClient:  doerFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("no network") }),
+	})
+}
+
+type doerFunc func(*http.Request) (*http.Response, error)
+
+func (f doerFunc) Do(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Key is the snapshot object one item's workspace stands at.
+func (s *S3Store) Key(id string) string {
+	return s.Prefix + "/items/" + id + ".tar.gz"
+}
+
+// PresignTTL is the life of every URL the store signs.
+func PresignTTL() time.Duration { return presignTTL }
+
+// PresignGet signs the download URL for one item's snapshot, and
+// PresignPut its upload URL: each minted immediately before the command
+// that carries it, so the URL's only job is the one transfer.
+func (s *S3Store) PresignGet(ctx context.Context, id string) (string, error) {
+	client, err := s.client(ctx)
+	if err != nil {
+		return "", err
+	}
+	url, err := s3.NewPresignClient(client).PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.Bucket),
+		Key:    aws.String(s.Key(id)),
+	}, func(o *s3.PresignOptions) { o.Expires = presignTTL })
+	if err != nil {
+		return "", fmt.Errorf("signing the snapshot download for item %q: %v", id, err)
+	}
+	return url.URL, nil
+}
+
+func (s *S3Store) PresignPut(ctx context.Context, id string) (string, error) {
+	client, err := s.client(ctx)
+	if err != nil {
+		return "", err
+	}
+	url, err := s3.NewPresignClient(client).PresignPutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String(s.Bucket),
+		Key:    aws.String(s.Key(id)),
+	}, func(o *s3.PresignOptions) { o.Expires = presignTTL })
+	if err != nil {
+		return "", fmt.Errorf("signing the snapshot upload for item %q: %v", id, err)
+	}
+	return url.URL, nil
+}
+
+// HasSnapshot reports whether the object stands in the bucket.
+func (s *S3Store) HasSnapshot(ctx context.Context, sc Scope) (bool, error) {
+	client, err := s.client(ctx)
+	if err != nil {
+		return false, err
+	}
+	_, err = client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(s.Bucket),
+		Key:    aws.String(s.Key(sc.ID)),
+	})
+	switch {
+	case err == nil:
+		return true, nil
+	case isNotFound(err):
+		return false, nil
+	default:
+		return false, MaskURLsErr(fmt.Errorf("reading the snapshot for item %q: %w", sc.ID, err))
+	}
+}
+
+// MirrorIn fetches the snapshot and unpacks it over a wiped scratch; an
+// empty scratch where the bucket holds no snapshot — a clean start, not
+// a failure.
+func (s *S3Store) MirrorIn(ctx context.Context, sc Scope, scratch string) (int64, error) {
+	if err := os.RemoveAll(scratch); err != nil {
+		return 0, err
+	}
+	if err := os.MkdirAll(scratch, 0o755); err != nil {
+		return 0, err
+	}
+	has, err := s.HasSnapshot(ctx, sc)
+	if err != nil {
+		return 0, err
+	}
+	if !has {
+		return 0, nil
+	}
+	client, err := s.client(ctx)
+	if err != nil {
+		return 0, err
+	}
+	out, err := client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.Bucket),
+		Key:    aws.String(s.Key(sc.ID)),
+	})
+	if err != nil {
+		return 0, MaskURLsErr(fmt.Errorf("fetching the snapshot for item %q: %w", sc.ID, err))
+	}
+	defer out.Body.Close()
+	return untarGz(out.Body, scratch)
+}
+
+// SyncBack tars the scratch and uploads it over the snapshot: the object
+// is replaced, exactly, by what the step ended with.
+func (s *S3Store) SyncBack(ctx context.Context, sc Scope, scratch string) (int64, error) {
+	var buf bytes.Buffer
+	total, err := tarGz(&buf, scratch, s.Excludes)
+	if err != nil {
+		return 0, fmt.Errorf("packing the workspace of item %q: %v", sc.ID, err)
+	}
+	client, err := s.client(ctx)
+	if err != nil {
+		return 0, err
+	}
+	_, err = client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String(s.Bucket),
+		Key:    aws.String(s.Key(sc.ID)),
+		Body:   bytes.NewReader(buf.Bytes()),
+	})
+	if err != nil {
+		return 0, MaskURLsErr(fmt.Errorf("uploading the snapshot of item %q: %w", sc.ID, err))
+	}
+	return total, nil
+}
+
+// SnapshotExcludes is the name set the snapshot omits, for callers that
+// hold the store as an interface.
+func (s *S3Store) SnapshotExcludes() []string { return s.Excludes }
+
+// isNotFound says whether an S3 error is the object not standing — the
+// answer a first-ever attempt wants, as opposed to a fault.
+func isNotFound(err error) bool {
+	var ns *types.NotFound
+	if errors.As(err, &ns) {
+		return true
+	}
+	var api smithy.APIError
+	if errors.As(err, &api) {
+		switch api.ErrorCode() {
+		case "NotFound", "NoSuchKey", "404":
+			return true
+		}
+	}
+	var re *ResponseStatus
+	return errors.As(err, &re) && re.Status == http.StatusNotFound
+}
+
+// ResponseStatus is the seam's shape for a raw HTTP status: the in-memory
+// S3 double answers plain 404s the way the wire does.
+type ResponseStatus struct{ Status int }
+
+func (*ResponseStatus) Error() string { return "s3 status" }
+
+// MaskURLsErr masks a signed URL out of an error's message: an S3 error
+// quotes the request URL, and while its TTL stands the URL is a
+// credential — and an item's log is not a keystore.
+func MaskURLsErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.New(MaskURLs(err.Error()))
+}

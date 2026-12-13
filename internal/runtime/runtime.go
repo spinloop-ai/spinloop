@@ -20,6 +20,24 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// workspaceContract is the system-prompt clause the deploy appends when
+// factory.yaml names an S3 workspace store: the agentcore agent must
+// work in the directory its task names, because that is where the
+// session mirrored its workspace and where the sync-back will read from.
+// A deploy without the S3 store carries no contract and says nothing of
+// directories.
+const workspaceContract = "Your task names a workspace directory. Work in that directory: read the files your earlier steps left there, write your outputs there, and leave the rest of the filesystem alone."
+
+// WorkspaceContract composes the workspace contract into the system
+// prompt the deploy carries: appended where a prompt already stands,
+// standing alone where none does.
+func WorkspaceContract(instructions string) string {
+	if instructions == "" {
+		return workspaceContract
+	}
+	return instructions + "\n\n" + workspaceContract
+}
+
 // ProjectMarkers is the set of paths that mark a directory as an AgentCore
 // project: the CLI's registry, or a Python project's own marker.
 var ProjectMarkers = []string{
