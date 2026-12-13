@@ -30,7 +30,9 @@ spinloop work list --url http://127.0.0.1:4010
 ```
 
 `describe-repo` runs once admitted — its actual working directory is
-`workspace/`, created fresh under `dir` on launch, hence `work.yaml`'s
+`workspace/`, the attempt's scratch: wiped at every attempt and mirrored
+from the item's [workspace store](../../docs/guides/workspace-store.md)
+(empty here, since the item has never stored anything), hence `work.yaml`'s
 instructions reading `../README.md` rather than one already in its cwd.
 `factory.yaml`'s `startup` sets a throwaway git identity before the agent
 starts, and its `shutdown` line lands in the kept log after the agent's own
@@ -39,6 +41,10 @@ output:
 ```sh
 cat work.yaml.logs/describe-repo.log
 ```
+
+After a clean run the item's durable half stands beside the scratch:
+`workspace-store/` is the store every *next* attempt mirrors — retry the
+item and its agent starts from exactly what this one ended with.
 
 ## Trying `--dispatch docker`
 
@@ -61,8 +67,8 @@ different things to learn.
 
 | File | What it is |
 | --- | --- |
-| [`work.yaml`](work.yaml) | One item: read this directory's own README and summarise it, against the `fake-model` the stack's gateway serves. Change `dir` to point anywhere you actually want an agent's storage — its real working directory is `<dir>/workspace/`. |
-| [`factory.yaml`](factory.yaml) | The `--dispatch` backend, the harness, the run's `concurrency`, a base directory for items' own `dir`, environment variables, and `startup`/`shutdown` scripts — a flag on the command line still wins over its `dispatch:`/`harness:`/total. Found automatically, beside `work.yaml`. |
+| [`work.yaml`](work.yaml) | One item: read this directory's own README and summarise it, against the `fake-model` the stack's gateway serves. Its `dir` is the item's own directory; the agent works in `dir/workspace/`, the scratch mirrored from the item's workspace store. |
+| [`factory.yaml`](factory.yaml) | The `--dispatch` backend, the harness, the run's `concurrency`, a base directory for items' own `dir`, the [workspace store](../../docs/guides/workspace-store.md) (commented — the local default is used), environment variables, and `startup`/`shutdown` scripts — a flag on the command line still wins over its `dispatch:`/`harness:`/total. Found automatically, beside `work.yaml`. |
 
 ## See also
 

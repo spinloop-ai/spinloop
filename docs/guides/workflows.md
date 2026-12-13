@@ -72,7 +72,7 @@ step's own log path:
 
 - **its own invocation** — its own launch, its own session, its own kept
   log — in the item's own workspace, in the workflow's order.
-- **the item's [workspace store](../commands/factory.md#the-workspace-store)
+- **the item's [workspace store](workspace-store.md)
   is the handoff, and it is contractual** — every step begins by mirroring
   in exactly the files the steps before it ended cleanly with, and works a
   scratch: a step's agent sees what the steps before it left, and nothing

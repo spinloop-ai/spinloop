@@ -437,7 +437,10 @@ files live between attempts** — the `workspace` section of
 [`factory.yaml`](#factoryyaml-environment-and-lifecycle-scripts), the
 item's durable *workspace store*. Every attempt works a **scratch**
 mirrored from the store, and the store is written back only when an
-attempt ends cleanly:
+attempt ends cleanly. The guide
+[The workspace store](../guides/workspace-store.md) walks the lifecycle,
+the migration and the per-backend mechanics; this section is the
+command's own contract.
 
 - **An item starts clean.** Its store is empty until its first clean
   attempt, whatever was ever standing in its directory. If the item's

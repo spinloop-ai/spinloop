@@ -87,7 +87,7 @@ mirrored in and must not clone it again; an item that fails or is stopped
 stores nothing, and its retry starts clean, clone included. The store
 itself is the run's choice — a directory beside the item on the factory
 host, or a bucket the agent reaches wherever it runs — and
-[the factory's workspace store](../commands/factory.md#the-workspace-store)
+[the workspace store guide](../guides/workspace-store.md)
 says how each works.
 
 ## Workflows: an item's steps in order
@@ -95,7 +95,7 @@ says how each works.
 An item can be a named sequence of steps rather than one set of
 instructions — design, then implementation, then review — each step its own
 agent invocation in the item's workspace, the steps' files, carried by the
-item's durable [workspace store](../commands/factory.md#the-workspace-store),
+item's durable [workspace store](../guides/workspace-store.md),
 the handoff between them. The workflow is defined in factory.yaml, and the
 item references it with its `workflow` field.
 
@@ -218,5 +218,7 @@ fleet file giving only the gateway's address.
 - [`spinloop work`](../commands/work.md) — the backlog driven from the shell,
   through the run's work list API: add, list, logs, abort, retry, remove,
   priority, and the live [`board`](../commands/work.md#watching-the-board)
+- [The workspace store](workspace-store.md) — how an item's files survive
+  between attempts and steps, on the host or in a bucket
 - [The fleet file](../fleet-file.md) — the gateway section, and waking
 - [The gateway](../commands/gateway.md) — the front door the factory works through

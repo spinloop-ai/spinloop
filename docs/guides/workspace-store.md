@@ -1,0 +1,158 @@
+# The workspace store
+
+An item's files are a contract, not a shared mount. Every attempt an
+agent makes — a workflow step, a retry, a plain item's single run — works
+a **scratch** directory mirrored exactly from the item's durable
+**workspace store**, and only an attempt that ends cleanly syncs back.
+That one rule is what lets the same item run as a process on your host,
+in a container, or in a cloud session with no shared filesystem at all,
+and still hand its files to the next attempt intact.
+
+It is a second axis to [`--dispatch`](../commands/factory.md#where-an-items-agent-runs---dispatch),
+chosen independently: *where the agent runs* is the dispatch's, *where
+the files live between attempts* is the
+[`workspace`](../commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
+section's, in [`factory.yaml`](../commands/factory.md).
+
+## How an attempt works
+
+```
+ store                    scratch                  agent
+───────────            ─────────────              ────────
+               mirror in (exact) ──▶           the attempt runs:
+ workspace-store/          workspace/          edits, builds, writes
+        ▲                        │
+        └── sync back (exact) ◀──┘   only on a clean end
+```
+
+- **Mirror in** wipes the scratch and lays the store down exactly. The
+  agent starts from precisely what the item's last clean attempt ended
+  with — no more, no less.
+- **Sync back** replaces the store with the scratch exactly, deletions
+  included: a file a step removed is gone from the store and from every
+  later step.
+- **A failed, aborted or interrupted attempt syncs nothing.** The wreck
+  dies with its scratch; the retry mirrors the store as it stood. This is
+  the whole point: `work retry` resumes from the last good state, never
+  from a half-written one.
+
+The item's log carries the story: `workspace: mirrored 4.2 MB from the
+store` at the start, `workspace: synced 4.4 MB back to the store` at a
+clean end, or the reason the attempt stored nothing.
+
+## Choosing a store
+
+| Store | Where the files live | Needs |
+| --- | --- | --- |
+| `local` (the default) | `workspace-store/` beside the scratch, on the factory host | nothing |
+| `s3` | one snapshot per item at `<prefix>/items/<item-id>.tar.gz` in your bucket | a bucket, and AWS credentials on the factory host (`AWS_REGION` pins the region the bucket lives in) |
+
+```yaml
+# factory.yaml
+workspace:
+  store: s3          # or: local (the default)
+  bucket: my-workspaces
+  prefix: workspaces       # optional
+  excludes:                # optional; replaces the defaults
+    - node_modules         # defaults: node_modules, .venv
+```
+
+`local` is right when the factory host *is* where work happens — the bare
+and docker backends. `s3` is mandatory under
+[`--dispatch agentcore`](../commands/factory.md#where-an-items-agent-runs---dispatch):
+the agent runs on a session microVM that cannot see the factory's disk,
+and the combination is refused at startup rather than silently losing
+files. It is also simply the right choice for a backlog you want to be
+durable beyond one machine: the bucket keeps a snapshot per item, and if
+you turn on versioning, every step boundary becomes a restore point.
+
+The snapshot omits `node_modules` and `.venv` by default — installed
+trees are not state, and the next attempt installs what it needs — while
+`.git` rides along: a repository the work cloned *is* state.
+
+## An item brings what it works on
+
+Because an item starts from an empty store, it brings its inputs in its
+instructions:
+
+```yaml
+- id: fix-parser
+  instructions: |
+    Clone https://github.com/acme/parser into ./repo and work there.
+    The parser rejects a trailing newline; fix it and add a test.
+  dir: ./parser
+  model: qwen3-27b
+```
+
+The clone belongs to the attempt that made it: clean, and every later
+step of a workflow finds the repository already mirrored in. Failed, and
+the retry clones again into a clean scratch. Nothing is seeded, ever —
+which also means an item's `dir` needs no preparation. See
+[Working a backlog](work-items.md#self-contained-items).
+
+## Migrating an existing backlog
+
+Items have always started clean — nothing from before the store survives
+silently:
+
+- **A `workspace/` already holding files** when an item is admitted for
+  the very first time — an old pre-seeded checkout, a manual run's
+  remains — is moved whole to `dir/relocated-<stamp>/`, never deleted,
+  and the move is noted in the item's log.
+- **A `workspace-store/` directory standing without the factory's
+  marker** (`.spinloop-synced`, written by the first real sync) was never
+  a store: it retires aside the same way, and the log says so. A store
+  *with* the marker is the item's durable state and is kept.
+- **`work remove`** takes the local store with the item — it is the
+  factory's own directory. The scratch and the `relocated-` directories
+  hold your files and stay put.
+
+## The mechanics per backend
+
+- **bare** — host file copies: mirror and sync are `cp`-round-trips
+  through a temporary directory that swaps into place, so a sync cut
+  short mid-copy leaves the old store standing, marker and all.
+- **docker** — the container mounts the scratch exactly as always and
+  never sees the store; the sync-back is the factory host's, run only
+  after the container exits clean.
+- **agentcore** — the session moves its own files. Before the invoke, a
+  command runs *in the session* (`InvokeAgentRuntimeCommand`) that
+  fetches the snapshot from a presigned URL and unpacks it into
+  `/workspace/<item-id>`; after a clean turn, one more command packs the
+  directory and uploads it. Both ride short-lived presigned URLs — the
+  execution role is asked for nothing, no mounts, no AWS CLI in the
+  image, no VPC plumbing. The step's prompt names the directory, and the
+  deployed harness's system prompt carries the contract that tells the
+  agent to work there ([`runtime deploy`](../commands/runtime.md)).
+
+Presigned URLs are credentials while they live: they are masked out of
+every log line and error message, on every backend.
+
+## When a sync fails
+
+Durability is part of the step's contract, so a sync that cannot
+complete fails the step, naming itself — and the store keeps the last
+good snapshot:
+
+| What happens | What the item sees |
+| --- | --- |
+| mirror-in cannot read the store | the attempt fails *before the agent runs* — `workspace mirror-in failed` |
+| sync-back cannot write the store | the work is not durable, so the step did not succeed — `workspace sync-back failed` |
+| the attempt fails, aborts or is stopped | nothing syncs; the retry mirrors clean |
+| agentcore + `store: local` | refused at startup, naming `workspace.store` and `workspace.bucket` |
+
+A step that failed only on a sync-back is the interesting one: the agent
+finished its work, but the store never got it, so `work retry` re-runs
+that step from the state before it — duplicated effort on purpose, in
+exchange for never silently losing an item's output.
+
+## Where next
+
+- [`spinloop factory`](../commands/factory.md#the-workspace-store) — the
+  reference: the `workspace` section, the item's directory layout, the
+  per-backend startup semantics
+- [Working a backlog](work-items.md) — items as self-contained jobs
+- [Workflows](workflows.md) — the store as the handoff between steps
+- [`spinloop runtime`](../commands/runtime.md) — the prompt contract and
+  the `runtime init` scaffold, which carries the store from the first
+  draft of your factory.yaml

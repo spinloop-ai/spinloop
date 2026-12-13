@@ -38,6 +38,13 @@ baseDir: .
 # ...and pair it with a `concurrency:` section limiting `gpu=a100`, so two
 # such steps take turns while everything else runs freely. A step that names
 # no tags is paced on the item's own tags.
+#
+# The steps' files are the handoff: each step works a workspace/ scratch
+# mirrored exactly from the item's durable workspace-store/ — the local
+# store, this file's default — and syncs back only on a clean end, so
+# DESIGN.md is there for `implement` because `design` stored it cleanly,
+# and a failed step stores nothing the retry would trip over.
+# ../../docs/guides/workspace-store.md has the contract.
 workflows:
   design-build:
     - name: design

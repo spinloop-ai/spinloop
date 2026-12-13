@@ -67,6 +67,7 @@ nav:
     - Serve the fleet as a gateway: guides/gateway.md
     - Work a backlog: guides/work-items.md
     - Workflows: guides/workflows.md
+    - The workspace store: guides/workspace-store.md
   - Reference:
     - The Spinloop file: spinloop-file.md
     - The fleet.yaml file: fleet-file.md
