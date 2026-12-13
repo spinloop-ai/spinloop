@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/spinloop-ai/spinloop/internal/factory"
+	"github.com/spinloop-ai/spinloop/internal/runtime"
 )
 
 // recordedCall is one `agentcore <args...>` invocation as the seam saw it:
@@ -829,5 +830,60 @@ func TestRuntimeDeploy_ProviderCreateFailureSurfaces(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "credential provider") {
 		t.Errorf("error should name the credential provider: %v", err)
+	}
+}
+
+// agentcoreStubWithNotice stands in for the real CLI on PATH: it answers
+// with the JSON the identity command answers with, then prints the update
+// notice on stderr — the notice the CLI shows once a day, which is what
+// made deploys fail only some mornings.
+func agentcoreStubWithNotice(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := "#!/bin/sh\n" +
+		"printf '{\"credentialProviderArn\":\"arn:aws:iam::123456789012:credential-provider/x\"}\\n'\n" +
+		"printf 'Update available: 1.6.0 -> 1.7.0\\nRun agentcore update to update.\\n' >&2\n"
+	if err := os.WriteFile(filepath.Join(bin, "agentcore"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// The captures feed their stdout to a JSON parser; the CLI's notices ride
+// stderr. Merging the two makes a deploy parse a notice as a reply — the
+// failure reads "invalid character 'U' after top-level value" and names
+// nothing an operator can fix. The real capture keeps the reply whole and
+// streams the notice past, to the terminal the operator watches.
+func TestRunRuntimeCapturesKeepTheCLINoticeOutOfJSON(t *testing.T) {
+	bin := agentcoreStubWithNotice(t)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	dir := t.TempDir()
+
+	for _, tc := range []struct {
+		name    string
+		capture func(string, []string) (string, error)
+	}{
+		{"stdin", func(p string, args []string) (string, error) {
+			out, err := runRuntimeCaptureStdin(p, args, nil)
+			return out, err
+		}},
+		{"plain", func(p string, args []string) (string, error) { return runRuntimeCapture(p, args) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := tc.capture(dir, []string{"identity", "api-key-credential-provider", "get"})
+			if err != nil {
+				t.Fatalf("capture: %v", err)
+			}
+			arn, err := runtime.ParseCredentialProviderArn(out)
+			if err != nil {
+				t.Fatalf("the capture let the CLI's notice into the parsed reply: %v\ngot: %q", err, out)
+			}
+			if !strings.HasPrefix(arn, "arn:") {
+				t.Fatalf("parsed ARN = %q; want the ARN the stub printed", arn)
+			}
+		})
 	}
 }
