@@ -34,8 +34,9 @@
 
 ## 5. Docs and examples
 
-- [ ] 5.1 `docs/commands/factory.md`: the model's two sources and the
-  agentcore rule; the items table.
-- [ ] 5.2 The work-items guide: the model as authored-or-defaulted.
-- [ ] 5.3 The factory examples' work.yaml comments: an item may name
-  none.
+- [x] 5.1 `docs/commands/factory.md`: the model's two sources and the
+  agentcore rule; the items table; `runtime.md`'s field note.
+- [x] 5.2 The work-items guide: the model as authored-or-defaulted.
+- [x] 5.3 The factory examples: the workflows example gains the
+  `model:` its items always implied (unrunnable since #344); the
+  factory example's comment names the default.
