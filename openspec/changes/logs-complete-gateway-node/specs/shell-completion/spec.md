@@ -5,19 +5,10 @@
 ### Requirement: Completion surface coverage
 
 Completion SHALL cover the full visible command surface, derived from the
-registered command tree rather than a separate hand-maintained table: command
-names (the hidden `__complete` excluded), each command's flags in both their
-long and short forms, its subcommands where it has them, and context-aware
-values — provider names from the resolved catalogue (honouring a
-`--providers` override already on the line), harness names, registered alias
-names where a Spinloop path is accepted, directories (and only directories)
-for the launch commands' `--working-dir`/`-w`, the node names of the fleet
-file in force followed by the resolved plane's nodes where a `--node` value
-is accepted, and the supported shells for `completion`. Where `spinloop
-logs` completes a `--node` value and the fleet file in force names a
-`gateway` section, the reserved name `gateway` SHALL be offered alongside
-the fleet's node names, since `logs` is the one command that reads the
-gateway; no other command's `--node` completion SHALL offer it.
+registered command tree rather than a separate hand-maintained table:
+command names (the hidden `__complete` excluded), each command's flags in
+both their long and short forms, its subcommands where it has them, and
+context-aware values
 
 #### Scenario: Unalias offers exactly the registered names
 
@@ -45,6 +36,7 @@ gateway; no other command's `--node` completion SHALL offer it.
 
 - **WHEN** the user completes `spinloop harness add -p <TAB>`
 - **THEN** the catalogue's provider names are offered
+  — provider names from the resolved catalogue (honouring a `--providers` override already on the line), harness names, registered alias names where a Spinloop path is accepted, directories (and only directories) for the launch commands' `--working-dir`/`-w`, the node names of the fleet file in force followed by the resolved plane's nodes where a `--node` value is accepted, and the supported shells for `completion`. Where `spinloop logs` completes a `--node` value and the fleet file in force names a `gateway` section, the reserved name `gateway` SHALL be offered alongside the fleet's node names, since `logs` is the one command that reads the gateway; no other command's `--node` completion SHALL offer it.
 
 #### Scenario: logs --node offers the gateway the fleet declares
 
