@@ -46,6 +46,9 @@ spinloop logs --node gateway --fleet ./fleet.yaml
 spinloop logs --node gateway -f        # follow it
 ```
 
+- With [tab completion](completion.md) set up, `--node <TAB>` offers
+  `gateway` alongside the fleet's node names whenever the fleet file in
+  force declares a `gateway` section — no other command completes the name.
 - The fleet resolves as it does for any target — `--fleet` or
   `SPINLOOP_FLEET`, or the
   `fleet.yaml` in the working directory — and the name never falls through to

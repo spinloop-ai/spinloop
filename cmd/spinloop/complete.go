@@ -247,6 +247,17 @@ func planeNodeNames() []string {
 // plane's nodes, and an unreachable plane just the fleet's: completion must
 // never fail, and either source may simply be absent.
 func compNodeNames(args []string) ([]string, cobra.ShellCompDirective) {
+	return nodeCandidates(args, false)
+}
+
+// nodeCandidates is the shared body of the --node completions. withGateway
+// adds the reserved gateway name alongside the fleet's node names when the
+// fleet in force names a gateway section: `logs` is the one command that
+// reads it (`--node gateway`), so only its slot asks, and every other
+// surface keeps completing a name it could only reject. The name rides with
+// the fleet because it belongs to the fleet file, and before the plane's
+// nodes because the plane is never consulted for it.
+func nodeCandidates(args []string, withGateway bool) ([]string, cobra.ShellCompDirective) {
 	var names []string
 	seen := map[string]bool{}
 	add := func(more ...string) {
@@ -282,6 +293,9 @@ func compNodeNames(args []string) ([]string, cobra.ShellCompDirective) {
 	if target != "" {
 		if cfg, err := fleet.Load(target); err == nil {
 			add(cfg.Names()...)
+			if withGateway && cfg.Gateway != nil {
+				add(fleet.ReservedNodeName)
+			}
 		}
 	}
 	add(planeNodeNames()...)
@@ -294,13 +308,29 @@ func compNodeNames(args []string) ([]string, cobra.ShellCompDirective) {
 // value is appended for compNodeNames to find; on a launch, where parsing is
 // off, the raw words are already there.
 func compNodes(c *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	return compNodesFleet(c, args, false)
+}
+
+// compLogNodes is compNodes for `logs` alone, the one command where the
+// reserved gateway name reads something: the fleet's own gateway. It is
+// offered whenever the fleet in force declares one, whether or not that
+// gateway is cloud-deployed — completion must not reach for the network to
+// decide a candidate, and the read itself explains an undeployed gateway.
+func compLogNodes(c *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	return compNodesFleet(c, args, true)
+}
+
+// compNodesFleet is the flag-completion plumbing both --node slots share:
+// appending the parsed --fleet value so the raw scan in nodeCandidates can
+// find the fleet in force.
+func compNodesFleet(c *cobra.Command, args []string, withGateway bool) ([]string, cobra.ShellCompDirective) {
 	words := args
 	if c != nil {
 		if f := c.Flags().Lookup("fleet"); f != nil && f.Value.String() != "" {
 			words = append(append([]string{}, args...), "--fleet", f.Value.String())
 		}
 	}
-	return compNodeNames(words)
+	return nodeCandidates(words, withGateway)
 }
 
 // Positional slots. The engine hands a command's ValidArgsFunction the

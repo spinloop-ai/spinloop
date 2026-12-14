@@ -90,7 +90,27 @@ context-aware values
 
 - **WHEN** the user completes `spinloop harness add -p <TAB>`
 - **THEN** the catalogue's provider names are offered
-  — provider names from the resolved catalogue (honouring a `--providers` override already on the line), harness names, registered alias names where a Spinloop path is accepted, directories (and only directories) for the launch commands' `--working-dir`/`-w`, the node names of the fleet file in force followed by the resolved plane's nodes where a `--node` value is accepted, and the supported shells for `completion`.
+  — provider names from the resolved catalogue (honouring a `--providers` override already on the line), harness names, registered alias names where a Spinloop path is accepted, directories (and only directories) for the launch commands' `--working-dir`/`-w`, the node names of the fleet file in force followed by the resolved plane's nodes where a `--node` value is accepted, and the supported shells for `completion`. Where `spinloop logs` completes a `--node` value and the fleet file in force names a `gateway` section, the reserved name `gateway` SHALL be offered alongside the fleet's node names, since `logs` is the one command that reads the gateway; no other command's `--node` completion SHALL offer it.
+
+#### Scenario: logs --node offers the gateway the fleet declares
+
+- **WHEN** the user completes `spinloop logs --node <TAB>` beside a
+  `fleet.yaml` naming `gpu-box` and a `gateway` section
+- **THEN** `gpu-box` and `gateway` are offered together, before the resolved
+  plane's nodes, with no file paths
+
+#### Scenario: A fleet without a gateway section offers no gateway name
+
+- **WHEN** the user completes `spinloop logs --node <TAB>` beside a
+  `fleet.yaml` naming `gpu-box` and no `gateway` section
+- **THEN** `gpu-box` is offered and `gateway` is not
+
+#### Scenario: Only logs offers the gateway name
+
+- **WHEN** the user completes `spinloop fleet status --node <TAB>` beside a
+  `fleet.yaml` naming `gpu-box` and a `gateway` section
+- **THEN** `gpu-box` is offered and `gateway` is not, since only `logs` can
+  act on that name
 
 ### Requirement: A
 

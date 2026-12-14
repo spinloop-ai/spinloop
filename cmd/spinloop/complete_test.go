@@ -553,6 +553,93 @@ func TestComplete_AttachedEqualsForm(t *testing.T) {
 	}
 }
 
+// TestComplete_LogNodeOffersGateway checks the one surface where the reserved
+// gateway name reads something: `logs` offers `gateway` among the fleet's
+// nodes when the fleet in force declares a gateway — and no other command
+// does, because every other `--node` can only reject that name.
+func TestComplete_LogNodeOffersGateway(t *testing.T) {
+	isolateConfig(t)
+	stubPlane(t, nil, "qwen-prod")
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	// The working directory's fleet has no gateway; cluster.yaml has one.
+	mustWrite(t, filepath.Join(dir, "fleet.yaml"),
+		"nodes:\n  - name: gpu-box\n    host: 127.0.0.1\n    port: 1\n")
+	mustWrite(t, filepath.Join(dir, "cluster.yaml"),
+		"nodes:\n  - name: cluster-box\n    host: 127.0.0.1\n    port: 1\ngateway:\n  url: http://gw.internal:4000\n")
+
+	// A fleet with no gateway section offers no gateway name.
+	got, directive := complete(t, "logs", "--node", "")
+	if !hasAll(got, "gpu-box", "qwen-prod") || slices.Contains(got, "gateway") {
+		t.Errorf("logs --node beside a gateway-less fleet: %v", got)
+	}
+	if directive != directiveNoFile {
+		t.Errorf("directive = %q, want %q", directive, directiveNoFile)
+	}
+
+	// With a gateway declared — here via the --fleet on the line — the name
+	// rides with the fleet's own nodes, before the plane's.
+	got, directive = complete(t, "logs", "--fleet", "./cluster.yaml", "--node", "")
+	if !hasAll(got, "cluster-box", "gateway", "qwen-prod") {
+		t.Fatalf("logs --fleet ./cluster.yaml --node: %v", got)
+	}
+	iBox, iGW, iPlane := slices.Index(got, "cluster-box"), slices.Index(got, "gateway"), slices.Index(got, "qwen-prod")
+	if !(iBox < iGW && iGW < iPlane) {
+		t.Errorf("order = %v, want the fleet's nodes, then gateway, then the plane's", got)
+	}
+	if directive != directiveNoFile {
+		t.Errorf("directive = %q, want %q", directive, directiveNoFile)
+	}
+
+	// The shorthand of the flag completes the same set: registration under
+	// the long name covers `-n` too.
+	if got, _ := complete(t, "logs", "--fleet", "./cluster.yaml", "-n", ""); !slices.Contains(got, "gateway") {
+		t.Errorf("logs -n beside a fleet with a gateway: %v", got)
+	}
+
+	// SPINLOOP_FLEET is the same fleet in force: a gateway there completes,
+	// over the working directory's gateway-less file.
+	t.Setenv("SPINLOOP_FLEET", "./cluster.yaml")
+	got, _ = complete(t, "logs", "--node", "")
+	if !hasAll(got, "cluster-box", "gateway") || slices.Contains(got, "gpu-box") {
+		t.Errorf("SPINLOOP_FLEET beside a gateway-bearing file: %v", got)
+	}
+
+	// A fleet that will not load contributes nothing — no nodes, and no
+	// gateway name conjured from a file it could not read.
+	t.Setenv("SPINLOOP_FLEET", "./nope.yaml")
+	got, directive = complete(t, "logs", "--node", "")
+	if slices.Contains(got, "gateway") {
+		t.Errorf("an unreadable fleet offered the reserved name: %v", got)
+	}
+	if directive != directiveNoFile {
+		t.Errorf("directive = %q, want %q", directive, directiveNoFile)
+	}
+	t.Setenv("SPINLOOP_FLEET", "")
+
+	// Only logs: `metrics` reads engines, not the gateway, and its --node
+	// rejects the reserved name — so it must not complete one.
+	got, _ = complete(t, "metrics", "--node", "")
+	if slices.Contains(got, "gateway") {
+		t.Errorf("metrics --node offered a name it can only reject: %v", got)
+	}
+	// And the launch's slot, where routing would likewise refuse it —
+	// through the attached form too, which is the raw word the
+	// unparsed launch line actually carries.
+	got, _ = complete(t, "harness", "open", "--node", "")
+	if slices.Contains(got, "gateway") {
+		t.Errorf("harness open --node offered a name the launch cannot route to: %v", got)
+	}
+	got, _ = complete(t, "harness", "open", "--fleet=./cluster.yaml", "--node", "")
+	if slices.Contains(got, "gateway") {
+		t.Errorf("the attached --fleet= form offered the reserved name: %v", got)
+	}
+	if !slices.Contains(got, "cluster-box") {
+		t.Errorf("the attached --fleet= form did not resolve the fleet it names: %v", got)
+	}
+}
+
 // TestComplete_NeverErrors checks the one hard rule: whatever the state of the
 // machine, completion prints candidates or nothing — never a failure, never a
 // word on the error stream.

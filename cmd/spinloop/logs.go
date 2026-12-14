@@ -76,7 +76,7 @@ anything: it is the window the tail is read from.`,
 	fs.StringVar(&instance, "instance", "", "restrict to one instance id, on a node whose log holds more than one")
 	c.ValidArgsFunction = noPositionals
 	compRegister(c, "fleet", compFiles)
-	compRegister(c, "node", compNodes)
+	compRegister(c, "node", compLogNodes)
 	return c
 }
 
