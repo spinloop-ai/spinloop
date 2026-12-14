@@ -39,6 +39,23 @@ concurrency:
 # keeps dir: . pointing at this directory regardless.
 baseDir: .
 
+# Where items' files live between their attempts — the durable workspace
+# store (../../docs/guides/workspace-store.md). Every attempt works a
+# workspace/ scratch mirrored exactly from the store and syncs back only
+# on a clean end: a failed attempt's litter never reaches the retry.
+# Omit the section entirely for the local store — `workspace-store/`
+# beside each item's scratch, which is what this walkthrough uses, since
+# both its backends run on this machine (bare, or docker with the scratch
+# mounted and synced from the host). To keep items in a bucket instead —
+# mandatory if you switch dispatch to agentcore — name the store. The
+# factory never creates a bucket: it verifies at startup it can read and
+# write <prefix>/* and refuses naming any grant it lacks. `spinloop
+# runtime deploy` stands one up, where the file says create-if-not-exists:
+# workspace:
+#   store: s3
+#   bucket: my-workspaces
+#   create-if-not-exists: true
+
 # Environment variables added to every launch. Values are literal — there
 # is no ${VAR} expansion — so a real secret here is a real secret on disk;
 # write the value your shell would otherwise export. An entry naming the

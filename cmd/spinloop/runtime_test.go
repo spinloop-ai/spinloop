@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,16 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/factory"
 	"github.com/spinloop-ai/spinloop/internal/runtime"
 )
+
+// stubWorkspaceBucket records a bucket check the way the CLI
+// invocations are recorded, so tests can assert the check ran, for
+// which bucket, and with whose word to create.
+func stubWorkspaceBucket(calls *[]recordedCall) func(string, bool) error {
+	return func(bucket string, create bool) error {
+		*calls = append(*calls, recordedCall{Args: []string{"workspace-bucket", bucket, fmt.Sprintf("create=%v", create)}})
+		return nil
+	}
+}
 
 // recordedCall is one `agentcore <args...>` invocation as the seam saw it:
 // the arguments, and the bytes piped to the CLI's stdin.
@@ -45,6 +56,9 @@ func stubRuntimeSeams(t *testing.T) *[]recordedCall {
 	runRuntimeCapture = func(_ string, _ []string) (string, error) {
 		return `{"harnesses":[{"name":"strands","arn":"arn:aws:bedrock-agentcore:us-east-1:1:harness/strands-abc123"}]}`, nil
 	}
+	origBucket := ensureWorkspaceBucket
+	t.Cleanup(func() { ensureWorkspaceBucket = origBucket })
+	ensureWorkspaceBucket = stubWorkspaceBucket(&calls)
 	return &calls
 }
 
@@ -74,6 +88,9 @@ func stubRuntimeSeamsExisting(t *testing.T) *[]recordedCall {
 	runRuntimeCapture = func(_ string, _ []string) (string, error) {
 		return `{"harnesses":[{"name":"strands","arn":"arn:aws:bedrock-agentcore:us-east-1:1:harness/strands-abc123"}]}`, nil
 	}
+	origBucket := ensureWorkspaceBucket
+	t.Cleanup(func() { ensureWorkspaceBucket = origBucket })
+	ensureWorkspaceBucket = stubWorkspaceBucket(&calls)
 	return &calls
 }
 
@@ -686,10 +703,30 @@ func TestRuntimeInit_CreatesFactoryYaml(t *testing.T) {
 		"spinloop gateway deploy --fleet ./fleet.yaml",
 		"spinloop runtime deploy --fleet ./fleet.yaml",
 		"agentcore status --json",
+		"workspace.create-if-not-exists",
+		"aws s3api create-bucket --bucket my-workspaces",
 		"spinloop factory",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("runtime init missing %q:\n%s", want, out)
+		}
+	}
+	// The scaffold carries the workspace store the file's own agentcore
+	// dispatch requires: an active s3 section whose bucket the steps'
+	// instructions lead to. A scaffold without it would fail its first
+	// spinloop factory with the agentcore+local refusal.
+	if hc.Workspace.StoreName() != "s3" || hc.Workspace.Bucket != "my-workspaces" {
+		t.Errorf("the template should carry an active s3 workspace store, got %+v", hc.Workspace)
+	}
+	// The scaffold believes in a bucket-creating deploy: the deploy
+	// creates the bucket it checks for, and the instructions say so
+	// and name the locked-down alternative beside it.
+	if !hc.Workspace.CreateIfNotExists {
+		t.Error("the template should set create-if-not-exists: the deploy stands the bucket up")
+	}
+	for _, want := range []string{"create-if-not-exists: true"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("the scaffold should carry %q", want)
 		}
 	}
 	// The file carries commented examples of the other harness options,
@@ -698,6 +735,10 @@ func TestRuntimeInit_CreatesFactoryYaml(t *testing.T) {
 		"# dispatch: bare",
 		"# dispatch: docker",
 		"dispatch: agentcore",
+		"workspace:",
+		"  store: s3",
+		"  bucket: my-workspaces",
+		"#   store: local",
 		"# memory:",
 		"# instructions:",
 		"# skills:",
@@ -885,5 +926,98 @@ func TestRunRuntimeCapturesKeepTheCLINoticeOutOfJSON(t *testing.T) {
 				t.Fatalf("parsed ARN = %q; want the ARN the stub printed", arn)
 			}
 		})
+	}
+}
+
+// An s3 deploy checks the bucket before spending minutes and IAM on a
+// harness: the check is the deploy's first act, it names the file's
+// bucket, and without the file's word it does not create — the default
+// is false, and no deploy takes it upon itself.
+func TestRuntimeDeploy_ChecksTheWorkspaceBucketFirst(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	dir := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	mustWrite(t, "factory.yaml", "dispatch: agentcore\ndispatch-agentcore-project: "+dir+
+		"\ndispatch-agentcore-harness: strands\nmodel: qwen3.6-27b\nworkspace:\n  store: s3\n  bucket: ws-bucket\n")
+
+	captureStdout(t, func() {
+		if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err != nil {
+			t.Fatalf("runRuntimeDeploy: %v", err)
+		}
+	})
+	if len(*calls) != 5 {
+		t.Fatalf("invocations = %d, want 5 (bucket, get, create, add, status): %v", len(*calls), *calls)
+	}
+	first := (*calls)[0].Args
+	if first[0] != "workspace-bucket" || first[1] != "ws-bucket" || first[2] != "create=false" {
+		t.Errorf("the bucket check must come first, on the file's bucket, uncreating: %v", first)
+	}
+}
+
+// create-if-not-exists is the file's word that a missing bucket is the
+// deploy's job: the check carries it through.
+func TestRuntimeDeploy_CarriesCreateIfNotExistsToTheBucketCheck(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	dir := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	mustWrite(t, "factory.yaml", "dispatch: agentcore\ndispatch-agentcore-project: "+dir+
+		"\ndispatch-agentcore-harness: strands\nmodel: qwen3.6-27b\nworkspace:\n  store: s3\n  bucket: ws-bucket\n  create-if-not-exists: true\n")
+
+	captureStdout(t, func() {
+		if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err != nil {
+			t.Fatalf("runRuntimeDeploy: %v", err)
+		}
+	})
+	if got := (*calls)[0].Args; len(got) != 3 || got[2] != "create=true" {
+		t.Errorf("the file said the deploy creates; the check lost it: %v", got)
+	}
+}
+
+// A refused bucket fails the deploy before any AWS standing begins:
+// no credential provider, no harness — the check is first precisely so
+// a refusal costs nothing.
+func TestRuntimeDeploy_BucketRefusalAbortsBeforeTheProvider(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	ensureWorkspaceBucket = func(_ string, _ bool) error {
+		return errors.New(`the workspace bucket "ws-bucket" does not exist — create it, or set workspace.create-if-not-exists: true`)
+	}
+	dir := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	mustWrite(t, "factory.yaml", "dispatch: agentcore\ndispatch-agentcore-project: "+dir+
+		"\ndispatch-agentcore-harness: strands\nmodel: qwen3.6-27b\nworkspace:\n  store: s3\n  bucket: ws-bucket\n")
+
+	err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath})
+	if err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("the refusal should surface: %v", err)
+	}
+	for _, c := range *calls {
+		if s := strings.Join(c.Args, " "); strings.Contains(s, "identity") || strings.Contains(s, "harness") {
+			t.Errorf("the deploy spent AWS calls after a refused bucket: %v", s)
+		}
+	}
+}
+
+// The local store has no bucket to check: the deploy that works it
+// never asks S3 anything.
+func TestRuntimeDeploy_LocalStoreChecksNoBucket(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	dir := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	mustWrite(t, "factory.yaml", "dispatch: agentcore\ndispatch-agentcore-project: "+dir+
+		"\ndispatch-agentcore-harness: strands\nmodel: qwen3.6-27b\nworkspace:\n  store: local\n")
+
+	captureStdout(t, func() {
+		if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err != nil {
+			t.Fatalf("runRuntimeDeploy: %v", err)
+		}
+	})
+	for _, c := range *calls {
+		if c.Args[0] == "workspace-bucket" {
+			t.Errorf("the local store checked a bucket: %v", c.Args)
+		}
 	}
 }

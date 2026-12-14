@@ -57,6 +57,14 @@ the step and the reason; `spinloop work retry --url
 http://127.0.0.1:4010 add-release-notes` resumes at the failed step, the
 completed steps not run twice.
 
+The files the steps exchange travel by the item's [workspace
+store](../../docs/guides/workspace-store.md): every step works a `workspace/`
+scratch mirrored exactly from the store and syncs back only on a clean end,
+so `implement` finds `DESIGN.md` because `design` ended cleanly with it —
+and an aborted or failed step stores nothing, leaving the retry the state
+the last clean step left, never its wreck. This run uses the local store:
+a `workspace-store/` beside each item's scratch.
+
 The steps declare no tags: a step's tags pace it against the run's
 [concurrency](../../docs/commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
 limits, and this example is one workflow working alone with nothing to pace
@@ -69,7 +77,7 @@ guide](../../docs/guides/workflows.md#per-step-tags) for the rule.
 | File | What it is |
 | --- | --- |
 | [`work.yaml`](work.yaml) | The backlog: one item naming the `design-build` workflow — in place of carrying its own instructions — and one plain item beside it. |
-| [`factory.yaml`](factory.yaml) | The `design-build` workflow's three steps — each with its own instructions — plus the dispatch backend, harness and base directory the run reads. |
+| [`factory.yaml`](factory.yaml) | The `design-build` workflow's three steps — each with its own instructions — plus the dispatch backend, harness and base directory the run reads. The steps' files are the handoff, carried by the items' [workspace store](../../docs/guides/workspace-store.md). |
 
 ## See also
 

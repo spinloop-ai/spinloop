@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,11 +13,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spinloop-ai/spinloop/internal/factory"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/runtime"
+	"github.com/spinloop-ai/spinloop/internal/workspace"
 )
 
 // runtimeCmd builds the `runtime` command group. The parent does
@@ -78,8 +81,9 @@ const factoryConfigName = "factory.yaml"
 // the operator's starting point.
 const factoryConfigTemplate = `# factory.yaml — the config 'spinloop runtime deploy' and
 # 'spinloop factory' read: the harness the agents run with, how an
-# admitted item's agent runs, and what the deploy puts on the AgentCore
-# harness. An explicit flag always wins over the file.
+# admitted item's agent runs, where its files live between attempts, and
+# what the deploy puts on the AgentCore harness. An explicit flag always
+# wins over the file.
 
 # The harness the agents run with (the factory's --harness/-H).
 harness: strands
@@ -127,6 +131,46 @@ model: qwen3.6-27b
 # max-iterations: 25
 # max-tokens: 4096
 # timeout-seconds: 600
+
+# --- the workspace store ---
+
+# Where an item's files live between its attempts. Every attempt works a
+# scratch mirrored exactly from this store and syncs it back only on a
+# clean end — so a failed attempt's half-written files never reach the
+# next one, and an item starts clean. It is a second axis, chosen
+# independently of the dispatch above.
+#
+# The agentcore dispatch needs the s3 store: the agent runs on a session
+# microVM that cannot see this machine's disk, so the local store is
+# refused at startup. Snapshots land at <prefix>/items/<item-id>.tar.gz,
+# moved by short-lived presigned URLs, so the agent's execution role is
+# asked for nothing and the image needs no AWS CLI.
+#
+# create-if-not-exists is the deploy's permission to stand the bucket up:
+# 'spinloop runtime deploy' creates the bucket when it is missing, which
+# is what a scaffold for a bucket-creating identity wants. It belongs to
+# the deploy alone — 'spinloop factory' never creates anything, and
+# instead verifies at startup that its identity can read and write the
+# items' snapshots, refusing with the missing grant named. With
+# credentials that must not create buckets, drop the key (the default is
+# false), create the bucket yourself, and grant the factory's identity
+# s3:GetObject and s3:PutObject on <prefix>/*.
+workspace:
+  store: s3
+  bucket: my-workspaces
+  create-if-not-exists: true
+
+# prefix (default 'workspaces') and excludes (default 'node_modules' and
+# '.venv') are optional:
+#   prefix: workspaces
+#   excludes:
+#     - node_modules
+#     - .venv
+
+# Switch dispatch to bare or docker and a local store becomes available —
+# a workspace-store directory beside each item's scratch on this machine,
+# no bucket involved, and the default where no workspace section stands:
+#   store: local
 
 # --- the bare and docker backends ---
 
@@ -187,8 +231,15 @@ func runRuntimeInit(force bool) error {
   5. Check the deployment:
        agentcore status --json
 
-  6. Run items on the deployed harness — the factory reads the
-     dispatch, the project and the harness name from factory.yaml:
+  6. Items' workspaces live in an S3 bucket. The scaffold sets
+     workspace.create-if-not-exists, so 'spinloop runtime deploy'
+     creates my-workspaces when it is missing; with an identity that
+     must not create buckets, drop that key and create it yourself:
+       aws s3api create-bucket --bucket my-workspaces
+
+  7. Run items on the deployed harness — the factory reads the
+     dispatch, the project, the harness name and the workspace store
+     from factory.yaml:
        spinloop factory
 
 see 'spinloop runtime deploy --help' for the full flag set, and the
@@ -323,6 +374,25 @@ var runRuntimeCaptureStdin = func(project string, args []string, stdin []byte) (
 		return out.String(), err
 	}
 	return out.String(), nil
+}
+
+// ensureWorkspaceBucket is the deploy's bucket check: it stands where it
+// stands, is created where create-if-not-exists says the deploy makes
+// it, and is refused naming the fix where it does not stand and nobody
+// said. Creation gets narrated — a new bucket deserves the versioning
+// hint — and the deploy is the only command in spinloop that creates
+// one at all. The seam tests replace.
+var ensureWorkspaceBucket = func(bucket string, create bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	created, err := workspace.EnsureBucket(ctx, bucket, create)
+	if err != nil {
+		return err
+	}
+	if created {
+		fmt.Printf("Created workspace bucket %s — to make every step boundary a restore point, turn on versioning:\n  aws s3api put-bucket-versioning --bucket %s --versioning-configuration Status=Enabled\n", bucket, bucket)
+	}
+	return nil
 }
 
 // harnessNamePattern is the harness name shape the CLI accepts: a letter
@@ -481,6 +551,13 @@ func runRuntimeDeploy(f runtimeDeployFlags) error {
 	if instructions == "" {
 		instructions = hc.Instructions
 	}
+	// The workspace contract rides the system prompt where the run's
+	// store is the S3 one: the agent works in the directory its task
+	// names, because that is where the session puts its files. Without
+	// the S3 store the prompt carries no contract.
+	if hc.Workspace.StoreName() == "s3" {
+		instructions = runtime.WorkspaceContract(instructions)
+	}
 	maxIterations := f.maxIterations
 	if maxIterations == 0 {
 		maxIterations = hc.MaxIterations
@@ -497,6 +574,18 @@ func runRuntimeDeploy(f runtimeDeployFlags) error {
 	// the /v1 prefix added when the file's URL names no path, the same
 	// derivation a launch makes.
 	apiBase := fleet.EndpointBaseURL(gatewayURL)
+	// The workspace bucket before anything is stood up: the deploy is the
+	// only command in spinloop that may create one, and
+	// create-if-not-exists says whether a missing bucket is its job or
+	// the operator's. A bucket named by a file the factory will work
+	// against must at least stand before the deploy spends minutes and
+	// IAM secrets deploying into it. The factory itself never creates —
+	// it verifies its access before admitting items.
+	if hc.Workspace.StoreName() == "s3" {
+		if err := ensureWorkspaceBucket(hc.Workspace.Bucket, hc.Workspace.CreateIfNotExists); err != nil {
+			return err
+		}
+	}
 	// The harness carries the gateway as its model endpoint: the credential
 	// provider holding the gateway's token, created (or refreshed) before
 	// the harness is added, so the harness carries the ARN directly.

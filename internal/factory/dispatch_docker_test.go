@@ -202,6 +202,12 @@ func TestDockerLaunch_BuildsTheExpectedInvocation(t *testing.T) {
 	if strings.Contains(joined, "--network") {
 		t.Errorf("the invocation should not set --network, got:\n%s", joined)
 	}
+	// The container sees the scratch and the rendered config — never the
+	// durable store: the store is the factory's, and only a clean-end
+	// sync-back reaches it from the host side.
+	if strings.Contains(joined, "workspace-store") {
+		t.Errorf("the invocation mounts the durable store, got:\n%s", joined)
+	}
 	if call.containerName != "spinloop-a" {
 		t.Errorf("containerName = %q, want spinloop-a", call.containerName)
 	}

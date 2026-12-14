@@ -158,6 +158,14 @@ func ItemConfigDir(itemDir string) string {
 	return filepath.Join(itemDir, "config")
 }
 
+// ItemWorkspaceStoreDir is the local workspace store for an item: the
+// durable half of its workspace, `workspace-store` beside the
+// `workspace` scratch. The factory owns it; Remove takes it with the
+// item.
+func ItemWorkspaceStoreDir(itemDir string) string {
+	return filepath.Join(itemDir, "workspace-store")
+}
+
 // ItemLogFile is a second copy of an item's kept output, written under
 // the item's own directory alongside workspace/ and config/. LogPathFor
 // is the canonical copy, kept beside the items file — `work logs` and the

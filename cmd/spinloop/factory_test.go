@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/spinloop-ai/spinloop/internal/factory"
+	"github.com/spinloop-ai/spinloop/internal/workspace"
 )
 
 // The command's help reads per the cli-ux conventions: a lowercase
@@ -854,6 +856,51 @@ func TestCmdFactory_AgentcoreBackendRequiresAHarnessName(t *testing.T) {
 	}
 }
 
+// --dispatch agentcore with the local workspace store is refused at
+// startup: the session cannot reach a directory on the factory host,
+// and the refusal names the field and the fix — whether the local store
+// was stated or merely defaulted.
+func TestCmdFactory_AgentcoreBackendRefusesTheLocalWorkspaceStore(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
+	if err := os.MkdirAll(filepath.Join(dir, "agentcore", ".cli"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, "agentcore/.cli/deployed-state.json", `{"targets":{"default":{"stackArn":"arn:aws:cloudformation:us-east-1:123456789012:stack/AgentCore-p-default/abc"}}}`)
+
+	for _, tc := range []struct{ name, factory string }{
+		{"the defaulted local store", ""},
+		{"the explicit local store", "workspace:\n  store: local\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.factory == "" {
+				if err := os.Remove("factory.yaml"); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+			} else {
+				mustWrite(t, "factory.yaml", tc.factory)
+			}
+			err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore",
+				"--dispatch-agentcore-project", ".", "--dispatch-agentcore-harness", "my-harness"})
+			if err == nil {
+				t.Fatal("an agentcore backend on the local store should be refused")
+			}
+			for _, want := range []string{"workspace.store", "workspace.bucket", "s3"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the refusal %v does not name %q", err, want)
+				}
+			}
+		})
+	}
+}
+
 // factory.yaml's dispatch-agentcore-project and dispatch-agentcore-harness are the
 // run's choice where the flags are not given: a run pointed at a valid, deployed
 // project gets past the backend's own checks and stops at the gateway instead.
@@ -992,3 +1039,40 @@ func TestResolveConcurrency_ARefusedTotalIsNamed(t *testing.T) {
 }
 
 func intPtr(n int) *int { return &n }
+
+// The factory verifies a bucket, it does not raise one: an s3 store the
+// identity cannot work — here a denied s3:GetObject on the items'
+// prefix — refuses at startup with the missing grant named, before an
+// item is admitted to a run that could only fail it. Creation is
+// 'runtime deploy's under create-if-not-exists, never a backlog's.
+func TestCmdFactory_S3StoreRefusedWhenAccessCannotBeProven(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "factory.yaml", "workspace:\n  store: s3\n  bucket: ws-bucket\n")
+
+	orig := verifyWorkspaceStore
+	t.Cleanup(func() { verifyWorkspaceStore = orig })
+	asked := false
+	verifyWorkspaceStore = func(store workspace.Store) error {
+		asked = true
+		if _, ok := store.(*workspace.S3Store); !ok {
+			return errors.New("the probe should have been asked of the s3 store")
+		}
+		return errors.New(`the workspace bucket "ws-bucket" refuses reads: the factory's identity needs s3:GetObject on arn:aws:s3:::ws-bucket/workspaces/*`)
+	}
+	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l"})
+	if err == nil {
+		t.Fatal("an unworkable s3 store should refuse the run at startup")
+	}
+	if !asked {
+		t.Error("the store was never asked whether it was ready")
+	}
+	for _, want := range []string{"s3:GetObject", "ws-bucket"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal should name %q: %v", want, err)
+		}
+	}
+}

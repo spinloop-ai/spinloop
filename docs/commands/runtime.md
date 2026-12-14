@@ -78,7 +78,7 @@ carries:
 | `dispatch-agentcore-harness` | The harness name to deploy under — `--name`. |
 | `model` | The model alias the harness asks the gateway for — `--model`. |
 | `memory` | The harness's agent memory, `on` or `off` — `--memory`. |
-| `instructions` | The system prompt the harness carries — `--instructions`. |
+| `instructions` | The system prompt the harness carries — `--instructions`. Where factory.yaml's `workspace` store is `s3`, the deploy appends the workspace contract to it — the agent works in the directory its task names, where the session mirrors and stores its files ([the workspace store](factory.md#the-workspace-store)). |
 | `skills` | A JSON string of skill sources — `--skills`. |
 | `max-iterations`, `max-tokens`, `timeout-seconds` | The per-invocation limits — the matching flags. |
 
@@ -171,3 +171,21 @@ The deployed harness carries its own model endpoint and tools — the node the
 fleet declares is used for admission accounting only, and its model is never
 applied to the deployed harness. The [factory](factory.md#where-an-items-agent-runs-dispatch)
 documents the backend.
+
+Where the run's [workspace store](factory.md#the-workspace-store) is `s3`,
+the deploy first checks its bucket, before standing up any credential
+provider or harness: a missing bucket is created only where
+`workspace.create-if-not-exists` is true — this is the one command in
+spinloop that creates a bucket, and the default is false, so the refusal
+names both fixes (create it, or set the flag) and costs nothing. The
+factory, which works that bucket every day, never creates it: it verifies
+at startup that it can read and write the items' snapshots instead.
+The same store carries the run: the harness's prompt carries the workspace
+contract, and the factory brackets every session with the pull and push
+that move the item's files — the store is what makes work survive between
+steps on a machine the factory never sees. Because the contract rides the
+deployed prompt, changing factory.yaml's `workspace` section means
+redeploying the harness for it to take effect: run
+`spinloop runtime deploy` again, and it regenerates the harness with the
+new prompt. A factory started with `dispatch: agentcore` and no `s3` store
+is refused at startup, naming `workspace.store` and the fix.

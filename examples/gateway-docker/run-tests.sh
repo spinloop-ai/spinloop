@@ -747,11 +747,13 @@ test_factory_work_list_api() {
   mkdir -p "${sandbox}/bin" "${sandbox}/home" "${sandbox}/work/a" \
     "${sandbox}/work/b" "${sandbox}/work/c"
 
-  # The agent: it records each launch in its own directory, then holds where
-  # its instructions say hold, takes its time otherwise.
+  # The agent: it records each launch in the item's own directory — outside
+  # the workspace scratch, which is disposable by contract and wiped at
+  # every attempt — then holds where its instructions say hold, takes its
+  # time otherwise.
   cat > "${sandbox}/bin/opencode" <<'STUB'
 #!/usr/bin/env bash
-echo "$@" >> launches.txt
+echo "$@" >> ../launches.txt
 if [[ "$*" == *hold* ]]; then
   sleep 300
 fi
@@ -860,18 +862,20 @@ EOF
   assert_contains "the refusal names the abort that goes first" "${body}" "abort"
 
   # The abort stops the agent, and the run admits the item again: it is
-  # launched a second time.
+  # launched a second time. The counter lives in the item directory, not
+  # the scratch: the retry mirrors the store — which saw nothing of the
+  # aborted attempt — and so starts the workspace clean.
   body="$(curl -s -X POST "${base}/v1/items/c/abort")"
   assert_contains "the abort is answered for the item it stopped" "${body}" '"id":"c"'
   deadline=$((SECONDS + 60))
   while (( SECONDS < deadline )); do
-    if [[ "$(wc -l < "${sandbox}/work/c/workspace/launches.txt" 2>/dev/null | tr -d ' ')" == "2" ]]; then
+    if [[ "$(wc -l < "${sandbox}/work/c/launches.txt" 2>/dev/null | tr -d ' ')" == "2" ]]; then
       break
     fi
     sleep 0.2
   done
   assert_equals "the aborted item is admitted again, launched a second time" \
-    "$(wc -l < "${sandbox}/work/c/workspace/launches.txt" 2>/dev/null | tr -d ' ')" "2"
+    "$(wc -l < "${sandbox}/work/c/launches.txt" 2>/dev/null | tr -d ' ')" "2"
 
   # A remove of an ended item takes the item, its record, and its output.
   body="$(curl -s -X DELETE "${base}/v1/items/a")"

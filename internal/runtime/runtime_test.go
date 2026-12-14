@@ -9,6 +9,28 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// The workspace contract rides the system prompt only where the run's
+// store is the S3 one: the agent must work in the directory its task
+// names, because that is where the session mirrors its files. Without
+// an existing prompt it stands alone; with one it is appended, and the
+// operator's own words lead.
+func TestWorkspaceContract(t *testing.T) {
+	got := WorkspaceContract("")
+	if got != workspaceContract {
+		t.Fatalf("with no prompt the contract should stand alone, got %q", got)
+	}
+	if !strings.Contains(got, "workspace directory") || !strings.Contains(got, "Work in that directory") {
+		t.Fatalf("the contract does not name the directory rule: %q", got)
+	}
+	got = WorkspaceContract("Be concise.")
+	if !strings.HasPrefix(got, "Be concise.\n\n") {
+		t.Fatalf("the operator's prompt should lead: %q", got)
+	}
+	if !strings.HasSuffix(got, workspaceContract) {
+		t.Fatalf("the contract should be appended whole: %q", got)
+	}
+}
+
 func TestValidateProject_RequiresDir(t *testing.T) {
 	if err := ValidateProject(""); err == nil {
 		t.Error("ValidateProject with no dir should fail")

@@ -72,9 +72,17 @@ step's own log path:
 
 - **its own invocation** — its own launch, its own session, its own kept
   log — in the item's own workspace, in the workflow's order.
-- **the workspace's files are the handoff** — a step's agent sees what the
-  steps before it left, and nothing else of their conversation: no output
-  is captured into the next step's prompt.
+- **the item's [workspace store](workspace-store.md)
+  is the handoff, and it is contractual** — every step begins by mirroring
+  in exactly the files the steps before it ended cleanly with, and works a
+  scratch: a step's agent sees what the steps before it left, and nothing
+  else of their conversation: no output is captured into the next step's
+  prompt. A step that fails or is aborted stores nothing, so the retry —
+  and everything that runs after it — sees the workspace as the last clean
+  step left it, never the wreck. The mechanics follow the backend: a host
+  copy under `bare`, a scratch mounted into the container and synced from
+  the host under `docker`, a per-item snapshot in a bucket pulled and
+  pushed by the session itself under `agentcore`.
 
 The item counts against the run's [concurrency
 limits](../commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
