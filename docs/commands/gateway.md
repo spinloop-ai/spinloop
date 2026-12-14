@@ -234,8 +234,9 @@ command, with the fleet file in play, so the pointer can be run verbatim. A
 foreground gateway logs to its own terminal and has no log to stream — only a
 cloud-deployed one has a log group to read.
 
-Every completion the gateway routes leaves exactly one line, written when the
-response ends — never any part of the request body, only its length:
+Every completion the gateway answers leaves exactly one line, routed or
+refused, written when the exchange ends — never any part of the request
+body, only its length. A routed request:
 
 ```
 level=INFO msg=routed model=qwen2.5-coder node=mac-mini woken=false bytes=66 stream=false status=200 ttfb=1.75ms duration=1.8ms
@@ -257,6 +258,19 @@ A request whose engine could not be reached at all is that same line at
 is served through as an ordinary line with its status. While a cold request
 waits, the `waiting for a starting engine` and wake-progress lines still mark
 its arrival before the completion line lands.
+
+A request the gateway refuses never passes silently: one line at
+`level=WARN` names the status and the reason, and describes the request as
+far as the refusal reached it.
+
+```
+level=WARN msg=refused status=413 duration=266µs error="the request body is larger than the gateway's limit of 64 bytes: raise it with --max-request-bytes"
+level=WARN msg=refused bytes=15 status=400 duration=267µs error="the request names no model: completion requests need a `model` field"
+level=WARN msg=refused model=org/wanted bytes=22 status=503 duration=957µs error="no node in fleet.yaml could serve org/wanted: …"
+```
+
+A 413 read only as far as the limit, so it names no `bytes` — the limit
+itself is the number that matters and it sits in the reason.
 
 ## Pointing an agent at it
 

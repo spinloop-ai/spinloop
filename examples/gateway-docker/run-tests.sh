@@ -216,12 +216,13 @@ node_state() {
 }
 
 #######################################
-# The gateway container's logs, for assertions about what it did.
+# A gateway container's logs, for assertions about what it did. Defaults to
+# the waking gateway; pass the cold service's name to read the wake: off one.
 # Globals:
 #   HERE
 #######################################
 gateway_logs() {
-  docker compose -f "${HERE}/compose.yaml" logs --no-color gateway 2>/dev/null || true
+  docker compose -f "${HERE}/compose.yaml" logs --no-color "${1:-gateway}" 2>/dev/null || true
 }
 
 #######################################
@@ -400,6 +401,20 @@ test_wake_off_refuses_cold() {
     "${out}" "spinloop fleet start node-a"
   assert_equals "and node-a was not started" "$(node_state node-a)" "idle"
   assert_equals "nor was node-b" "$(node_state node-b)" "idle"
+
+  # The refusal is not silent: the cold gateway logged one Warn line naming
+  # the status and the model it could not serve, and no part of the body.
+  local logs
+  logs="$(gateway_logs gateway-cold)"
+  assert_contains "the cold gateway logged the refusal" "${logs}" "msg=refused"
+  assert_contains "it named the 503" "${logs}" "status=503"
+  assert_contains "it named the wanted model" "${logs}" "model=fake-model"
+  assert_contains "and the body's size" "${logs}" "bytes="
+  if printf '%s' "${logs}" | grep -q '"content":"hi"'; then
+    fail "the refusal line carries no part of the request body" "no body" "body present"
+  else
+    pass "the refusal line carries no part of the request body"
+  fi
 }
 
 #######################################
