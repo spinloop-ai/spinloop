@@ -1647,6 +1647,61 @@ func TestEngineFiftyIsTheLinesStatus(t *testing.T) {
 	}
 }
 
+// A cold request's line names the wake and the holding: `woken=true`, and a
+// duration that spans the engine coming up — the number an operator chasing
+// a slow first request reads.
+func TestWokenRequestLinesTheWakeAndTheWait(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	t.Setenv("BOX_ENGINE_KEY", "engine-key")
+	node := newFakeNode(t, string(daemon.StateIdle), "")
+	node.engineDelay = 100 * time.Millisecond
+	cfg := fleetOf(t, []string{"box"}, node)
+	cfg.Nodes[0].EngineTokenEnv = "BOX_ENGINE_KEY"
+	h := New(cfg, "", Options{Log: log, ConfigFor: cfgForOf(t,
+		map[string]inference.DeployConfig{"box": {Runner: "llamacpp", ModelID: "org/wanted"}}, nil)})
+
+	resp, body := post(t, h, "", `{"model":"org/wanted"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("HTTP %d, body %s", resp.StatusCode, body)
+	}
+	var routed string
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if strings.Contains(line, "msg=routed") {
+			routed = line
+		}
+	}
+	if routed == "" {
+		t.Fatalf("no routed line in: %s", buf.String())
+	}
+	if got := logField(t, routed, "woken"); got != "true" {
+		t.Errorf("woken = %s, want true: %s", got, routed)
+	}
+	if d, err := time.ParseDuration(logField(t, routed, "duration")); err != nil || d < 100*time.Millisecond {
+		t.Errorf("duration should span the wake, got %q: %s", logField(t, routed, "duration"), routed)
+	}
+}
+
+// Nothing routed, nothing logged: a refused request has no node and no
+// outcome to describe, so the completion line never appears for one.
+func TestRefusedRequestsLeaveNoLine(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	node := newFakeNode(t, string(daemon.StateRunning), "org/wanted")
+	cfg := fleetOf(t, []string{"box"}, node)
+	h := New(cfg, "", Options{Log: log, MaxRequestBytes: 64})
+
+	if resp, _ := post(t, h, "", `{"messages":[{"content":"far too big for a gateway that reads sixty-four"}]}`); resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized: HTTP %d, want 413", resp.StatusCode)
+	}
+	if resp, _ := post(t, h, "", `{"messages":[]}`); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("no model: HTTP %d, want 400", resp.StatusCode)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("a refused request must leave no log line: %q", buf.String())
+	}
+}
+
 // --- request plumbing ---------------------------------------------------------
 
 func TestRequestModelFlagsStreaming(t *testing.T) {
@@ -1728,6 +1783,11 @@ func TestStatusRecorderRecordsTheExchange(t *testing.T) {
 		}
 		if spy.flushes != 2 {
 			t.Errorf("flushes = %d, want 2: the proxy streams through this path", spy.flushes)
+		}
+		// And the writer underneath is reachable itself: any interface the
+		// proxy may one day look for is found by unwrapping, not lost.
+		if got := rec.Unwrap(); got != spy {
+			t.Errorf("unwrapping should land on the writer underneath, got %T", got)
 		}
 	})
 }
