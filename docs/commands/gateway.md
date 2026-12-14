@@ -234,6 +234,30 @@ command, with the fleet file in play, so the pointer can be run verbatim. A
 foreground gateway logs to its own terminal and has no log to stream — only a
 cloud-deployed one has a log group to read.
 
+Every completion the gateway routes leaves exactly one line, written when the
+response ends — never any part of the request body, only its length:
+
+```
+level=INFO msg=routed model=qwen2.5-coder node=mac-mini woken=false bytes=66 stream=false status=200 ttfb=1.75ms duration=1.8ms
+```
+
+| Field | What it says |
+| --- | --- |
+| `model` | The model the request asked for, as the caller named it. |
+| `node` | The node that served it. |
+| `woken` | Whether this request started the node's engine. |
+| `bytes` | The request body's length — how big the conversation had grown. |
+| `stream` | Whether the caller asked for a streamed reply. |
+| `status` | The HTTP status the caller received: the engine's own, or the gateway's 502 when the engine failed to answer. |
+| `ttfb` | Time to the caller's first byte — for a streamed reply, the model's thinking time. |
+| `duration` | How long the gateway held the request, including any wait behind a starting engine or a wake. |
+
+A request whose engine could not be reached at all is that same line at
+`level=ERROR`, carrying the failure as `error=`; an engine's own 4xx or 5xx
+is served through as an ordinary line with its status. While a cold request
+waits, the `waiting for a starting engine` and wake-progress lines still mark
+its arrival before the completion line lands.
+
 ## Pointing an agent at it
 
 A [`gateway` section](../fleet-file.md#gateway) in the fleet file names the address and

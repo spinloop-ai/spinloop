@@ -1510,6 +1510,19 @@ func TestWakeDisabledForAMatchingCloudNodeNamesIt(t *testing.T) {
 
 // --- logging ------------------------------------------------------------------
 
+// logField pulls one `key=value` field out of a slog text line, failing the
+// test when the line does not carry it.
+func logField(t *testing.T, line, key string) string {
+	t.Helper()
+	for _, f := range strings.Fields(line) {
+		if v, ok := strings.CutPrefix(f, key+"="); ok {
+			return v
+		}
+	}
+	t.Fatalf("field %s= missing from the log line: %s", key, line)
+	return ""
+}
+
 func TestRoutedRequestLeavesOneLogLine(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, nil))
@@ -1517,22 +1530,206 @@ func TestRoutedRequestLeavesOneLogLine(t *testing.T) {
 	cfg := fleetOf(t, []string{"box"}, node)
 	h := New(cfg, "", Options{Log: log})
 
-	resp, _ := post(t, h, "", `{"model":"org/wanted","messages":[{"content":"a secret prompt"}]}`)
+	body := `{"model":"org/wanted","messages":[{"content":"a secret prompt"}]}`
+	resp, _ := post(t, h, "", body)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("HTTP %d", resp.StatusCode)
+		t.Fatalf("HTTP %d, want 200", resp.StatusCode)
 	}
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	if len(lines) != 1 {
 		t.Fatalf("one routed request leaves one log line, got %d: %q", len(lines), buf.String())
 	}
+	line := lines[0]
 	for _, want := range []string{"org/wanted", "box"} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("the log line should name %q: %s", want, lines[0])
+		if !strings.Contains(line, want) {
+			t.Errorf("the log line should name %q: %s", want, line)
+		}
+	}
+	// The request is described by its length and stream flag, never its text.
+	if got := logField(t, line, "bytes"); got != strconv.Itoa(len(body)) {
+		t.Errorf("bytes = %s, want %d: %s", got, len(body), line)
+	}
+	if got := logField(t, line, "stream"); got != "false" {
+		t.Errorf("stream = %s, want false: %s", got, line)
+	}
+	if got := logField(t, line, "status"); got != "200" {
+		t.Errorf("status = %s, want 200: %s", got, line)
+	}
+	for _, timing := range []string{"ttfb", "duration"} {
+		if _, err := time.ParseDuration(logField(t, line, timing)); err != nil {
+			t.Errorf("%s is not a duration: %s", timing, line)
 		}
 	}
 	if strings.Contains(buf.String(), "secret prompt") {
 		t.Error("the log carries the request body")
 	}
+}
+
+func TestStreamedRequestIsLoggedAsStreaming(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	node := newFakeNode(t, string(daemon.StateRunning), "org/wanted")
+	cfg := fleetOf(t, []string{"box"}, node)
+	h := New(cfg, "", Options{Log: log})
+
+	resp, _ := post(t, h, "", `{"model":"org/wanted","stream":true}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("HTTP %d", resp.StatusCode)
+	}
+	line := strings.TrimSpace(buf.String())
+	if got := logField(t, line, "stream"); got != "true" {
+		t.Errorf("stream = %s, want true: %s", got, line)
+	}
+	// The caller's first byte arrived before the stream ended: the first
+	// byte is the model's thinking time, and it must be visible.
+	ttfb, err := time.ParseDuration(logField(t, line, "ttfb"))
+	if err != nil || ttfb <= 0 {
+		t.Errorf("ttfb should be a positive duration, got %q: %s", logField(t, line, "ttfb"), line)
+	}
+}
+
+// An engine that cannot be reached at all leaves one line — the failure is
+// that request's outcome, not a second line: the pair the old `routed` and
+// `route failed` lines made is the thing the single line replaces.
+func TestEngineFailureLeavesOneErrorLine(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	// Running, but its engine port stays closed: the proxy dials into nothing.
+	node := newFakeNode(t, string(daemon.StateIdle), "org/wanted")
+	node.mu.Lock()
+	node.state = string(daemon.StateRunning)
+	node.mu.Unlock()
+	cfg := fleetOf(t, []string{"box"}, node)
+	h := New(cfg, "", Options{Log: log})
+
+	resp, _ := post(t, h, "", `{"model":"org/wanted"}`)
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("HTTP %d, want 502", resp.StatusCode)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("one failed request leaves one log line, got %d: %q", len(lines), buf.String())
+	}
+	line := lines[0]
+	if !strings.Contains(line, "level=ERROR") {
+		t.Errorf("a request the gateway could not serve should log at Error: %s", line)
+	}
+	if got := logField(t, line, "status"); got != "502" {
+		t.Errorf("status = %s, want 502: %s", got, line)
+	}
+	if !strings.Contains(line, "error=") {
+		t.Errorf("the line should name the failure: %s", line)
+	}
+	if strings.Contains(line, "route failed") {
+		t.Errorf("the failure is an outcome, not its own message: %s", line)
+	}
+}
+
+// An engine's own 5xx is an exchange the gateway served: it rides an Info
+// line with the engine's status, not an Error.
+func TestEngineFiftyIsTheLinesStatus(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	node := newFakeNode(t, string(daemon.StateRunning), "org/wanted")
+	cfg := fleetOf(t, []string{"box"}, node)
+	h := New(cfg, "", Options{Log: log})
+
+	resp, _ := post(t, h, "", `{"model":"org/wanted","fail":true}`)
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("HTTP %d, want the engine's 500", resp.StatusCode)
+	}
+	line := strings.TrimSpace(buf.String())
+	if !strings.Contains(line, "level=INFO") {
+		t.Errorf("the engine's own 5xx is served, not a gateway failure: %s", line)
+	}
+	if got := logField(t, line, "status"); got != "500" {
+		t.Errorf("status = %s, want 500: %s", got, line)
+	}
+}
+
+// --- request plumbing ---------------------------------------------------------
+
+func TestRequestModelFlagsStreaming(t *testing.T) {
+	for _, tc := range []struct {
+		body       string
+		wantModel  string
+		wantStream bool
+		wantErr    bool
+	}{
+		{`{"model":"m","stream":true}`, "m", true, false},
+		{`{"model":"m","stream":false}`, "m", false, false},
+		{`{"model":"m"}`, "m", false, false},
+		{``, "", false, false},
+		{`{`, "", false, true},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(tc.body))
+		rec := httptest.NewRecorder()
+		model, stream, _, err := requestModel(rec, req, 1<<20)
+		if tc.wantErr && err == nil {
+			t.Errorf("body %s: want a refusal", tc.body)
+		}
+		if !tc.wantErr && err != nil {
+			t.Errorf("body %s: %v", tc.body, err)
+		}
+		if model != tc.wantModel || stream != tc.wantStream {
+			t.Errorf("body %s: model=%q stream=%v, want %q/%v", tc.body, model, stream, tc.wantModel, tc.wantStream)
+		}
+	}
+}
+
+// flushSpy counts what reaches the writer underneath a recorder: the flushes
+// the proxy must keep making, and the status lines it must keep writing.
+type flushSpy struct {
+	http.ResponseWriter
+	flushes int
+	headers []int
+}
+
+func (f *flushSpy) Flush() { f.flushes++ }
+
+func (f *flushSpy) WriteHeader(code int) {
+	f.headers = append(f.headers, code)
+	f.ResponseWriter.WriteHeader(code)
+}
+
+func TestStatusRecorderRecordsTheExchange(t *testing.T) {
+	t.Run("explicit status and single WriteHeader", func(t *testing.T) {
+		spy := &flushSpy{ResponseWriter: httptest.NewRecorder()}
+		rec := &statusRecorder{ResponseWriter: spy, start: time.Now().Add(-time.Millisecond)}
+		rec.WriteHeader(http.StatusCreated)
+		rec.WriteHeader(http.StatusServiceUnavailable) // a duplicate goes nowhere
+		status, first := rec.result()
+		if status != http.StatusCreated {
+			t.Errorf("status = %d, want the first one, 201", status)
+		}
+		if first.IsZero() || first.Before(rec.start) {
+			t.Error("the first byte should be stamped at the write")
+		}
+		if len(spy.headers) != 1 || spy.headers[0] != http.StatusCreated {
+			t.Errorf("the caller should get one status line, got %v", spy.headers)
+		}
+	})
+	t.Run("nothing written is an implicit 200", func(t *testing.T) {
+		rec := &statusRecorder{ResponseWriter: httptest.NewRecorder(), start: time.Now()}
+		status, first := rec.result()
+		if status != http.StatusOK {
+			t.Errorf("status = %d, want Go's implicit 200", status)
+		}
+		if first.Before(rec.start) {
+			t.Error("the first byte of nothing should still be stamped after the request began")
+		}
+	})
+	t.Run("flushing reaches the writer underneath", func(t *testing.T) {
+		spy := &flushSpy{ResponseWriter: httptest.NewRecorder()}
+		rec := &statusRecorder{ResponseWriter: spy, start: time.Now()}
+		rec.Flush()
+		if err := http.NewResponseController(rec).Flush(); err != nil {
+			t.Fatalf("ResponseController should reach through: %v", err)
+		}
+		if spy.flushes != 2 {
+			t.Errorf("flushes = %d, want 2: the proxy streams through this path", spy.flushes)
+		}
+	})
 }
 
 // --- a node that is running but has not answered yet -----------------------
