@@ -39,7 +39,9 @@ One name is not a node: `--node gateway` reads the fleet's own gateway — see
 `gateway` is a reserved name no fleet file can give a node, and
 `--node gateway` reads the fleet's gateway's own output: the deployed gateway
 function's log group, the same log the [dashboard](dashboard.md)'s gateway
-card streams.
+card streams. Every routed request leaves one line there —
+[the fields it carries](gateway.md#reading-the-gateway-s-logs) describe each
+request without ever quoting it.
 
 ```sh
 spinloop logs --node gateway --fleet ./fleet.yaml
