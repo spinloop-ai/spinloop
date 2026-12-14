@@ -47,19 +47,28 @@ type itemSpec struct {
 	// model is the model the item's agent runs against; empty takes the
 	// fixtures' default, so a spec that does not care need not name one.
 	model string
+	// workflow names a workflow the item runs instead of its own
+	// instructions: an item carries exactly one of the two.
+	workflow string
 	// extra are additional field lines, already indented two spaces.
 	extra []string
 }
 
 func (s itemSpec) render() string {
-	if s.instr == "" {
+	if s.instr == "" && s.workflow == "" {
 		s.instr = "do"
 	}
 	if s.model == "" {
 		s.model = "org/m"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "- id: %s\n  instructions: %s\n  dir: %s\n  model: %s", s.id, s.instr, s.dir, s.model)
+	fmt.Fprintf(&b, "- id: %s\n", s.id)
+	if s.workflow != "" {
+		fmt.Fprintf(&b, "  workflow: %s\n", s.workflow)
+	} else {
+		fmt.Fprintf(&b, "  instructions: %s\n", s.instr)
+	}
+	fmt.Fprintf(&b, "  dir: %s\n  model: %s", s.dir, s.model)
 	for _, line := range s.extra {
 		b.WriteString("\n" + line)
 	}

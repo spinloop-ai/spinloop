@@ -16,7 +16,7 @@ func workListWithLoop(t *testing.T, h *fakeHarness, rec *launchRecorder, content
 	store := newMemStore(t)
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	d.start = rec.start
-	wl, err := NewWorkList(path, store, d, "http://gateway:4000", nil)
+	wl, err := NewWorkList(path, store, d, "http://gateway:4000", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
