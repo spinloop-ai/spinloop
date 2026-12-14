@@ -64,15 +64,13 @@ launches goes through the same backend, not a choice per node or per item.
 
 ### Requirement: The bare backend
 
-
 The bare backend SHALL run an admitted item's harness as a process on the
-factory's own host, in its own process group, working in a
-`workspace` subdirectory of the item's own directory (created fresh on
-every launch, if it is not already there), its config the harness's own
-host config file, written with the gateway's provider before the launch the
-way it always has been. Stopping the item SHALL stop the process group:
-the polite signal first, then, where the grace runs out, the hard end.
-
+factory's own host, in its own process group, working in a `workspace`
+subdirectory of the item's own directory — the attempt's scratch,
+mirrored fresh from the item's workspace store at every launch. Its
+config is the harness's host config file, written with the gateway's
+provider before the launch. Stopping the item SHALL stop the process
+group: the polite signal first, then the hard end where grace runs out.
 
 #### Scenario: An item runs as a bare process
 
@@ -80,6 +78,12 @@ the polite signal first, then, where the grace runs out, the hard end.
 - **THEN** the harness runs as a process on the factory's host,
   working in the item's own `workspace` subdirectory, its inference
   pointed at the gateway
+
+#### Scenario: The retry starts from the store, not the wreck
+
+- **WHEN** a bare item's attempt dies mid-edit and is retried
+- **THEN** the retried agent works a scratch re-mirrored from the store,
+  without the wreck's half-written files
 
 ### Requirement: The docker backend
 
@@ -164,8 +168,9 @@ The provider block a dispatch writes SHALL be keyed and named by the
 gateway, under the same key and display shape a launch routed through the
 same gateway is configured under, so a second gateway gets its own block and
 no dispatch leaves a per-node block behind. The block's model SHALL be the
-item's model: the item decides what the agent asks for, and the gateway
-routes.
+item's effective model — the item's own, or the run's default where the
+item names none: the item decides what the agent asks for where it may,
+and the gateway routes.
 
 #### Scenario: A dispatch is configured under its gateway
 
@@ -178,8 +183,8 @@ routes.
 #### Scenario: A second gateway keeps its own block
 
 - **WHEN** a run against a second gateway dispatches an item
-- **THEN** the second gateway's block is written alongside the first's, and
-  neither overwrites the other
+- **THEN** the second gateway's block is written alongside the first's,
+  and neither overwrites the other
 
 ### Requirement: The agentcore backend
 
@@ -199,17 +204,22 @@ it.
 
 ### Requirement: A missing project, harness, or deployment fails the command
 
-The agentcore backend's project, harness name and recorded deployment are
-checked before the run works an item: a missing project, a missing harness
-name, or a project with no recorded deployment SHALL fail the command.
+The agentcore backend's project, harness name, recorded deployment, and
+model are checked before the run works an item: a missing project, a
+missing harness name, a project with no recorded deployment, or a run
+whose factory.yaml sets no `model:` SHALL fail the command. The model is
+required because the deployed harness asks for the one model it was
+deployed with, and factory.yaml's `model:` is the run's only word on
+which that is.
 
 #### Scenario: A missing project, harness, or deployment fails the command before an item is worked
 
 - **WHEN** the operator runs the command with `--dispatch agentcore` and no
   project configured, or a project directory that does not exist, or no
-  harness name configured, or a project with no recorded deployment
+  harness name configured, or a project with no recorded deployment, or a
+  factory.yaml that sets no `model:`
 - **THEN** the command fails before it works an item, naming the project
-  directory, the harness name, the deployment, and the fix
+  directory, the harness name, the deployment, the model, and the fix
 
 ### Requirement: The agentcore backend resolves the deployed harness
 
@@ -227,12 +237,13 @@ deployment targets record.
 
 ### Requirement: An agentcore item runs as one invocation
 
-Each admitted item SHALL run as one `InvokeHarness` on the data plane: the
-item's instructions as the prompt, a fresh session per item, the harness's own
-deployed configuration carrying the run. The node's model is NOT applied to
-the harness, and the item's workspace is NOT used as the agent's working
-directory (nothing runs there). The startup and shutdown scripts and the
-factory.yaml `env` SHALL NOT apply — there is no local process to wrap.
+Each admitted item SHALL run as one `InvokeHarness` on the data plane per
+step it runs: the step's instructions as the prompt — the item's, where it
+names no workflow — under a fresh session, under the harness's deployed
+configuration. The session's working directory is the attempt's scratch,
+provisioned from the workspace store and synced back per that
+capability's contract, and the step's prompt SHALL name it. Startup and
+shutdown scripts and factory.yaml `env` SHALL NOT apply.
 
 #### Scenario: An item runs on the deployed harness
 
@@ -241,11 +252,27 @@ factory.yaml `env` SHALL NOT apply — there is no local process to wrap.
   as the prompt, under a fresh session, and the invocation's transcript is
   the item's kept log
 
+#### Scenario: A workflow item's steps each invoke the harness
+
+- **WHEN** the run admits a workflow item under the agentcore backend
+- **THEN** each step runs as its own invocation, in order, with that
+  step's instructions as its prompt
+
+#### Scenario: The step names its directory
+
+- **WHEN** an agentcore step's session mirrors a scratch to
+  `/workspace/add-retry`
+- **THEN** the step's prompt names `/workspace/add-retry` as the place to
+  work
+
 ### Requirement: The agentcore item's log is the invocation's JSON
 
-The item's kept log SHALL be the invocation's JSON — the session, how the
-agent's turn ended, its usage and latency, and the turn's transcript — the
-shape the AgentCore CLI's own invoke renders.
+Each step's kept output SHALL be the invocation's JSON — the session, how
+the agent's turn ended, its usage and latency, and the turn's transcript —
+the shape the AgentCore CLI's own invoke renders. The item's kept log — the
+one the work list API answers, as the work-workflows capability requires —
+shows the steps' invocations' JSON in step order, where the item names a
+workflow.
 
 #### Scenario: The kept log is the invocation's JSON
 
@@ -253,6 +280,12 @@ shape the AgentCore CLI's own invoke renders.
 - **THEN** the item's kept log carries the invocation's JSON: the session,
   how the agent's turn ended, its usage and latency, and the turn's
   transcript
+
+#### Scenario: A workflow item's log shows each step's JSON in order
+
+- **WHEN** a workflow item has run two steps under the agentcore backend
+- **THEN** the item's kept log carries the first step's invocation's JSON
+  followed by the second's
 
 ### Requirement: Stopping an agentcore item ends the local invocation
 
@@ -281,13 +314,11 @@ item and the cause, the rest of the backlog going on.
 
 ### Requirement: The official agent image
 
-
 Spinloop SHALL publish an image the docker backend's containers run from,
 carrying opencode, Pi and strands' one-shot forms and the runtimes
 they need, the `gh` CLI, and none of any operator's own harness configuration: a
 container from it, before the docker backend mounts a launch's config in,
 has no provider configured.
-
 
 #### Scenario: The image carries no baked-in configuration
 
@@ -302,11 +333,15 @@ has no provider configured.
 
 ### Requirement: Configuring the factory with factory.yaml
 
+`spinloop factory` SHALL read `factory.yaml` beside the items file by
+default, or the file `--factory-config` names where the flag is given;
+where neither the named file nor the default is present, the run SHALL
+proceed exactly as it does without one.
 
-`spinloop factory` SHALL read `factory.yaml` beside the items file by default, or the file `--factory-config` names where the flag is given; where neither the named file nor the default is present, the run SHALL proceed exactly as it does without one.
-
-The file MAY carry a `dispatch`, naming the backend the way `--dispatch` does — see "Choosing the dispatch backend" for how the two are reconciled.
-
+The file MAY carry a `dispatch`, naming the backend the way `--dispatch`
+does — see "Choosing the dispatch backend" for how the two are
+reconciled — and a `workspace` section naming the workspace store,
+independently of the dispatch.
 
 #### Scenario: No factory.yaml changes nothing
 
@@ -324,11 +359,9 @@ The file MAY carry a `dispatch`, naming the backend the way `--dispatch` does �
 
 ### Requirement: The harness named in factory.yaml
 
-
 An explicit `--harness` flag SHALL win over a `harness` in the file.
 
 The file MAY carry a `harness`, naming the harness the way `--harness`/`-H` does; an explicit `--harness` wins over it outright, and where neither says anything the harness is resolved the way it always has been (the `HARNESS` environment variable, then the stored preference, then the default).
-
 
 #### Scenario: factory.yaml names the harness
 
@@ -345,9 +378,7 @@ The file MAY carry a `harness`, naming the harness the way `--harness`/`-H` does
 
 ### Requirement: baseDir resolves item directories
 
-
 The file MAY carry a `baseDir`: an item's own `dir`, where it is not already absolute, SHALL resolve against it rather than the directory the factory command happens to be started from; a relative `baseDir` itself resolves against `factory.yaml`'s own directory.
-
 
 #### Scenario: factory.yaml's baseDir resolves a relative item dir
 
@@ -364,11 +395,9 @@ The file MAY carry a `baseDir`: an item's own `dir`, where it is not already abs
 
 ### Requirement: Environment entries and scripts in factory.yaml
 
-
 The file MAY carry an `env` map, each entry added to every launch's environment, under both backends alike.
 An entry naming the variable the resolved token is presented under SHALL be refused, naming it, before the command works an item.
 The file MAY also carry `startup` and `shutdown`, each a multiline shell script — see "The startup and shutdown scripts".
-
 
 #### Scenario: factory.yaml's env reaches the launch
 
@@ -472,19 +501,27 @@ the order they ran: startup's, then the harness's, then shutdown's.
 
 ### Requirement: An item's own copy of its log
 
-
 Once an admitted item's agent has ended — whatever the outcome — its kept
-log SHALL also be copied into the item's own directory, under every
-backend alike. This copy is not live: while the agent runs, the item's
-kept log beside the items file is the one that streams; the item
-directory's own copy is written once, after the agent ends.
-
+log SHALL also be carried into the item's own directory, under every backend
+alike. This copy is not live: while the agent runs, the item's kept log
+beside the items file is the one that streams; for a plain item the copy is
+written once, after the agent ends. Where the item names a workflow, the
+copy carries the workflow's output in step order, rewritten each time a
+step's agent ends.
 
 #### Scenario: The log is copied once the agent ends
 
-- **WHEN** an admitted item's agent ends, under any backend
-- **THEN** the item's own directory carries a copy of the item's kept
-  log, matching it
+- **WHEN** an admitted item naming no workflow's agent ends, under any
+  backend
+- **THEN** the item's own directory carries a copy of the item's kept log,
+  matching it
+
+#### Scenario: A workflow item's copy carries every finished step's output
+
+- **WHEN** a workflow item's first step ends, under any backend
+- **THEN** the item's own directory carries a copy of the item's kept log
+  holding the first step's output, and after the second step ends the copy
+  holds both steps' output in order
 
 ### Requirement: The concurrency the run works at
 
@@ -528,3 +565,23 @@ SHALL admit without a declared bound.
   of zero, a negative number, or something that is not a whole number, or a
   tag key that is not a `key=value` pair
 - **THEN** the command fails, naming the entry, before it works an item
+
+### Requirement: The deployed harness speaks only its deployed model
+
+Under the agentcore backend the deployed harness asks the gateway for the
+model `runtime deploy` baked into it, and no item changes what the
+session requests. Where the run's default stands, an item naming another
+model SHALL be run under the default with a warning naming both models;
+an item naming the same model SHALL pass unheard.
+
+#### Scenario: An item's different model is warned over, not followed
+
+- **WHEN** an agentcore run whose factory.yaml sets `model: qwen3-27b`
+  admits an item naming `llama-70b`
+- **THEN** the item runs on `qwen3-27b` — the harness's name — and the
+  run warns naming the item, both models, and factory.yaml
+
+#### Scenario: Agreement needs no words
+
+- **WHEN** the same run admits an item naming `qwen3-27b`
+- **THEN** the item runs and the run says nothing of models

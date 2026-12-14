@@ -35,13 +35,13 @@ factory's work list API.
 
 ### Requirement: Every subcommand SHALL take a `--url` flag
 
-Every subcommand SHALL take a `--url` flag naming the API's base address, else
-resolve it from the `SPINLOOP_WORK_API_URL` environment variable — the flag
-winning where both are given. It SHALL present the API's token as a bearer on
-every request — from `--api-token`, else `--api-token-file`, else the
-`SPINLOOP_WORK_API_TOKEN` environment variable. A subcommand naming no address
-SHALL fail before calling the API, naming the `--url` flag and the
-`SPINLOOP_WORK_API_URL` environment variable.
+Every subcommand SHALL take a `--url` flag naming the API's base address,
+else resolve it from the `SPINLOOP_WORK_API_URL` environment, else from
+that variable in the working directory's `.env`. It SHALL present the
+API's token as a bearer on every request, resolving it the same way from
+the token flags, the `SPINLOOP_WORK_API_TOKEN` environment, and the same
+`.env`. A subcommand naming no address SHALL fail before calling the API,
+naming all three of its sources.
 
 #### Scenario: Two token flags at once
 
@@ -53,6 +53,19 @@ SHALL fail before calling the API, naming the `--url` flag and the
 - **WHEN** the operator runs a work command with both `--url` and the
   `SPINLOOP_WORK_API_URL` environment set
 - **THEN** the command calls the API `--url` names
+
+#### Scenario: The project's .env feeds a command run beside it
+
+- **WHEN** the operator runs a work command from a directory whose `.env`
+  sets `SPINLOOP_WORK_API_URL` and `SPINLOOP_WORK_API_TOKEN`, and the
+  environment sets neither
+- **THEN** the command calls that address with that bearer
+
+#### Scenario: An exported value outranks the .env
+
+- **WHEN** the operator exports the address or token and the working
+  directory's `.env` says otherwise
+- **THEN** the exported values are used: the file fills only gaps
 
 ### Requirement: The commands SHALL be clients of the
 
@@ -183,16 +196,22 @@ that holds them.
 
 `spinloop work list` SHALL read the API's list and show every item the run
 holds with its record, in the file's order: each item's id, its state —
-backlog, running, done or failed — the model it runs against, and when it
-started and ended. An item with no record SHALL show as backlog.
+backlog, running, done or failed — the model it runs against, the step an
+item naming a workflow is on, and when it started and ended. An item with
+no record SHALL show as backlog, and one naming no workflow shows no step.
 
 #### Scenario: Every item shows its state
 
 - **WHEN** the API's list carries items the run records running, done, failed
   and not at all
-- **THEN** the list shows them, in the file's order, each with the model it
-  runs against, running with its start, done and failed with their ends, and
-  the unrecorded one backlog
+- **THEN** the list shows them, in the file's order, running with its model
+  and start, done and failed with their ends, and the unrecorded one backlog
+
+#### Scenario: A workflow item shows its step
+
+- **WHEN** the API's list carries a workflow item running its second step
+- **THEN** the list shows the item with its second step, and an item naming
+  no workflow shows no step
 
 #### Scenario: A piped run gets plain lines
 
@@ -206,7 +225,9 @@ The command's output SHALL be plain lines a program can consume, one per
 item, and decoration SHALL be drawn only where there is a terminal to draw
 it on: there, the columns SHALL line up as a table, each column as wide as
 its widest value including the heading, and the table SHALL open with a
-heading row naming the columns. `ls` SHALL be an alias of list.
+heading row naming the columns. The table's columns SHALL be ID, STATE,
+STEP, NODE, STARTED and ENDED; the plain line carries the same facts, tab
+separated. `ls` SHALL be an alias of list.
 
 #### Scenario: A terminal gets a heading and aligned columns
 
@@ -214,6 +235,20 @@ heading row naming the columns. `ls` SHALL be an alias of list.
   than a value already shown in that column
 - **THEN** the table opens with a heading row naming the columns, and every
   row's columns still line up under it
+
+#### Scenario: The step column lines up
+
+- **WHEN** the table carries a workflow item whose step name is longer than
+  the STEP heading
+- **THEN** the STEP column is as wide as its widest value, and every row's
+  columns still line up
+
+#### Scenario: A piped line carries the step
+
+- **WHEN** the operator pipes the list into another program, and it carries a
+  workflow item
+- **THEN** the line carries the item's step as a tab-separated field, and an
+  item naming no workflow carries a dash there
 
 #### Scenario: The alias works
 

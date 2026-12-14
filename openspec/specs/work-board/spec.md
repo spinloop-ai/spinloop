@@ -70,12 +70,12 @@ selected card's neighbourhood rather than drop cards silently.
 ### Requirement: The card tells the item's situation
 
 Each card SHALL show its item's id and its instructions, clipped to the
-card's width rather than wrapped, and its priority where the item has one.
-A running card SHALL also show the model it runs against and the time since
-it started, counted up as it is watched. A card's state SHALL be told by the
-colour that reports it — the amber of running, the green of done, the red of
-failed — as the work list colours the same state, and never by the brand
-accent.
+card's width rather than wrapped, and its priority where it has one. An item
+naming a workflow SHALL show its current step in place of instructions: its
+name and position among the steps. A running card SHALL also show the model
+it runs against and the time since it started. A card's state SHALL be told
+by the colour that reports it — amber for running, green for done, red for
+failed — never the brand accent.
 
 #### Scenario: Long instructions are clipped, not wrapped
 
@@ -96,14 +96,28 @@ accent.
 - **THEN** each carries the colour the work list gives that state, and no
   card is coloured with the accent for its state
 
+#### Scenario: A workflow card shows its step
+
+- **WHEN** the board draws a card for an item naming a workflow, running its
+  second step of three
+- **THEN** the card shows the second step's name and its position among the
+  item's steps, in place of instructions
+
+#### Scenario: A workflow card between steps shows the next step
+
+- **WHEN** a workflow item's step has ended and its next step has not been
+  admitted
+- **THEN** the card shows the next pending step's name and position
+
 ### Requirement: The selection and the item's detail
 
 The operator SHALL move the selection between cards with the arrow keys —
 between columns sideways, within a column up and down — and the board SHALL
 mark the selected card with the brand accent alone. Enter SHALL open that
-item's detail: its instructions — wrapped to the frame's width rather than
-clipped — its directory, its tags, every time its record carries, and, where
-it failed, the reason, likewise wrapped rather than cut at the edge.
+item's detail: its instructions, directory, tags, every time its record
+carries, and, where it failed, the reason — each wrapped to the frame's
+width. Where the item names a workflow, the detail SHALL show its steps
+instead: each step's name, state and times, in order.
 
 #### Scenario: The detail shows the whole item
 
@@ -120,6 +134,12 @@ it failed, the reason, likewise wrapped rather than cut at the edge.
 - **THEN** the frame closes inside the terminal with its keys on screen,
   what does not fit is replaced by a note counting its rows, and nothing
   falls past the bottom edge unseen
+
+#### Scenario: The detail of a workflow item shows its steps
+
+- **WHEN** the operator opens the detail of an item naming a workflow
+- **THEN** the detail shows each step's name, state and timings, in
+  the workflow's order, in place of a single set of instructions
 
 ### Requirement: The detail SHALL keep its frame inside
 
@@ -242,13 +262,13 @@ card that is not running, and set the priority of any card.
 
 ### Requirement: The board adds an item
 
-The operator SHALL be able to add an item to the run's work list without
-leaving the board: a key SHALL open a form over the board showing the item's
-six fields — its id, instructions, working directory, model, tags, and
-priority — marking the four the item cannot do without, and keeping the
+The operator SHALL be able to add an item without leaving the board: a key
+opens a form over the board showing the item's six fields — id,
+instructions, working directory, model, tags, priority — marking the three
+it cannot do without, the model the run's to default, and keeping the
 field that takes keystrokes visibly the selected one. The form SHALL not
-pause the board behind it: reads keep their cadence, and the selection keeps
-its place until the form closes.
+pause the board behind it: reads keep their cadence, and the selection
+keeps its place until the form closes.
 
 #### Scenario: An item is added end to end
 

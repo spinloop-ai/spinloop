@@ -13,14 +13,10 @@ it dispatches to.
 
 ### Requirement: The factory command
 
-
-
 `spinloop factory` SHALL run as a long-running foreground process, the
 way `spinloop gateway` and `spinloop serve` do: its lifecycle is the
 process's, and it is a top-level command beside them. It SHALL take the
 address of a fleet's gateway and the path of its work items file.
-
-
 
 #### Scenario: A gateway and an items file drive the command
 
@@ -39,15 +35,11 @@ address of a fleet's gateway and the path of its work items file.
 
 ### Requirement: The behaviour described here SHALL apply
 
-
-
 The behaviour described here SHALL apply. The gateway's address comes from
 an explicit flag, or — where no flag is given — from the `gateway` section
 of a fleet file, the one an explicit fleet flag or `SPINLOOP_FLEET` names or
 the file in the working directory; the flag, where given, wins. The items
 file is a flag with a default of `./work.yaml` in the working directory.
-
-
 
 #### Scenario: No gateway anywhere stops the command
 
@@ -58,16 +50,12 @@ file is a flag with a default of `./work.yaml` in the working directory.
 
 ### Requirement: It SHALL authenticate to the gateway with
 
-
-
 It SHALL authenticate to the gateway with a bearer token resolved the way
 the fleet file's gateway section resolves one: a flag naming the environment
 variable, defaulting to `OPENAI_API_KEY` — the section's own variable where
 the gateway comes from the file and the flag was not given — and, where the
 gateway comes from the file, the value read from the process environment
 first, then the `.env` beside the fleet file.
-
-
 
 #### Scenario: An unreachable gateway stops the command
 
@@ -78,15 +66,11 @@ first, then the `.env` beside the fleet file.
 
 ### Requirement: The fleet file, where the command reads
 
-
-
 The fleet file, where the command reads it, is read for the gateway's
 address and the token's variable and nothing else: no node fact in it
 reaches the run, and the gateway is the run's only view of the fleet. Where
 neither a flag nor a readable fleet file's section names a gateway, the
 command SHALL fail before it works an item, naming the flag and the file.
-
-
 
 #### Scenario: A loopback API takes no token
 
@@ -97,15 +81,11 @@ command SHALL fail before it works an item, naming the flag and the file.
 
 ### Requirement: A
 
-
-
 A gateway it cannot reach, or will not authenticate it to, SHALL stop the
 command with a message naming the gateway. The command SHALL take a
 `--create-item-dirs` flag, defaulting to false: where it is set, the
 factory creates an item's missing directory before launching its agent;
 where it is not, a missing directory fails the item.
-
-
 
 #### Scenario: A non-loopback API without a token refuses
 
@@ -115,13 +95,9 @@ where it is not, a missing directory fails the item.
 
 ### Requirement: The command SHALL take a `--listen` flag
 
-
-
 The command SHALL take a `--listen` flag, defaulting to loopback port 4010:
 where it is set, the factory serves the work list API on that address
 for the life of the run.
-
-
 
 #### Scenario: The API token is its own
 
@@ -132,15 +108,12 @@ for the life of the run.
 
 ### Requirement: The command SHALL take a `--loopback` flag
 
-
-
-The command SHALL take a `--loopback` flag that selects loopback port 4010:
-it SHALL refuse to run the API on an address that is not loopback unless an
-API token is set, and the API token is a flag or a flag naming the file that
-holds the token — it SHALL resolve the flag first, then the file, and SHALL
-NOT write it anywhere.
-
-
+The command SHALL take a `--loopback` flag selecting loopback port 4010,
+and SHALL refuse to run the API on a non-loopback address unless an API
+token is set. It resolves the token from `--api-token`, `--api-token-file`,
+the `SPINLOOP_WORK_API_TOKEN` environment, and that variable in the `.env`
+beside the factory.yaml the run loaded — the items file's directory where
+none was read — and SHALL NOT write the token anywhere.
 
 #### Scenario: A listen address that conflicts is refused
 
@@ -148,15 +121,25 @@ NOT write it anywhere.
   an address that is not loopback with no token
 - **THEN** the command fails before it works an item, naming the conflict
 
+#### Scenario: The .env beside factory.yaml feeds the token
+
+- **WHEN** an operator runs the command on a non-loopback address with
+  `SPINLOOP_WORK_API_TOKEN` set in the `.env` beside its factory.yaml and
+  nowhere else
+- **THEN** the command serves the API with that token, and the same run
+  with the `.env` removed is refused
+
+#### Scenario: The environment outranks the file
+
+- **WHEN** the variable is exported and the `.env` beside factory.yaml
+  sets it differently
+- **THEN** the exported value is the token: the file fills only a gap
+
 ### Requirement: The behaviour described here SHALL apply. The API
-
-
 
 The behaviour described here SHALL apply. The API token is the
 factory's own: it is distinct from the gateway's token and is not
 inherited from any environment variable the command itself uses.
-
-
 
 #### Scenario: Startup prints the work list on a terminal
 
@@ -168,15 +151,11 @@ inherited from any environment variable the command itself uses.
 
 ### Requirement: Once the work list API is ready
 
-
-
 Once the work list API is ready and before the run's first admission pass,
 the command SHALL print the startup banner — the items file, the gateway,
 the backlog count, and the work list API's address — followed by the work
 list itself, in the form `spinloop work list` prints it: a table where
 standard output is a terminal, plain tab-separated lines otherwise.
-
-
 
 #### Scenario: Startup prints the work list on a pipe
 
@@ -187,14 +166,10 @@ standard output is a terminal, plain tab-separated lines otherwise.
 
 ### Requirement: The
 
-
-
 The list SHALL be the run's own view of the items, the one the work list API
 would answer at that moment, so a restart's recovered state — an item
 already recorded done, failed, or running — shows the way it would show to a
 caller of the API.
-
-
 
 #### Scenario: A restart's recovered state shows at startup
 
@@ -205,12 +180,8 @@ caller of the API.
 
 ### Requirement: Serving the work list API
 
-
-
 The factory SHALL serve a work list API for the life of the run, on the
 address its `--listen` flag names.
-
-
 
 #### Scenario: The run's view answers the list
 
@@ -242,15 +213,11 @@ items file, and the items file stays the source of truth. - `DELETE /<id>`
 
 ### Requirement: The API SHALL answer from the run's
 
-
-
 The API SHALL answer from the run's in-memory view of the items — the same
 view the run's own loop reads and writes — and SHALL NOT re-read the items
 file to answer a request. Where the run writes the items file, the write
 SHALL carry the run's view, and SHALL NOT drop an item the API added or
 remove one it removed.
-
-
 
 #### Scenario: A stopped run's API is gone
 
@@ -258,8 +225,6 @@ remove one it removed.
 - **THEN** the API no longer answers
 
 ### Requirement: The run's loop and the API SHALL
-
-
 
 The run's loop and the API SHALL share one view of the items: an item the
 API adds SHALL be eligible for admission on the loop's next pass, and an
@@ -269,8 +234,6 @@ address that is not loopback, every request SHALL present the run's API
 token or be refused; where it listens on loopback, a request MAY present no
 token and be served.
 
-
-
 #### Scenario: A request without a token is refused off loopback
 
 - **WHEN** the run listens on an address that is not loopback, and a request
@@ -279,14 +242,10 @@ token and be served.
 
 ### Requirement: The factory SHALL log every call the
 
-
-
 The factory SHALL log every call the API answers, once the answer is
 complete: the method, the path, the status the caller was given, and how
 long the call took. A refusal or a fault SHALL be visible in the run's own
 log at its default level, not only in the caller's reply.
-
-
 
 #### Scenario: The loop and the API see one view
 
@@ -296,24 +255,28 @@ log at its default level, not only in the caller's reply.
 
 ### Requirement: Work items
 
-
-
 A work items file SHALL declare a list of items. Each item SHALL carry a
-unique `id`, the instructions its agent is given, the directory the agent
-works in, and the `model` its agent runs against — the name as the fleet's
-gateway serves it. An item MAY carry tags — `key=value` pairs the run's
-concurrency limits count — and a numeric priority, higher first, defaulting
-to last among equals by file order. A duplicate id SHALL be an error naming
-the collision.
-
-
+unique `id`, the instructions its agent is given or the name of a
+`workflow` whose steps the factory runs in their place, the directory
+the agent works in, and a `model` — its own or the run's default. An
+item MAY carry tags — `key=value` pairs the run's concurrency limits
+count — and a numeric priority, higher first, defaulting to last among
+equals by file order. A duplicate id SHALL be an error naming the
+collision.
 
 #### Scenario: A minimal item
 
-- **WHEN** an items file lists an item with an id, instructions, a working
-  directory, a model, and nothing else
+- **WHEN** an items file lists an item with an id, instructions, a
+  working directory, a model, and nothing else
 - **THEN** the item enters the backlog at the lowest priority, counting
   only against the total limit
+
+#### Scenario: An item naming a workflow
+
+- **WHEN** an items file lists an item with an id, a `workflow` naming a
+  defined workflow, a working directory, a model, and no instructions
+- **THEN** the item enters the backlog, and the factory runs its steps the
+  way the work-workflows capability requires
 
 #### Scenario: An item's model is what it runs against
 
@@ -324,44 +287,55 @@ the collision.
 #### Scenario: Duplicate ids are rejected
 
 - **WHEN** an items file lists two items with the same id
-- **THEN** the command fails, naming the duplicated id, and works no item
+- **THEN** the command fails, naming the duplicated id, and works no
+  item
+
+#### Scenario: Priority defaults to file order among equals
+
+- **WHEN** two items carry no priority
+- **THEN** the one earlier in the file runs first
 
 ### Requirement: An item whose instructions or working directory
 
-
-
-An item whose instructions, working directory, or model is missing SHALL be
-an error naming the item. An item that names no tags counts only against the
-total limit. A file the factory cannot parse SHALL stop the command naming
-the file, working no item.
-
-
+An item carrying neither `instructions` nor `workflow`, or one whose
+working directory is missing, SHALL be an error naming the item. An item
+naming no model is the run's to resolve; one neither it nor the run can
+name is refused naming the item and both places the operator can set it.
+An item that names no tags counts only against the total limit. A file
+the factory cannot parse SHALL stop the command naming the file, working
+no item.
 
 #### Scenario: An item with no model is refused
 
 - **WHEN** an items file lists an item with an id, instructions, and a
-  working directory and no model
-- **THEN** the command fails, naming the item, and works no item
+  working directory and no model, and the run's factory.yaml sets no
+  default
+- **THEN** the command fails, naming the item, its item field, and
+  factory.yaml, and works no item
 
 #### Scenario: A new item in the file enters the backlog
 
 - **WHEN** the items file gains an item the factory has not seen, while
   it runs
-- **THEN** the item enters the backlog and is eligible for admission on the
-  next pass
+- **THEN** the item enters the backlog and is eligible for admission on
+  the next pass
+
+#### Scenario: An item carrying both runs with its brief on the first step
+
+- **WHEN** an item carries `instructions` and `workflow` at once
+- **THEN** the item runs the workflow: the first step's agent is given
+  the step's own instructions with the item's appended, and every later
+  step is given its own alone
 
 ### Requirement: Admitting items under the limits
 
-
-
-The factory SHALL admit an item to run only while every limit the item
-counts against has room: the total the run's own config declares, against
-the items it has in flight, and each per-tag limit it declares, against the
-items it has in flight that carry that tag. An item counts against every
-tag it carries, and against the total. Where the run declares no limits, the
-factory admits without a declared bound.
-
-
+The factory SHALL admit an item only while every limit it counts against has
+room: the total the run declares, against items in flight, and each per-tag
+limit, against in-flight items carrying that tag. A workflow item counts
+against the total and the effective tags of its in-flight step, and only
+while that step runs; between steps it counts against nothing, and its next
+step is admitted through the same machinery. Where the run declares no
+limits it admits without a bound.
 
 #### Scenario: The total bounds the in-flight
 
@@ -374,15 +348,25 @@ factory admits without a declared bound.
 - **THEN** a third item carrying it waits, while an item carrying no such
   tag may still be admitted
 
+#### Scenario: A step's own tags pace its step
+
+- **WHEN** a workflow item's step declares tags the item's own tags do not
+  name, and the limit on one of them is full
+- **THEN** that step waits, paced as a carrying item, while the item's
+  untagged steps are paced under the total alone
+
+#### Scenario: A workflow item counts only while its step runs
+
+- **WHEN** a workflow item's step has ended and its next step has not been
+  admitted
+- **THEN** the item counts against no limit, and another item may be
+  admitted in its place
+
 ### Requirement: The behaviour described here SHALL apply. Admitted items
-
-
 
 The behaviour described here SHALL apply. Admitted items run no further than
 the limits allow at once: when an item finishes, another may be admitted on
 the next pass.
-
-
 
 #### Scenario: Finishing frees a slot
 
@@ -397,16 +381,13 @@ the next pass.
 
 ### Requirement: Running an item
 
-
-
 An admitted item SHALL run as a one-shot agent: the active harness, in its
-non-interactive single-task form, given the item's instructions, working in
-a `workspace` subdirectory of the item's own directory, with its inference
-pointed at the gateway and the model the item names.
-The agent's output SHALL be kept, per item, beside the items file, so a
-finished or failed item can be read after the fact.
-
-
+non-interactive single-task form, given the instructions of the work it is
+to do — the item's, or where it names a workflow the step it is to run's —
+working in a `workspace` subdirectory of the item's own directory, with its
+inference pointed at the gateway and the model the item names. A workflow
+item SHALL run one step at a time. The agent's output SHALL be kept beside
+the items file, per item or per step.
 
 #### Scenario: An admitted item runs against the gateway
 
@@ -420,9 +401,13 @@ finished or failed item can be read after the fact.
 - **WHEN** an admitted item's directory does not exist
 - **THEN** the item is failed, naming it, and other items still run
 
+#### Scenario: A workflow item's step runs against the gateway
+
+- **WHEN** the factory admits a workflow item's step
+- **THEN** the step's agent runs in the item's `workspace` subdirectory,
+  one-shot, with its inference pointed at the gateway and the item's model
+
 ### Requirement: The factory SHALL
-
-
 
 The factory SHALL verify the item's directory exists before it launches
 the agent; an item whose directory is missing SHALL be failed, naming the
@@ -430,8 +415,6 @@ item, and the rest of the backlog SHALL go on. Where the command was given
 `--create-item-dirs`, the factory SHALL create the missing directory
 instead, and the item SHALL go on to launch; a directory it cannot create
 SHALL fail the item, naming the item and the cause.
-
-
 
 #### Scenario: A missing directory is created where the command says to
 
@@ -447,16 +430,13 @@ SHALL fail the item, naming the item and the cause.
 
 ### Requirement: Item lifecycle and state
 
-
-
 Each item SHALL move from the backlog to running to a finished end: done,
-where its agent ended successfully, or failed, where it did not, or where it
-could not be launched. The factory SHALL keep this state beside the
-items file, so that on starting it sees which items are done and which are
-failed, and treats an item it last left running as failed, naming the
-interruption, rather than re-running it.
-
-
+where its work ended successfully — for a workflow item, where its last step
+did — or failed, where a step did not, or where it could not be launched.
+The factory SHALL keep this state beside the items file, so that on starting
+it sees which items are done and which are failed, and treats an item it
+last left running as failed, not re-run. A workflow item is the exception: a
+restart resumes it at its first step not done.
 
 #### Scenario: An item's ends are recorded
 
@@ -466,32 +446,41 @@ interruption, rather than re-running it.
 
 #### Scenario: A restart does not re-run an item
 
-- **WHEN** the factory starts again and its state says an item was
-  running when it last stopped
-- **THEN** that item is recorded failed, naming the interruption, and is not
-  re-run
+- **WHEN** the factory starts again and its state says an item naming no
+  workflow was running when it last stopped
+- **THEN** that item is recorded failed, naming the interruption, and is
+  not re-run
+
+#### Scenario: A restart resumes a workflow item
+
+- **WHEN** the factory starts again and its state says an item naming a
+  workflow was running when it last stopped
+- **THEN** the item resumes at its first step not done, and is not recorded
+  failed
 
 ### Requirement: An item that fails SHALL NOT be
 
-
-
 An item that fails SHALL NOT be retried on its own: it stays failed until
-the operator acts. On a clean interrupt, the factory SHALL stop the
-agents it launched and put their items back in the backlog, so no work is
-lost and none runs twice.
-
-
+the operator acts. On a clean interrupt, the factory SHALL stop the agents it
+launched and put their items back in the backlog, so no work is lost and none
+runs twice. Where an item names a workflow, its completed steps stand
+recorded: the item returns to the backlog at its first step not done, and no
+completed step runs twice, as the work-workflows capability requires.
 
 #### Scenario: A clean interrupt loses no work
 
 - **WHEN** the operator interrupts a running factory
-- **THEN** its agents are stopped, their items return to the backlog, and the
-  next start picks them up again
+- **THEN** its agents are stopped, their items return to the backlog, and
+  the next start picks them up again
+
+#### Scenario: An interrupted workflow item keeps its completed steps
+
+- **WHEN** the operator interrupts a workflow item running a step after its
+  first
+- **THEN** the item returns to the backlog with its completed steps standing
+  done, and the next start runs the step it was on
 
 ### Requirement: What the factory does not do
-
-
-
 
 The factory SHALL NOT start an engine on a node — that is the gateway's
 behaviour for a request it holds. It SHALL NOT read the fleet's topology or
@@ -500,9 +489,6 @@ NOT publish an item's result anywhere beyond keeping the agent's output
 beside the items file. It SHALL NOT hold a fleet file or any credential but
 the gateway's token. Its limits SHALL bound how many items it admits, not
 which node serves each request.
-
-
-
 
 #### Scenario: The factory never starts a node
 
@@ -526,16 +512,12 @@ which node serves each request.
 
 ### Requirement: The run drops a record the file no longer carries
 
-
-
 The items file is the set of items the run works, so a record the file no
 longer carries SHALL NOT stand: where an item has gone out of the file — by
 an external edit, or by `spinloop work remove` — and is not in flight, the
 run SHALL drop its record from the state on its pass, so the state holds no
 record of an item the file has let go, and an id the file has let go can be
 worked again where its record has stood ended.
-
-
 
 #### Scenario: A removed item's record goes
 
@@ -553,14 +535,10 @@ worked again where its record has stood ended.
 
 ### Requirement: A record of an item still in
 
-
-
 A record of an item still in flight SHALL stand until the item ends, even
 where the file has let it go in the meantime: the agent that is running runs
 to its end, and its record goes with it out of the state once it is no
 longer in flight.
-
-
 
 #### Scenario: A let-go id can be worked again
 
@@ -570,16 +548,13 @@ longer in flight.
 
 ### Requirement: An abort marker stops a running item
 
-
-
 Where a marker for an item stands beside the items file, asking the run to
 abort it, the run SHALL take it up on its pass: the item's agent stopped the
 way a clean interrupt stops it — the polite signal, the grace, then the hard
 end — the item's record removed from the state, and the marker taken up, so
-the item is back in the backlog. The run SHALL NOT admit the item again on
-the pass that took the marker up: the item is eligible on the next pass.
-
-
+the item is back in the backlog. A workflow item's step progress stands: its
+in-flight step is back to pending. The run SHALL NOT admit the item again on
+the pass that took the marker up.
 
 #### Scenario: A marker stops the item
 
@@ -591,16 +566,19 @@ the pass that took the marker up: the item is eligible on the next pass.
 #### Scenario: The pass that aborts does not re-admit
 
 - **WHEN** the run takes up a marker for an item on a pass
-- **THEN** the item is not admitted on that pass, and is eligible on the next
+- **THEN** the item is not admitted on that pass, and is eligible on the
+  next
+
+#### Scenario: An aborted workflow item keeps its completed steps
+
+- **WHEN** a marker stops a workflow item running a step after its first
+- **THEN** the item is back in the backlog with its completed steps standing
+  done, and the marker's item is eligible again at the step it was on
 
 ### Requirement: A marker for an item that is not
 
-
-
 A marker for an item that is not in flight SHALL be taken up without further
 action — the marker goes, and nothing else changes.
-
-
 
 #### Scenario: A marker for an item not in flight
 
@@ -609,14 +587,13 @@ action — the marker goes, and nothing else changes.
 
 ### Requirement: Retrying a failed item through the work list API
 
-
-
 The work list API SHALL serve `POST /v1/items/{id}/retry`, which puts a
 failed item back in the backlog: the item's record is removed from the run's
 view and the state, so the item is backlog, and the run's loop admits it on
-a later pass the way it admits any backlog item.
-
-
+a later pass the way it admits any backlog item. Where the item names a
+workflow, its record is not removed: the failed step is back to pending, the
+steps before it stand done, and the item is back in the backlog at the failed
+step, as the work-workflows capability requires.
 
 #### Scenario: A failed item returns to the backlog
 
@@ -627,12 +604,17 @@ a later pass the way it admits any backlog item.
 #### Scenario: An item that has not failed is refused
 
 - **WHEN** a request retries an item that is running, done, or backlog
-- **THEN** the API answers a conflict naming the item and its state, and
-  the run's view is unchanged
+- **THEN** the API answers a conflict naming the item and its state, and the
+  run's view is unchanged
+
+#### Scenario: A retried workflow item resumes its failed step
+
+- **WHEN** a request retries a workflow item the run records failed at a
+  step after its first
+- **THEN** the item shows backlog to a request that reads the list, its
+  completed steps stand done, and the next admission runs the failed step
 
 ### Requirement: Only a failed item SHALL be
-
-
 
 Only a failed item SHALL be retried: an item recorded done, running, or with
 no record SHALL be refused with a conflict naming the item and its state,
@@ -641,8 +623,6 @@ naming it. The item's fields in the items file SHALL NOT change. The pass
 that handles the request SHALL NOT admit the item before the record is gone,
 and a retried item SHALL be subject to the same matching and limits as any
 backlog item.
-
-
 
 #### Scenario: An unknown id is refused
 
@@ -656,15 +636,11 @@ backlog item.
 
 ### Requirement: Setting an item's priority through the work list API
 
-
-
 The work list API SHALL serve `POST /v1/items/{id}/priority`, which sets the
 priority of the item named: the item's priority is the number the request
 carries — a whole number, negative where the request says so — and the items
 file is re-written with the new priority, carrying the run's view of every
 other item unchanged, the way the add and remove paths rewrite it.
-
-
 
 #### Scenario: An item's priority is set
 
@@ -681,16 +657,12 @@ other item unchanged, the way the add and remove paths rewrite it.
 
 ### Requirement: The run's view SHALL carry the new
 
-
-
 The run's view SHALL carry the new priority too, so the loop's next
 admission pass reads the item at the rank the request set. Only the priority
 SHALL change: the item's id, instructions, working directory and tags SHALL
 NOT change, and the item's record, kept output and position in the file
 SHALL NOT change. The pass that handles the request SHALL NOT admit the item
 before the file and the view carry the change.
-
-
 
 #### Scenario: A negative priority is set
 
@@ -700,15 +672,11 @@ before the file and the view carry the change.
 
 ### Requirement: An id the items file does not
 
-
-
 An id the items file does not carry SHALL be refused as not found, naming
 the id; an id that is carried SHALL be answered where the file carries the
 item regardless of its state — a backlog item, a running one, a done or
 failed one — because the priority is the item's own field, and the admission
 sort reads it wherever the item is backlog again.
-
-
 
 #### Scenario: An unknown id is refused
 
@@ -719,18 +687,18 @@ sort reads it wherever the item is backlog again.
 ### Requirement: The run notes an item's state changes in its kept log
 
 While working an item, every state change the factory makes SHALL be
-appended to the item's kept log as one line prefixed `spinloop: `,
-timestamped, and naming the item, interleaved with the agent's own output.
-The noted changes SHALL include: the item launched, against the model it
-names; the item failed to launch, with the cause; the item ended, done or
-failed with its reason; the item aborted, retried, or put back in the
-backlog; and a restart's recovery recording a left-running item failed.
+appended to the item's kept log as a timestamped `spinloop: ` line,
+interleaved with the agent's own output. The noted changes SHALL include:
+the item launched, against its model; failed to launch, with the cause; the
+item ended, done or failed, with its reason; the item aborted, retried, or
+returned to the backlog; a restart's recovery; and, for a workflow item, the
+step each launch and end belongs to.
 
 #### Scenario: A launched item's log notes the launch
 
 - **WHEN** an item is admitted and its agent launched
-- **THEN** the item's log carries a `spinloop: ` line noting it runs against
-  the model it names
+- **THEN** the item's log carries a `spinloop: ` line noting it runs
+  against the model it names
 
 #### Scenario: A finished item's log notes its end
 
@@ -764,18 +732,29 @@ backlog; and a restart's recovery recording a left-running item failed.
 #### Scenario: The prefix tells the run's lines from the agent's
 
 - **WHEN** the factory notes a state change in an item's log
-- **THEN** the line begins with `spinloop: `, a timestamp, and the item's
-  id, telling it from the agent's own output in the same file
+- **THEN** the line begins with `spinloop: ` and a timestamp, telling it from
+  the agent's own output in the same file
+
+#### Scenario: A workflow item's launch is noted with its step
+
+- **WHEN** a workflow item's step is admitted and its agent launched
+- **THEN** the item's log carries a `spinloop: ` line naming the step, and
+  the model it runs against
+
+#### Scenario: A workflow item's step end is noted with the step
+
+- **WHEN** a workflow item's step's agent ends
+- **THEN** the item's log carries a `spinloop: ` line naming the step, and
+  whether it is done or failed, with the reason where it failed
 
 ### Requirement: The notes' placement is best-effort and in step
 
 Where the item's own directory copy of the log exists, the notes made while
 the run works the item SHALL be appended to it too, so the two stay in step;
 the restart's recovery note is appended to the canonical log beside the items
-file, the one the work list API and `work logs` read, best-effort, before the
-run's own log exists. A note that cannot be written SHALL NOT change the
-item's recorded outcome or stop the run: where the run is logging, the
-failure is carried in the run's own log.
+file, best-effort, before the run's own log exists. A note that cannot be
+written SHALL NOT change the item's recorded outcome or stop the run: where
+the run is logging, the failure is carried in the run's own log.
 
 #### Scenario: The item's own copy stays in step
 
@@ -872,3 +851,50 @@ clean interrupt does — no work lost, none run twice.
   fails as the run ends
 - **THEN** the run takes the clean end the interrupt asks for, and does not
   report the gateway as stopped answering
+
+### Requirement: An added item carries its instructions
+
+The work list API's add path SHALL carry plain items: an item added through
+the API carries its instructions. A request naming a workflow SHALL be
+refused as a bad request, naming that an item naming a workflow enters
+through the items file.
+
+#### Scenario: A request naming a workflow is refused
+
+- **WHEN** a request posts an item that names a workflow
+- **THEN** the API refuses it as a bad request, naming that workflow items
+  enter through the items file, and no item is added
+
+#### Scenario: A plain item is added as before
+
+- **WHEN** a request posts an item carrying its instructions
+- **THEN** the item is added the way the add path has always added it
+
+### Requirement: The run's model default
+
+factory.yaml's `model:` SHALL be the run's default: an item naming no
+model SHALL run under it, and an item neither source can name SHALL be
+refused at intake. The items file SHALL keep a model-less item
+model-less: the run's rewrites of the file carry the authored words, so
+a default another run sets still takes the item.
+
+#### Scenario: An item inherits the run's default
+
+- **WHEN** a run whose factory.yaml sets `model: qwen3-27b` admits an
+  item naming no model
+- **THEN** the item is admitted, listed, and worked under `qwen3-27b`,
+  and the items file on disk still names no model for it
+
+#### Scenario: The default never pins the file
+
+- **WHEN** the run rewrites the items file — an add, a priority change —
+  while a model-less item is resolved under its default
+- **THEN** the file's copy of that item still names no model, and a
+  later run with a different default resolves it under the new one
+
+#### Scenario: No source names one
+
+- **WHEN** an item names no model and the run's factory.yaml sets none
+- **THEN** the item is refused at intake — at startup for a file's item,
+  in the refusal for an added one — naming the item, the item field, and
+  factory.yaml
