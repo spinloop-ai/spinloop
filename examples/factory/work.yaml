@@ -1,7 +1,8 @@
 # A minimal backlog `spinloop factory` works. One item, one directory
 # — pointed at wherever you actually want an agent to work. `model` is what
 # the item's agent runs against, as the gateway serves it: the gateway routes
-# by model, so the item names the one it wants and the run knows no node.
+# by model, so the item names the one it wants and the run knows no node —
+# or names none and follows factory.yaml's `model:`, the run's default.
 # `dir` is the item's own directory: the agent works in its workspace/
 # scratch, which every attempt wipes and mirrors from the item's durable
 # workspace/ store (empty on a clean item's first attempt — see

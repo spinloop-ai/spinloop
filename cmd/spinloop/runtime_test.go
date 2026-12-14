@@ -724,6 +724,21 @@ func TestRuntimeInit_CreatesFactoryYaml(t *testing.T) {
 	if !hc.Workspace.CreateIfNotExists {
 		t.Error("the template should set create-if-not-exists: the deploy stands the bucket up")
 	}
+	// The scaffold shows the design/implement/review shape a first
+	// workflow takes — commented out, an example to uncomment, never a
+	// definition the run imposes.
+	body, err := os.ReadFile("factory.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"design-build:", "name: design", "PLAN.md", "name: implement", "name: review"} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("the template should carry the workflow example %q", want)
+		}
+	}
+	if len(hc.Workflows) != 0 {
+		t.Errorf("the example stays commented: an active workflows section would bind the first item, got %+v", hc.Workflows)
+	}
 	for _, want := range []string{"create-if-not-exists: true"} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("the scaffold should carry %q", want)

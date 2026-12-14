@@ -50,11 +50,15 @@ instructions:
 ```yaml
 - id: add-retry
   workflow: design-build
+  instructions: the parser drops unicode identifiers
   dir: ./parser
 ```
 
-An item carries exactly one of `instructions` and `workflow` — both, or
-neither, is a fault naming the item. The workflow is defined in
+An item with neither `instructions` nor `workflow` is a fault naming the
+item. An item with both runs the workflow with its own instructions
+appended to the first step — the item's brief setting the context the
+whole sequence works in, while every step after the first carries its
+definition alone. The workflow is defined in
 factory.yaml — beside the items file by default, or the one
 `--factory-config` names — and an item naming a workflow the definitions
 do not define fails the command at startup, naming the item and the name.

@@ -22,7 +22,12 @@ import (
 // `spinloop factory`: an explicit flag wins over the file's field,
 // field by field.
 type FactoryConfig struct {
-	Env map[string]string `yaml:"env"`
+	// Path is the file this config was read from — empty where no file
+	// was read at all. The run's `.env` sits beside it: the work list
+	// API's token falls back to it the way the fleet file's tokens do.
+	// Set by LoadFactoryConfig; never authored.
+	Path string            `yaml:"-"`
+	Env  map[string]string `yaml:"env"`
 	// Workflows are the factory's named workflows: a map of workflow name
 	// to an ordered list of steps, each a name, its instructions, and
 	// optional tags. An item naming one of them runs the steps in its
@@ -247,6 +252,7 @@ func LoadFactoryConfig(flagPath, itemsPath string) (FactoryConfig, error) {
 	if cfg.BaseDir != "" && !filepath.IsAbs(cfg.BaseDir) {
 		cfg.BaseDir = filepath.Join(filepath.Dir(path), cfg.BaseDir)
 	}
+	cfg.Path = path
 	return cfg, nil
 }
 

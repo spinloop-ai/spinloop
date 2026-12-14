@@ -51,6 +51,18 @@ type WorkList struct {
 	// directory the same way a launch already does.
 	baseDir string
 
+	// models is the run's model rules — factory.yaml's default and what
+	// the backend can speak per item. Every intake of items resolves
+	// through them, so the launch plan, the board and the logs all say
+	// the one name the run will actually use.
+	models ModelRules
+
+	// written is each item's model as authored: a resolved default must
+	// never leak into the items file, so the file's rewrites speak the
+	// authored word — and an item authored model-less keeps following
+	// whatever default a later run sets.
+	written map[string]string
+
 	items    []Item
 	records  map[string]ItemState
 	inflight map[string]*flight
@@ -102,6 +114,7 @@ func NewWorkList(itemsPath string, store Store, dispatch Launcher, gateway strin
 		log:       log,
 		workflows: workflows,
 		items:     items,
+		written:   authoredModels(items),
 		records:   records,
 		inflight:  map[string]*flight{},
 		results:   make(chan result),
@@ -118,6 +131,59 @@ func NewWorkList(itemsPath string, store Store, dispatch Launcher, gateway strin
 func (w *WorkList) WithBaseDir(dir string) *WorkList {
 	w.baseDir = dir
 	return w
+}
+
+// WithModelRules sets the run's model rules — factory.yaml's default and
+// what the backend can speak per item — and resolves the backlog read so
+// far through them: from here every view the run holds speaks the one
+// name the launch will use, warnings aside are said out loud, and an item
+// neither it nor the file can name is refused before it is worked.
+func (w *WorkList) WithModelRules(r ModelRules) (*WorkList, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.models = r
+	if err := w.resolveItems(w.items); err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+// resolveItems applies the run's rules to each item in turn, stamping
+// the effective model into the run's view and telling the log whenever
+// the answer did not come from the item's own words. The slice is the
+// run's own fresh read; no lock it does not already have.
+func (w *WorkList) resolveItems(items []Item) error {
+	for i := range items {
+		warn, err := w.models.resolve(&items[i])
+		if err != nil {
+			return err
+		}
+		if warn != "" {
+			w.log.Warn(warn)
+		}
+	}
+	return nil
+}
+
+// authoredModels records each item's model as the file wrote it, the
+// words the file's rewrites will speak again.
+func authoredModels(items []Item) map[string]string {
+	m := make(map[string]string, len(items))
+	for _, it := range items {
+		m[it.ID] = it.Model
+	}
+	return m
+}
+
+// fileItemOf is the item's file form with its authored model — the run's
+// resolved default never leaks into the file, which stays the authored
+// backlog a changed default can still take effect on.
+func (w *WorkList) fileItemOf(it Item) fileItem {
+	f := fileItemFromItem(it)
+	if raw, ok := w.written[it.ID]; ok {
+		f.Model = raw
+	}
+	return f
 }
 
 // Close releases the store's hold on the items file.
@@ -198,8 +264,15 @@ func (w *WorkList) refreshItems() error {
 	if err != nil {
 		return err
 	}
+	// The re-read resolves through the run's rules before the view
+	// changes: the file may author no model, and an item the run cannot
+	// name is refused the re-read rather than admitted to fail later.
+	if err := w.resolveItems(items); err != nil {
+		return err
+	}
 	w.mu.Lock()
 	w.items = items
+	w.written = authoredModels(items)
 	w.mu.Unlock()
 	w.lastMod, w.lastSize = fi.ModTime(), fi.Size()
 	return nil
@@ -454,7 +527,27 @@ func (w *WorkList) workflowStepForAdmission(item Item) (instructions string, tag
 		return "", nil, WorkflowStep{}, nil, -1, false
 	}
 	stepDef = defs[idx]
-	return stepDef.Instructions, stepTags(stepDef, item), stepDef, steps, idx, true
+	// The item's own instructions, when it names a workflow too, are
+	// appended to the FIRST step: the step's prompt is its own words with
+	// the item's brief after, so the design step still designs and the
+	// item says what this particular one is for. Steps after the first are
+	// the workflow's alone. The dispatcher is handed this same seam's
+	// word, so its plan, the board and the step's agent speak one prompt.
+	instructions = stepDef.Instructions
+	if idx == 0 && item.Instructions != "" {
+		instructions = appendLead(stepDef.Instructions, item.Instructions)
+	}
+	return instructions, stepTags(stepDef, item), stepDef, steps, idx, true
+}
+
+// appendLead is the first step's prompt: the step's own instructions with
+// the item's brief appended after, separated so each reads as its own
+// paragraph.
+func appendLead(step, lead string) string {
+	if strings.TrimSpace(step) == "" {
+		return lead
+	}
+	return strings.TrimRight(step, "\n") + "\n\n" + lead
 }
 
 // failLocked fails an item where the pass finds it cannot be worked — an
@@ -795,15 +888,28 @@ func (w *WorkList) Add(item Item) error {
 	if st, recorded := w.records[item.ID]; recorded && (st.State == StateDone || st.State == StateFailed) {
 		return &errConflict{msg: fmt.Sprintf("item %q is recorded %s: an ended item is not added again", item.ID, st.State)}
 	}
+	// The added item resolves like every other intake, and a refusal
+	// leaves the file untouched: the file keeps what the caller
+	// authored — an item may stay model-less and follow the default —
+	// while the run's view speaks the effective name.
+	work := item
+	warn, err := w.models.resolve(&work)
+	if err != nil {
+		return &errInvalid{msg: err.Error()}
+	}
 	kept := make([]fileItem, 0, len(w.items)+1)
 	for _, it := range w.items {
-		kept = append(kept, fileItemFromItem(it))
+		kept = append(kept, w.fileItemOf(it))
 	}
 	kept = append(kept, f)
 	if err := writeItemsFile(w.itemsPath, kept); err != nil {
 		return err
 	}
-	w.items = append(w.items, item)
+	if warn != "" {
+		w.log.Warn(warn)
+	}
+	w.written[item.ID] = item.Model
+	w.items = append(w.items, work)
 	w.log.Info("item added", slog.String("item", item.ID))
 	return nil
 }
@@ -830,7 +936,7 @@ func (w *WorkList) SetPriority(id string, priority int) error {
 	}
 	files := make([]fileItem, 0, len(kept))
 	for _, it := range kept {
-		files = append(files, fileItemFromItem(it))
+		files = append(files, w.fileItemOf(it))
 	}
 	if err := writeItemsFile(w.itemsPath, files); err != nil {
 		return err
@@ -865,7 +971,7 @@ func (w *WorkList) Remove(id string) error {
 	}
 	files := make([]fileItem, 0, len(kept))
 	for _, it := range kept {
-		files = append(files, fileItemFromItem(it))
+		files = append(files, w.fileItemOf(it))
 	}
 	if err := writeItemsFile(w.itemsPath, files); err != nil {
 		return err

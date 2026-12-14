@@ -154,8 +154,10 @@ func TestValidateItem_TheFields(t *testing.T) {
 	if err := ValidateItem(Item{ID: "a", Instructions: "do", Model: "org/m"}); err == nil {
 		t.Error("an item with no working directory is a fault")
 	}
-	if err := ValidateItem(Item{ID: "a", Instructions: "do", Dir: t.TempDir()}); err == nil {
-		t.Error("an item with no model is a fault")
+	// A model-less item validates: the model is the run's to resolve at
+	// intake, where factory.yaml's default can stand in.
+	if err := ValidateItem(Item{ID: "a", Instructions: "do", Dir: t.TempDir()}); err != nil {
+		t.Errorf("an item naming no model validates — the run resolves it: %v", err)
 	}
 	if err := ValidateItem(Item{ID: "a", Instructions: "do", Dir: t.TempDir(), Model: "org/m", Tags: []string{"plain"}}); err == nil {
 		t.Error("a tag that is not key=value is a fault")

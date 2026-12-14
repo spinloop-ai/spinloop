@@ -47,6 +47,9 @@ type itemSpec struct {
 	// model is the model the item's agent runs against; empty takes the
 	// fixtures' default, so a spec that does not care need not name one.
 	model string
+	// noModel renders the item with no model line at all: an item left
+	// to the run's default.
+	noModel bool
 	// workflow names a workflow the item runs instead of its own
 	// instructions: an item carries exactly one of the two.
 	workflow string
@@ -68,7 +71,10 @@ func (s itemSpec) render() string {
 	} else {
 		fmt.Fprintf(&b, "  instructions: %s\n", s.instr)
 	}
-	fmt.Fprintf(&b, "  dir: %s\n  model: %s", s.dir, s.model)
+	fmt.Fprintf(&b, "  dir: %s", s.dir)
+	if !s.noModel {
+		fmt.Fprintf(&b, "\n  model: %s", s.model)
+	}
 	for _, line := range s.extra {
 		b.WriteString("\n" + line)
 	}
@@ -357,13 +363,15 @@ func TestParseItems_MinimalItem(t *testing.T) {
 	}
 }
 
-func TestParseItems_MissingModelFailsNamingTheItem(t *testing.T) {
-	_, err := ParseItems([]byte("- id: a\n  instructions: do a\n  dir: ./a\n"))
-	if err == nil {
-		t.Fatal("an item with no model should be refused")
+// The file no longer demands a model: it is the run's to resolve, from
+// factory.yaml where the item stays silent (see the model tests).
+func TestParseItems_ModelIsTheRunsToResolve(t *testing.T) {
+	items, err := ParseItems([]byte("- id: a\n  instructions: do a\n  dir: ./a\n"))
+	if err != nil {
+		t.Fatalf("an item with no model parses; the run resolves it: %v", err)
 	}
-	if !strings.Contains(err.Error(), `item "a"`) || !strings.Contains(err.Error(), "model") {
-		t.Errorf("the refusal should name the item and the missing model, got %v", err)
+	if items[0].Model != "" {
+		t.Errorf("the file's silence stays silent in the parse, got %q", items[0].Model)
 	}
 }
 

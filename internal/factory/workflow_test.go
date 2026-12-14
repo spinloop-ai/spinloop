@@ -209,6 +209,36 @@ func TestPass_AWorkflowItemRunsItsStepsInOrder(t *testing.T) {
 // TestPass_AStepPacesUnderItsOwnTags: a step declares its own tags — the
 // item is paced, for that step, under those tags' limits, holding a
 // same-tagged item out — and the step no longer names them once it ends.
+// An item naming a workflow may carry its own instructions too: they are
+// appended to the FIRST step — the step's own words lead, the item's
+// brief follows — and steps after the first never see them.
+func TestPass_AnItemsBriefIsAppendedToTheFirstStep(t *testing.T) {
+	h := &fakeHarness{name: "opencode", bin: "unused"}
+	rec := &stepRecorder{}
+	dir := t.TempDir()
+	wl, _ := workflowWorkList(t, h, &launchRecorder{factory: rec.start},
+		itemsFile(itemSpec{id: "a", dir: dir, workflow: "design-build",
+			extra: []string{"  instructions: the parser drops unicode identifiers"}}), twoStepWorkflows())
+
+	wl.pass(nil)
+	p1 := rec.at(0).prompt()
+	if !strings.HasPrefix(p1, "design the thing") {
+		t.Errorf("the first step's own instructions lead, got %q", p1)
+	}
+	if !strings.Contains(p1, "\n\nthe parser drops unicode identifiers") {
+		t.Errorf("the item's brief is appended as its own paragraph, got %q", p1)
+	}
+
+	rec.end(0)
+	awaitRecord(t, wl, "a", func(st ItemState) bool { return st.Step == "implement" })
+	wl.pass(nil)
+	if got := rec.at(1).prompt(); got != "implement the design" {
+		t.Errorf("the second step carries its own instructions alone, got %q", got)
+	}
+	rec.end(1)
+	awaitRecord(t, wl, "a", func(st ItemState) bool { return st.State == StateDone })
+}
+
 func TestPass_AStepPacesUnderItsOwnTags(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}

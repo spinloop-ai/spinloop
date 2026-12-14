@@ -1782,3 +1782,41 @@ func TestStartSupervisedForeground_BadContext(t *testing.T) {
 		t.Errorf("error should name the offending value, got: %v", err)
 	}
 }
+
+// Where a caller names a directory — the factory run's factory.yaml, a work
+// command's working directory — the .env beside it fills the token's gap
+// after the environment comes up empty, the fleet file's precedence. The
+// daemon names none and so reads none.
+func TestAPITokenFrom_TheEnvFileFillsTheGap(t *testing.T) {
+	const envVar = "SPINLOOP_TEST_API_TOKEN"
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, ".env"), "# a project's env\n"+envVar+"=from-env-file\nOTHER=x\n")
+
+	t.Setenv(envVar, "")
+	if got, err := apiTokenFrom("", "", envVar, dir); err != nil || got != "from-env-file" {
+		t.Errorf("the .env fills the gap: %q, %v", got, err)
+	}
+
+	// The exported value wins; the file only fills a gap.
+	t.Setenv(envVar, "from-env")
+	if got, err := apiTokenFrom("", "", envVar, dir); err != nil || got != "from-env" {
+		t.Errorf("an exported token should beat the .env: %q, %v", got, err)
+	}
+
+	// Flags beat both, and the file the flag names beats the .env.
+	t.Setenv(envVar, "")
+	if got, err := apiTokenFrom("from-flag", "", envVar, dir); err != nil || got != "from-flag" {
+		t.Errorf("the flag should win over the .env: %q, %v", got, err)
+	}
+
+	// No directory named, no .env read — the daemon's world.
+	if got, err := apiTokenFrom("", "", envVar, ""); err != nil || got != "" {
+		t.Errorf("no directory, no .env: %q, %v", got, err)
+	}
+
+	// A directory without a .env is no fault: an empty answer, like the
+	// environment's.
+	if got, err := apiTokenFrom("", "", envVar, t.TempDir()); err != nil || got != "" {
+		t.Errorf("a missing .env is empty, not a fault: %q, %v", got, err)
+	}
+}

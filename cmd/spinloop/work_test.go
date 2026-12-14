@@ -640,3 +640,35 @@ func TestWork_TheRefusedBearerIsReported(t *testing.T) {
 func factoryItemView(id, state, model, started, ended string) factory.ItemView {
 	return factory.ItemView{ID: id, State: state, Model: model, StartedAt: started, EndedAt: ended}
 }
+
+// A work command run from inside a project reads the working directory's
+// .env for the address and the token the environment did not give — the
+// counterpart of the run reading its factory.yaml's — and an exported
+// value still wins over either.
+func TestWorkTarget_TheWorkingDirectoryEnvFeedsTheCommand(t *testing.T) {
+	t.Setenv(workAPIURLEnv, "")
+	t.Setenv(factory.TokenEnvVar, "")
+	t.Chdir(t.TempDir())
+	mustWrite(t, ".env", workAPIURLEnv+"=http://from-env-file:4010\n"+factory.TokenEnvVar+"=from-env-file\n")
+
+	base, token, err := workTarget("work list", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base != "http://from-env-file:4010" || token != "from-env-file" {
+		t.Errorf("the .env should feed address and token, got %q %q", base, token)
+	}
+
+	// Exported wins; the file fills only gaps. And a flag names an
+	// address over both.
+	t.Setenv(workAPIURLEnv, "http://from-env")
+	t.Setenv(factory.TokenEnvVar, "from-env")
+	base, token, err = workTarget("work list", "", "", "")
+	if err != nil || base != "http://from-env" || token != "from-env" {
+		t.Errorf("exported values should beat the .env: %q %q, %v", base, token, err)
+	}
+	base, _, err = workTarget("work list", "http://from-flag", "", "")
+	if err != nil || base != "http://from-flag" {
+		t.Errorf("--url should win: %q, %v", base, err)
+	}
+}

@@ -19,9 +19,10 @@ spinloop work board --url http://127.0.0.1:4010
 
 Each subcommand takes the API's address from `--url` — the one the
 factory prints at its start — else the `SPINLOOP_WORK_API_URL` environment,
-and presents the API's token as a bearer on every call it makes. The token
+else the working directory's `.env`, and presents the API's token as a
+bearer on every call it makes. The token
 comes from `--api-token`, else `--api-token-file`, else the `SPINLOOP_WORK_API_TOKEN`
-environment; two of the flags at once is a refusal naming both, and a loopback
+environment, else that same `.env`; two of the flags at once is a refusal naming both, and a loopback
 API needs none.
 
 The run's view of the items is the source of truth: the commands call the API
@@ -264,9 +265,10 @@ work into a pipe.
 | `-f`, `--follow` | Keep printing new output as it arrives — `logs` |
 
 Where `--url` is not given, the address comes from the `SPINLOOP_WORK_API_URL`
-environment — the flag beating the environment where both are given. Where
+environment, else the working directory's `.env` — the flag beating the
+environment where both are given. Where
 neither token flag is given, the token comes from the `SPINLOOP_WORK_API_TOKEN`
-environment, and a loopback API needs none at all.
+environment, else the same `.env`, and a loopback API needs none at all.
 
 ## See also
 

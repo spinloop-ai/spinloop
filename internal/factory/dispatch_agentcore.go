@@ -42,6 +42,11 @@ type agentcoreLauncher struct {
 	arn    string // the harness ARN, resolved once per run and cached
 	region string // the region the project's stack was deployed to
 
+	// syncTool is how the session packs its mirror — tar, python3 or
+	// node — probed once per run at the first attempt's mirror-in and
+	// held for every transfer after. Empty until probed.
+	syncTool string
+
 	// resolve resolves the deployed harness's ARN and the region its stack
 	// sits in, from the project's recorded deployment; a test seam standing
 	// in for the CloudFormation lookup. resolveDeployment is the default.

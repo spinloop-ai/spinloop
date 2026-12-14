@@ -17,8 +17,9 @@ spinloop factory           # dispatches per factory.yaml
 `spinloop runtime init` creates `factory.yaml` in the working directory —
 the config both `spinloop runtime deploy` and `spinloop factory` read —
 carrying commented examples of the harness options (`bare`, `docker`,
-`agentcore`), the agentcore flow active, and prints the getting-started
-instructions: install the CLI, create an empty project scaffold
+`agentcore`) and of a `workflows` section — a design/implement/review
+sequence an item can name with `workflow:` — the agentcore flow active,
+and prints the getting-started instructions: install the CLI, create an empty project scaffold
 (`--template empty`, so spinloop can add the harness itself), deploy the
 fleet gateway, deploy the harness into the project, check the deployment,
 then dispatch through it. The project name must start with a letter and
@@ -76,7 +77,7 @@ carries:
 | ------------------ | ------------------ |
 | `dispatch-agentcore-project` | The AgentCore project to deploy into — `--project`. |
 | `dispatch-agentcore-harness` | The harness name to deploy under — `--name`. |
-| `model` | The model alias the harness asks the gateway for — `--model`. |
+| `model` | The model alias the harness asks the gateway for — `--model`. This is also the run's default model for items naming none ([`factory`](factory.md#factoryyaml-environment-and-lifecycle-scripts)); an agentcore run without it is refused. |
 | `memory` | The harness's agent memory, `on` or `off` — `--memory`. |
 | `instructions` | The system prompt the harness carries — `--instructions`. Where factory.yaml's `workspace` store is `s3`, the deploy appends the workspace contract to it — the agent works in the directory its task names, where the session mirrors and stores its files ([the workspace store](factory.md#the-workspace-store)). |
 | `skills` | A JSON string of skill sources — `--skills`. |

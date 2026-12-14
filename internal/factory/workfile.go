@@ -16,13 +16,14 @@ import (
 // ValidateItem is the item's fields through the validation the work list
 // API's add path applies: the instructions present — an added item carries
 // its instructions, a workflow item entering through the API is refused —
-// the working directory and model present, and the tags that are
-// well-formed key=value pairs, no key named twice.
+// the working directory present, and the tags that are well-formed
+// key=value pairs, no key named twice. The model is resolved at intake,
+// where the run's default can stand in.
 func ValidateItem(item Item) error {
 	if item.Instructions == "" {
 		return fmt.Errorf("item %q has no instructions", item.ID)
 	}
-	return validateItemFields(item.ID, item.Dir, item.Model, item.Tags)
+	return validateItemFields(item.ID, item.Dir, item.Tags)
 }
 
 // SaveItems writes the items to the items file, the way the run writes it:

@@ -60,11 +60,12 @@ Definitions are read at startup and held for the run.
 ### Requirement: An item names a workflow
 
 A work item MAY carry `workflow`, naming the workflow whose steps the factory
-runs in its place, instead of `instructions`; an item SHALL carry exactly one
-of the two. Before the run works an item, the command SHALL check every item
-names a defined workflow: an item naming an undefined workflow fails the
-command, naming the item and the name; one gained mid-run fails alone when it
-is admitted.
+runs in its place. An item MAY carry `instructions` alongside it: they are
+appended after the first step's own instructions, the item's brief setting
+the context the whole sequence works in. Before the run works an item, the
+command SHALL check every item names a defined workflow: an item naming an
+undefined workflow fails the command, naming the item and the name; one
+gained mid-run fails alone when it is admitted.
 
 #### Scenario: An item naming a defined workflow enters the backlog
 
@@ -72,10 +73,11 @@ is admitted.
   definitions define, and a working directory
 - **THEN** the item enters the backlog, paced the way any item is paced
 
-#### Scenario: An item carrying both instructions and a workflow is refused
+#### Scenario: An item's instructions are appended to the first step
 
 - **WHEN** an item carries `instructions` and `workflow` at once
-- **THEN** the command fails, naming the item, and works no item
+- **THEN** the first step's agent is given the step's own instructions
+  with the item's appended after, and every later step its own alone
 
 #### Scenario: An item carrying neither is refused
 

@@ -1512,7 +1512,7 @@ func TestWorkBoard_FormOpensSizedAndStill(t *testing.T) {
 		}
 	}
 	view := wbPlain(m.View())
-	for _, want := range []string{"new work item", "id*", "instructions*", "dir*", "model*", "tags", "priority", "❯"} {
+	for _, want := range []string{"new work item", "id*", "instructions*", "dir*", "model", "tags", "priority", "❯"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("form missing %q:\n%s", want, view)
 		}

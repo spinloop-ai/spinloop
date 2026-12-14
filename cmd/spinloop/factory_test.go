@@ -467,6 +467,42 @@ func TestCmdFactory_TheAPITokenIsResolvedTheDaemonsWay(t *testing.T) {
 	}
 }
 
+// The .env beside the factory.yaml the run loaded fills the token the way
+// the fleet file's does: the bind is past the refusal, and the run ends on
+// the gateway. The config lives in a directory of its own, so passing can
+// only mean the run read the .env next to factory.yaml — and removing it
+// refuses again, because the working directory holds nothing.
+func TestCmdFactory_TheEnvBesideFactoryConfigFeedsTheToken(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	t.Setenv(factory.TokenEnvVar, "")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	sub := filepath.Join(dir, "run")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(sub, "factory.yaml"), "harness: opencode\n")
+
+	cfg := filepath.Join(sub, "factory.yaml")
+	mustWrite(t, filepath.Join(sub, ".env"), factory.TokenEnvVar+"=from-env-file\n")
+	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "--listen", ":0", "--factory-config", cfg})
+	if err == nil || !strings.Contains(err.Error(), "http://127.0.0.1:1") {
+		t.Fatalf("a token from the .env beside factory.yaml should get past the refusal, got %v", err)
+	}
+
+	// And it was that .env: without it nothing names a token, and the
+	// bind is refused again.
+	if err := os.Remove(filepath.Join(sub, ".env")); err != nil {
+		t.Fatal(err)
+	}
+	err = cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "--listen", ":0", "--factory-config", cfg})
+	if err == nil || !strings.Contains(err.Error(), "refusing to serve") {
+		t.Fatalf("with no .env anywhere the refusal should stand, got %v", err)
+	}
+}
+
 // --loopback binds the work list API on loopback at the default port.
 func TestFactoryListenAddr_LoopbackTakesTheDefaultLoopbackAddress(t *testing.T) {
 	got, err := factoryListenAddr(factory.DefaultListen, false, true)
@@ -1071,6 +1107,60 @@ func TestCmdFactory_S3StoreRefusedWhenAccessCannotBeProven(t *testing.T) {
 		t.Error("the store was never asked whether it was ready")
 	}
 	for _, want := range []string{"s3:GetObject", "ws-bucket"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal should name %q: %v", want, err)
+		}
+	}
+}
+
+// The agentcore harness asks for the one model it was deployed with,
+// and factory.yaml's model is the run's only word on which that is: a
+// run without it is refused at startup rather than guessing per item —
+// the guess is a silent misroute.
+func TestCmdFactory_AgentcoreBackendRequiresTheHarnessModel(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "factory.yaml", "workspace:\n  store: s3\n  bucket: ws\n")
+	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
+	if err := os.MkdirAll(filepath.Join(dir, "agentcore", ".cli"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, "agentcore/.cli/deployed-state.json", `{"targets":{"default":{"stackArn":"arn:aws:cloudformation:us-east-1:123456789012:stack/AgentCore-p-default/abc"}}}`)
+
+	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore",
+		"--dispatch-agentcore-project", ".", "--dispatch-agentcore-harness", "my-harness"})
+	if err == nil {
+		t.Fatal("an agentcore run with no model in factory.yaml should be refused")
+	}
+	for _, want := range []string{"model", "factory.yaml"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal should name %q: %v", want, err)
+		}
+	}
+}
+
+// An item that names no model runs the run's default — and names none
+// with the file naming none is refused at the gate, the refusal naming
+// both places the operator can fix it.
+func TestCmdFactory_ModellessItemNeedsAModelSomewhere(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+
+	// No default: the gate refuses, naming the item and the fix.
+	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l"})
+	if err == nil {
+		t.Fatal("an item with no model and no default should be refused at startup")
+	}
+	for _, want := range []string{`"a"`, "model", "factory.yaml"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal should name %q: %v", want, err)
 		}

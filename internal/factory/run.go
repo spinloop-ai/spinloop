@@ -47,6 +47,11 @@ type Config struct {
 	// passes the one its handler acts on, so the run and the API share it,
 	// and the command closes it, after the server has gone down.
 	WorkList *WorkList
+	// ModelRules are the run's model rules — factory.yaml's default and
+	// what the backend can speak per item — applied where Run opens the
+	// work list itself. Where the command passes its own, it applies the
+	// rules to it before handing it over.
+	ModelRules ModelRules
 }
 
 // result is one finished child, reported by its wait.
@@ -76,6 +81,9 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		wl, err = NewWorkList(cfg.ItemsPath, store, cfg.Dispatcher, cfg.Gateway, cfg.Workflows, log)
 		if err != nil {
+			return err
+		}
+		if wl, err = wl.WithModelRules(cfg.ModelRules); err != nil {
 			return err
 		}
 		defer wl.Close()

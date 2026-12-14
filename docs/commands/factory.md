@@ -58,11 +58,14 @@ own directory, and the model it runs against:
 ```
 
 - **`id`** — unique in the file; the state and the per-item log are keyed by it.
-- **`instructions`** — the task the agent is given, whole.
+- **`instructions`** — the task the agent is given, whole. Beside a
+  `workflow`, the item's brief instead rides appended to the first step.
 - **`workflow`** — the name of a [workflow](#workflows-an-items-steps-in-order)
   from factory.yaml: a named sequence of steps, each its own agent
-  invocation in the item's workspace. An item carries exactly one of
-  `instructions` and `workflow`; both or neither is a fault naming the item.
+  invocation in the item's workspace. An item carries `instructions`, a
+  `workflow`, or both — with both, the item's instructions are appended
+  to the first step's own, and later steps carry their definitions alone.
+  An item with neither is a fault naming the item.
 - **`dir`** — the item's own directory: everything the factory keeps
   about that item's launch lives under it (see [What it
   keeps](#what-it-keeps)). A missing directory fails that item and only that
@@ -70,8 +73,10 @@ own directory, and the model it runs against:
   factory creates a missing directory instead.
 - **`model`** — the model the item's agent runs against, as the gateway
   serves it. The gateway routes by model, so the item names the one it
-  wants; an item with no model fails with `item … has no model`, and nothing
-  else.
+  wants — or names none and runs the run's default, factory.yaml's
+  [`model:`](#factoryyaml-environment-and-lifecycle-scripts). An item
+  and a run that together name no model fail at intake with
+  `item … has no model`, naming both places to set it.
 - **`priority`** — an integer, higher first; items of one rank go in file
   order.
 - **`tags`** — `key=value` pairs, pure pacing labels: the run's
@@ -281,19 +286,21 @@ The mutations refuse rather than force:
 
 Callers present the API's token as a bearer token on every request,
 `/health` included — a wrong or missing one is a `401`. The token comes from
-one of three places, the same rules the
+one of four places, the same rules the
 [daemon's](serve.md#the-control-api-api-and-spinloop-daemon) token follows —
 but over the work list API's own environment variable, not the daemon's —
-and giving two at once is an error rather than a silent precedence:
+and giving two of the flags at once is an error rather than a silent
+precedence:
 
 | Source | Notes |
 | ------ | ----- |
 | `--api-token-file <path>` | The file's contents, trimmed. |
-| `SPINLOOP_WORK_API_TOKEN` | The environment — the API's own variable; the daemon's and the gateway's `SPINLOOP_API_TOKEN` is not a source of it. |
 | `--api-token <value>` | The token itself — readable by every local user through `ps`, like the daemon's. |
+| `SPINLOOP_WORK_API_TOKEN` | The environment — the API's own variable; the daemon's and the gateway's `SPINLOOP_API_TOKEN` is not a source of it. |
+| the `.env` beside `factory.yaml` | The same variable, filled only where the environment left it unset — the precedence every `.env` in spinloop keeps. Where no factory.yaml was read, the items file's directory stands in. |
 
 A non-loopback listen with no token refuses to start, naming the address and
-the three ways to supply one; a loopback listen (`-l`, or `--listen
+the ways to supply one; a loopback listen (`-l`, or `--listen
 127.0.0.1:4010`) needs none. The default, `:4010`, binds every interface.
 
 The API's token is a separate credential from the
@@ -402,7 +409,9 @@ whole run — not per node, not per item:
   with the `lite_llm` provider, pointing at the gateway the fleet file's
   `gateway` section names. The harness carries its own model endpoint and
   tools, so the model the item names is never applied to the deployed
-  harness. The lifecycle wrapper and
+  harness — which is why an agentcore run needs `model` in factory.yaml:
+  it is the harness's own name, and an item naming another is warned
+  over, the run taking the default. The lifecycle wrapper and
   `factory.yaml`'s `env` never apply — there is no local process to wrap.
   Every item runs under a fresh session, and its kept log is the invocation's
   JSON — the session, how the agent's turn ended, its usage and latency, and
@@ -490,7 +499,9 @@ The store itself is one of two kinds:
 Under `--dispatch agentcore` the agent runs on a session microVM, and the
 only store it can reach is `s3`: the factory presigns, and the session
 itself pulls and pushes its workspace (`/workspace/<item-id>`, named in
-the step's prompt) with plain `curl` and `tar` before and after the
+the step's prompt) with plain `curl` and one packer — `tar`, `python3`
+or `node`, whichever the image carries, probed once per run — before and
+after the
 turn — no extra IAM, no AWS CLI in the image. A `local` store with that
 backend is refused at startup, naming `workspace.store` and the fix. The
 failure matrix is the same on all three backends: mirror failure fails
@@ -548,6 +559,13 @@ shutdown: |
    `--dispatch-agentcore-harness` does. An explicit
    `--dispatch-agentcore-harness` wins over it. The same field names the
    harness `spinloop runtime deploy` deploys under.
+- **`model`** — the run's default model: items naming none run under it,
+  and the file rewrites of an item authored model-less keep it silent, so
+  a later run's default still takes it. Under `agentcore` it is required
+  and has the second, sharper meaning: it is the model the deployed
+  harness asks the gateway for, so an item naming another is warned over
+  and run under the default — the harness speaks only the name it was
+  deployed with ([`runtime`](runtime.md) deploys the two together).
 - **`workspace`** — the durable [workspace store](#the-workspace-store)
   every attempt mirrors from and syncs back to, an axis chosen
   independently of the backend: `store` is `local` (the default) or

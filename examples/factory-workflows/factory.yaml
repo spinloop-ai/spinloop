@@ -15,6 +15,14 @@ dispatch: bare
 # walkthrough runs against opencode regardless of a stored preference.
 harness: opencode
 
+# The run's default model, and why the items below name none: the gateway
+# serves the stack's fake-model, every item runs against it, and one
+# `model:` here says that once instead of repeating it per item. An item
+# MAY still name its own — and under `dispatch: agentcore`, where the
+# deployed harness speaks only the model it was deployed with, naming
+# another is warned over and the default is used.
+model: fake-model
+
 # The directory an item's own relative dir resolves against, in place of
 # wherever the factory command happens to be started from. `.` here is a
 # no-op — factory.yaml already lives in this directory — but it keeps the

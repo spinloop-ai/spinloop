@@ -17,17 +17,21 @@ import (
 // session microVM, mirrored from the S3 store before the invoke and
 // synced back after a clean turn, through InvokeAgentRuntimeCommand —
 // AWS's own pattern for deterministic pre- and post-invocation work, no
-// model reasoning and no tokens between. The session needs curl and tar
-// and nothing else: the transfers ride presigned URLs the factory signs,
-// so the execution role is asked for nothing and the image no AWS CLI.
+// model reasoning and no tokens between. The session needs curl and one
+// packer — tar, python3 or node, probed once and spoken by every command
+// after — and nothing else: the transfers ride presigned URLs the factory
+// signs, so the execution role is asked for nothing and the image no AWS
+// CLI. Images without tar are ordinary, and ordinary here: python3 and
+// node are the runtimes harness images are built from, and the mirror
+// scripts speak both, on the same wire the host's own writer reads.
 
 const (
 	// sessionWorkspaceRoot is where one item's scratch stands on the
 	// session microVM.
 	sessionWorkspaceRoot = "/workspace"
 	// sessionSyncTmp is the tarball's temporary home at both ends of a
-	// transfer: curl and tar each do their one job on a real file, so
-	// no half-fetched snapshot is ever unpacked.
+	// transfer: curl and the packer each do their one job on a real
+	// file, so no half-fetched snapshot is ever unpacked.
 	sessionSyncTmp = "/tmp/spinloop-workspace.tgz"
 )
 
@@ -65,27 +69,90 @@ func cleanCommand(itemID string) string {
 	return fmt.Sprintf("set -e; rm -rf %s; mkdir -p %s", dir, dir)
 }
 
-// pullCommand fetches the snapshot and unpacks it into a wiped scratch,
-// printing the transferred byte count.
-func pullCommand(itemID, url string) string {
-	dir := shq(sessionWorkspaceDir(itemID))
-	tmp := shq(sessionSyncTmp)
-	return fmt.Sprintf("set -e; rm -rf %s; mkdir -p %s; curl -fsSL -o %s %s; tar xzf %s -C %s; wc -c < %s; rm -f %s",
-		dir, dir, tmp, shq(url), tmp, dir, tmp, tmp)
+// sessionTool settles how the session packs, probing once per run and
+// holding the answer: the first command of any attempt is the probe, and
+// every transfer after it speaks the tool that answered. An image with
+// none of tar, python3 or node fails here, naming the fix, before an
+// item works a step it could never durably finish.
+func (l *agentcoreLauncher) sessionTool(ctx context.Context, arn, region, sessionID string) (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.syncTool != "" {
+		return l.syncTool, nil
+	}
+	out, err := l.exec(ctx, agentcoreCommand{arn: arn, region: region, sessionID: sessionID, command: workspace.ToolProbe})
+	if err != nil {
+		return "", fmt.Errorf("workspace: asking the session for its packer: %w", err)
+	}
+	tool, err := workspace.SelectSessionTool(out)
+	if err != nil {
+		return "", fmt.Errorf("workspace: %w", err)
+	}
+	l.syncTool = tool
+	return tool, nil
 }
 
-// pushCommand tars the scratch with the store's excludes, prints the
-// packed byte count, and uploads the snapshot.
-func pushCommand(itemID, url string, excludes []string) string {
+// scriptFlag is the switch the tool takes an inline script on: node says
+// -e, python says -c.
+func scriptFlag(tool string) string {
+	if tool == "node" {
+		return "-e"
+	}
+	return "-c"
+}
+
+// scriptCall is the session command that runs one workspace script with
+// its arguments in the environment — one quoting shape for both
+// interpreters, and the script's own text never interpolated.
+func scriptCall(tool, script string, env [][2]string) string {
+	var pre strings.Builder
+	for _, kv := range env {
+		pre.WriteString(kv[0] + "=" + shq(kv[1]) + " ")
+	}
+	return pre.String() + tool + " " + scriptFlag(tool) + " " + shq(script)
+}
+
+// pullCommand fetches the snapshot and unpacks it into a wiped scratch,
+// printing the transferred byte count.
+func pullCommand(itemID, url, tool string) string {
 	dir := shq(sessionWorkspaceDir(itemID))
 	tmp := shq(sessionSyncTmp)
-	var excl strings.Builder
-	for _, e := range excludes {
-		excl.WriteString(" --exclude=")
-		excl.WriteString(shq(e))
+	fetch := fmt.Sprintf("curl -fsSL -o %s %s", tmp, shq(url))
+	var unpack string
+	if tool == "" || tool == "tar" {
+		unpack = fmt.Sprintf("tar xzf %s -C %s", tmp, dir)
+	} else {
+		unpack = scriptCall(tool, workspace.SessionUnpackScript(tool), [][2]string{
+			{"SPINLOOP_WORKSPACE_TARBALL", sessionSyncTmp},
+			{"SPINLOOP_WORKSPACE_DIR", sessionWorkspaceDir(itemID)},
+		})
 	}
-	return fmt.Sprintf("set -e; tar czf %s -C %s%s .; wc -c < %s; curl -fsSL -T %s %s; rm -f %s",
-		tmp, dir, excl.String(), tmp, tmp, shq(url), tmp)
+	return fmt.Sprintf("set -e; rm -rf %s; mkdir -p %s; %s; %s; wc -c < %s; rm -f %s",
+		dir, dir, fetch, unpack, tmp, tmp)
+}
+
+// pushCommand packs the scratch with the store's excludes, prints the
+// packed byte count, and uploads the snapshot.
+func pushCommand(itemID, url string, excludes []string, tool string) string {
+	dir := shq(sessionWorkspaceDir(itemID))
+	tmp := shq(sessionSyncTmp)
+	var pack string
+	if tool == "" || tool == "tar" {
+		var excl strings.Builder
+		for _, e := range excludes {
+			excl.WriteString(" --exclude=")
+			excl.WriteString(shq(e))
+		}
+		pack = fmt.Sprintf("tar czf %s -C %s%s .", tmp, dir, excl.String())
+	} else {
+		pack = scriptCall(tool, workspace.SessionPackScript(tool), [][2]string{
+			{"SPINLOOP_WORKSPACE_ROOT", sessionWorkspaceDir(itemID)},
+			{"SPINLOOP_WORKSPACE_OUT", sessionSyncTmp},
+			{"SPINLOOP_WORKSPACE_EXCLUDES", strings.Join(excludes, "\x1f")},
+		})
+	}
+	return fmt.Sprintf("set -e; %s; wc -c < %s; curl -fsSL -T %s %s; rm -f %s",
+		pack, tmp, tmp, shq(url), tmp)
 }
 
 // bytesReported reads the byte count a wc -c line printed; a command
@@ -106,6 +173,10 @@ func bytesReported(out string) int64 {
 // fault. Presigning happens immediately before the command, so a URL
 // lives no longer than its own transfer.
 func (l *agentcoreLauncher) pullWorkspace(ctx context.Context, arn, region, sessionID, itemID string, turn *agentcoreTurn) error {
+	tool, err := l.sessionTool(ctx, arn, region, sessionID)
+	if err != nil {
+		return err
+	}
 	has, err := l.workspace.HasSnapshot(ctx, workspace.Scope{ID: itemID})
 	if err != nil {
 		return fmt.Errorf("workspace: %v", err)
@@ -116,7 +187,7 @@ func (l *agentcoreLauncher) pullWorkspace(ctx context.Context, arn, region, sess
 		if err != nil {
 			return fmt.Errorf("workspace: %v", err)
 		}
-		cmd = pullCommand(itemID, url)
+		cmd = pullCommand(itemID, url, tool)
 	}
 	out, err := l.exec(ctx, agentcoreCommand{arn: arn, region: region, sessionID: sessionID, command: cmd})
 	if err != nil {
@@ -136,11 +207,15 @@ func (l *agentcoreLauncher) pullWorkspace(ctx context.Context, arn, region, sess
 // A push that cannot complete fails the step — the work is not durable,
 // so the step did not durably succeed.
 func (l *agentcoreLauncher) pushWorkspace(ctx context.Context, arn, region, sessionID, itemID string, turn *agentcoreTurn) error {
+	tool, err := l.sessionTool(ctx, arn, region, sessionID)
+	if err != nil {
+		return err
+	}
 	url, err := l.workspace.PresignPut(ctx, itemID)
 	if err != nil {
 		return fmt.Errorf("workspace: %v", err)
 	}
-	out, err := l.exec(ctx, agentcoreCommand{arn: arn, region: region, sessionID: sessionID, command: pushCommand(itemID, url, l.workspace.SnapshotExcludes())})
+	out, err := l.exec(ctx, agentcoreCommand{arn: arn, region: region, sessionID: sessionID, command: pushCommand(itemID, url, l.workspace.SnapshotExcludes(), tool)})
 	if err != nil {
 		return fmt.Errorf("workspace sync-back failed: %w", workspace.MaskURLsErr(err))
 	}
