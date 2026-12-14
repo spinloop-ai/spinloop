@@ -185,11 +185,31 @@ workspace:
 # env:
 #   EXAMPLE: value
 
-# startup and shutdown: shell scripts bracketing a bare/docker launch.
+// startup and shutdown: shell scripts bracketing a bare/docker launch.
 # startup: |
 #   echo "starting"
 # shutdown: |
 #   echo "done"
+
+# --- workflows ---
+
+# Named sequences of steps an item can run in place of its own
+# instructions — each step its own agent turn in the item's workspace,
+# the files one step wrote the handoff the next reads. An item names one
+# with 'workflow: design-build' in work.yaml; an item may carry its own
+# instructions alongside, which lead the first step.
+#
+# workflows:
+#   design-build:
+#     - name: design
+#       instructions: >
+#         Plan the work, writing to PLAN.md in the workspace.
+#     - name: implement
+#       instructions: >
+#         Implement the plan in PLAN.md.
+#     - name: review
+#       instructions: >
+#         Review the changes against PLAN.md
 `
 
 // runRuntimeInit creates factory.yaml in the working directory — refusing
