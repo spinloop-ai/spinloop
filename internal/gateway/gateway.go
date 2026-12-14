@@ -459,27 +459,32 @@ func (h *Handler) reading(ctx context.Context) []fleet.NodeResult {
 // line's outcome is what the caller actually received, not a hope.
 func (h *Handler) handleCompletion(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	ctx := r.Context()
 	model, stream, body, err := requestModel(w, r, h.maxRequestBytes)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			writeError(w, http.StatusRequestEntityTooLarge, fmt.Errorf(
+			reason := fmt.Errorf(
 				"the request body is larger than the gateway's limit of %d bytes: raise it with --max-request-bytes",
-				tooLarge.Limit))
+				tooLarge.Limit)
+			writeError(w, http.StatusRequestEntityTooLarge, reason)
+			h.logRefused(ctx, "", -1, http.StatusRequestEntityTooLarge, reason, start)
 			return
 		}
 		writeError(w, http.StatusBadRequest, err)
+		h.logRefused(ctx, "", len(body), http.StatusBadRequest, err, start)
 		return
 	}
 	if model == "" {
-		writeError(w, http.StatusBadRequest, fmt.Errorf(
-			"the request names no model: completion requests need a `model` field"))
+		reason := fmt.Errorf("the request names no model: completion requests need a `model` field")
+		writeError(w, http.StatusBadRequest, reason)
+		h.logRefused(ctx, "", len(body), http.StatusBadRequest, reason, start)
 		return
 	}
-	ctx := r.Context()
 	prefer, err := h.cfg.Preference("")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
+		h.logRefused(ctx, model, len(body), http.StatusBadRequest, err, start)
 		return
 	}
 	want := fleet.Want{Model: model, Prefer: prefer}
@@ -490,11 +495,13 @@ func (h *Handler) handleCompletion(w http.ResponseWriter, r *http.Request) {
 		var none *fleet.ErrNoneServing
 		if !errors.As(err, &none) {
 			writeError(w, http.StatusBadGateway, err)
+			h.logRefused(ctx, model, len(body), http.StatusBadGateway, err, start)
 			return
 		}
 		choice, err = h.routeNothingServing(ctx, want, none)
 		if err != nil {
 			writeError(w, http.StatusServiceUnavailable, err)
+			h.logRefused(ctx, model, len(body), http.StatusServiceUnavailable, err, start)
 			return
 		}
 	}
@@ -535,14 +542,41 @@ func (h *Handler) logRouted(ctx context.Context, model string, stream bool, body
 	h.log.Log(ctx, level, "routed", attrs...)
 }
 
+// logRefused writes the one line for a completion the gateway answered
+// without routing: the refusal is the whole exchange, so the line names its
+// status and reason, and describes the request as far as the refusal
+// reached it — a model only where one parsed, bytes only where the body was
+// read in full (a 413 read no further than the limit, and its reason names
+// that number instead). Refused is `Warn`, not `Error`: nothing the gateway
+// failed — a caller sent something unusable, or the fleet has nothing to
+// serve and nothing to wake — but either is worth an operator's eye, and a
+// flood of these lines is exactly the signal of a misconfigured agent.
+// No part of the body travels here either.
+func (h *Handler) logRefused(ctx context.Context, model string, size, status int, reason error, start time.Time) {
+	attrs := make([]any, 0, 5)
+	if model != "" {
+		attrs = append(attrs, slog.String("model", model))
+	}
+	if size >= 0 {
+		attrs = append(attrs, slog.Int("bytes", size))
+	}
+	attrs = append(attrs,
+		slog.Int("status", status),
+		slog.Duration("duration", time.Since(start)),
+		slog.String("error", reason.Error()),
+	)
+	h.log.Log(ctx, slog.LevelWarn, "refused", attrs...)
+}
+
 // requestModel pulls the model and stream flags out of a completion request
 // and returns them with the full body, which the proxy must forward
 // unmodified. A body larger than limit returns an error wrapping
-// *http.MaxBytesError, and any other failed read returns an error, so a body
-// that was not read in full is never returned. A body that is not a JSON
-// object fails saying so, rather than being routed at a guess. A body that
-// carries no stream key asks to stream nothing: the flag is the caller's
-// request, not the reply's shape.
+// *http.MaxBytesError with no body, and any other failed read returns an
+// error, so a body that was not read in full is never returned — a body
+// that was read in full but parses badly still travels with its error. A
+// body that is not a JSON object fails saying so, rather than being routed
+// at a guess. A body that carries no stream key asks to stream nothing: the
+// flag is the caller's request, not the reply's shape.
 func requestModel(w http.ResponseWriter, r *http.Request, limit int64) (string, bool, []byte, error) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
@@ -554,7 +588,10 @@ func requestModel(w http.ResponseWriter, r *http.Request, limit int64) (string, 
 	}
 	if len(bytes.TrimSpace(body)) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
-			return "", false, nil, fmt.Errorf("the request is not a JSON body: %v", err)
+			// The body came in full — only its JSON failed — so it travels
+			// with the error, and the refusal line can name its size. The
+			// body-limit path above, which read no such thing, returns none.
+			return "", false, body, fmt.Errorf("the request is not a JSON body: %v", err)
 		}
 	}
 	return req.Model, req.Stream, body, nil

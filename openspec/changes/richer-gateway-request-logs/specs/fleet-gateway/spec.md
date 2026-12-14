@@ -30,3 +30,26 @@ timings — and SHALL log no request body.
 - **WHEN** a routed request's engine fails to answer
 - **THEN** the gateway's log gains one line whose outcome is the failure —
   the status the caller received and the error — and no second line
+
+## ADDED Requirements
+
+### Requirement: A refused completion leaves one log line
+
+The gateway SHALL log every completion request it refuses — one line,
+written as the refusal is answered, beside the routed line — naming the
+status and the reason of the refusal and whatever of the request it parsed
+before refusing, and it SHALL log no part of the request body.
+
+#### Scenario: A refused request leaves one line naming its reason
+
+- **WHEN** a completion is refused without being routed — too large, naming
+  no model, malformed, or nothing in the fleet serving or startable —
+- **THEN** the gateway's log gains one line naming the status and the
+  refusal, and carries no part of the request body
+
+#### Scenario: A refusal that read the request describes it
+
+- **WHEN** a completion whose body was read in full is refused for naming no
+  model or for the fleet holding nothing to serve it
+- **THEN** its line names the model where it parsed one, the request's size
+  in bytes, and the status the caller received

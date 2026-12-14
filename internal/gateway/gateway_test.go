@@ -1682,23 +1682,59 @@ func TestWokenRequestLinesTheWakeAndTheWait(t *testing.T) {
 	}
 }
 
-// Nothing routed, nothing logged: a refused request has no node and no
-// outcome to describe, so the completion line never appears for one.
-func TestRefusedRequestsLeaveNoLine(t *testing.T) {
-	var buf bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&buf, nil))
-	node := newFakeNode(t, string(daemon.StateRunning), "org/wanted")
-	cfg := fleetOf(t, []string{"box"}, node)
-	h := New(cfg, "", Options{Log: log, MaxRequestBytes: 64})
+// A refused request is not silent: one line, at Warn, naming the status and
+// the refusal — and describing the request as far as the refusal reached it
+// (no bytes for a 413, which read no further than the limit).
+func TestRefusedRequestsLeaveOneLine(t *testing.T) {
+	const limit = 64
+	for _, tc := range []struct {
+		name       string
+		body       string
+		wantStatus string
+		wantErr    string
+		wantBytes  int // -1 when the body was never read in full
+	}{
+		{"413", `{"model":"org/wanted","messages":[{"content":"a secret prompt far too big for sixty-four bytes of limit"}]}`, "413", strconv.Itoa(limit), -1},
+		{"400 no model", `{"messages":[]}`, "400", "no model", len(`{"messages":[]}`)},
+		{"400 malformed", `{"model": oops}`, "400", "not a JSON body", len(`{"model": oops}`)},
+		{"503 nothing serving", `{"model":"org/wanted"}`, "503", "could serve org/wanted", len(`{"model":"org/wanted"}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&buf, nil))
+			node := newFakeNode(t, string(daemon.StateIdle), "")
+			cfg := fleetOf(t, []string{"box"}, node)
+			h := New(cfg, "", Options{Log: log, MaxRequestBytes: limit})
 
-	if resp, _ := post(t, h, "", `{"messages":[{"content":"far too big for a gateway that reads sixty-four"}]}`); resp.StatusCode != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversized: HTTP %d, want 413", resp.StatusCode)
-	}
-	if resp, _ := post(t, h, "", `{"messages":[]}`); resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("no model: HTTP %d, want 400", resp.StatusCode)
-	}
-	if buf.Len() != 0 {
-		t.Errorf("a refused request must leave no log line: %q", buf.String())
+			resp, respBody := post(t, h, "", tc.body)
+			if resp.StatusCode >= 500 && tc.wantStatus == "413" {
+				t.Fatalf("HTTP %d, want 413: %s", resp.StatusCode, respBody)
+			}
+			lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+			if len(lines) != 1 {
+				t.Fatalf("one refused request leaves one log line, got %d: %q", len(lines), buf.String())
+			}
+			line := lines[0]
+			if !strings.Contains(line, "level=WARN") || !strings.Contains(line, "msg=refused") {
+				t.Errorf("a refusal is one Warn refused line: %s", line)
+			}
+			if got := logField(t, line, "status"); got != tc.wantStatus {
+				t.Errorf("status = %s, want %s: %s", got, tc.wantStatus, line)
+			}
+			if !strings.Contains(line, tc.wantErr) {
+				t.Errorf("the line should carry the refusal (%s): %s", tc.wantErr, line)
+			}
+			if tc.wantBytes >= 0 {
+				if got := logField(t, line, "bytes"); got != strconv.Itoa(tc.wantBytes) {
+					t.Errorf("bytes = %s, want %d: %s", got, tc.wantBytes, line)
+				}
+			} else if strings.Contains(line, "bytes=") {
+				t.Errorf("a body never read in full has no size to name: %s", line)
+			}
+			if strings.Contains(line, "secret") {
+				t.Errorf("the log carries the request body: %s", line)
+			}
+		})
 	}
 }
 
@@ -1706,20 +1742,28 @@ func TestRefusedRequestsLeaveNoLine(t *testing.T) {
 
 func TestRequestModelFlagsStreaming(t *testing.T) {
 	for _, tc := range []struct {
-		body       string
-		wantModel  string
-		wantStream bool
-		wantErr    bool
+		body      string
+		limit     int64
+		wantModel string
+		// wantStream points at the stream flag; absent means false.
+		wantStream  bool
+		wantErr     bool
+		wantFullGot bool // the body was read in full, so it comes back even on a parse error
 	}{
-		{`{"model":"m","stream":true}`, "m", true, false},
-		{`{"model":"m","stream":false}`, "m", false, false},
-		{`{"model":"m"}`, "m", false, false},
-		{``, "", false, false},
-		{`{`, "", false, true},
+		{`{"model":"m","stream":true}`, 0, "m", true, false, false},
+		{`{"model":"m","stream":false}`, 0, "m", false, false, false},
+		{`{"model":"m"}`, 0, "m", false, false, false},
+		{``, 0, "", false, false, false},
+		{`{`, 0, "", false, true, true},
+		{`{"model":"m"}`, 4, "", false, true, false}, // over the limit: no body back
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(tc.body))
 		rec := httptest.NewRecorder()
-		model, stream, _, err := requestModel(rec, req, 1<<20)
+		limit := tc.limit
+		if limit == 0 {
+			limit = 1 << 20
+		}
+		model, stream, body, err := requestModel(rec, req, limit)
 		if tc.wantErr && err == nil {
 			t.Errorf("body %s: want a refusal", tc.body)
 		}
@@ -1728,6 +1772,12 @@ func TestRequestModelFlagsStreaming(t *testing.T) {
 		}
 		if model != tc.wantModel || stream != tc.wantStream {
 			t.Errorf("body %s: model=%q stream=%v, want %q/%v", tc.body, model, stream, tc.wantModel, tc.wantStream)
+		}
+		switch {
+		case tc.wantFullGot && string(body) != tc.body:
+			t.Errorf("body %s: one read in full must travel even with its parse error, got %q", tc.body, body)
+		case tc.wantErr && !tc.wantFullGot && body != nil:
+			t.Errorf("body %s: a body not read in full must never come back, got %q", tc.body, body)
 		}
 	}
 }

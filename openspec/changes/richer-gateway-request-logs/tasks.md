@@ -38,6 +38,24 @@
   recorder with the stream intact, and add an assertion that its completion
   line reads `stream=true` with a non-zero `ttfb`.
 
+## 4. Refused completions
+
+- [x] 4.1 Return the fully-read body from `requestModel`'s malformed-JSON
+  path (keeping the MaxBytes path bodyless) and extend its table test to pin
+  that; verify the table test passes.
+- [x] 4.2 Add `logRefused` (one `Warn` line, `msg=refused`, `status`,
+  `duration`, `error=` always, `model=`/`bytes=` when parsed) and call it
+  from every refusal in `handleCompletion` — 413, malformed 400, no-model
+  400, preference 400, routing 502, nothing-serving 503; replace
+  `TestRefusedRequestsLeaveNoLine` with tests that each refusal leaves
+  exactly one line with its status and reason, that the 413 line names the
+  limit and carries no `bytes`, and that a no-model line carries its `bytes`
+  — verify with the logging tests green.
+- [x] 4.3 Document the refused line in `docs/commands/gateway.md` beside the
+  routed one and amend the `docs/commands/logs.md` gateway sentence to say
+  every completion leaves a line, routed or refused; verify a real refused
+  sample line matches what is documented.
+
 ## Workflow follow-up
 
 - Run `go test ./... -cover` (keep total >= 80%), `go vet ./...`, gofmt.

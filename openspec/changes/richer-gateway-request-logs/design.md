@@ -71,6 +71,27 @@ carries `error=`.
 keys): `model`, `node`, `woken`, `bytes`, `stream`, `status`, `ttfb`,
 `duration` — durations via `slog.Duration`, as the supervisor logs `grace`.
 
+**Refusals log their own line, `msg=refused` at `Warn`, from each early
+answer in `handleCompletion`.** Every refusal there is one `writeError`
+followed by a `return`, so each site gains a `logRefused` call; a shared
+helper would thread a closure through the handler for no clarity. `Warn`
+because nothing broke — the caller sent something unusable or the fleet
+cannot answer, and both deserve an operator's eye without the `Error` noise
+reserved for a gateway that failed to proxy. The line carries what the
+refusal knew: `status`, `duration`, `error=` always; `model=` and `bytes=`
+when the refusal came after that much was parsed. The 413 has read only up
+to the limit — and the body-limit requirement forbids handing an
+unread-in-full body on — so its line carries no `bytes`; the reason names
+the limit, which is the actionable number. Auth (`401`) and unknown-path
+(`404`) refusals stay unlogged on purpose: they are not completions, carry
+no request facts, and a probing client would flood the log.
+
+**A malformed body now comes back with the parse error** from
+`requestModel` — it was read in full; only its JSON failed — so a 400 line
+can carry its `bytes`. The "never a body not read in full" rule still holds
+exactly where it bit before: the `*http.MaxBytesError` path still returns
+nothing.
+
 ## Risks / Trade-offs
 
 - The wrapper swallows an interface the proxy needs → implement `Flush` and
@@ -86,3 +107,8 @@ keys): `model`, `node`, `woken`, `bytes`, `stream`, `status`, `ttfb`,
 - Busier single line (eight attrs): text-handler lines get longer. Accepted
   — these lines are read one at a time while debugging, and the fleet's log
   reader already streams whatever text arrives.
+- A broken caller hammering the gateway now writes a refused line per
+  request: volume, not correctness. Accepted — the flood is exactly the
+  signal an operator wants (and `--verbose`-less default logging was never
+  a rate limit); deduplicating refusals would hide the rate, which is the
+  useful fact.
