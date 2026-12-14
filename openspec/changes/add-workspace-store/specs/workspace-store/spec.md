@@ -115,14 +115,28 @@ The S3 store SHALL hold the item's workspace as
 `<prefix>/items/<item-id>.tar.gz`, transferred by the factory through the
 S3 API, or — for an agentcore session microVM — through a short-TTL
 presigned URL the factory signs, fetched by the session's own `curl` and
-`tar`. The execution role SHALL need no bucket grant, and the image no
-AWS CLI.
+one packer: `tar`, else `python3`, else `node`, probed once before the
+session's first transfer and held for the run. The execution role SHALL
+need no bucket grant, and the image no AWS CLI.
 
-#### Scenario: The agentcore session needs only curl and tar
+#### Scenario: The agentcore session needs curl and any one packer
 
 - **WHEN** an agentcore attempt syncs with the bucket
-- **THEN** the transfer rides a presigned URL with `curl` and `tar`, and
-  the execution role is asked for nothing
+- **THEN** the transfer rides a presigned URL with `curl` and the
+  session's own packer, and the execution role is asked for nothing
+
+#### Scenario: An image without tar syncs anyway
+
+- **WHEN** a session's image carries no `tar` but carries `python3` or
+  `node`
+- **THEN** the mirror and the sync-back succeed through the packer the
+  image has, on the same snapshot format the factory reads
+
+#### Scenario: An image with no packer at all fails the attempt
+
+- **WHEN** a session's image carries none of `tar`, `python3` or `node`
+- **THEN** the attempt fails naming all three and that the fix belongs
+  to the harness image
 
 #### Scenario: The bucket is the artifact browser
 

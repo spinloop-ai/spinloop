@@ -64,15 +64,29 @@ func (f *fakeSessionWorkspace) SnapshotExcludes() []string {
 
 // execRecorder records every session command and answers each with the
 // next scripted output/error; a spent script answers with the last
-// entry, nil when the script is empty.
+// entry, nil when the script is empty. The packer probe is not
+// recorded — it is the run's one setup question — and answers with the
+// recorder's tool (tar by default, "none" for an image without one).
 type execRecorder struct {
 	cmds    []agentcoreCommand
 	outs    []string
 	errs    []error
 	stopped chan struct{}
+	tool    string
+	probes  int
 }
 
 func (r *execRecorder) exec(ctx context.Context, cmd agentcoreCommand) (string, error) {
+	if cmd.command == workspace.ToolProbe {
+		r.probes++
+		switch r.tool {
+		case "", "tar":
+			return "tar\n", nil
+		case "none":
+			return "", nil
+		}
+		return r.tool + "\n", nil
+	}
 	if r.stopped != nil {
 		<-ctx.Done()
 		return "", errors.New("the item was stopped mid-sync")
@@ -314,7 +328,7 @@ func TestAgentcoreWorkspace_NoWorkspaceChangesNothing(t *testing.T) {
 }
 
 func TestAgentcoreWorkspace_CommandQuotingAndBytes(t *testing.T) {
-	cmd := pullCommand("it's", "https://x.test/a?sig=1'x")
+	cmd := pullCommand("it's", "https://x.test/a?sig=1'x", "tar")
 	if !strings.Contains(cmd, `it'\''s`) {
 		t.Fatalf("the apostrophe in the item id is not shell-quoted: %s", cmd)
 	}
@@ -341,4 +355,77 @@ func readFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// The probe settles the packer once per run, and every transfer after it
+// speaks the tool that answered: a python3 image packs with python3 -c
+// and the arguments in the environment, never tar.
+func TestAgentcoreWorkspace_PackerProbeCommandsTheSession(t *testing.T) {
+	ws := &fakeSessionWorkspace{has: true}
+	ex := &execRecorder{outs: []string{"4194304\n", "5242880\n"}, tool: "python3"}
+	l, dir := testWorkspaceLauncher(t, ws, ex)
+	item := itemIn(dir)
+	item.ID = "one"
+
+	err, _ := runAndWait(t, l, item)
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if ex.probes != 1 {
+		t.Errorf("probes = %d, want one", ex.probes)
+	}
+	if len(ex.cmds) != 2 {
+		t.Fatalf("commands = %d, want pull then push: %v", len(ex.cmds), ex.cmds)
+	}
+	pull, push := ex.cmds[0].command, ex.cmds[1].command
+	if strings.Contains(pull, "tar ") || strings.Contains(push, "tar ") {
+		t.Errorf("a python3 session was commanded tar anyway:\n%s\n%s", pull, push)
+	}
+	for _, want := range []string{"python3 -c", "SPINLOOP_WORKSPACE_TARBALL="} {
+		if !strings.Contains(pull, want) {
+			t.Errorf("the pull should carry %q: %s", want, pull)
+		}
+	}
+	for _, want := range []string{"python3 -c", "SPINLOOP_WORKSPACE_ROOT=", "SPINLOOP_WORKSPACE_EXCLUDES="} {
+		if !strings.Contains(push, want) {
+			t.Errorf("the push should carry %q: %s", want, push)
+		}
+	}
+
+	// The probe asked once: a second item's attempt speaks the same tool
+	// without re-asking.
+	if err, _ := runAndWait(t, l, itemWithID(dir, "two")); err != nil {
+		t.Fatalf("second Wait: %v", err)
+	}
+	if ex.probes != 1 {
+		t.Errorf("the second attempt re-probed: %d probes, want 1 held from the run", ex.probes)
+	}
+}
+
+func itemWithID(dir, id string) Item {
+	it := itemIn(dir)
+	it.ID = id
+	return it
+}
+
+// An image with none of the three is refused before the mirror runs:
+// an item must not work a step whose files can never be durable. The
+// refusal names all three tools and where to put one.
+func TestAgentcoreWorkspace_NoPackerRefusesTheItem(t *testing.T) {
+	ws := &fakeSessionWorkspace{has: true}
+	ex := &execRecorder{tool: "none"}
+	l, dir := testWorkspaceLauncher(t, ws, ex)
+
+	err, _ := runAndWait(t, l, itemIn(dir))
+	if err == nil {
+		t.Fatal("an image with no packer should fail the item")
+	}
+	for _, want := range []string{"tar", "python3", "node", "harness image"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal should name %q: %v", want, err)
+		}
+	}
+	if len(ex.cmds) != 0 {
+		t.Errorf("no transfer should run once the probe refused: %v", ex.cmds)
+	}
 }

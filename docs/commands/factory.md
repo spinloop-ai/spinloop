@@ -496,7 +496,9 @@ The store itself is one of two kinds:
 Under `--dispatch agentcore` the agent runs on a session microVM, and the
 only store it can reach is `s3`: the factory presigns, and the session
 itself pulls and pushes its workspace (`/workspace/<item-id>`, named in
-the step's prompt) with plain `curl` and `tar` before and after the
+the step's prompt) with plain `curl` and one packer — `tar`, `python3`
+or `node`, whichever the image carries, probed once per run — before and
+after the
 turn — no extra IAM, no AWS CLI in the image. A `local` store with that
 backend is refused at startup, naming `workspace.store` and the fix. The
 failure matrix is the same on all three backends: mirror failure fails
