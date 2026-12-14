@@ -58,11 +58,14 @@ own directory, and the model it runs against:
 ```
 
 - **`id`** — unique in the file; the state and the per-item log are keyed by it.
-- **`instructions`** — the task the agent is given, whole.
+- **`instructions`** — the task the agent is given, whole. Beside a
+  `workflow`, the item's brief instead rides appended to the first step.
 - **`workflow`** — the name of a [workflow](#workflows-an-items-steps-in-order)
   from factory.yaml: a named sequence of steps, each its own agent
-  invocation in the item's workspace. An item carries exactly one of
-  `instructions` and `workflow`; both or neither is a fault naming the item.
+  invocation in the item's workspace. An item carries `instructions`, a
+  `workflow`, or both — with both, the item's instructions are appended
+  to the first step's own, and later steps carry their definitions alone.
+  An item with neither is a fault naming the item.
 - **`dir`** — the item's own directory: everything the factory keeps
   about that item's launch lives under it (see [What it
   keeps](#what-it-keeps)). A missing directory fails that item and only that

@@ -163,11 +163,18 @@ func TestParseItems_AnItemNamingAWorkflow(t *testing.T) {
 	}
 }
 
-func TestParseItems_AnItemCarryingBothOrNeitherIsRefused(t *testing.T) {
-	_, err := ParseItems([]byte(
-		"- id: a\n  instructions: do\n  workflow: wf\n  dir: ./a\n"))
-	if err == nil || !strings.Contains(err.Error(), `item "a"`) {
-		t.Errorf("an item carrying both should be refused naming the item, got %v", err)
+// Both is no longer a fault: a workflow item may carry instructions, and
+// the parse keeps both fields so the run can append the item's brief to
+// the first step (the seam's own test proves the prompt). Neither is
+// still refused, naming the item.
+func TestParseItems_AnItemCarryingBothParsesAndNeitherIsRefused(t *testing.T) {
+	items, err := ParseItems([]byte(
+		"- id: a\n  instructions: fix the parser\n  workflow: wf\n  dir: ./a\n"))
+	if err != nil {
+		t.Fatalf("an item carrying instructions and a workflow should parse: %v", err)
+	}
+	if items[0].Workflow != "wf" || items[0].Instructions != "fix the parser" {
+		t.Errorf("both fields are kept, got %+v", items[0])
 	}
 	_, err = ParseItems([]byte("- id: a\n  dir: ./a\n"))
 	if err == nil || !strings.Contains(err.Error(), `item "a"`) || !strings.Contains(err.Error(), "neither") {

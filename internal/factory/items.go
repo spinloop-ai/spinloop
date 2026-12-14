@@ -19,12 +19,14 @@ type Item struct {
 	// record in the state beside the file.
 	ID string
 	// Instructions is what the item's agent is told to do. An item that
-	// names a workflow carries this empty: the workflow's steps carry the
-	// instructions instead.
+	// names a workflow too is not refused: its instructions lead the
+	// workflow, appended to what the FIRST step is told on top of the
+	// step's own — the item's brief opening the sequence — and steps
+	// after the first are the workflow's alone.
 	Instructions string
-	// Workflow is the name of the workflow whose steps the factory runs in
-	// the item's place, instead of its own instructions. An item carries
-	// exactly one of Instructions or Workflow.
+	// Workflow is the name of the workflow whose steps the factory runs
+	// in the item's place. An item carries instructions, a workflow, or
+	// both: with both, the instructions lead the first step.
 	Workflow string
 	// Dir is the item's own directory: the storage location for everything
 	// the factory keeps about that item's launch — the harness's own
@@ -74,9 +76,11 @@ func LoadItems(path string) ([]Item, error) {
 }
 
 // ParseItems parses and validates the file's contents: a list of items, each
-// with a unique id, exactly one of instructions or workflow, a working
-// directory, and a model. A file the factory cannot parse is an error naming
-// the fault, so the command stops before it works an item.
+// with a unique id, instructions or a workflow (or both, the instructions
+// then leading the first step), a working directory, and optionally a
+// model — the run resolves the default where the item names none. A file
+// the factory cannot parse is an error naming the fault, so the command
+// stops before it works an item.
 func ParseItems(data []byte) ([]Item, error) {
 	var file []fileItem
 	if err := yaml.Unmarshal(data, &file); err != nil {
@@ -117,15 +121,13 @@ func ParseItems(data []byte) ([]Item, error) {
 }
 
 // checkItem is the validation one item's fields pass as written in the file:
-// a present id, exactly one of instructions or workflow, a working directory
+// a present id, instructions or a workflow (or both — a workflow item's
+// own instructions then lead its first step), a working directory
 // and model, and tags that are well-formed key=value pairs, no key named
 // twice. The file's parse applies it. An item's instructions — or the
 // workflow whose steps stand in for them — are what the item is worked on,
-// so an item carrying both, or neither, is refused.
+// so an item carrying neither is refused.
 func checkItem(f fileItem) error {
-	if f.Instructions != "" && f.Workflow != "" {
-		return fmt.Errorf("item %q carries both instructions and a workflow: an item carries one or the other", f.ID)
-	}
 	if f.Instructions == "" && f.Workflow == "" {
 		return fmt.Errorf("item %q has neither instructions nor a workflow", f.ID)
 	}

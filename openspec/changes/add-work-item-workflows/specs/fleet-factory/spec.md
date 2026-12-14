@@ -44,9 +44,11 @@ duplicate id is an error naming the collision.
 
 ### Requirement: An item whose instructions or working directory
 
-An item carrying neither `instructions` nor `workflow`, one carrying both at
-once, one whose working directory is missing, or one whose model is missing
-SHALL be an error naming the item. An item that names no tags counts only
+An item carrying neither `instructions` nor `workflow`, one whose working
+directory is missing, or one whose model is missing SHALL be an error
+naming the item. An item MAY carry `instructions` alongside a `workflow`:
+they are appended to the first step's own instructions, and later steps
+are the workflow's alone. An item that names no tags counts only
 against the total limit. A file the factory cannot parse SHALL stop the
 command naming the file, working no item.
 
@@ -63,10 +65,12 @@ command naming the file, working no item.
   working directory and no model
 - **THEN** the command fails, naming the item, and works no item
 
-#### Scenario: An item carrying both is refused
+#### Scenario: An item carrying both runs with its brief on the first step
 
 - **WHEN** an item carries `instructions` and `workflow` at once
-- **THEN** the command fails, naming the item, and works no item
+- **THEN** the item runs the workflow: the first step's agent is given
+  the step's own instructions with the item's appended, and every later
+  step is given its own alone
 
 ### Requirement: Admitting items under the limits
 

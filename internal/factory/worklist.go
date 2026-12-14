@@ -527,7 +527,27 @@ func (w *WorkList) workflowStepForAdmission(item Item) (instructions string, tag
 		return "", nil, WorkflowStep{}, nil, -1, false
 	}
 	stepDef = defs[idx]
-	return stepDef.Instructions, stepTags(stepDef, item), stepDef, steps, idx, true
+	// The item's own instructions, when it names a workflow too, are
+	// appended to the FIRST step: the step's prompt is its own words with
+	// the item's brief after, so the design step still designs and the
+	// item says what this particular one is for. Steps after the first are
+	// the workflow's alone. The dispatcher is handed this same seam's
+	// word, so its plan, the board and the step's agent speak one prompt.
+	instructions = stepDef.Instructions
+	if idx == 0 && item.Instructions != "" {
+		instructions = appendLead(stepDef.Instructions, item.Instructions)
+	}
+	return instructions, stepTags(stepDef, item), stepDef, steps, idx, true
+}
+
+// appendLead is the first step's prompt: the step's own instructions with
+// the item's brief appended after, separated so each reads as its own
+// paragraph.
+func appendLead(step, lead string) string {
+	if strings.TrimSpace(step) == "" {
+		return lead
+	}
+	return strings.TrimRight(step, "\n") + "\n\n" + lead
 }
 
 // failLocked fails an item where the pass finds it cannot be worked — an

@@ -5,12 +5,13 @@
 ### Requirement: Work items
 
 A work items file SHALL declare a list of items. Each item SHALL carry a
-unique `id`, the instructions its agent is given, the directory the agent
-works in, and a `model` — its own or the run's default — the name as the
-fleet's gateway serves it. An item MAY carry tags — `key=value` pairs the
-run's concurrency limits count — and a numeric priority, higher first,
-defaulting to last among equals by file order. A duplicate id SHALL be an
-error naming the collision.
+unique `id`, the instructions its agent is given or the name of a
+`workflow` whose steps the factory runs in their place, the directory
+the agent works in, and a `model` — its own or the run's default. An
+item MAY carry tags — `key=value` pairs the run's concurrency limits
+count — and a numeric priority, higher first, defaulting to last among
+equals by file order. A duplicate id SHALL be an error naming the
+collision.
 
 #### Scenario: A minimal item
 
@@ -18,6 +19,13 @@ error naming the collision.
   working directory, a model, and nothing else
 - **THEN** the item enters the backlog at the lowest priority, counting
   only against the total limit
+
+#### Scenario: An item naming a workflow
+
+- **WHEN** an items file lists an item with an id, a `workflow` naming a
+  defined workflow, a working directory, a model, and no instructions
+- **THEN** the item enters the backlog, and the factory runs its steps the
+  way the work-workflows capability requires
 
 #### Scenario: An item's model is what it runs against
 
@@ -31,14 +39,20 @@ error naming the collision.
 - **THEN** the command fails, naming the duplicated id, and works no
   item
 
+#### Scenario: Priority defaults to file order among equals
+
+- **WHEN** two items carry no priority
+- **THEN** the one earlier in the file runs first
+
 ### Requirement: An item whose instructions or working directory
 
-An item whose instructions or working directory is missing SHALL be an
-error naming the item. An item naming no model is the run's to resolve;
-one neither it nor the run can name is refused naming the item and both
-places the operator can set it. An item that names no tags counts only
-against the total limit. A file the factory cannot parse SHALL stop the
-command naming the file, working no item.
+An item carrying neither `instructions` nor `workflow`, or one whose
+working directory is missing, SHALL be an error naming the item. An item
+naming no model is the run's to resolve; one neither it nor the run can
+name is refused naming the item and both places the operator can set it.
+An item that names no tags counts only against the total limit. A file
+the factory cannot parse SHALL stop the command naming the file, working
+no item.
 
 #### Scenario: An item with no model is refused
 
@@ -54,6 +68,13 @@ command naming the file, working no item.
   it runs
 - **THEN** the item enters the backlog and is eligible for admission on
   the next pass
+
+#### Scenario: An item carrying both runs with its brief on the first step
+
+- **WHEN** an item carries `instructions` and `workflow` at once
+- **THEN** the item runs the workflow: the first step's agent is given
+  the step's own instructions with the item's appended, and every later
+  step is given its own alone
 
 ## ADDED Requirements
 
