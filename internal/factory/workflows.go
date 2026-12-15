@@ -1,20 +1,56 @@
 // Workflows: a named, ordered sequence of steps a work item runs in place
 // of its own instructions — design, implementation, review, and the like.
-// The definitions live in factory.yaml's `workflows` section; an item names
-// one by name. This file holds the shape of a step, the validation the
-// definitions pass before the run works an item, and the pure helpers the
-// run's per-step admission works with. The step's execution — one step at a
+// The definitions live in workflows.yaml, beside the factory.yaml the run
+// read; an item names one by name. This file holds the shape of a step,
+// the loading of the definitions file, the validation the definitions
+// pass before the run works an item, and the pure helpers the run's
+// per-step admission works with. The step's execution — one step at a
 // time, each as its own agent invocation — is the work list's, and the
 // work-workflows spec governs it.
 package factory
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 )
+
+// WorkflowFile is the name the definitions file carries where the run
+// resolves it itself: workflows.yaml, beside the factory.yaml it read.
+const WorkflowFile = "workflows.yaml"
+
+// LoadWorkflows reads the workflow definitions: flagPath where it is
+// given, else workflows.yaml under defaultDir — the directory of the
+// factory.yaml the run loaded, standing for the items file's directory
+// where none was read. Where neither file exists it returns nil
+// definitions and no error: a run with no definitions works items that
+// name no workflow exactly as it always did. A present file that does
+// not parse is an error naming it. The file is the map itself — like
+// the items file, it carries its section's content, not a wrapper key.
+func LoadWorkflows(flagPath, defaultDir string) (map[string][]WorkflowStep, error) {
+	path := flagPath
+	if path == "" {
+		path = filepath.Join(defaultDir, WorkflowFile)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading %s: %v", path, err)
+	}
+	var workflows map[string][]WorkflowStep
+	if err := yaml.Unmarshal(data, &workflows); err != nil {
+		return nil, fmt.Errorf("parsing %s: %v", path, err)
+	}
+	return workflows, nil
+}
 
 // WorkflowStep is one named step of a workflow: the instructions its agent
 // is given, and the tags naming the nodes the step needs — the way an
@@ -88,7 +124,7 @@ func CheckItemsWorkflows(items []Item, workflows map[string][]WorkflowStep) erro
 			continue
 		}
 		if _, ok := workflows[it.Workflow]; !ok {
-			return fmt.Errorf("item %q names the workflow %q, which factory.yaml does not define", it.ID, it.Workflow)
+			return fmt.Errorf("item %q names the workflow %q, which workflows.yaml does not define", it.ID, it.Workflow)
 		}
 	}
 	return nil

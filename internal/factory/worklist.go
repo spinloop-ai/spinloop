@@ -40,10 +40,10 @@ type WorkList struct {
 	gateway   string
 	log       *slog.Logger
 
-	// workflows are factory.yaml's workflow definitions, read at startup and
+	// workflows are the definitions read from workflows.yaml at startup and
 	// held for the run: an item naming a workflow runs the steps these
-	// define, in their order. An edit to factory.yaml takes effect on a
-	// restart. Nil where factory.yaml carries no workflows section.
+	// define, in their order. An edit to the definitions file takes effect
+	// on a restart. Nil where no workflows.yaml stands where the run looks.
 	workflows map[string][]WorkflowStep
 
 	// baseDir is factory.yaml's own baseDir — see dispatchConfig's field of

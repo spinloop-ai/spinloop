@@ -9,7 +9,7 @@ kind.
 One `factory.yaml` drives both commands — the deploy and the dispatch:
 
 ```sh
-spinloop runtime init      # creates factory.yaml
+spinloop runtime init      # creates factory.yaml and workflows.yaml
 spinloop runtime deploy    # deploys per factory.yaml
 spinloop factory           # dispatches per factory.yaml
 ```
@@ -17,16 +17,17 @@ spinloop factory           # dispatches per factory.yaml
 `spinloop runtime init` creates `factory.yaml` in the working directory —
 the config both `spinloop runtime deploy` and `spinloop factory` read —
 carrying commented examples of the harness options (`bare`, `docker`,
-`agentcore`) and of a `workflows` section — a design/implement/review
-sequence an item can name with `workflow:` — the agentcore flow active,
-and prints the getting-started instructions: install the CLI, create an empty project scaffold
+`agentcore`), the agentcore flow active, and `workflows.yaml` beside it
+carrying a commented design/implement/review workflow — a sequence an
+item can name with `workflow:` — and prints the getting-started
+instructions: install the CLI, create an empty project scaffold
 (`--template empty`, so spinloop can add the harness itself), deploy the
 fleet gateway, deploy the harness into the project, check the deployment,
 then dispatch through it. The project name must start with a letter and
 contain only alphanumeric characters, up to 23 — `agentcore create
 --name my-project` is rejected by the CLI, `agentcore create --name
 myproject` is not. An existing factory.yaml is refused; `--force` replaces
-it. `spinloop runtime deploy` adds the harness and deploys it, its
+both files. `spinloop runtime deploy` adds the harness and deploys it, its
 configuration resolved from the file where the flags do not. The project is
 created first, with the AgentCore CLI — spinloop never creates one.
 

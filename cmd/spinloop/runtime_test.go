@@ -669,8 +669,9 @@ func TestRuntimeGroupDoesNotDeploy(t *testing.T) {
 
 // runtime init creates factory.yaml — a factory.yaml the factory and
 // the deploy both read, the agentcore flow active and every other option
-// a commented example — and prints the getting-started instructions. It
-// deploys nothing and never invokes the CLI.
+// a commented example — and the workflows.yaml beside it carrying the
+// commented workflow example, and prints the getting-started
+// instructions. It deploys nothing and never invokes the CLI.
 func TestRuntimeInit_CreatesFactoryYaml(t *testing.T) {
 	isolateConfig(t)
 	calls := stubRuntimeSeams(t)
@@ -697,7 +698,7 @@ func TestRuntimeInit_CreatesFactoryYaml(t *testing.T) {
 		t.Errorf("the template should name the project, the harness and the model, got %+v", hc)
 	}
 	for _, want := range []string{
-		"Wrote factory.yaml",
+		"Wrote factory.yaml and workflows.yaml",
 		"npm install -g @aws/agentcore",
 		"agentcore create --name myproject --template empty",
 		"spinloop gateway deploy --fleet ./fleet.yaml",
@@ -725,19 +726,23 @@ func TestRuntimeInit_CreatesFactoryYaml(t *testing.T) {
 		t.Error("the template should set create-if-not-exists: the deploy stands the bucket up")
 	}
 	// The scaffold shows the design/implement/review shape a first
-	// workflow takes — commented out, an example to uncomment, never a
-	// definition the run imposes.
-	body, err := os.ReadFile("factory.yaml")
+	// workflow takes — in workflows.yaml, commented out, an example to
+	// uncomment, never a definition the run imposes. factory.yaml no
+	// longer carries definitions at all.
+	wfBody, err := os.ReadFile("workflows.yaml")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("workflows.yaml was not created: %v", err)
 	}
 	for _, want := range []string{"design-build:", "name: design", "PLAN.md", "name: implement", "name: review"} {
-		if !strings.Contains(string(body), want) {
-			t.Errorf("the template should carry the workflow example %q", want)
+		if !strings.Contains(string(wfBody), want) {
+			t.Errorf("the workflows template should carry the workflow example %q", want)
 		}
 	}
-	if len(hc.Workflows) != 0 {
-		t.Errorf("the example stays commented: an active workflows section would bind the first item, got %+v", hc.Workflows)
+	if defs, err := factory.LoadWorkflows("", "."); err != nil || len(defs) != 0 {
+		t.Errorf("the example stays commented: an active definition would bind the first item, got %+v, %v", defs, err)
+	}
+	if strings.Contains(string(data), "workflows:") {
+		t.Error("factory.yaml no longer carries a workflows section")
 	}
 	for _, want := range []string{"create-if-not-exists: true"} {
 		if !strings.Contains(string(data), want) {

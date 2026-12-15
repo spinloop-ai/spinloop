@@ -30,7 +30,7 @@ type Config struct {
 	// means no declared limit, and items are admitted without a bound.
 	Concurrency *Concurrency
 	Dispatcher  Launcher
-	// Workflows are factory.yaml's workflow definitions, validated when
+	// Workflows are the workflows.yaml definitions, validated when
 	// the command starts and held for the run: an item naming one runs its
 	// steps. Only read where the command did not pass its own WorkList —
 	// the command passes the one its handler acts on, with the same
