@@ -189,8 +189,8 @@ func TestCheckItemsWorkflows_AnItemNamingAnUndefinedWorkflowFails(t *testing.T) 
 		{ID: "b", Instructions: "do"},
 	}
 	err := CheckItemsWorkflows(items, nil)
-	if err == nil || !strings.Contains(err.Error(), `item "a"`) || !strings.Contains(err.Error(), "design-build") {
-		t.Errorf("an item naming an undefined workflow should fail naming the item and the name, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), `item "a"`) || !strings.Contains(err.Error(), "design-build") || !strings.Contains(err.Error(), "workflows.yaml") {
+		t.Errorf("an item naming an undefined workflow should fail naming the item, the name and the definitions file, got %v", err)
 	}
 	err = CheckItemsWorkflows(items, map[string][]WorkflowStep{
 		"other": {{Name: "design", Instructions: "design"}},

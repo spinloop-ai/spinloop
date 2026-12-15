@@ -641,6 +641,25 @@ func TestRuntimeDeploy_FactoryConfigFlagNamesTheFile(t *testing.T) {
 	}
 }
 
+// A factory.yaml still carrying the moved workflows section is refused
+// by the deploy too, naming workflows.yaml, before the CLI is invoked:
+// the deploy reads the same file and must not shrug at the stale shape.
+func TestRuntimeDeploy_AStaleWorkflowsSectionIsRefused(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	mustWrite(t, "factory.yaml", "dispatch-agentcore-harness: strands\nmodel: qwen3.6-27b\nworkflows:\n  design-build:\n    - name: design\n      instructions: design\n")
+
+	err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath})
+	if err == nil || !strings.Contains(err.Error(), "workflows.yaml") {
+		t.Errorf("a stale workflows section should be refused naming workflows.yaml, got %v", err)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("the refusal stands before the CLI, got %v", *calls)
+	}
+}
+
 // A bare `runtime` shows the group's help and deploys nothing; a first
 // word that is not a subcommand is the unknown-subcommand error.
 func TestRuntimeGroupDoesNotDeploy(t *testing.T) {
@@ -793,17 +812,24 @@ func TestRuntimeInit_RefusesAnExistingFactoryYaml(t *testing.T) {
 	if err != nil || string(data) != "harness: opencode\n" {
 		t.Errorf("the existing factory.yaml should be untouched, got %q, %v", string(data), err)
 	}
+	// The refusal stands before any write: no workflows.yaml appears
+	// beside the file that caused it.
+	if _, err := os.Stat("workflows.yaml"); !os.IsNotExist(err) {
+		t.Errorf("a refused init writes neither file, workflows.yaml: %v", err)
+	}
 	if len(*calls) != 0 {
 		t.Errorf("runtime init should not invoke the CLI, got %v", *calls)
 	}
 }
 
-// --force replaces an existing factory.yaml with the template.
+// --force replaces an existing factory.yaml with the template — and the
+// workflows.yaml beside it is written from its template too.
 func TestRuntimeInit_ForceReplaces(t *testing.T) {
 	isolateConfig(t)
 	calls := stubRuntimeSeams(t)
 	t.Chdir(t.TempDir())
 	mustWrite(t, "factory.yaml", "harness: opencode\n")
+	mustWrite(t, "workflows.yaml", "# a working file the operator outgrew\n")
 
 	if _, err := rootExec(t, "runtime", "init", "--force"); err != nil {
 		t.Fatalf("runtime init --force: %v", err)
@@ -814,6 +840,13 @@ func TestRuntimeInit_ForceReplaces(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "dispatch: agentcore") {
 		t.Errorf("--force should replace factory.yaml with the template, got:\n%s", string(data))
+	}
+	wf, err := os.ReadFile("workflows.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wf), "design-build:") || strings.Contains(string(wf), "outgrew") {
+		t.Errorf("--force should rewrite workflows.yaml from its template too, got:\n%s", string(wf))
 	}
 	if len(*calls) != 0 {
 		t.Errorf("runtime init should not invoke the CLI, got %v", *calls)

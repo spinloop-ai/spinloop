@@ -327,7 +327,8 @@ func TestCmdFactory_WorkflowsFlagNamesTheDefinitionsFile(t *testing.T) {
 }
 
 // The default workflows.yaml follows the factory.yaml the run read: beside
-// the --factory-config file, not beside the items file.
+// the --factory-config file, not beside the items file. A decoy by the
+// items, holding a fault the run must never see, stands as the proof.
 func TestCmdFactory_DefaultWorkflowsFollowTheFactoryConfig(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "the-token")
@@ -338,6 +339,7 @@ func TestCmdFactory_DefaultWorkflowsFollowTheFactoryConfig(t *testing.T) {
 	}
 	mustWrite(t, "cfg/factory.yaml", "# the run's plumbing; its definitions stand beside it\n")
 	mustWrite(t, "cfg/workflows.yaml", "design-build:\n  - name: design\n    instructions: design the thing\n")
+	mustWrite(t, "workflows.yaml", "design-build:\n  - name: no-instructions-here\n")
 	mustWrite(t, "work.yaml", "- id: a\n  workflow: design-build\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--factory-config", "cfg/factory.yaml"})
 	if err == nil {
