@@ -210,7 +210,7 @@ func TestCmdFactory_ANUnparseableItemsFileNamesIt(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	mustWrite(t, "work.yaml", "not: [a list\n")
-	err := cmdFactory([]string{"--gateway", "http://gw:4000"})
+	err := cmdFactory([]string{"--gateway", "http://gw:4000", "--api-token", "tok"})
 	if err == nil || !strings.Contains(err.Error(), "work.yaml") {
 		t.Errorf("an unparseable items file should fail naming the file, got %v", err)
 	}
@@ -226,7 +226,7 @@ func TestCmdFactory_AnItemsFileNamingAnUndefinedWorkflowEndsTheRun(t *testing.T)
 	t.Chdir(dir)
 	mustWrite(t, "workflows.yaml", "design-build:\n  - name: design\n    instructions: design the thing\n")
 	mustWrite(t, "work.yaml", "- id: a\n  workflow: missing-workflow\n  dir: .\n  model: org/m\n")
-	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1"})
+	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "--api-token", "tok"})
 	if err == nil {
 		t.Fatal("an items file naming an undefined workflow should end the run")
 	}

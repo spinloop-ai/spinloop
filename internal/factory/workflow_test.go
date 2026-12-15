@@ -33,7 +33,7 @@ func workflowWorkList(t *testing.T, h *fakeHarness, rec *launchRecorder, content
 	store := newMemStore(t)
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	d.start = rec.start
-	wl, err := NewWorkList(path, store, d, "http://gateway:4000", workflows, nil)
+	wl, err := NewWorkList(&fileBacklog{path: path}, store, d, "http://gateway:4000", workflows, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -949,7 +949,7 @@ func TestPass_ARecordWithEveryStepDoneIsRecordedDone(t *testing.T) {
 	})
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	d.start = rec.start
-	wl, err := NewWorkList(path, store, d, "http://gateway:4000", twoStepWorkflows(), nil)
+	wl, err := NewWorkList(&fileBacklog{path: path}, store, d, "http://gateway:4000", twoStepWorkflows(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

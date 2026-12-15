@@ -100,6 +100,7 @@ func Join(items []Item, records map[string]ItemState) []ItemView {
 			v.Why = st.Why
 			v.StartedAt = st.StartedAt
 			v.EndedAt = st.EndedAt
+			v.Session = st.Session
 			v.Step = st.Step
 			v.Steps = st.Steps
 		}

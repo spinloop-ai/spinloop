@@ -51,6 +51,14 @@ type ItemState struct {
 	// StartedAt and EndedAt are RFC 3339, set as the item moves.
 	StartedAt string `json:"startedAt,omitempty"`
 	EndedAt   string `json:"endedAt,omitempty"`
+	// Session is the identity of the agent in flight where the record
+	// stands running: the session the agentcore backend invoked the item
+	// under. It is persisted at launch so a crash does not take the
+	// agent's identity with it — the recovery of an interrupted item
+	// names it, and the operator can say where the work that died with
+	// the factory host stands. Empty for a backend with no session
+	// outside the factory host, and for an item not in flight.
+	Session string `json:"session,omitempty"`
 	// Step is the step a workflow item is on: the step in flight where one
 	// runs, the failed step where one stands failed, the next pending step
 	// otherwise. Empty for an item that names no workflow, and synced from
@@ -95,11 +103,15 @@ type stateFile struct {
 	Items map[string]ItemState `json:"items"`
 }
 
-// Store is the state a factory works from beside its items file: the
-// record of what happened to each item, the per-item logs, and the lock that
-// keeps a second factory off the same file. The file-backed store
-// beside the items file is the default implementation; the run and the work
-// list API both work through this seam, and a test needs no state on disk.
+// Store is the state a factory works from: the record of what happened to
+// each item, the per-item logs, and the hold that keeps a second factory
+// off the workload. The file-backed store beside the items file is the
+// default implementation, and the store that mirrors logs to S3 keeps the
+// launchers' files in scratch and the durable copies in the bucket; the
+// run and the work list API both work through this seam, and a test needs
+// no state on disk. The launcher paths (LogPath, StepLogPath) are always
+// local files a child opens — the durable mirror is the store's own
+// concern, pushed at Sync.
 type Store interface {
 	// Load reads the record: every item's ItemState, keyed by the item's id.
 	Load() (map[string]ItemState, error)
@@ -113,7 +125,30 @@ type Store interface {
 	// stands beside the attempts before it and the item's kept log can
 	// read the steps in order.
 	StepLogPath(id, step string) string
-	// Close releases the store's hold on the items file.
+	// ReadLog is one item's kept output as the store keeps it: the file
+	// where the file store stands, the scratch where it is fresh, the
+	// durable mirror where the scratch has none — so a workload opened
+	// on another machine still answers the log. ok false where none was
+	// ever kept.
+	ReadLog(id string) (string, bool, error)
+	// ReadStepLog is one workflow step's kept output, read the same way.
+	ReadStepLog(id, step string) (string, bool, error)
+	// AppendLog moves bytes to the end of an item's kept output: the
+	// file's append, or — where the logs mirror elsewhere — the scratch's,
+	// materialising it from the durable copy first.
+	AppendLog(id string, data []byte) error
+	// DeleteLogs takes an item's kept output and its step logs out of the
+	// store: the files, the scratch, and the durable mirrors alike.
+	DeleteLogs(id string) error
+	// Sync pushes what changed in the scratch to the durable store. The
+	// file store has nothing to push and answers nil.
+	Sync() error
+	// Renew holds the store's lock for another interval: the file store's
+	// pid lock needs nothing, a shared lease must be heartbeat or it is
+	// lost. A lost lease is an error naming the holder who took the
+	// workload.
+	Renew() error
+	// Close releases the store's hold on the workload.
 	Close()
 }
 
@@ -212,22 +247,36 @@ func LogPathFor(itemsPath, id string) string {
 
 // interruptedWhy is what a restart's recovery records for an item the prior
 // run left running: the reason the record carries, and the note the item's
-// log gains.
+// log gains. Where the record names the session the agent was invoked
+// under, the reason says where that agent may still be working: the crash
+// took the factory's watch, not the session's turn.
 const interruptedWhy = "the factory stopped while it was running"
+
+func interruptedWhyFor(st ItemState) string {
+	if st.Session != "" {
+		return interruptedWhy + " — its agent may still be working session " + st.Session
+	}
+	return interruptedWhy
+}
 
 // noteClock is the time a state-change note is stamped with. A variable so
 // tests pin the timestamp rather than depend on the clock.
 var noteClock = func() string { return time.Now().UTC().Format(time.RFC3339) }
 
+// noteLine renders one state-change note: the line carries the spinloop:
+// prefix, a timestamp, and the item's id, so it interleaves with the
+// agent's own output in the same file, is never mistaken for it, and
+// names the item even where only a copy of the log survives.
+func noteLine(id, message string) string {
+	return "spinloop: " + noteClock() + " " + id + ": " + message + "\n"
+}
+
 // noteState appends one state-change note about an item to each of the
-// item's kept logs: the line carries the spinloop: prefix, a timestamp, and
-// the item's id, so it interleaves with the agent's own output in the same
-// file, is never mistaken for it, and names the item even where only a copy
-// of the log survives. The append is best-effort by design: the error from
-// the first path that fails is returned for the caller's own log line, and
-// no caller lets it change an item's outcome.
+// given file paths: see noteLine for the line. The append is best-effort
+// by design: the error from the first path that fails is returned for the
+// caller's own log line, and no caller lets it change an item's outcome.
 func noteState(id, message string, paths ...string) error {
-	line := "spinloop: " + noteClock() + " " + id + ": " + message + "\n"
+	line := noteLine(id, message)
 	var firstErr error
 	for _, path := range paths {
 		if err := appendNoteLine(path, line); err != nil && firstErr == nil {
@@ -265,37 +314,17 @@ type fileStore struct {
 	pid       int
 }
 
-// OpenStore opens the state beside the items file: it takes the file's
-// lock, refusing a second factory for the same file, and performs the
-// recovery a restart owes — an item the state left running is recorded
-// failed, naming the interruption, and is not re-run.
-func OpenStore(itemsPath string) (Store, error) {
-	statePath := stateFileFor(itemsPath)
-	lockPath := lockFileFor(itemsPath)
-
-	pid, err := takeLock(lockPath)
-	if err != nil {
-		return nil, err
-	}
-	s := &fileStore{
-		statePath: statePath,
-		logsDir:   logDirFor(itemsPath),
-		lockPath:  lockPath,
-		pid:       pid,
-	}
-	if err := os.MkdirAll(s.logsDir, 0o700); err != nil {
-		s.dropLock()
-		return nil, fmt.Errorf("opening the log directory beside %s: %v", itemsPath, err)
-	}
-	items, err := s.Load()
-	if err != nil {
-		s.dropLock()
-		return nil, err
-	}
+// recoverRecords performs the recovery a restart owes on the loaded record:
+// an item a prior run left running is recorded failed, naming the
+// interruption (and, where the record names it, the session its agent may
+// still be working), and is not re-run; a workflow item resumes where the
+// work stopped — the step it left running back to pending, the steps before
+// it standing done. It reports whether the record changed and what it
+// touched, so the caller can save the record and note each log. The file
+// store and the shared lease workload owe the same recovery; this is the
+// one place it is stated.
+func recoverRecords(items map[string]ItemState) (changed bool, recovered []string, resumed []struct{ id, step string }) {
 	now := time.Now().UTC().Format(time.RFC3339)
-	changed := false
-	var recovered []string
-	var resumed []struct{ id, step string }
 	for id, st := range items {
 		if st.State != StateRunning {
 			continue
@@ -320,29 +349,85 @@ func OpenStore(itemsPath string) (Store, error) {
 			continue
 		}
 		st.State = StateFailed
-		st.Why = interruptedWhy
+		st.Why = interruptedWhyFor(st)
 		st.EndedAt = now
 		items[id] = st
 		changed = true
 		recovered = append(recovered, id)
 	}
-	if changed {
-		if err := s.Save(items); err != nil {
-			s.dropLock()
-			return nil, err
-		}
-		// The recovery notes itself in each recovered item's kept log —
-		// the canonical one, where `work logs` and the API read — so a
-		// crash's story is readable beside the agent's output. It goes
-		// nowhere else: at a store's open the item's own directory is not
-		// resolved. Best-effort: a note that cannot be written must not
-		// fail the recovery, and the run's own log does not stand yet.
-		for _, id := range recovered {
-			_ = noteState(id, "failed: "+interruptedWhy, LogPathFor(itemsPath, id))
-		}
-		for _, r := range resumed {
-			_ = noteState(r.id, "resumed at step "+r.step+": "+interruptedWhy, LogPathFor(itemsPath, r.id))
-		}
+	return changed, recovered, resumed
+}
+
+// noteRecovery notes each touched item's kept log — the recovered ones
+// failed, the resumed ones back at their step — best-effort, the way the
+// recovery always has: at a store's open the item's own directory is not
+// resolved, and a note that cannot be written must not fail the recovery,
+// and the run's own log does not stand yet. The note goes through the
+// store, so a workload whose logs mirror from elsewhere carries the note
+// onto the durable copy rather than over it.
+func noteRecovery(s Store, items map[string]ItemState, recovered []string, resumed []struct{ id, step string }) {
+	for _, id := range recovered {
+		_ = s.AppendLog(id, []byte(noteLine(id, "failed: "+items[id].Why)))
+	}
+	for _, r := range resumed {
+		_ = s.AppendLog(r.id, []byte(noteLine(r.id, "resumed at step "+r.step+": "+interruptedWhy)))
+	}
+}
+
+// OpenStore opens the state beside the items file: it takes the file's
+// lock, refusing a second factory for the same file, and performs the
+// recovery a restart owes.
+func OpenStore(itemsPath string) (Store, error) {
+	s, err := openFileStore(itemsPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := recoverStore(s); err != nil {
+		s.dropLock()
+		return nil, err
+	}
+	return s, nil
+}
+
+// recoverStore loads a store's record, performs the recovery a restart
+// owes, and saves and notes it where it changed. Every workload backend
+// opens through here, so a restart recovers the same way wherever the work
+// stands.
+func recoverStore(s Store) error {
+	items, err := s.Load()
+	if err != nil {
+		return err
+	}
+	changed, recovered, resumed := recoverRecords(items)
+	if !changed {
+		return nil
+	}
+	if err := s.Save(items); err != nil {
+		return err
+	}
+	noteRecovery(s, items, recovered, resumed)
+	return nil
+}
+
+// openFileStore takes the file's lock and prepares the log directory,
+// without the recovery OpenStore performs.
+func openFileStore(itemsPath string) (*fileStore, error) {
+	statePath := stateFileFor(itemsPath)
+	lockPath := lockFileFor(itemsPath)
+
+	pid, err := takeLock(lockPath)
+	if err != nil {
+		return nil, err
+	}
+	s := &fileStore{
+		statePath: statePath,
+		logsDir:   logDirFor(itemsPath),
+		lockPath:  lockPath,
+		pid:       pid,
+	}
+	if err := os.MkdirAll(s.logsDir, 0o700); err != nil {
+		s.dropLock()
+		return nil, fmt.Errorf("opening the log directory beside %s: %v", itemsPath, err)
 	}
 	return s, nil
 }
@@ -490,3 +575,59 @@ func (s *fileStore) LogPath(id string) string {
 func (s *fileStore) StepLogPath(id, step string) string {
 	return filepath.Join(s.logsDir, id, step+".log")
 }
+
+// ReadLog is the item's kept file: the file beside the items file is the
+// durable copy, so the read is the file's own.
+func (s *fileStore) ReadLog(id string) (string, bool, error) {
+	data, err := os.ReadFile(s.LogPath(id))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("reading the output kept for item %q: %v", id, err)
+	}
+	return string(data), true, nil
+}
+
+// ReadStepLog is one step's kept file.
+func (s *fileStore) ReadStepLog(id, step string) (string, bool, error) {
+	data, err := os.ReadFile(s.StepLogPath(id, step))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("reading the output kept for item %q's step %q: %v", id, step, err)
+	}
+	return string(data), true, nil
+}
+
+// AppendLog appends to the item's kept file, standing it up where the
+// agent has written none yet.
+func (s *fileStore) AppendLog(id string, data []byte) error {
+	f, err := os.OpenFile(s.LogPath(id), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(data)
+	return err
+}
+
+// DeleteLogs removes the item's kept file and its step-log directory.
+func (s *fileStore) DeleteLogs(id string) error {
+	if err := os.Remove(s.LogPath(id)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.RemoveAll(filepath.Join(s.logsDir, id)); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Sync has nothing to push: the file beside the items file is already
+// where the logs stand.
+func (s *fileStore) Sync() error { return nil }
+
+// Renew has nothing to heartbeat: a live process holds the pid lock for
+// as long as it runs.
+func (s *fileStore) Renew() error { return nil }

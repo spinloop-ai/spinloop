@@ -1,0 +1,726 @@
+// The shared workload: the backlog, the records, the abort asks and the
+// lease, standing in one namespace of one DynamoDB table, with the kept
+// logs mirrored to S3 where the section names a bucket. The lease is what
+// keeps the single-writer contract true across machines: one factory holds
+// it, heartbeats it every pass, and a second factory is refused naming the
+// holder. The workload is machine-portable by intent — the namespace names
+// the work, not the path — so a process that dies anywhere leaves the work
+// where another process, on any machine that can reach the table, can pick
+// it up with the same eyes.
+package factory
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/aws/smithy-go"
+)
+
+// Row kinds key the namespace's rows by sort-key prefix.
+const (
+	dynamoRowItem  = "item#"
+	dynamoRowState = "state#"
+	dynamoRowAbort = "abort#"
+	dynamoRowLease = "lease"
+)
+
+// dynamoTable is the seam the shared workload works the table through.
+// The lease's conditional writes carry its own verbs rather than
+// expression strings, so the semantics a fake answers for are the lease's,
+// not a parser's; the AWS implementation builds the expressions.
+type dynamoTable interface {
+	// get reads one row; ok false where it stands nowhere.
+	get(ctx context.Context, ns, kind string) (map[string]types.AttributeValue, bool, error)
+	put(ctx context.Context, ns, kind string, attrs map[string]types.AttributeValue) error
+	del(ctx context.Context, ns, kind string) error
+	// queryPrefix reads every row whose kind key starts with prefix.
+	queryPrefix(ctx context.Context, ns, prefix string) ([]map[string]types.AttributeValue, error)
+	// acquireLease takes the namespace's lease: ok where it is now held,
+	// false with the current holder named where it is not. A lease whose
+	// heartbeat has lapsed is acquirable; the holder's own lease is
+	// re-taken, so a crash-restart on the same machine is not locked out
+	// by its own ghost.
+	acquireLease(ctx context.Context, ns, holder string, expiresAt int64) (bool, string, error)
+	// renewLease heartbeats the lease: ok false with the current holder
+	// named where the lease is no longer ours.
+	renewLease(ctx context.Context, ns, holder string, expiresAt int64) (bool, string, error)
+	// releaseLease gives up the lease, best-effort: only our own.
+	releaseLease(ctx context.Context, ns, holder string)
+}
+
+// newDynamoTable resolves the client the shared workload signs with and
+// names the table it works. A test seam.
+var newDynamoTable = func(ctx context.Context, table string) (dynamoTable, error) {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("resolving the AWS configuration for the workload table %s: %v", table, err)
+	}
+	if cfg.Region == "" {
+		cfg.Region = "us-east-1"
+	}
+	return &awsTable{table: table, client: dynamodb.NewFromConfig(cfg)}, nil
+}
+
+// errUnreachable wraps the table reads that say the table is not there to
+// be worked, naming the shape it needs.
+func errUnreachable(table string, err error) error {
+	var ae smithy.APIError
+	if errors.As(err, &ae) && (ae.ErrorCode() == "ResourceNotFoundException" || ae.ErrorCode() == "AccessDeniedException" || ae.ErrorCode() == "UnrecognizedClientException") {
+		return fmt.Errorf("the workload table %s does not answer: %v — stand the table up first (partition key ns, sort key k, both strings) and grant the run's identity read-write access; spinloop never creates it", table, err)
+	}
+	return fmt.Errorf("working the workload table %s: %v", table, err)
+}
+
+// awsTable is the real seam: one DynamoDB table, expressions built here.
+type awsTable struct {
+	table  string
+	client *dynamodb.Client
+}
+
+func (t *awsTable) key(ns, kind string) map[string]types.AttributeValue {
+	return map[string]types.AttributeValue{
+		"ns": &types.AttributeValueMemberS{Value: ns},
+		"k":  &types.AttributeValueMemberS{Value: kind},
+	}
+}
+
+func (t *awsTable) get(ctx context.Context, ns, kind string) (map[string]types.AttributeValue, bool, error) {
+	out, err := t.client.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: aws.String(t.table),
+		Key:       t.key(ns, kind),
+	})
+	if err != nil {
+		return nil, false, errUnreachable(t.table, err)
+	}
+	if out.Item == nil {
+		return nil, false, nil
+	}
+	return out.Item, true, nil
+}
+
+func (t *awsTable) put(ctx context.Context, ns, kind string, attrs map[string]types.AttributeValue) error {
+	item := t.key(ns, kind)
+	for k, v := range attrs {
+		item[k] = v
+	}
+	_, err := t.client.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName: aws.String(t.table),
+		Item:      item,
+	})
+	if err != nil {
+		return errUnreachable(t.table, err)
+	}
+	return nil
+}
+
+func (t *awsTable) del(ctx context.Context, ns, kind string) error {
+	_, err := t.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName: aws.String(t.table),
+		Key:       t.key(ns, kind),
+	})
+	if err != nil {
+		return errUnreachable(t.table, err)
+	}
+	return nil
+}
+
+func (t *awsTable) queryPrefix(ctx context.Context, ns, prefix string) ([]map[string]types.AttributeValue, error) {
+	var out []map[string]types.AttributeValue
+	var start map[string]types.AttributeValue
+	for {
+		resp, err := t.client.Query(ctx, &dynamodb.QueryInput{
+			TableName:              aws.String(t.table),
+			KeyConditionExpression: aws.String("#ns = :ns AND begins_with (#k, :p)"),
+			ExpressionAttributeNames: map[string]string{
+				"#ns": "ns", "#k": "k",
+			},
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":ns": &types.AttributeValueMemberS{Value: ns},
+				":p":  &types.AttributeValueMemberS{Value: prefix},
+			},
+			ExclusiveStartKey: start,
+		})
+		if err != nil {
+			return nil, errUnreachable(t.table, err)
+		}
+		out = append(out, resp.Items...)
+		if resp.LastEvaluatedKey == nil {
+			return out, nil
+		}
+		start = resp.LastEvaluatedKey
+	}
+}
+
+// leaseConditionals are the expression parts the lease's conditional
+// writes share; stated here so the verbs read plainly below.
+func (t *awsTable) leaseWrite(ctx context.Context, ns, holder string, expiresAt int64, condition string, set string) error {
+	_, err := t.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:           aws.String(t.table),
+		Key:                 t.key(ns, dynamoRowLease),
+		UpdateExpression:    aws.String("SET #h = :holder, #x = :exp" + set),
+		ConditionExpression: aws.String(condition),
+		ExpressionAttributeNames: map[string]string{
+			"#h": "holder", "#x": "expiresAt", "#e": "epoch",
+		},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":holder": &types.AttributeValueMemberS{Value: holder},
+			":exp":    &types.AttributeValueMemberN{Value: strconv.FormatInt(expiresAt, 10)},
+			":now":    &types.AttributeValueMemberN{Value: strconv.FormatInt(time.Now().UTC().Unix(), 10)},
+			":zero":   &types.AttributeValueMemberN{Value: "0"},
+			":one":    &types.AttributeValueMemberN{Value: "1"},
+		},
+	})
+	return err
+}
+
+func (t *awsTable) acquireLease(ctx context.Context, ns, holder string, expiresAt int64) (bool, string, error) {
+	// Take the lease where it stands unheld, lapsed, or our own.
+	err := t.leaseWrite(ctx, ns, holder, expiresAt,
+		"attribute_not_exists(#h) OR #h = :holder OR #x < :now",
+		", #e = if_not_exists(#e, :zero) + :one")
+	if err == nil {
+		return true, "", nil
+	}
+	var ae smithy.APIError
+	if errors.As(err, &ae) && ae.ErrorCode() == "ConditionalCheckFailedException" {
+		held, who := t.leaseHolder(ctx, ns)
+		if held {
+			return false, who, nil
+		}
+		return false, "", errUnreachable(t.table, err)
+	}
+	return false, "", errUnreachable(t.table, err)
+}
+
+func (t *awsTable) renewLease(ctx context.Context, ns, holder string, expiresAt int64) (bool, string, error) {
+	err := t.leaseWrite(ctx, ns, holder, expiresAt, "#h = :holder", "")
+	if err == nil {
+		return true, "", nil
+	}
+	var ae smithy.APIError
+	if errors.As(err, &ae) && ae.ErrorCode() == "ConditionalCheckFailedException" {
+		held, who := t.leaseHolder(ctx, ns)
+		if held {
+			return false, who, nil
+		}
+		return false, "", errUnreachable(t.table, err)
+	}
+	return false, "", errUnreachable(t.table, err)
+}
+
+// leaseHolder reads who stands on the lease now, for the error that names
+// them. An unparseable read answers "unknown" — the refusal stands, the
+// name is a courtesy.
+func (t *awsTable) leaseHolder(ctx context.Context, ns string) (bool, string) {
+	row, ok, err := t.get(ctx, ns, dynamoRowLease)
+	if err != nil || !ok {
+		return false, ""
+	}
+	return true, attrStr(row, "holder")
+}
+
+func (t *awsTable) releaseLease(ctx context.Context, ns, holder string) {
+	_, _ = t.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName:                aws.String(t.table),
+		Key:                      t.key(ns, dynamoRowLease),
+		ConditionExpression:      aws.String("#h = :holder"),
+		ExpressionAttributeNames: map[string]string{"#h": "holder"},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":holder": &types.AttributeValueMemberS{Value: holder},
+		},
+	})
+}
+
+// attrStr / attrNum / attrList read one attribute out of a row, an absent
+// or oddly-typed attribute reading as zero.
+func attrStr(row map[string]types.AttributeValue, name string) string {
+	if s, ok := row[name].(*types.AttributeValueMemberS); ok {
+		return s.Value
+	}
+	return ""
+}
+
+func attrNum(row map[string]types.AttributeValue, name string) int64 {
+	if n, ok := row[name].(*types.AttributeValueMemberN); ok {
+		v, _ := strconv.ParseInt(n.Value, 10, 64)
+		return v
+	}
+	return 0
+}
+
+func attrList(row map[string]types.AttributeValue, name string) []string {
+	if l, ok := row[name].(*types.AttributeValueMemberSS); ok {
+		return l.Value
+	}
+	return nil
+}
+
+func sAttr(v string) types.AttributeValue { return &types.AttributeValueMemberS{Value: v} }
+func nAttr(v int64) types.AttributeValue {
+	return &types.AttributeValueMemberN{Value: strconv.FormatInt(v, 10)}
+}
+
+// stampClock is the stamp a row rewrite carries; a variable so tests can
+// tell one write from the next without racing the clock's second.
+var stampClock = func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+// dynamoWorkload is one namespace of one table, shared by the backlog and
+// the store that work it.
+type dynamoWorkload struct {
+	tbl dynamoTable
+	ns  string
+}
+
+func (w *dynamoWorkload) now() int64 { return time.Now().UTC().Unix() }
+
+// --- backlog ---
+
+// dynamoBacklog is the backlog as the namespace's item rows: Load reads
+// them in position order, PutAll rewrites the set whole the way the run's
+// file rewrite always did.
+type dynamoBacklog struct {
+	w *dynamoWorkload
+
+	fp string // the fingerprint of the rows the last Load saw
+}
+
+func (b *dynamoBacklog) fingerprint(rows []map[string]types.AttributeValue) string {
+	var sb strings.Builder
+	for _, r := range rows {
+		sb.WriteString(attrStr(r, "id"))
+		sb.WriteString("\x00")
+		sb.WriteString(attrStr(r, "updatedAt"))
+		sb.WriteString("\x00")
+	}
+	return sb.String()
+}
+
+// rows reads the item rows in position order.
+func (b *dynamoBacklog) rows(ctx context.Context) ([]map[string]types.AttributeValue, error) {
+	rows, err := b.w.tbl.queryPrefix(ctx, b.w.ns, dynamoRowItem)
+	if err != nil {
+		return nil, err
+	}
+	sortItemsByPos(rows,
+		func(r map[string]types.AttributeValue) int64 { return attrNum(r, "pos") },
+		func(r map[string]types.AttributeValue) string { return attrStr(r, "id") })
+	return rows, nil
+}
+
+func (b *dynamoBacklog) Changed() (bool, error) {
+	rows, err := b.rows(context.Background())
+	if err != nil {
+		return false, err
+	}
+	return b.fingerprint(rows) != b.fp, nil
+}
+
+func (b *dynamoBacklog) Load() ([]Item, error) {
+	ctx := context.Background()
+	rows, err := b.rows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]fileItem, 0, len(rows))
+	for _, r := range rows {
+		priority := int(attrNum(r, "priority"))
+		files = append(files, fileItem{
+			ID:           attrStr(r, "id"),
+			Instructions: attrStr(r, "instructions"),
+			Workflow:     attrStr(r, "workflow"),
+			Dir:          attrStr(r, "dir"),
+			Model:        attrStr(r, "model"),
+			Tags:         attrList(r, "tags"),
+			Priority:     &priority,
+		})
+	}
+	items, err := ParseItems(marshalFiles(files))
+	if err != nil {
+		return nil, fmt.Errorf("the backlog of namespace %q: %v", b.w.ns, err)
+	}
+	b.fp = b.fingerprint(rows)
+	return items, nil
+}
+
+func (b *dynamoBacklog) PutAll(items []fileItem) error {
+	ctx := context.Background()
+	have, err := b.rows(ctx)
+	if err != nil {
+		return err
+	}
+	keep := map[string]bool{}
+	now := stampClock()
+	for i, f := range items {
+		keep[f.ID] = true
+		attrs := map[string]types.AttributeValue{
+			"id":           sAttr(f.ID),
+			"instructions": sAttr(f.Instructions),
+			"dir":          sAttr(f.Dir),
+			"pos":          nAttr(int64(i)),
+			"priority":     nAttr(int64(derefInt(f.Priority))),
+			"updatedAt":    sAttr(now),
+		}
+		if f.Workflow != "" {
+			attrs["workflow"] = sAttr(f.Workflow)
+		}
+		if f.Model != "" {
+			attrs["model"] = sAttr(f.Model)
+		}
+		if len(f.Tags) > 0 {
+			attrs["tags"] = &types.AttributeValueMemberSS{Value: f.Tags}
+		}
+		if err := b.w.tbl.put(ctx, b.w.ns, dynamoRowItem+f.ID, attrs); err != nil {
+			return err
+		}
+	}
+	for _, r := range have {
+		if id := attrStr(r, "id"); !keep[id] {
+			if err := b.w.tbl.del(ctx, b.w.ns, dynamoRowItem+id); err != nil {
+				return err
+			}
+		}
+	}
+	// The rows we just wrote are the backlog the next Changed compares
+	// against: the fingerprint refreshes so the run's pass does not
+	// re-read its own write.
+	fresh, err := b.rows(ctx)
+	if err != nil {
+		return err
+	}
+	b.fp = b.fingerprint(fresh)
+	return nil
+}
+
+func derefInt(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func (b *dynamoBacklog) PendingAborts() ([]string, error) {
+	rows, err := b.w.tbl.queryPrefix(context.Background(), b.w.ns, dynamoRowAbort)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, attrStr(r, "id"))
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
+func (b *dynamoBacklog) AskAbort(id string) error {
+	return b.w.tbl.put(context.Background(), b.w.ns, dynamoRowAbort+id, map[string]types.AttributeValue{
+		"id":          sAttr(id),
+		"requestedAt": sAttr(stampClock()),
+	})
+}
+
+func (b *dynamoBacklog) TakeAbort(id string) error {
+	return b.w.tbl.del(context.Background(), b.w.ns, dynamoRowAbort+id)
+}
+
+// --- store ---
+
+// dynamoStore is the shared workload's store: the records as state rows,
+// the kept logs as scratch files the launchers open, mirrored to the log
+// objects store where the section names a bucket, and the lease the run
+// heartbeats every pass.
+type dynamoStore struct {
+	w       *dynamoWorkload
+	scratch string
+	mirror  logObjectStore // nil where the logs stand only in scratch
+
+	holder string
+
+	mu     sync.Mutex
+	synced map[string]string // scratch path -> size@modtime the last Sync pushed
+}
+
+// newHolder names this factory on the lease: host, pid and a random tail,
+// so two processes on one machine and one on two machines all read
+// distinctly in the refusal.
+func newHolder() string {
+	host, _ := os.Hostname()
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("%s:%d:%x", host, os.Getpid(), b)
+}
+
+func (s *dynamoStore) LogPath(id string) string {
+	return filepath.Join(s.scratch, id+".log")
+}
+
+func (s *dynamoStore) StepLogPath(id, step string) string {
+	return filepath.Join(s.scratch, id, step+".log")
+}
+
+func (s *dynamoStore) Load() (map[string]ItemState, error) {
+	rows, err := s.w.tbl.queryPrefix(context.Background(), s.w.ns, dynamoRowState)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]ItemState{}
+	for _, r := range rows {
+		var st ItemState
+		if err := json.Unmarshal([]byte(attrStr(r, "doc")), &st); err != nil {
+			return nil, fmt.Errorf("the record for item %q in namespace %q is not a record: %v", attrStr(r, "id"), s.w.ns, err)
+		}
+		out[attrStr(r, "id")] = st
+	}
+	return out, nil
+}
+
+func (s *dynamoStore) Save(items map[string]ItemState) error {
+	if items == nil {
+		items = map[string]ItemState{}
+	}
+	ctx := context.Background()
+	have, err := s.w.tbl.queryPrefix(ctx, s.w.ns, dynamoRowState)
+	if err != nil {
+		return err
+	}
+	for id, st := range items {
+		doc, err := json.Marshal(st)
+		if err != nil {
+			return err
+		}
+		if err := s.w.tbl.put(ctx, s.w.ns, dynamoRowState+id, map[string]types.AttributeValue{
+			"id":        sAttr(id),
+			"doc":       sAttr(string(doc)),
+			"updatedAt": sAttr(stampClock()),
+		}); err != nil {
+			return err
+		}
+	}
+	for _, r := range have {
+		if id := attrStr(r, "id"); id != "" {
+			if _, ok := items[id]; !ok {
+				if err := s.w.tbl.del(ctx, s.w.ns, dynamoRowState+id); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// ReadLog is the kept output: the scratch where the launcher wrote it,
+// the durable mirror where this machine has never seen it — so a
+// workload opened on a new host still answers the log.
+func (s *dynamoStore) ReadLog(id string) (string, bool, error) {
+	if data, err := os.ReadFile(s.LogPath(id)); err == nil {
+		return string(data), true, nil
+	} else if !os.IsNotExist(err) {
+		return "", false, fmt.Errorf("reading the output kept for item %q: %v", id, err)
+	}
+	if s.mirror == nil {
+		return "", false, nil
+	}
+	return s.mirror.fetch(context.Background(), id+".log")
+}
+
+func (s *dynamoStore) ReadStepLog(id, step string) (string, bool, error) {
+	if data, err := os.ReadFile(s.StepLogPath(id, step)); err == nil {
+		return string(data), true, nil
+	} else if !os.IsNotExist(err) {
+		return "", false, fmt.Errorf("reading the output kept for item %q's step %q: %v", id, step, err)
+	}
+	if s.mirror == nil {
+		return "", false, nil
+	}
+	return s.mirror.fetch(context.Background(), id+"/"+step+".log")
+}
+
+// AppendLog moves bytes to the end of the item's kept scratch log,
+// materialising it from the durable mirror first where this host has
+// never held it.
+func (s *dynamoStore) AppendLog(id string, data []byte) error {
+	path := s.LogPath(id)
+	if _, err := os.Stat(path); os.IsNotExist(err) && s.mirror != nil {
+		if kept, ok, ferr := s.mirror.fetch(context.Background(), id+".log"); ferr == nil && ok {
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
+				_ = os.WriteFile(path, []byte(kept), 0o600)
+			}
+		}
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(data)
+	return err
+}
+
+func (s *dynamoStore) DeleteLogs(id string) error {
+	if err := os.Remove(s.LogPath(id)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.RemoveAll(filepath.Join(s.scratch, id)); err != nil {
+		return err
+	}
+	if s.mirror != nil {
+		if err := s.mirror.deletePrefix(context.Background(), id+".log"); err != nil {
+			return err
+		}
+		if err := s.mirror.deletePrefix(context.Background(), id+"/"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Sync pushes the scratch logs that changed to the durable mirror. The
+// comparison is size against modtime, so an unchanged log costs a stat
+// and no PUT; a launch that wrote nothing mirrors nothing.
+func (s *dynamoStore) Sync() error {
+	if s.mirror == nil {
+		return nil
+	}
+	ctx := context.Background()
+	var walkErr error
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_ = filepath.Walk(s.scratch, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return nil // a scratch we cannot walk today is not the run's to fail on
+		}
+		if info.IsDir() || !strings.HasSuffix(path, ".log") {
+			return nil
+		}
+		key := info.Name()
+		if rel, rerr := filepath.Rel(s.scratch, path); rerr == nil {
+			key = filepath.ToSlash(rel)
+		}
+		mark := fmt.Sprintf("%d@%d", info.Size(), info.ModTime().UnixNano())
+		if s.synced[path] == mark {
+			return nil
+		}
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return nil
+		}
+		if perr := s.mirror.put(ctx, key, string(data)); perr != nil {
+			walkErr = perr
+			return filepath.SkipAll
+		}
+		s.synced[path] = mark
+		return nil
+	})
+	return walkErr
+}
+
+func (s *dynamoStore) Renew() error {
+	ok, who, err := s.w.tbl.renewLease(context.Background(), s.w.ns, s.holder, s.w.now()+LeaseSeconds)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		if who == "" {
+			return fmt.Errorf("the lease on backlog %s is gone — it lapsed or was taken up: this run will stop admitting work", s.w.ns)
+		}
+		return fmt.Errorf("the lease on backlog %s is lost: another factory (%s) holds it now — this run will stop admitting work", s.w.ns, who)
+	}
+	return nil
+}
+
+func (s *dynamoStore) Close() {
+	// Best-effort: give the lease back so a waiting factory needs no
+	// lapse to start. A lost lease was already someone else's to take.
+	s.w.tbl.releaseLease(context.Background(), s.w.ns, s.holder)
+}
+
+// openDynamoWorkload opens the shared workload: the table, the scratch
+// the launchers write to, the durable log mirror where one stands, and
+// the lease — which is the verify. A backlog another factory holds is a
+// refusal naming its holder; a table or bucket that cannot be reached is
+// a refusal naming the fix; nothing is created.
+func openDynamoWorkload(ctx context.Context, itemsPath string, cfg *WorkloadConfig) (*OpenedWorkload, error) {
+	tbl, err := newDynamoTable(ctx, cfg.Table)
+	if err != nil {
+		return nil, err
+	}
+	w := &dynamoWorkload{tbl: tbl, ns: cfg.Namespace}
+
+	scratch := cfg.Scratch
+	if scratch == "" {
+		scratch = filepath.Join(os.TempDir(), "spinloop-factory", sanitizeNamespace(cfg.Namespace))
+	}
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
+		return nil, fmt.Errorf("opening the scratch for backlog %s: %v", cfg.Namespace, err)
+	}
+
+	var mirror logObjectStore
+	if cfg.LogsBucket != "" {
+		mirror, err = newLogObjects(ctx, cfg.LogsBucket, cfg.LogPrefix())
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	holder := newHolder()
+	ok, who, err := tbl.acquireLease(ctx, cfg.Namespace, holder, time.Now().UTC().Unix()+LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("another factory (%s) is working backlog %s — stop it, or wait for its lease to lapse", who, cfg.Namespace)
+	}
+
+	store := &dynamoStore{w: w, scratch: scratch, mirror: mirror, holder: holder, synced: map[string]string{}}
+	if err := recoverStore(store); err != nil {
+		store.Close()
+		return nil, err
+	}
+
+	backlog := &dynamoBacklog{w: w}
+	if _, err := backlog.Load(); err != nil {
+		store.Close()
+		return nil, err
+	}
+
+	opened := &OpenedWorkload{
+		Backlog: backlog,
+		Store:   store,
+		Addr:    fmt.Sprintf("dynamodb://%s/%s", cfg.Table, cfg.Namespace),
+	}
+	if mirror != nil {
+		opened.LogsMirror = fmt.Sprintf("s3://%s/%s", cfg.LogsBucket, cfg.LogPrefix())
+	}
+	return opened, nil
+}
+
+// sanitizeNamespace makes a namespace into one safe scratch directory
+// name: letters, digits, dots and dashes survive, the rest become dashes.
+func sanitizeNamespace(ns string) string {
+	var b strings.Builder
+	for _, r := range ns {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('-')
+		}
+	}
+	if b.Len() == 0 {
+		return "workload"
+	}
+	return b.String()
+}
