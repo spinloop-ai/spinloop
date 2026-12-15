@@ -348,6 +348,26 @@ cleanup() {
 }
 
 #######################################
+# Assert the gateway announces what it is serving when it starts: which
+# fleet file, which port, whether it demands a token and whether it wakes —
+# so a log reader can tell two gateways of one binary apart.
+#######################################
+test_gateway_announces_startup() {
+  echo "The gateway announces its startup"
+  local logs
+  logs="$(gateway_logs)"
+  assert_contains "the waking gateway logged its start" "${logs}" "msg=starting"
+  assert_contains "it named its fleet file" "${logs}" "fleet=/opt/gw/fleet.yaml"
+  assert_contains "it named its auth" "${logs}" "auth=token"
+  assert_contains "it says it wakes" "${logs}" "wake=true"
+  assert_contains "it counted its nodes" "${logs}" "nodes=2"
+  local cold
+  cold="$(gateway_logs gateway-cold)"
+  assert_contains "the wake: off gateway says it will not wake" "${cold}" "wake=false"
+  assert_contains "and names its own file" "${cold}" "fleet=/opt/gw/fleet-cold.yaml"
+}
+
+#######################################
 # Assert the gateway's own door: its token in, 401 out, and a 404 that names
 # what it serves.
 #######################################
@@ -543,6 +563,23 @@ test_cold_request_wakes_and_streams() {
   fi
   assert_contains "the gateway logged the wake" \
     "$(gateway_logs)" "Waking node-a to serve fake-model"
+  # The lifecycle lines beside the request's: the wake accounting itself,
+  # the stop marked as it was noticed, and the request's own line carrying
+  # the streamed reply's size.
+  local logs
+  logs="$(gateway_logs)"
+  assert_contains "the wake accounts itself on its own line" \
+    "${logs}" "msg=woke node=node-a model=fake-model"
+  assert_contains "the node losing its engine was marked as a change" \
+    "${logs}" "msg=topology node=node-a"
+  assert_contains "the routed line carries the streamed reply's size" \
+    "${logs}" "resp_bytes="
+  if grep 'msg=woke' <<<"${logs}" | grep -q 'waited=0s'; then
+    fail "the wake's line names a non-zero wait" "waited>0" \
+      "$(grep 'msg=woke' <<<"${logs}")"
+  else
+    pass "the wake's line names a non-zero wait"
+  fi
 }
 
 #######################################
@@ -939,6 +976,8 @@ main() {
   wait_for_fleet
   wait_for_gateways
 
+  echo
+  test_gateway_announces_startup
   echo
   test_gateway_auth
   echo
