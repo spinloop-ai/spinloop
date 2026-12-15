@@ -1,3 +1,18 @@
+# Spec Delta
+
+## Purpose
+
+The workload is where a factory run's durable work stands: the backlog,
+the per-item records, the abort asks, the single-writer lease and the
+kept logs. Today they are files beside the items file and a pid lock,
+which ties the run to one machine and makes the process the place the
+work lives — so it can neither die safely nor be hosted somewhere
+ephemeral. This capability puts that state behind one seam with two
+places to stand: the same files, byte-identical, or one namespace of a
+DynamoDB table with the logs mirrored to S3 — so any process, on any
+machine that can reach the table, can pick the work up with the same
+eyes.
+
 ## ADDED Requirements
 
 ### Requirement: The workload names where the run's work stands
