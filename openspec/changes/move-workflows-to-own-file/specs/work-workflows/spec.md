@@ -10,16 +10,12 @@
 ### Requirement: Named workflows in workflows.yaml
 
 Workflow definitions live in `workflows.yaml`: a map of workflow name to
-an ordered list of steps, read at startup and held for the run. The
-command reads `--workflows` where it names a file; otherwise it reads
-`workflows.yaml` beside the factory.yaml the run loaded — beside the
-items file where no factory.yaml was read. Where neither stands, the run
-holds no definitions. Each step SHALL carry a `name` — unique within the
-workflow, and safe as a file name — and its `instructions`, and MAY
-carry `tags`. A file that does not parse, a step missing its name or
-instructions, a duplicate or unsafe step name, or a malformed tag SHALL
-fail the command before it works an item, naming the file, the workflow
-and the fault.
+an ordered list of steps, read at startup and held for the run. Each
+step SHALL carry a `name` — unique within the workflow and safe as a file
+name — and its `instructions`, and MAY carry `tags`. A file that does not
+parse, a step missing its name or instructions, a duplicate or unsafe
+step name, or a malformed tag SHALL fail the command before an item is
+worked, naming the file, the workflow and the fault.
 
 #### Scenario: A workflow definition is read
 
@@ -57,6 +53,15 @@ and the fault.
 - **THEN** the run keeps the definitions it started with, until it is
   restarted
 
+## ADDED Requirements
+
+### Requirement: The definitions file the run reads
+
+The command SHALL read its workflow definitions from the file
+`--workflows` names; otherwise it SHALL read `workflows.yaml` beside the
+factory.yaml the run loaded — beside the items file where no factory.yaml
+was read. Where neither stands, the run holds no definitions.
+
 #### Scenario: --workflows names the definitions file
 
 - **WHEN** the operator runs the factory with `--workflows` naming a file
@@ -64,7 +69,12 @@ and the fault.
 - **THEN** the run reads its definitions from that file, wherever the
   factory.yaml stands
 
-## ADDED Requirements
+#### Scenario: The default follows the factory.yaml
+
+- **WHEN** `--factory-config` names a factory.yaml with a workflows.yaml
+  beside it and the items file's directory holds another
+- **THEN** the run reads the definitions beside factory.yaml, not the
+  items file's neighbour
 
 ### Requirement: A stale workflows section in factory.yaml is refused
 
