@@ -35,7 +35,7 @@ func factoryCmd() *cobra.Command {
 	var createItemDirs bool
 	var listen, apiToken, apiTokenFile string
 	var loopback bool
-	var dispatchBackend, dispatchImage, factoryConfigPath string
+	var dispatchBackend, dispatchImage, factoryConfigPath, workflowsPath string
 	var dispatchAgentcoreProject, dispatchAgentcoreHarness string
 	var concurrencyFlag int
 	c := &cobra.Command{
@@ -71,8 +71,8 @@ against:
 An item names the tags that pace it — the labels the run's per-tag
 concurrency limits count — and a priority, higher first. An item may carry
 a workflow instead of instructions — workflow: design-build — naming a
-workflow factory.yaml's workflows section defines: an ordered list of
-steps the factory runs in the item's place, one at a time, each as its own
+workflow workflows.yaml defines: an ordered list of steps the factory
+runs in the item's place, one at a time, each as its own
 agent invocation in the item's own directory, each step paced on its own
 tags. An item carries exactly one of the two. What it keeps — one record
 per item, and each agent's output — lives beside the items file:
@@ -106,7 +106,7 @@ without a separate call to spinloop work list.`,
 			if err != nil {
 				return err
 			}
-			return runFactoryCommand(gateway, gatewayLabel, itemsPath, token, harnessName, c.Flags().Changed("harness"), logLevel, createItemDirs, listenAddr, apiToken, apiTokenFile, dispatchBackend, c.Flags().Changed("dispatch"), dispatchImage, factoryConfigPath, dispatchAgentcoreProject, c.Flags().Changed("dispatch-agentcore-project"), dispatchAgentcoreHarness, c.Flags().Changed("dispatch-agentcore-harness"), concurrencyFlag, c.Flags().Changed("concurrency"))
+			return runFactoryCommand(gateway, gatewayLabel, itemsPath, token, harnessName, c.Flags().Changed("harness"), logLevel, createItemDirs, listenAddr, apiToken, apiTokenFile, dispatchBackend, c.Flags().Changed("dispatch"), dispatchImage, factoryConfigPath, workflowsPath, dispatchAgentcoreProject, c.Flags().Changed("dispatch-agentcore-project"), dispatchAgentcoreHarness, c.Flags().Changed("dispatch-agentcore-harness"), concurrencyFlag, c.Flags().Changed("concurrency"))
 		},
 	}
 
@@ -128,12 +128,14 @@ without a separate call to spinloop work list.`,
 	fs.StringVar(&dispatchAgentcoreProject, "dispatch-agentcore-project", "", "the AgentCore project the agentcore backend invokes — the project spinloop runtime deploy deploys into; only meaningful with --dispatch agentcore")
 	fs.StringVar(&dispatchAgentcoreHarness, "dispatch-agentcore-harness", "", "the harness the agentcore backend invokes (the name it was deployed under); only meaningful with --dispatch agentcore")
 	fs.StringVar(&factoryConfigPath, "factory-config", "", "the factory.yaml to read (default: factory.yaml beside the items file, where one exists)")
+	fs.StringVar(&workflowsPath, "workflows", "", "the workflows.yaml to read (default: workflows.yaml beside factory.yaml, where one exists)")
 	fs.IntVar(&concurrencyFlag, "concurrency", 0, "the most items the run may have in flight at once, overriding factory.yaml's concurrency total (per-tag limits are factory.yaml's alone)")
 	compRegister(c, "items", compFiles)
 	compRegister(c, "harness", compHarnessNames)
 	compRegister(c, "log-level", compLogLevel)
 	compRegister(c, "dispatch", compDispatchBackends)
 	compRegister(c, "factory-config", compFiles)
+	compRegister(c, "workflows", compFiles)
 	compRegister(c, "dispatch-agentcore-project", compFiles)
 	return c
 }
@@ -216,8 +218,22 @@ var verifyWorkspaceStore = func(store workspace.Store) error {
 	return v.VerifyAccess(ctx)
 }
 
-func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName string, harnessChanged bool, logLevel string, createItemDirs bool, listenAddr, apiToken, apiTokenFile, dispatchBackend string, dispatchChanged bool, dispatchImage, factoryConfigPath, dispatchAgentcoreProject string, dispatchAgentcoreProjectChanged bool, dispatchAgentcoreHarness string, dispatchAgentcoreHarnessChanged bool, concurrencyFlag int, concurrencyChanged bool) error {
+func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName string, harnessChanged bool, logLevel string, createItemDirs bool, listenAddr, apiToken, apiTokenFile, dispatchBackend string, dispatchChanged bool, dispatchImage, factoryConfigPath, workflowsPath, dispatchAgentcoreProject string, dispatchAgentcoreProjectChanged bool, dispatchAgentcoreHarness string, dispatchAgentcoreHarnessChanged bool, concurrencyFlag int, concurrencyChanged bool) error {
 	hc, err := factory.LoadFactoryConfig(factoryConfigPath, itemsPath)
+	if err != nil {
+		return err
+	}
+	// The run's own directory: the factory.yaml's, where one was read,
+	// else the items file's — the substitution the API token's .env and
+	// the workflows.yaml default both make.
+	configDir := filepath.Dir(itemsPath)
+	if hc.Path != "" {
+		configDir = filepath.Dir(hc.Path)
+	}
+	// The workflow definitions stand in workflows.yaml beside it, unless
+	// --workflows names one elsewhere; no file is no definitions, and
+	// items that name no workflow are worked as they always were.
+	workflows, err := factory.LoadWorkflows(workflowsPath, configDir)
 	if err != nil {
 		return err
 	}
@@ -256,10 +272,10 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	// a fault fails the command naming the workflow and the fault, the
 	// way an unparseable items file fails it — and every item's workflow
 	// against them, naming the item and the name.
-	if err := factory.ValidateWorkflows(hc.Workflows); err != nil {
+	if err := factory.ValidateWorkflows(workflows); err != nil {
 		return err
 	}
-	if err := factory.CheckItemsWorkflows(items, hc.Workflows); err != nil {
+	if err := factory.CheckItemsWorkflows(items, workflows); err != nil {
 		return err
 	}
 	logger, err := commandLogger(logLevel)
@@ -271,11 +287,7 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	// file's tokens do: factory.yaml's own directory where a factory.yaml
 	// was read, else the items file's, so a project's .env feeds the run
 	// from wherever its files sit.
-	tokenEnvDir := filepath.Dir(itemsPath)
-	if hc.Path != "" {
-		tokenEnvDir = filepath.Dir(hc.Path)
-	}
-	apiTok, err := apiTokenFrom(apiToken, apiTokenFile, factory.TokenEnvVar, tokenEnvDir)
+	apiTok, err := apiTokenFrom(apiToken, apiTokenFile, factory.TokenEnvVar, configDir)
 	if err != nil {
 		return err
 	}
@@ -384,7 +396,7 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	if err != nil {
 		return err
 	}
-	wl, err := factory.NewWorkList(itemsPath, store, dispatch, gatewayAddr, hc.Workflows, logger)
+	wl, err := factory.NewWorkList(itemsPath, store, dispatch, gatewayAddr, workflows, logger)
 	if err != nil {
 		return err
 	}

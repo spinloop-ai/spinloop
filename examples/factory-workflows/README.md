@@ -20,8 +20,8 @@ cp .env.example .env
 docker compose up -d --build
 set -a && . ./.env && set +a
 
-# from this directory — picks up ./work.yaml and ./factory.yaml, both by
-# being the defaults beside the command
+# from this directory — picks up ./work.yaml, ./factory.yaml and
+# ./workflows.yaml, all by being the defaults beside the command
 spinloop factory --fleet ../gateway-docker/fleet.yaml -l
 ```
 
@@ -77,7 +77,8 @@ guide](../../docs/guides/workflows.md#per-step-tags) for the rule.
 | File | What it is |
 | --- | --- |
 | [`work.yaml`](work.yaml) | The backlog: one item naming the `design-build` workflow — in place of carrying its own instructions — and one plain item beside it. |
-| [`factory.yaml`](factory.yaml) | The `design-build` workflow's three steps — each with its own instructions — plus the dispatch backend, harness and base directory the run reads. The steps' files are the handoff, carried by the items' [workspace store](../../docs/guides/workspace-store.md). |
+| [`workflows.yaml`](workflows.yaml) | The `design-build` workflow's three steps — each with its own instructions. Read automatically, beside factory.yaml; `--workflows` names one elsewhere. The steps' files are the handoff, carried by the items' [workspace store](../../docs/guides/workspace-store.md). |
+| [`factory.yaml`](factory.yaml) | The dispatch backend, harness, default model and base directory the run reads. |
 
 ## See also
 

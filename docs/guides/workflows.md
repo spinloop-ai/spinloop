@@ -11,22 +11,21 @@ items the operator sequences by hand. A workflow is the middle: one item,
 one record, one outcome — the phases run as separate agents, in order,
 each seeing what the ones before it left in the workspace.
 
-## A workflow in factory.yaml
+## A workflow in workflows.yaml
 
-The workflows section is a map of workflow name to an ordered list of
+The definitions file is a map of workflow name to an ordered list of
 steps:
 
 ```yaml
-workflows:
-  design-build:
-    - name: design
-      instructions: >
-        Design the thing; write the design to DESIGN.md.
-    - name: implement
-      instructions: Implement the design in DESIGN.md.
-      tags: [gpu=a100]
-    - name: review
-      instructions: Review the implementation against the design.
+design-build:
+  - name: design
+    instructions: >
+      Design the thing; write the design to DESIGN.md.
+  - name: implement
+    instructions: Implement the design in DESIGN.md.
+    tags: [gpu=a100]
+  - name: review
+    instructions: Review the implementation against the design.
 ```
 
 - **`name`** — the step's name: unique within the workflow, and safe as a
@@ -35,11 +34,11 @@ workflows:
 - **`tags`** — optional `key=value` pairs, the way an item's are
   ([per-step tags](#per-step-tags)).
 
-A fault in the section fails the command before it works an item, naming
-the workflow and the fault: a step with no name or instructions, a name
-named twice in one workflow, a name that is not safe as a file name, a tag
-that is not a well-formed `key=value` pair or names a key twice, and a
-workflow with no steps. The definitions are read once when the command
+A fault in the definitions fails the command before it works an item,
+naming the workflow and the fault: a step with no name or instructions, a
+name named twice in one workflow, a name that is not safe as a file name,
+a tag that is not a well-formed `key=value` pair or names a key twice, and
+a workflow with no steps. The definitions are read once when the command
 starts and held for the run.
 
 ## An item that runs one
@@ -59,8 +58,8 @@ item. An item with both runs the workflow with its own instructions
 appended to the first step — the item's brief setting the context the
 whole sequence works in, while every step after the first carries its
 definition alone. The workflow is defined in
-factory.yaml — beside the items file by default, or the one
-`--factory-config` names — and an item naming a workflow the definitions
+workflows.yaml — beside the run's factory.yaml by default, or the one
+`--workflows` names — and an item naming a workflow the definitions
 do not define fails the command at startup, naming the item and the name.
 An item gained mid-run naming one fails alone when it is admitted, the
 rest of the backlog going on; where the file changes an item's workflow
@@ -171,8 +170,9 @@ log in step order, and interrupt mid-workflow to see the resume.
 
 - [Working a backlog against the fleet](work-items.md) — the items file,
   the record, and the `spinloop work` family
-- [`spinloop factory`](../commands/factory.md) — the `workflows` section's
-  reference, and the [work list API](../commands/factory.md#the-work-list-api)
+- [`spinloop factory`](../commands/factory.md) — where the
+  `workflows.yaml` definitions are read from, and the
+  [work list API](../commands/factory.md#the-work-list-api)
 - [`spinloop work`](../commands/work.md) — the backlog driven from the
   shell, and the board the workflow's steps show on
 - [The fleet file](../fleet-file.md) — the fleet the gateway routes through,

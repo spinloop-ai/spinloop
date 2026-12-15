@@ -45,20 +45,22 @@ never creates a project or a resource of any kind.`,
 }
 
 // runtimeInitCmd builds the `init` subcommand: it creates factory.yaml —
-// the config both `spinloop runtime deploy` and the factory read —
-// and prints the instructions for getting started. It deploys nothing.
+// the config both `spinloop runtime deploy` and the factory read — and
+// the workflows.yaml beside it, and prints the instructions for getting
+// started. It deploys nothing.
 func runtimeInitCmd() *cobra.Command {
 	var force bool
 	c := &cobra.Command{
 		Use:   "init",
-		Short: "create factory.yaml and print the instructions for getting started",
+		Short: "create factory.yaml and workflows.yaml and print the instructions for getting started",
 		Long: `creates factory.yaml in the working directory — the config both
 'spinloop runtime deploy' and 'spinloop factory' read: the harness
 the agents run with, how an admitted item's agent runs, and what the
-deploy puts on the AgentCore harness — and prints the instructions for
-getting started with the runtime backend. A factory.yaml that already
-exists is refused; --force replaces it. Nothing is deployed and the
-AgentCore CLI is never invoked.`,
+deploy puts on the AgentCore harness — and the workflows.yaml beside
+it, where 'spinloop factory' reads its workflow definitions — and
+prints the instructions for getting started with the runtime backend.
+A factory.yaml that already exists is refused; --force replaces both
+files. Nothing is deployed and the AgentCore CLI is never invoked.`,
 		Args:              cobra.NoArgs,
 		SilenceErrors:     true,
 		SilenceUsage:      true,
@@ -190,33 +192,46 @@ workspace:
 #   echo "starting"
 # shutdown: |
 #   echo "done"
+`
 
-# --- workflows ---
+// workflowsConfigName is the file `spinloop runtime init` creates beside
+// factory.yaml, and the name the factory resolves where --workflows does
+// not name one.
+const workflowsConfigName = "workflows.yaml"
 
-# Named sequences of steps an item can run in place of its own
+// workflowsConfigTemplate is the workflows.yaml `spinloop runtime init`
+// creates: the design/implement/review shape a first workflow takes,
+// commented — an example to uncomment, never a definition the run
+// imposes.
+const workflowsConfigTemplate = `# workflows.yaml — the workflow definitions 'spinloop factory' reads:
+# named sequences of steps an item can run in place of its own
 # instructions — each step its own agent turn in the item's workspace,
 # the files one step wrote the handoff the next reads. An item names one
 # with 'workflow: design-build' in work.yaml; an item may carry its own
-# instructions alongside, which lead the first step.
+# instructions alongside, which lead the first step. The factory reads
+# this file beside its factory.yaml; --workflows names one elsewhere.
 #
-# workflows:
-#   design-build:
-#     - name: design
-#       instructions: >
-#         Plan the work, writing to PLAN.md in the workspace.
-#     - name: implement
-#       instructions: >
-#         Implement the plan in PLAN.md.
-#     - name: review
-#       instructions: >
-#         Review the changes against PLAN.md
+# The file is the map itself: a workflow name to its ordered steps.
+# Everything below is commented — an example to uncomment, never a
+# definition the run imposes.
+
+# design-build:
+#   - name: design
+#     instructions: >
+#       Plan the work, writing to PLAN.md in the workspace.
+#   - name: implement
+#     instructions: >
+#       Implement the plan in PLAN.md.
+#   - name: review
+#     instructions: >
+#       Review the changes against PLAN.md
 `
 
-// runRuntimeInit creates factory.yaml in the working directory — refusing
-// where one already exists, unless force names a replacement — and prints
-// the getting-started instructions. The CLI is the deploy mechanism
-// throughout — spinloop never creates a project, a harness or a resource
-// of any kind.
+// runRuntimeInit creates factory.yaml and the workflows.yaml beside it in
+// the working directory — refusing where a factory.yaml already exists,
+// unless force names a replacement — and prints the getting-started
+// instructions. The CLI is the deploy mechanism throughout — spinloop
+// never creates a project, a harness or a resource of any kind.
 func runRuntimeInit(force bool) error {
 	if _, err := os.Stat(factoryConfigName); err == nil {
 		if !force {
@@ -228,7 +243,10 @@ func runRuntimeInit(force bool) error {
 	if err := os.WriteFile(factoryConfigName, []byte(factoryConfigTemplate), 0o600); err != nil {
 		return fmt.Errorf("writing %s: %v", factoryConfigName, err)
 	}
-	fmt.Printf("Wrote %s — the config both 'spinloop runtime deploy' and 'spinloop factory' read.\n\n", factoryConfigName)
+	if err := os.WriteFile(workflowsConfigName, []byte(workflowsConfigTemplate), 0o600); err != nil {
+		return fmt.Errorf("writing %s: %v", workflowsConfigName, err)
+	}
+	fmt.Printf("Wrote %s and %s — the config both 'spinloop runtime deploy' and 'spinloop factory' read, and the workflow definitions the factory reads beside it.\n\n", factoryConfigName, workflowsConfigName)
 	fmt.Print(`getting started with spinloop runtime:
 
   1. Install the AgentCore CLI (Node.js 20.x or newer):

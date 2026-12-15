@@ -9,7 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// --- workflow definitions in factory.yaml ------------------------------------
+// --- workflow definitions in workflows.yaml ----------------------------------
 
 func TestValidateWorkflows_AWellFormedSectionLoads(t *testing.T) {
 	err := ValidateWorkflows(map[string][]WorkflowStep{
@@ -89,38 +89,95 @@ func TestValidateWorkflows_AWorkflowWithNoStepsIsRefused(t *testing.T) {
 
 func TestValidateWorkflows_NoWorkflowsChangesNothing(t *testing.T) {
 	if err := ValidateWorkflows(nil); err != nil {
-		t.Errorf("no workflows section validates: %v", err)
+		t.Errorf("no workflows validates: %v", err)
 	}
 }
 
-func TestLoadFactoryConfig_AWorkflowsSectionLoads(t *testing.T) {
+func TestLoadWorkflows_TheMapLoads(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "factory.yaml")
-	cfg := `
-workflows:
-  design-build:
-    - name: design
-      instructions: design the thing
-    - name: implement
-      instructions: implement the design
-      tags: [gpu=a100]
+	path := filepath.Join(dir, "workflows.yaml")
+	doc := `
+design-build:
+  - name: design
+    instructions: design the thing
+  - name: implement
+    instructions: implement the design
+    tags: [gpu=a100]
 `
-	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	hc, err := LoadFactoryConfig(path, "")
+	workflows, err := LoadWorkflows("", dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	steps, ok := hc.Workflows["design-build"]
+	steps, ok := workflows["design-build"]
 	if !ok || len(steps) != 2 {
-		t.Fatalf("the workflows section should load, got %+v", hc.Workflows)
+		t.Fatalf("the definitions should load, got %+v", workflows)
 	}
 	if steps[0].Name != "design" || steps[0].Instructions != "design the thing" {
-		t.Errorf("the first step's fields are the section's, got %+v", steps[0])
+		t.Errorf("the first step's fields are the file's, got %+v", steps[0])
 	}
 	if len(steps[1].Tags) != 1 || steps[1].Tags[0] != "gpu=a100" {
 		t.Errorf("the step's tags ride on the step, got %+v", steps[1])
+	}
+}
+
+// --workflows names the file, wherever the default would stand.
+func TestLoadWorkflows_TheFlagNamesTheFile(t *testing.T) {
+	dir := t.TempDir()
+	named := filepath.Join(dir, "flows.yml")
+	if err := os.WriteFile(named, []byte("wf:\n  - name: design\n    instructions: design\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workflows, err := LoadWorkflows(named, filepath.Join(dir, "nowhere"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if steps := workflows["wf"]; len(steps) != 1 || steps[0].Name != "design" {
+		t.Errorf("the flagged file is read, wherever the default stands, got %+v", workflows)
+	}
+}
+
+// An absent file holds no definitions and is no fault — items that name
+// no workflow are worked exactly as they were.
+func TestLoadWorkflows_AnAbsentFileIsNoFault(t *testing.T) {
+	workflows, err := LoadWorkflows("", filepath.Join(t.TempDir(), "none"))
+	if err != nil || workflows != nil {
+		t.Errorf("an absent file yields no definitions and no fault, got %+v, %v", workflows, err)
+	}
+}
+
+// A file that does not parse fails naming it.
+func TestLoadWorkflows_AnUnparseableFileNamesItself(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "workflows.yaml")
+	if err := os.WriteFile(path, []byte("design-build: [this is: not: valid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadWorkflows("", dir)
+	if err == nil || !strings.Contains(err.Error(), "workflows.yaml") {
+		t.Errorf("an unparseable file should fail naming itself, got %v", err)
+	}
+}
+
+// A factory.yaml that still carries the moved section is refused, naming
+// workflows.yaml as the fix — and other unknown keys keep standing.
+func TestLoadFactoryConfig_AStaleWorkflowsSectionIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "factory.yaml")
+	if err := os.WriteFile(path, []byte("harness: opencode\nworkflows:\n  wf:\n    - name: design\n      instructions: design\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadFactoryConfig(path, "")
+	if err == nil || !strings.Contains(err.Error(), "workflows.yaml") || !strings.Contains(err.Error(), "workflows section") {
+		t.Errorf("a stale section should be refused naming workflows.yaml, got %v", err)
+	}
+	if err := os.WriteFile(path, []byte("harness: opencode\nfutureKey: fine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFactoryConfig(path, ""); err != nil {
+		t.Errorf("another unknown key keeps being tolerated, got %v", err)
 	}
 }
 
@@ -132,8 +189,8 @@ func TestCheckItemsWorkflows_AnItemNamingAnUndefinedWorkflowFails(t *testing.T) 
 		{ID: "b", Instructions: "do"},
 	}
 	err := CheckItemsWorkflows(items, nil)
-	if err == nil || !strings.Contains(err.Error(), `item "a"`) || !strings.Contains(err.Error(), "design-build") {
-		t.Errorf("an item naming an undefined workflow should fail naming the item and the name, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), `item "a"`) || !strings.Contains(err.Error(), "design-build") || !strings.Contains(err.Error(), "workflows.yaml") {
+		t.Errorf("an item naming an undefined workflow should fail naming the item, the name and the definitions file, got %v", err)
 	}
 	err = CheckItemsWorkflows(items, map[string][]WorkflowStep{
 		"other": {{Name: "design", Instructions: "design"}},

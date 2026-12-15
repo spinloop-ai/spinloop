@@ -28,15 +28,6 @@ type FactoryConfig struct {
 	// Set by LoadFactoryConfig; never authored.
 	Path string            `yaml:"-"`
 	Env  map[string]string `yaml:"env"`
-	// Workflows are the factory's named workflows: a map of workflow name
-	// to an ordered list of steps, each a name, its instructions, and
-	// optional tags. An item naming one of them runs the steps in its
-	// place, one step at a time, each as its own agent invocation in the
-	// item's workspace. The definitions are read at startup and held for
-	// the run; an edit takes effect on a restart. Nil where factory.yaml
-	// carries no workflows section, and items that name no workflow are
-	// worked exactly as they were.
-	Workflows map[string][]WorkflowStep `yaml:"workflows"`
 	// Dispatch names the backend the run uses — "bare" or "docker" — the
 	// way --dispatch does. An explicit --dispatch wins over it; where the
 	// flag is not given, this is the run's choice.
@@ -238,6 +229,16 @@ func LoadFactoryConfig(flagPath, itemsPath string) (FactoryConfig, error) {
 	var cfg FactoryConfig
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return FactoryConfig{}, fmt.Errorf("parsing %s: %v", path, err)
+	}
+	// The workflows definitions moved to workflows.yaml. A file that
+	// still carries the section is refused rather than silently read
+	// without it — instructions vanishing without a word is the worst
+	// fault this file can have. Other unknown keys keep being tolerated.
+	var doc map[string]yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err == nil {
+		if _, stale := doc["workflows"]; stale {
+			return FactoryConfig{}, fmt.Errorf("%s carries a workflows section: move it to workflows.yaml, beside this file or named by --workflows", path)
+		}
 	}
 	if cfg.Concurrency != nil {
 		if err := cfg.Concurrency.Validate(); err != nil {

@@ -61,7 +61,7 @@ own directory, and the model it runs against:
 - **`instructions`** — the task the agent is given, whole. Beside a
   `workflow`, the item's brief instead rides appended to the first step.
 - **`workflow`** — the name of a [workflow](#workflows-an-items-steps-in-order)
-  from factory.yaml: a named sequence of steps, each its own agent
+  from workflows.yaml: a named sequence of steps, each its own agent
   invocation in the item's workspace. An item carries `instructions`, a
   `workflow`, or both — with both, the item's instructions are appended
   to the first step's own, and later steps carry their definitions alone.
@@ -95,19 +95,20 @@ guide](../guides/workflows.md) carries the per-step tags, the failure and
 resume semantics, and what a workflow item keeps and shows; this section is
 the file's own format.
 
-factory.yaml's `workflows` section is a map of workflow name to an ordered
-list of steps:
+The definitions live in `workflows.yaml` — found beside the factory.yaml
+the run read (or the items file, where there is no factory.yaml), or named
+with `--workflows <path>` — and the file is that map itself: a workflow
+name to an ordered list of steps:
 
 ```yaml
-workflows:
-  design-build:
-    - name: design
-      instructions: Design the thing; write the design to DESIGN.md.
-    - name: implement
-      instructions: Implement the design in DESIGN.md.
-      tags: [gpu=a100]
-    - name: review
-      instructions: Review the implementation against the design.
+design-build:
+  - name: design
+    instructions: Design the thing; write the design to DESIGN.md.
+  - name: implement
+    instructions: Implement the design in DESIGN.md.
+    tags: [gpu=a100]
+  - name: review
+    instructions: Review the implementation against the design.
 ```
 
 - **`name`** — the step's name: unique within the workflow, and safe as a
@@ -145,7 +146,7 @@ backlog at its in-flight step; a restart finding a workflow item recorded
 the item's log, rather than recording it failed.
 
 The definitions are read once when the command starts and held for the run:
-an item naming a workflow factory.yaml does not define fails the command
+an item naming a workflow workflows.yaml does not define fails the command
 before it works an item, naming the item and the name; an item gained
 mid-run naming one fails alone when it is admitted, the rest of the backlog
 going on. Where the file changes an item's workflow under a record that
@@ -526,7 +527,10 @@ workspace:
 Beyond the fleet file and the flags, an operator can shape the environment
 an item's agent runs in without building a new image: `factory.yaml`,
 found beside the items file by default, or named with
-`--factory-config <path>`. Where neither is present, nothing changes.
+`--factory-config <path>`. Where neither is present, nothing changes. The
+[workflow](#workflows-an-items-steps-in-order) definitions are not in this
+file: they stand beside it in `workflows.yaml`, and a factory.yaml that
+still carries a `workflows` section is refused, naming that fix.
 
 ```yaml
 dispatch: docker
@@ -590,11 +594,6 @@ shutdown: |
   item's `dir` that is already absolute is unaffected. A relative
   `baseDir` resolves against `factory.yaml`'s own directory, so the file
   stays portable together with the items it describes.
-- **`workflows`** — the named [workflows](#workflows-an-items-steps-in-order)
-  items reference by name: a map of workflow name to an ordered list of
-  steps, each with a `name`, `instructions` and optional `tags`. The
-  definitions are read once when the command starts and held for the run; a
-  fault in the section fails the command before it works an item.
 - **`env`** — a map added to every launch's environment, under the bare and
   docker backends. An entry naming the same variable the gateway's token is
   presented under is refused, naming it, before the command works an item.
@@ -653,6 +652,7 @@ neither applies under the agentcore backend.
 | `--dispatch-agentcore-project <dir>` | The AgentCore project the `agentcore` backend invokes; only meaningful with `--dispatch agentcore` |
 | `--dispatch-agentcore-harness <name>` | The harness the `agentcore` backend invokes (the name it was deployed under); only meaningful with `--dispatch agentcore` |
 | `--factory-config <path>` | The `factory.yaml` to read (default: one beside the items file, where it exists) |
+| `--workflows <path>` | The `workflows.yaml` to read (default: one beside `factory.yaml`, where one exists) |
 
 ## See also
 

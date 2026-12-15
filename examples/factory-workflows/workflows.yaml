@@ -1,0 +1,42 @@
+# The named sequences of steps a work item can run instead of carrying
+# its own instructions: a map of workflow name to an ordered list of
+# steps, each with a name (unique within the workflow, safe as a file
+# name — the step's output is kept under it), its own instructions, and
+# optional tags. Read automatically, because it sits beside the
+# factory.yaml the run reads; --workflows names one elsewhere.
+#
+# A step's tags pace it: the run counts the item, while that step runs,
+# against the concurrency limits carrying them. The steps here declare
+# none, because this example is one workflow working alone with nothing
+# to pace against. Where a heavy step should not run beside its like,
+# say so:
+#
+#   - name: implement
+#     instructions: implement the design
+#     tags: [gpu=a100]
+#
+# ...and pair it with a `concurrency:` limit on `gpu=a100` in
+# factory.yaml, so two such steps take turns while everything else runs
+# freely. A step that names no tags is paced on the item's own tags.
+#
+# The steps' files are the handoff: each step works a workspace/ scratch
+# mirrored exactly from the item's durable workspace-store/ — the local
+# store, this example's default — and syncs back only on a clean end, so
+# DESIGN.md is there for `implement` because `design` stored it cleanly,
+# and a failed step stores nothing the retry would trip over.
+# ../../docs/guides/workspace-store.md has the contract.
+
+design-build:
+  - name: design
+    instructions: >
+      Design the release notes for the last release. Write the outline —
+      the sections, and what goes in each — to DESIGN.md in this directory.
+  - name: implement
+    instructions: >
+      Write the release notes from the outline in DESIGN.md, in this
+      directory, to RELEASE_NOTES.md.
+  - name: review
+    instructions: >
+      Review RELEASE_NOTES.md against DESIGN.md, in this directory. Fix
+      anything in the notes that disagrees with the design, and note what
+      you changed at the end of RELEASE_NOTES.md.
