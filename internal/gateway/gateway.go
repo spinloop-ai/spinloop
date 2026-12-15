@@ -100,6 +100,7 @@ type Handler struct {
 	at         time.Time
 	wakeable   map[string]wakeableModel
 	wakeableAt time.Time
+	standings  map[string]string // each node's standing at the last fan-out; nil until the first
 }
 
 // wakeableModel is what a request could start a node with: the model it would
@@ -450,7 +451,84 @@ func (h *Handler) reading(ctx context.Context) []fleet.NodeResult {
 	}
 	h.results = h.cfg.FanOut(ctx, fleet.StatusCall)
 	h.at = h.now()
+	h.markChanges(h.results)
 	return h.results
+}
+
+// standing is a node's position as one reading reports it: whether it
+// answers, its engine's state, and — while running — what it serves.
+// Readiness is deliberately absent: a starting engine answering is the wake
+// path's story, told by the waiting and woke lines, not a change of standing.
+func standing(res fleet.NodeResult) string {
+	if !res.OK() {
+		return string(res.Outcome)
+	}
+	if res.Status.State == string(daemon.StateRunning) {
+		name := res.Status.ServedName
+		if name == "" {
+			name = res.Status.Model
+		}
+		if name != "" {
+			return res.Status.State + ":" + name
+		}
+	}
+	return res.Status.State
+}
+
+// markChanges compares a fresh fan-out against the standings of the last
+// and logs one line per node whose standing moved. The first reading only
+// seeds: a gateway that starts against a half-up fleet found those standings
+// as they were — it watched nothing change. Holds h.mu, the fan-out's own
+// lock; the diff is per-node string comparisons and the log call it makes
+// is at most one per changed node, at most once per cache window.
+func (h *Handler) markChanges(results []fleet.NodeResult) {
+	if h.standings == nil {
+		h.standings = make(map[string]string, len(results))
+		for _, res := range results {
+			h.standings[res.Name] = standing(res)
+		}
+		return
+	}
+	for _, res := range results {
+		now := standing(res)
+		if was, seen := h.standings[res.Name]; seen && was != now {
+			h.log.Info("topology",
+				slog.String("node", res.Name),
+				slog.String("was", was),
+				slog.String("now", now))
+		}
+		h.standings[res.Name] = now
+	}
+}
+
+// LogStart speaks the gateway's startup banner: which fleet file this
+// process serves, where it listens, whether it demands a token, its wake
+// policy and body limit, its build. It is the answer to "did this start
+// from the file and the flags I think it did?" without shell access — and
+// on Lambda, where every cold start re-reads the bundled fleet, it is the
+// one line saying what that start was. The handler composes it from what
+// it already holds, so foreground and cloud say the same facts the same way.
+func (h *Handler) LogStart(listen string) {
+	auth := "none"
+	if h.token != "" {
+		auth = "token"
+	}
+	attrs := []any{
+		slog.String("fleet", h.cfg.Path),
+		slog.String("listen", listen),
+		slog.String("auth", auth),
+		slog.Bool("wake", h.cfg.Wakes()),
+		slog.Int64("max-request-bytes", h.maxRequestBytes),
+		slog.Int("nodes", len(h.cfg.Nodes)),
+		// New defaults an unnamed build to "dev", so the banner always
+		// knows what it is; only a preference the file never names is
+		// left off rather than guessed at.
+		slog.String("version", h.version),
+	}
+	if prefer := string(h.cfg.Prefer); prefer != "" {
+		attrs = append(attrs, slog.String("prefer", prefer))
+	}
+	h.log.Info("starting", attrs...)
 }
 
 // handleCompletion routes a completion request to the node serving its model,
@@ -529,6 +607,7 @@ func (h *Handler) logRouted(ctx context.Context, model string, stream bool, body
 		slog.String("node", choice.Node.Name),
 		slog.Bool("woken", choice.Woken),
 		slog.Int("bytes", len(body)),
+		slog.Int("resp_bytes", rec.written),
 		slog.Bool("stream", stream),
 		slog.Int("status", status),
 		slog.Duration("ttfb", first.Sub(rec.start)),
@@ -610,7 +689,20 @@ type statusRecorder struct {
 	start      time.Time // when the request entered the gateway
 	status     int       // the first status written; zero until one is
 	firstWrite time.Time // when the caller's first byte went out; zero until one did
+	written    int       // bytes handed to the caller; a count, never a peek
 	proxyErr   error     // a failure to reach the engine, if the proxy reported one
+}
+
+// Write counts the reply flowing past to the caller. It reads nothing: the
+// gateway stays indifferent to the reply's shape, and the routed line gains
+// only a length.
+func (s *statusRecorder) Write(p []byte) (int, error) {
+	if s.firstWrite.IsZero() {
+		s.firstWrite = time.Now()
+	}
+	n, err := s.ResponseWriter.Write(p)
+	s.written += n
+	return n, err
 }
 
 func (s *statusRecorder) WriteHeader(code int) {
@@ -716,7 +808,20 @@ func (h *Handler) wakeFor(ctx context.Context, want fleet.Want, results []fleet.
 	if !h.cfg.AnyNodeWakes() {
 		return nil, h.refuseWake(want, none, matching)
 	}
-	return h.cfg.Wake(ctx, want, matching, results, h.progress())
+	// The wake keeps its own clock: the routed line's duration spans the
+	// caller's whole wait, while this line answers the narrower question —
+	// how long bringing this engine up took. Only a wake that actually
+	// started a node speaks; a request that merely waited behind one
+	// already loading told its story in the waiting line.
+	started := time.Now()
+	choice, err := h.cfg.Wake(ctx, want, matching, results, h.progress())
+	if err == nil && choice.Woken {
+		h.log.Info("woke",
+			slog.String("node", choice.Node.Name),
+			slog.String("model", want.Model),
+			slog.Duration("waited", time.Since(started)))
+	}
+	return choice, err
 }
 
 // refuseWake is the no-node-wakes answer: nothing is started, and the

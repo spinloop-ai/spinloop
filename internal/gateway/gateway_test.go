@@ -1531,7 +1531,7 @@ func TestRoutedRequestLeavesOneLogLine(t *testing.T) {
 	h := New(cfg, "", Options{Log: log})
 
 	body := `{"model":"org/wanted","messages":[{"content":"a secret prompt"}]}`
-	resp, _ := post(t, h, "", body)
+	resp, reply := post(t, h, "", body)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("HTTP %d, want 200", resp.StatusCode)
 	}
@@ -1545,9 +1545,13 @@ func TestRoutedRequestLeavesOneLogLine(t *testing.T) {
 			t.Errorf("the log line should name %q: %s", want, line)
 		}
 	}
-	// The request is described by its length and stream flag, never its text.
+	// The request is described by its length and stream flag, never its text;
+	// the reply by its length alone.
 	if got := logField(t, line, "bytes"); got != strconv.Itoa(len(body)) {
 		t.Errorf("bytes = %s, want %d: %s", got, len(body), line)
+	}
+	if got := logField(t, line, "resp_bytes"); got != strconv.Itoa(len(reply)) {
+		t.Errorf("resp_bytes = %s, want %d (the engine's reply): %s", got, len(reply), line)
 	}
 	if got := logField(t, line, "stream"); got != "false" {
 		t.Errorf("stream = %s, want false: %s", got, line)
@@ -1572,13 +1576,17 @@ func TestStreamedRequestIsLoggedAsStreaming(t *testing.T) {
 	cfg := fleetOf(t, []string{"box"}, node)
 	h := New(cfg, "", Options{Log: log})
 
-	resp, _ := post(t, h, "", `{"model":"org/wanted","stream":true}`)
+	resp, reply := post(t, h, "", `{"model":"org/wanted","stream":true}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("HTTP %d", resp.StatusCode)
 	}
 	line := strings.TrimSpace(buf.String())
 	if got := logField(t, line, "stream"); got != "true" {
 		t.Errorf("stream = %s, want true: %s", got, line)
+	}
+	// The counted reply is the stream the caller received, to the byte.
+	if got := logField(t, line, "resp_bytes"); got != strconv.Itoa(len(reply)) {
+		t.Errorf("resp_bytes = %s, want %d (the streamed reply): %s", got, len(reply), line)
 	}
 	// The caller's first byte arrived before the stream ended: the first
 	// byte is the model's thinking time, and it must be visible.
@@ -1670,9 +1678,25 @@ func TestWokenRequestLinesTheWakeAndTheWait(t *testing.T) {
 		if strings.Contains(line, "msg=routed") {
 			routed = line
 		}
+		if strings.Contains(line, "msg=woke") {
+			// The wake accounts itself: who came up, for what model, and
+			// how long it took — apart from the caller's own wait.
+			if got := logField(t, line, "node"); got != "box" {
+				t.Errorf("woke node = %s, want box: %s", got, line)
+			}
+			if got := logField(t, line, "model"); got != "org/wanted" {
+				t.Errorf("woke model = %s: %s", got, line)
+			}
+			if w, err := time.ParseDuration(logField(t, line, "waited")); err != nil || w <= 0 {
+				t.Errorf("woke waited should be positive, got %q: %s", logField(t, line, "waited"), line)
+			}
+		}
 	}
 	if routed == "" {
 		t.Fatalf("no routed line in: %s", buf.String())
+	}
+	if !strings.Contains(buf.String(), "msg=woke") {
+		t.Errorf("the wake should have left its own line: %s", buf.String())
 	}
 	if got := logField(t, routed, "woken"); got != "true" {
 		t.Errorf("woken = %s, want true: %s", got, routed)
@@ -1824,6 +1848,21 @@ func TestStatusRecorderRecordsTheExchange(t *testing.T) {
 			t.Error("the first byte of nothing should still be stamped after the request began")
 		}
 	})
+	t.Run("reply bytes are counted, never read", func(t *testing.T) {
+		rec := &statusRecorder{ResponseWriter: httptest.NewRecorder(), start: time.Now()}
+		n, err := rec.Write([]byte("data: one\n\n"))
+		if err != nil || n != 11 {
+			t.Fatalf("Write = %d, %v", n, err)
+		}
+		rec.Write([]byte("data: [DONE]\n\n"))
+		status, first := rec.result()
+		if rec.written != 25 {
+			t.Errorf("written = %d, want 25", rec.written)
+		}
+		if status != http.StatusOK || first.IsZero() {
+			t.Errorf("a body written past no status line is still a served 200: %d %v", status, first)
+		}
+	})
 	t.Run("flushing reaches the writer underneath", func(t *testing.T) {
 		spy := &flushSpy{ResponseWriter: httptest.NewRecorder()}
 		rec := &statusRecorder{ResponseWriter: spy, start: time.Now()}
@@ -1840,6 +1879,129 @@ func TestStatusRecorderRecordsTheExchange(t *testing.T) {
 			t.Errorf("unwrapping should land on the writer underneath, got %T", got)
 		}
 	})
+}
+
+// --- lifecycle ----------------------------------------------------------------
+
+// The startup banner names the configuration the process is serving: the
+// answer to "did this gateway start from the file and flags I think it did?"
+// for anyone reading a log with no shell on the other side.
+func TestLogStartBanner(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	cfg := fleetOf(t, []string{"box"}, newFakeNode(t, string(daemon.StateIdle), ""))
+	h := New(cfg, "", Options{Log: log, MaxRequestBytes: 1234, Version: "9.9.9"})
+	h.LogStart("127.0.0.1:4000")
+
+	line := strings.TrimSpace(buf.String())
+	if !strings.Contains(line, "level=INFO") || !strings.Contains(line, "msg=starting") {
+		t.Fatalf("startup is one Info starting line: %s", line)
+	}
+	want := map[string]string{
+		"fleet":             "fleet.yaml",
+		"listen":            "127.0.0.1:4000",
+		"auth":              "none",
+		"wake":              "true", // a file that declares nothing wakes
+		"max-request-bytes": "1234",
+		"nodes":             "1",
+		"version":           "9.9.9",
+	}
+	for k, v := range want {
+		if got := logField(t, line, k); got != v {
+			t.Errorf("%s = %s, want %s: %s", k, got, v, line)
+		}
+	}
+	// A file that names no preference has none on the line.
+	if strings.Contains(line, "prefer=") {
+		t.Errorf("no prefer was declared: %s", line)
+	}
+
+	// A gateway holding a token says token; an unnamed build is the dev
+	// build, and says so.
+	buf.Reset()
+	New(cfg, "secret", Options{Log: log}).LogStart(":4000")
+	next := strings.TrimSpace(buf.String())
+	if got := logField(t, next, "auth"); got != "token" {
+		t.Errorf("auth = %s, want token: %s", got, next)
+	}
+	if got := logField(t, next, "version"); got != "dev" {
+		t.Errorf("version = %s, want dev: %s", got, next)
+	}
+
+	// A file that names a preference has it on the line.
+	cfg.Prefer = fleet.PreferActive
+	buf.Reset()
+	h.LogStart("127.0.0.1:4100")
+	if got := logField(t, strings.TrimSpace(buf.String()), "prefer"); got != "active" {
+		t.Errorf("prefer = %s, want active", got)
+	}
+}
+
+// A node's standing moves when its engine goes down, when it comes back
+// serving something else, and when the daemon falls silent — each marked
+// once, the first reading seeding in silence, and a stable fleet saying
+// nothing at all.
+func TestTopologyFlipsAreMarked(t *testing.T) {
+	prev := cacheTTL
+	cacheTTL = time.Millisecond
+	t.Cleanup(func() { cacheTTL = prev })
+
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	node := newFakeNode(t, string(daemon.StateRunning), "org/wanted")
+	cfg := fleetOf(t, []string{"box"}, node)
+	h := New(cfg, "", Options{Log: log})
+
+	// One reading of the fleet, and the change lines it marked. The topology
+	// endpoint is the poller: it takes the fan-out every reading rides on.
+	read := func() []string {
+		t.Helper()
+		buf.Reset()
+		time.Sleep(5 * time.Millisecond) // past the shortened cache
+		h.ServeHTTP(httptest.NewRecorder(),
+			httptest.NewRequest(http.MethodGet, "http://gw/v1/fleet", nil))
+		var marks []string
+		for _, line := range strings.Split(strings.TrimRight(buf.String(), "\n"), "\n") {
+			if strings.Contains(line, "msg=topology") {
+				marks = append(marks, line)
+			}
+		}
+		return marks
+	}
+
+	if marks := read(); len(marks) != 0 {
+		t.Errorf("the first reading marks nothing, got %q", marks)
+	}
+
+	node.mu.Lock()
+	node.state = string(daemon.StateIdle)
+	node.mu.Unlock()
+	if marks := read(); len(marks) != 1 ||
+		!strings.Contains(marks[0], "was=running:org/wanted") ||
+		!strings.Contains(marks[0], "now=idle") {
+		t.Errorf("running -> idle should mark one line, got %q", marks)
+	}
+
+	node.mu.Lock()
+	node.state = string(daemon.StateRunning)
+	node.model = "org/other"
+	node.mu.Unlock()
+	if marks := read(); len(marks) != 1 ||
+		!strings.Contains(marks[0], "was=idle") ||
+		!strings.Contains(marks[0], "now=running:org/other") {
+		t.Errorf("a node back up serving another model should mark the change, got %q", marks)
+	}
+
+	if marks := read(); len(marks) != 0 {
+		t.Errorf("a stable fleet marks nothing, got %q", marks)
+	}
+
+	node.daemonSrv.Close()
+	if marks := read(); len(marks) != 1 ||
+		!strings.Contains(marks[0], "was=running:org/other") ||
+		!strings.Contains(marks[0], "now=unreachable") {
+		t.Errorf("a node going dark should mark the change, got %q", marks)
+	}
 }
 
 // --- a node that is running but has not answered yet -----------------------
