@@ -32,6 +32,17 @@ one-line-per-request the spec promises is really two.
   silent: each leaves **one** `refused` line (level `Warn`) naming the status,
   the refusal's reason, and whatever of the request was parsed before the
   refusal (model, size). The no-request-body invariant is unchanged.
+- The log gains the gateway's own life beyond the per-request line:
+  - a `starting` banner at startup naming the fleet file, listen address,
+    auth mode, wake policy, body limit, node count and version — what
+    config this process is actually running;
+  - a `resp_bytes` count on the routed line, so the exchange reads
+    full-duplex (a length, never the reply's content);
+  - a `woke` line when a request brings a node up, naming the node, model
+    and the time to ready;
+  - a `topology` line when a node flips between readings — running to idle,
+    reachable to unreachable, one model to another — timestamping the
+    event an operator otherwise reconstructs by diffing request lines.
 - The `fleet-gateway` spec's reuse-and-logging requirement is amended so the
   richer single line is the specified behaviour, and a new requirement makes
   refused completions log their own line.
@@ -46,10 +57,12 @@ None.
 
 - `fleet-gateway`: the requirement that each routed request SHALL be logged
   as one line is amended — the line is logged when the request completes and
-  names the request's size and stream flag beside the model and node, and the
-  response's status and timings as its outcome; a failed engine is that same
-  line's outcome rather than a second line. A new requirement adds the
-  refused-completion line. The no-request-body invariant is unchanged.
+  names the request's size and stream flag beside the model and node, the
+  reply's size, and the response's status and timings as its outcome; a
+  failed engine is that same line's outcome rather than a second line. New
+  requirements add the refused-completion line, the wake's accounted line,
+  the startup banner and the node-change marks. The no-request-body
+  invariant is unchanged.
 
 ## Impact
 

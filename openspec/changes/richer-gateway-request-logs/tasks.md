@@ -56,6 +56,28 @@
   every completion leaves a line, routed or refused; verify a real refused
   sample line matches what is documented.
 
+## 5. Life beyond the request line
+
+- [ ] 5.1 Count reply bytes on the recorder (`Write` override) and add
+  `resp_bytes` to the routed line; extend the routed and streamed tests to
+  assert the reply size matches the engine's body exactly, and add the field
+  to the `docs/commands/gateway.md` table and sample; verify with the
+  logging tests green and a recaptured real line matching the docs.
+- [ ] 5.2 Add `Handler.LogStart(listen)` and call it from the foreground
+  serve and the Lambda path, so startup logs one `starting` line naming
+  fleet, listen, auth, wake, prefer, max-request-bytes, nodes and version;
+  verify with a unit test on the fields and a docker-suite assertion that a
+  booted gateway logged `msg=starting`.
+- [ ] 5.3 Time the wake in `wakeFor` and log one `woke` line (node, model,
+  waited) when a request started a node; extend the cold-wake unit test to
+  assert `msg=woke` with a positive `waited`, and the docker wake assertion
+  to expect it; verify both.
+- [ ] 5.4 Diff node standings at each real fan-out in `reading()` and log
+  one `topology` line per changed node (`was=`/`now=`), seeding silently on
+  the first reading; verify with tests for running→idle, a node going
+  unreachable, the silent first reading, and a stable fleet logging
+  nothing; document the line in `docs/commands/gateway.md`.
+
 ## Workflow follow-up
 
 - Run `go test ./... -cover` (keep total >= 80%), `go vet ./...`, gofmt.

@@ -92,6 +92,41 @@ can carry its `bytes`. The "never a body not read in full" rule still holds
 exactly where it bit before: the `*http.MaxBytesError` path still returns
 nothing.
 
+**`resp_bytes` is counted, never observed.** `statusRecorder` overrides
+`Write` to add up what the proxy copies out — a length as it passes, no
+parsing, so the gateway stays indifferent to the reply's shape (it never
+learns to read SSE today and must not start to). The routed line gains one
+attr; the refusal lines do not carry it, as a refusal's reply is the
+gateway's own error JSON and small by construction.
+
+**The startup banner is the handler's own words, spoken from the serving
+paths.** `Handler.LogStart(listen)` composes it from what the handler
+already holds — fleet path, auth mode from the token's presence, wake
+policy and prefer from the file, limit, node count, version — so foreground
+and Lambda say the same thing about themselves from the same facts. The
+existing stdout address lines stay untouched: the banner belongs on stderr
+with every other log line, not a second voice on stdout.
+
+**Node changes diff at the fan-out, not at a poller.** `reading()` already
+takes a real fan-out at most once per `cacheTTL`, and the dashboard's
+`/v1/fleet` polls keep it ticking even when no requests flow — the diff
+rides that, so flips are timestamped by the same readings that drive
+routing, with no second observation drifting from the first. A node's
+*standing* is its reachability, state and served model as one string
+(`running:org/x`, `idle`, `unreachable`); equality of that string is
+silence. The first reading only seeds the map: a gateway starting against
+a half-up fleet has nothing it watched change. `Info`, one line per
+changed node — `was=`/`now=` — and the common flap (running→not-ready→
+running) stays out of the standing: readiness churn is the wake path's
+story, already told by the waiting and woke lines.
+
+**The wake line times `Wake` itself**, not the request: the routed line's
+`duration` already carries the caller's full span; `msg=woke node model
+waited=` answers the narrower "how long did the cold start take", and it
+appears only when the request actually started something
+(`choice.Woken`) — a request that merely waited behind a node already
+loading is told by the waiting line it already produced.
+
 ## Risks / Trade-offs
 
 - The wrapper swallows an interface the proxy needs → implement `Flush` and
