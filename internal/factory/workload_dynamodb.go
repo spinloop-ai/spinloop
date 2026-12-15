@@ -647,9 +647,10 @@ func (s *dynamoStore) Close() {
 	s.w.tbl.releaseLease(context.Background(), s.w.ns, s.holder)
 }
 
-// openDynamoWorkload opens the shared workload: the table, the scratch
-// the launchers write to, the durable log mirror where one stands, and
-// the lease — which is the verify. A backlog another factory holds is a
+// openDynamoWorkload opens the shared workload: the table and its
+// lease — the lease is the verify of the table and the claim at once —
+// then the scratch the launchers write to and the durable log mirror
+// where the section names a bucket. A backlog another factory holds is a
 // refusal naming its holder; a table or bucket that cannot be reached is
 // a refusal naming the fix; nothing is created.
 func openDynamoWorkload(ctx context.Context, itemsPath string, cfg *WorkloadConfig) (*OpenedWorkload, error) {
@@ -659,22 +660,10 @@ func openDynamoWorkload(ctx context.Context, itemsPath string, cfg *WorkloadConf
 	}
 	w := &dynamoWorkload{tbl: tbl, ns: cfg.Namespace}
 
-	scratch := cfg.Scratch
-	if scratch == "" {
-		scratch = filepath.Join(os.TempDir(), "spinloop-factory", sanitizeNamespace(cfg.Namespace))
-	}
-	if err := os.MkdirAll(scratch, 0o700); err != nil {
-		return nil, fmt.Errorf("opening the scratch for backlog %s: %v", cfg.Namespace, err)
-	}
-
-	var mirror logObjectStore
-	if cfg.LogsBucket != "" {
-		mirror, err = newLogObjects(ctx, cfg.LogsBucket, cfg.LogPrefix())
-		if err != nil {
-			return nil, err
-		}
-	}
-
+	// The lease first: it is the open's verify of the table itself, and
+	// the claim is the thing a second factory collides with — the
+	// scratch and the mirror are this host's own affairs, and a mirror
+	// that cannot be worked must not let the claim stand.
 	holder := newHolder()
 	ok, who, err := tbl.acquireLease(ctx, cfg.Namespace, holder, time.Now().UTC().Unix()+LeaseSeconds)
 	if err != nil {
@@ -682,6 +671,24 @@ func openDynamoWorkload(ctx context.Context, itemsPath string, cfg *WorkloadConf
 	}
 	if !ok {
 		return nil, fmt.Errorf("another factory (%s) is working backlog %s — stop it, or wait for its lease to lapse", who, cfg.Namespace)
+	}
+
+	scratch := cfg.Scratch
+	if scratch == "" {
+		scratch = filepath.Join(os.TempDir(), "spinloop-factory", sanitizeNamespace(cfg.Namespace))
+	}
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
+		tbl.releaseLease(ctx, cfg.Namespace, holder)
+		return nil, fmt.Errorf("opening the scratch for backlog %s: %v", cfg.Namespace, err)
+	}
+
+	var mirror logObjectStore
+	if cfg.LogsBucket != "" {
+		mirror, err = newLogObjects(ctx, cfg.LogsBucket, cfg.LogPrefix())
+		if err != nil {
+			tbl.releaseLease(ctx, cfg.Namespace, holder)
+			return nil, err
+		}
 	}
 
 	store := &dynamoStore{w: w, scratch: scratch, mirror: mirror, holder: holder, synced: map[string]string{}}

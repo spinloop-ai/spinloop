@@ -125,14 +125,19 @@ func (m *s3LogStore) deletePrefix(ctx context.Context, prefix string) error {
 
 // verify asks the bucket, at startup, whether the run can work it: read,
 // write, delete, under the prefix. The probe lands beside the logs and is
-// gone again; the words the refusal speaks are the workspace bucket's.
+// gone again. The refusals tell the three faults apart — no bucket, no
+// grant, no way to reach S3 from here — because only the first two are
+// the operator's file or policy at fault.
 func (m *s3LogStore) verify(ctx context.Context) error {
 	if err := m.put(ctx, logProbeKey, ""); err != nil {
 		var ae smithy.APIError
 		if errors.As(err, &ae) && (ae.ErrorCode() == "NoSuchBucket" || ae.ErrorCode() == "NotFound") {
-			return fmt.Errorf("the logs bucket %q does not exist — stand it up (a lifecycle rule retiring old logs is the point of the mirror) or fix workload.logs-bucket in factory.yaml; the factory never creates it", m.bucket)
+			return fmt.Errorf("the logs bucket %q does not exist — stand it up (a lifecycle rule retiring old logs is the point of the mirror) or fix workload.logs-bucket in factory.yaml; the factory never creates it: %v", m.bucket, err)
 		}
-		return fmt.Errorf("the logs bucket %q refuses writes: the factory's identity needs s3:PutObject on arn:aws:s3:::%s/%s/*: %v", m.bucket, m.bucket, m.prefix, err)
+		if errors.As(err, &ae) && (ae.ErrorCode() == "AccessDenied" || ae.ErrorCode() == "AccessDeniedException") {
+			return fmt.Errorf("the logs bucket %q refuses writes: the factory's identity needs s3:PutObject on arn:aws:s3:::%s/%s/*: %v", m.bucket, m.bucket, m.prefix, err)
+		}
+		return fmt.Errorf("the logs bucket %q cannot be worked from this machine: check the run's AWS credentials and its route to S3, or fix workload.logs-bucket in factory.yaml: %v", m.bucket, err)
 	}
 	_ = m.deletePrefix(ctx, logProbeKey)
 	return nil
