@@ -231,6 +231,7 @@ func newGatewayServer(fleetPath, listen, apiToken, apiTokenFile string, maxReque
 	if err != nil {
 		return nil, nil, err
 	}
+	h.LogStart(ln.Addr().String())
 
 	fmt.Printf("Gateway for %s is listening on %s\n", cfg.Path, ln.Addr().String())
 	fmt.Printf("Name %s in the fleet file's gateway section\n\n", fleetURL(ln.Addr().String()))
@@ -281,6 +282,11 @@ func runGatewayLambda(fleetPath, apiToken, apiTokenFile string, wakeTimeout time
 	if err != nil {
 		return err
 	}
+	// The banner still speaks: on Lambda every cold start re-reads the baked
+	// fleet, and this is the one line naming what that start served. There is
+	// no bound address to name — the Function URL lives outside the process —
+	// so the address it names is the hosting itself.
+	h.LogStart("lambda")
 	lambdaurl.Start(h)
 	return nil
 }

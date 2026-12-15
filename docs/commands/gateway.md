@@ -234,6 +234,78 @@ command, with the fleet file in play, so the pointer can be run verbatim. A
 foreground gateway logs to its own terminal and has no log to stream — only a
 cloud-deployed one has a log group to read.
 
+Every completion the gateway answers leaves exactly one line, routed or
+refused, written when the exchange ends — never any part of the request
+body, only its length. A routed request:
+
+```
+level=INFO msg=routed model=qwen2.5-coder node=mac-mini woken=false bytes=69 resp_bytes=105 stream=false status=200 ttfb=1.75ms duration=1.79ms
+```
+
+| Field | What it says |
+| --- | --- |
+| `model` | The model the request asked for, as the caller named it. |
+| `node` | The node that served it. |
+| `woken` | Whether this request started the node's engine. |
+| `bytes` | The request body's length — how big the conversation had grown. |
+| `resp_bytes` | The reply's length, counted as it flowed out; a streamed reply is counted chunk by chunk, never read. |
+| `stream` | Whether the caller asked for a streamed reply. |
+| `status` | The HTTP status the caller received: the engine's own, or the gateway's 502 when the engine failed to answer. |
+| `ttfb` | Time to the caller's first byte — for a streamed reply, the model's thinking time. |
+| `duration` | How long the gateway held the request, including any wait behind a starting engine or a wake. |
+
+A request whose engine could not be reached at all is that same line at
+`level=ERROR`, carrying the failure as `error=`; an engine's own 4xx or 5xx
+is served through as an ordinary line with its status. While a cold request
+waits, the `waiting for a starting engine` and wake-progress lines mark its
+arrival, and the wake itself is accounted when it lands — who came up, for
+what, and how long it took — before the request's own line follows.
+
+A request the gateway refuses never passes silently: one line at
+`level=WARN` names the status and the reason, and describes the request as
+far as the refusal reached it.
+
+```
+level=WARN msg=refused status=413 duration=266µs error="the request body is larger than the gateway's limit of 64 bytes: raise it with --max-request-bytes"
+level=WARN msg=refused bytes=15 status=400 duration=267µs error="the request names no model: completion requests need a `model` field"
+level=WARN msg=refused model=org/wanted bytes=22 status=503 duration=957µs error="no node in fleet.yaml could serve org/wanted: …"
+```
+
+A 413 read only as far as the limit, so it names no `bytes` — the limit
+itself is the number that matters and it sits in the reason.
+
+### The gateway's own lines
+
+Beyond its requests the gateway speaks for itself three more times. When it
+begins serving it names the configuration it is running — the answer to
+"which fleet file and which flags was this process?" when all you have is
+its log, and on a cloud-deployed gateway the one line each cold start
+leaves:
+
+```
+level=INFO msg=starting fleet=fleet.yaml listen=127.0.0.1:4100 auth=none wake=true max-request-bytes=67108864 nodes=1 version=0.9.3
+```
+
+When a request brings a node's engine up, the wake is accounted on its own
+line — apart from the caller's own wait, which the routed line's `duration`
+already carries:
+
+```
+level=INFO msg=woke node=mac-mini model=qwen2.5-coder waited=2.001721458s
+```
+
+And between consecutive readings of the fleet, a node that changes standing
+— engine down, back up serving something else, or dark altogether — is
+marked once, naming both standings. This timestamps the events you would
+otherwise reconstruct by diffing request lines, and only the changes the
+gateway actually watched: the first reading of a fleet marks nothing, and a
+stable fleet says nothing at all:
+
+```
+level=INFO msg=topology node=mac-mini was=running:qwen2.5-coder now=idle
+level=INFO msg=topology node=mac-mini was=running:qwen2.5-coder now=unreachable
+```
+
 ## Pointing an agent at it
 
 A [`gateway` section](../fleet-file.md#gateway) in the fleet file names the address and

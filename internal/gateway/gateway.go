@@ -100,6 +100,7 @@ type Handler struct {
 	at         time.Time
 	wakeable   map[string]wakeableModel
 	wakeableAt time.Time
+	standings  map[string]string // each node's standing at the last fan-out; nil until the first
 }
 
 // wakeableModel is what a request could start a node with: the model it would
@@ -450,33 +451,118 @@ func (h *Handler) reading(ctx context.Context) []fleet.NodeResult {
 	}
 	h.results = h.cfg.FanOut(ctx, fleet.StatusCall)
 	h.at = h.now()
+	h.markChanges(h.results)
 	return h.results
 }
 
+// standing is a node's position as one reading reports it: whether it
+// answers, its engine's state, and — while running — what it serves.
+// Readiness is deliberately absent: a starting engine answering is the wake
+// path's story, told by the waiting and woke lines, not a change of standing.
+func standing(res fleet.NodeResult) string {
+	if !res.OK() {
+		return string(res.Outcome)
+	}
+	if res.Status.State == string(daemon.StateRunning) {
+		name := res.Status.ServedName
+		if name == "" {
+			name = res.Status.Model
+		}
+		if name != "" {
+			return res.Status.State + ":" + name
+		}
+	}
+	return res.Status.State
+}
+
+// markChanges compares a fresh fan-out against the standings of the last
+// and logs one line per node whose standing moved. The first reading only
+// seeds: a gateway that starts against a half-up fleet found those standings
+// as they were — it watched nothing change. Holds h.mu, the fan-out's own
+// lock; the diff is per-node string comparisons and the log call it makes
+// is at most one per changed node, at most once per cache window.
+func (h *Handler) markChanges(results []fleet.NodeResult) {
+	if h.standings == nil {
+		h.standings = make(map[string]string, len(results))
+		for _, res := range results {
+			h.standings[res.Name] = standing(res)
+		}
+		return
+	}
+	for _, res := range results {
+		now := standing(res)
+		if was, seen := h.standings[res.Name]; seen && was != now {
+			h.log.Info("topology",
+				slog.String("node", res.Name),
+				slog.String("was", was),
+				slog.String("now", now))
+		}
+		h.standings[res.Name] = now
+	}
+}
+
+// LogStart speaks the gateway's startup banner: which fleet file this
+// process serves, where it listens, whether it demands a token, its wake
+// policy and body limit, its build. It is the answer to "did this start
+// from the file and the flags I think it did?" without shell access — and
+// on Lambda, where every cold start re-reads the bundled fleet, it is the
+// one line saying what that start was. The handler composes it from what
+// it already holds, so foreground and cloud say the same facts the same way.
+func (h *Handler) LogStart(listen string) {
+	auth := "none"
+	if h.token != "" {
+		auth = "token"
+	}
+	attrs := []any{
+		slog.String("fleet", h.cfg.Path),
+		slog.String("listen", listen),
+		slog.String("auth", auth),
+		slog.Bool("wake", h.cfg.Wakes()),
+		slog.Int64("max-request-bytes", h.maxRequestBytes),
+		slog.Int("nodes", len(h.cfg.Nodes)),
+		// New defaults an unnamed build to "dev", so the banner always
+		// knows what it is; only a preference the file never names is
+		// left off rather than guessed at.
+		slog.String("version", h.version),
+	}
+	if prefer := string(h.cfg.Prefer); prefer != "" {
+		attrs = append(attrs, slog.String("prefer", prefer))
+	}
+	h.log.Info("starting", attrs...)
+}
+
 // handleCompletion routes a completion request to the node serving its model,
-// waking one when nothing is and the fleet file allows it.
+// waking one when nothing is and the fleet file allows it. The request's one
+// log line is written when its response has ended — see logRouted — so the
+// line's outcome is what the caller actually received, not a hope.
 func (h *Handler) handleCompletion(w http.ResponseWriter, r *http.Request) {
-	model, body, err := requestModel(w, r, h.maxRequestBytes)
+	start := time.Now()
+	ctx := r.Context()
+	model, stream, body, err := requestModel(w, r, h.maxRequestBytes)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			writeError(w, http.StatusRequestEntityTooLarge, fmt.Errorf(
+			reason := fmt.Errorf(
 				"the request body is larger than the gateway's limit of %d bytes: raise it with --max-request-bytes",
-				tooLarge.Limit))
+				tooLarge.Limit)
+			writeError(w, http.StatusRequestEntityTooLarge, reason)
+			h.logRefused(ctx, "", -1, http.StatusRequestEntityTooLarge, reason, start)
 			return
 		}
 		writeError(w, http.StatusBadRequest, err)
+		h.logRefused(ctx, "", len(body), http.StatusBadRequest, err, start)
 		return
 	}
 	if model == "" {
-		writeError(w, http.StatusBadRequest, fmt.Errorf(
-			"the request names no model: completion requests need a `model` field"))
+		reason := fmt.Errorf("the request names no model: completion requests need a `model` field")
+		writeError(w, http.StatusBadRequest, reason)
+		h.logRefused(ctx, "", len(body), http.StatusBadRequest, reason, start)
 		return
 	}
-	ctx := r.Context()
 	prefer, err := h.cfg.Preference("")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
+		h.logRefused(ctx, model, len(body), http.StatusBadRequest, err, start)
 		return
 	}
 	want := fleet.Want{Model: model, Prefer: prefer}
@@ -487,42 +573,168 @@ func (h *Handler) handleCompletion(w http.ResponseWriter, r *http.Request) {
 		var none *fleet.ErrNoneServing
 		if !errors.As(err, &none) {
 			writeError(w, http.StatusBadGateway, err)
+			h.logRefused(ctx, model, len(body), http.StatusBadGateway, err, start)
 			return
 		}
 		choice, err = h.routeNothingServing(ctx, want, none)
 		if err != nil {
 			writeError(w, http.StatusServiceUnavailable, err)
+			h.logRefused(ctx, model, len(body), http.StatusServiceUnavailable, err, start)
 			return
 		}
 	}
 
-	h.log.Info("routed",
-		slog.String("model", model),
-		slog.String("node", choice.Node.Name),
-		slog.Bool("woken", choice.Woken))
-	h.proxy(w, r, body, choice)
+	rec := &statusRecorder{ResponseWriter: w, start: start}
+	h.proxy(rec, r, body, choice)
+	h.logRouted(ctx, model, stream, body, choice, rec)
 }
 
-// requestModel pulls the model field out of a completion request and returns
-// it with the full body, which the proxy must forward unmodified. A body
-// larger than limit returns an error wrapping *http.MaxBytesError, and any
-// other failed read returns an error, so a body that was not read in full is
-// never returned. A body that is not a JSON object fails saying so, rather
-// than being routed at a guess.
-func requestModel(w http.ResponseWriter, r *http.Request, limit int64) (string, []byte, error) {
+// logRouted writes the routed request's one line, once its response has
+// ended: what was asked for (model, size, stream flag), who served it and
+// whether this request woke them, and how the exchange ended (status, the
+// caller's first byte, the span the gateway held the request — a cold
+// request's wait behind a starting engine or a wake is inside that
+// duration, which is the number an operator chasing a slow request wants).
+// An engine the gateway could not reach at all is an Error with the failure
+// named: this is that request's only line, so the failure rides here rather
+// than in a second one. An engine's own 4xx or 5xx is an Info line with its
+// status — the gateway served that exchange; the engine owns its error. No
+// part of the body ever reaches the log: bytes is its length, nothing more.
+func (h *Handler) logRouted(ctx context.Context, model string, stream bool, body []byte, choice *fleet.Choice, rec *statusRecorder) {
+	status, first := rec.result()
+	attrs := []any{
+		slog.String("model", model),
+		slog.String("node", choice.Node.Name),
+		slog.Bool("woken", choice.Woken),
+		slog.Int("bytes", len(body)),
+		slog.Int("resp_bytes", rec.written),
+		slog.Bool("stream", stream),
+		slog.Int("status", status),
+		slog.Duration("ttfb", first.Sub(rec.start)),
+		slog.Duration("duration", time.Since(rec.start)),
+	}
+	level := slog.LevelInfo
+	if rec.proxyErr != nil {
+		level = slog.LevelError
+		attrs = append(attrs, slog.String("error", rec.proxyErr.Error()))
+	}
+	h.log.Log(ctx, level, "routed", attrs...)
+}
+
+// logRefused writes the one line for a completion the gateway answered
+// without routing: the refusal is the whole exchange, so the line names its
+// status and reason, and describes the request as far as the refusal
+// reached it — a model only where one parsed, bytes only where the body was
+// read in full (a 413 read no further than the limit, and its reason names
+// that number instead). Refused is `Warn`, not `Error`: nothing the gateway
+// failed — a caller sent something unusable, or the fleet has nothing to
+// serve and nothing to wake — but either is worth an operator's eye, and a
+// flood of these lines is exactly the signal of a misconfigured agent.
+// No part of the body travels here either.
+func (h *Handler) logRefused(ctx context.Context, model string, size, status int, reason error, start time.Time) {
+	attrs := make([]any, 0, 5)
+	if model != "" {
+		attrs = append(attrs, slog.String("model", model))
+	}
+	if size >= 0 {
+		attrs = append(attrs, slog.Int("bytes", size))
+	}
+	attrs = append(attrs,
+		slog.Int("status", status),
+		slog.Duration("duration", time.Since(start)),
+		slog.String("error", reason.Error()),
+	)
+	h.log.Log(ctx, slog.LevelWarn, "refused", attrs...)
+}
+
+// requestModel pulls the model and stream flags out of a completion request
+// and returns them with the full body, which the proxy must forward
+// unmodified. A body larger than limit returns an error wrapping
+// *http.MaxBytesError with no body, and any other failed read returns an
+// error, so a body that was not read in full is never returned — a body
+// that was read in full but parses badly still travels with its error. A
+// body that is not a JSON object fails saying so, rather than being routed
+// at a guess. A body that carries no stream key asks to stream nothing: the
+// flag is the caller's request, not the reply's shape.
+func requestModel(w http.ResponseWriter, r *http.Request, limit int64) (string, bool, []byte, error) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
-		return "", nil, fmt.Errorf("reading the request: %w", err)
+		return "", false, nil, fmt.Errorf("reading the request: %w", err)
 	}
 	var req struct {
-		Model string `json:"model"`
+		Model  string `json:"model"`
+		Stream bool   `json:"stream"`
 	}
 	if len(bytes.TrimSpace(body)) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
-			return "", nil, fmt.Errorf("the request is not a JSON body: %v", err)
+			// The body came in full — only its JSON failed — so it travels
+			// with the error, and the refusal line can name its size. The
+			// body-limit path above, which read no such thing, returns none.
+			return "", false, body, fmt.Errorf("the request is not a JSON body: %v", err)
 		}
 	}
-	return req.Model, body, nil
+	return req.Model, req.Stream, body, nil
+}
+
+// statusRecorder wraps the caller's ResponseWriter for one proxied
+// completion to record what the caller actually received: the status, and
+// when its first byte arrived. A proxy failure is recorded here too, so the
+// request's one log line can carry the whole outcome the caller never sees
+// in any other line. It must not disturb the proxying it observes: Flush
+// passes through so the reverse proxy's per-write flushing keeps a streamed
+// reply moving, and Unwrap lets http.ResponseController reach the writer
+// underneath.
+type statusRecorder struct {
+	http.ResponseWriter
+	start      time.Time // when the request entered the gateway
+	status     int       // the first status written; zero until one is
+	firstWrite time.Time // when the caller's first byte went out; zero until one did
+	written    int       // bytes handed to the caller; a count, never a peek
+	proxyErr   error     // a failure to reach the engine, if the proxy reported one
+}
+
+// Write counts the reply flowing past to the caller. It reads nothing: the
+// gateway stays indifferent to the reply's shape, and the routed line gains
+// only a length.
+func (s *statusRecorder) Write(p []byte) (int, error) {
+	if s.firstWrite.IsZero() {
+		s.firstWrite = time.Now()
+	}
+	n, err := s.ResponseWriter.Write(p)
+	s.written += n
+	return n, err
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	if s.status == 0 {
+		s.status = code
+		if s.firstWrite.IsZero() {
+			s.firstWrite = time.Now()
+		}
+		s.ResponseWriter.WriteHeader(code)
+	}
+}
+
+func (s *statusRecorder) Flush() {
+	if fl, ok := s.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// result is the exchange as recorded: the status Go itself would have
+// written had none been (200), and the first byte's arrival, which is the
+// request's end for a caller that received nothing.
+func (s *statusRecorder) result() (int, time.Time) {
+	status, first := s.status, s.firstWrite
+	if status == 0 {
+		status = http.StatusOK
+	}
+	if first.IsZero() {
+		first = time.Now()
+	}
+	return status, first
 }
 
 // reachable marks the running engines the gateway cannot reach as not
@@ -596,7 +808,20 @@ func (h *Handler) wakeFor(ctx context.Context, want fleet.Want, results []fleet.
 	if !h.cfg.AnyNodeWakes() {
 		return nil, h.refuseWake(want, none, matching)
 	}
-	return h.cfg.Wake(ctx, want, matching, results, h.progress())
+	// The wake keeps its own clock: the routed line's duration spans the
+	// caller's whole wait, while this line answers the narrower question —
+	// how long bringing this engine up took. Only a wake that actually
+	// started a node speaks; a request that merely waited behind one
+	// already loading told its story in the waiting line.
+	started := time.Now()
+	choice, err := h.cfg.Wake(ctx, want, matching, results, h.progress())
+	if err == nil && choice.Woken {
+		h.log.Info("woke",
+			slog.String("node", choice.Node.Name),
+			slog.String("model", want.Model),
+			slog.Duration("waited", time.Since(started)))
+	}
+	return choice, err
 }
 
 // refuseWake is the no-node-wakes answer: nothing is started, and the
@@ -639,10 +864,13 @@ func (h *Handler) matchingConfigFor(model string, base fleet.ConfigFor) fleet.Co
 // reply passes through as it is produced, and the reply the engine gives is
 // the reply the caller gets — the gateway never retries another node. The one
 // resend is to the same node, after a 401 on a key read from the control
-// plane: see keyRefreshTransport.
-func (h *Handler) proxy(w http.ResponseWriter, r *http.Request, body []byte, choice *fleet.Choice) {
+// plane: see keyRefreshTransport. The recorder it is handed observes the
+// exchange for the completion line; its Flush is the proxy's flush path.
+func (h *Handler) proxy(rec *statusRecorder, r *http.Request, body []byte, choice *fleet.Choice) {
+	w := http.ResponseWriter(rec)
 	target, err := url.Parse(choice.BaseURL)
 	if err != nil {
+		rec.proxyErr = err
 		writeError(w, http.StatusBadGateway, fmt.Errorf("node %q's engine address is not a URL: %v", choice.Node.Name, err))
 		return
 	}
@@ -662,9 +890,9 @@ func (h *Handler) proxy(w http.ResponseWriter, r *http.Request, body []byte, cho
 		// request timeout: a completion may take as long as the model takes.
 		Transport: h.transportFor(body, choice),
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			h.log.Error("route failed",
-				slog.String("node", choice.Node.Name),
-				slog.String("error", err.Error()))
+			// The failure is the completion line's outcome, not a line of
+			// its own: record it and answer with the 502 the caller sees.
+			rec.proxyErr = err
 			writeError(w, http.StatusBadGateway, fmt.Errorf(
 				"the engine on %s failed to answer: %v", choice.Node.Name, err))
 		},
