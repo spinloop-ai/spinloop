@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.63.0] - 2026-12-16
+### Added
+- feat(completion): offer gateway in logs node completion (#353)
+- feat(factory): default the item's model from factory.yaml (#352)
+- feat(factory): give every attempt a durable workspace store (#350)
+- feat(factory): move workflows into workflows.yaml (#356)
+- feat(factory): run work items as named sequences of steps (#348)
+- feat(gateway): every request, refusal and node change leaves its line (#354)
+
+### Changed
+- test: kill the two suite flakes (#349)
+
+### Fixed
+- fix(runtime): keep the CLI's stderr out of the JSON it parses (#351)
+
 ## [1.62.0] - 2026-12-12
 ### Added
 - feat(factory): name the item in the kept log's state-change notes (#347)
