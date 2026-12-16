@@ -110,12 +110,12 @@ func runRuntimeStatus(factoryConfig, project, name string, verbose bool) error {
 		}
 		if res.Deployed() {
 			fmt.Printf("state:       %s\n", res.State)
-			if res.Arn != "" {
-				fmt.Printf("arn:         %s\n", res.Arn)
-			}
 		} else {
-			fmt.Printf("state:       %s (not deployed)\n", res.State)
+			fmt.Printf("state:       %s (not deployed)\n", stateWord(res))
 			fmt.Fprintf(os.Stderr, "note: harness %q is registered in the project but not deployed — run `spinloop runtime deploy`\n", name)
+		}
+		if res.Arn != "" {
+			fmt.Printf("arn:         %s\n", res.Arn)
 		}
 	}
 
@@ -172,6 +172,15 @@ func printRuntimeScaffold(scaffold runtime.Scaffold, hasScaffold, verbose bool) 
 	}
 }
 
+// stateWord is the one word a resource's state takes — where the CLI named
+// none, that is worth saying rather than leaving a line blank.
+func stateWord(res runtime.StatusResource) string {
+	if res.State == "" {
+		return "unknown"
+	}
+	return res.State
+}
+
 // printRuntimeResources lists every resource the project deploys, so a harness
 // that will not answer can be read beside the memory or gateway it depends on.
 func printRuntimeResources(report runtime.StatusReport) {
@@ -180,11 +189,7 @@ func printRuntimeResources(report runtime.StatusReport) {
 	}
 	fmt.Println("resources:")
 	for _, res := range report.Resources {
-		state := res.State
-		if state == "" {
-			state = "unknown"
-		}
-		fmt.Printf("  %-14s %-20s %s\n", res.Type, res.Name, state)
+		fmt.Printf("  %-14s %-20s %s\n", res.Type, res.Name, stateWord(res))
 	}
 }
 

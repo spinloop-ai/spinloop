@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -15,10 +16,23 @@ import (
 // harness in whatever state the stack holds it, a memory beside it, and the
 // names the read was made against.
 func statusDocument(harnessState string) string {
+	arn := ""
+	if harnessState == "deployed" {
+		arn = `,"arn":"arn:aws:bedrock-agentcore:us-east-1:1:harness/myproject-default-strands"`
+	}
 	return `{"projectName":"myproject","target":"default","region":"us-east-1","resources":[` +
-		`{"resourceType":"harness","name":"strands","deploymentState":"` + harnessState +
-		`","arn":"arn:aws:bedrock-agentcore:us-east-1:1:harness/myproject-default-strands"},` +
+		`{"resourceType":"harness","name":"strands","deploymentState":"` + harnessState + `"` + arn + `},` +
 		`{"resourceType":"memory","name":"agent-memory","deploymentState":"local-only"}]}`
+}
+
+// The fixture is the contract these tests read, so it had better parse: a
+// broken document here reads as an unreadable CLI, not a broken expectation.
+func TestStatusDocumentIsValid(t *testing.T) {
+	for _, state := range []string{"deployed", "local-only"} {
+		if !json.Valid([]byte(statusDocument(state))) {
+			t.Errorf("the %s fixture is not JSON:\n%s", state, statusDocument(state))
+		}
+	}
 }
 
 // statusProject stages an AgentCore project the way a deploy leaves it: the
@@ -165,6 +179,49 @@ func TestRuntimeStatus_NothingNamesTheProject(t *testing.T) {
 	}
 }
 
+// The harness resolves the same way, and its failure reads the same way: the
+// flag it needs and the factory.yaml field that would carry it.
+func TestRuntimeStatus_NothingNamesTheHarness(t *testing.T) {
+	isolateConfig(t)
+	stubRuntimeStatusRead(t, statusDocument("deployed"), nil)
+	project := statusProject(t, true, true)
+	t.Chdir(t.TempDir())
+
+	_, _, err := execStatus(t, "--project", project)
+	if err == nil {
+		t.Fatal("with nothing naming the harness the command should fail")
+	}
+	for _, want := range []string{"--name", "dispatch-agentcore-harness"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the failure should name %q: %v", want, err)
+		}
+	}
+}
+
+// An answer that is not the document is a read that failed, not a project with
+// nothing on it: the reason is noted and the project's own facts are printed.
+func TestRuntimeStatus_UnparsableAnswerStillPrintsTheProject(t *testing.T) {
+	isolateConfig(t)
+	stubRuntimeStatusRead(t, "updating the AgentCore CLI…", nil)
+	project := statusProject(t, true, true)
+
+	out, stderr, err := execStatus(t, "--project", project, "--name", "strands")
+	if err != nil {
+		t.Fatalf("an unreadable answer should not fail the command: %v", err)
+	}
+	if !strings.Contains(stderr, "the deployment state was not read") {
+		t.Errorf("the note should say the state went unread:\n%s", stderr)
+	}
+	for _, want := range []string{"harness:     strands", "model:       qwen3.6-27b"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "state:") {
+		t.Errorf("a state that was not read should not be printed:\n%s", out)
+	}
+}
+
 // A harness the project does not carry was never deployed: the failure names
 // the command that deploys it.
 func TestRuntimeStatus_UnknownHarnessFailsNamingDeploy(t *testing.T) {
@@ -289,6 +346,51 @@ func TestRuntimeStatus_VerboseAddsConfigAndResources(t *testing.T) {
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("verbose output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// A project answers with what the CLI said: a resource the reply left without
+// a state is `unknown`, and a project that declares nothing prints no resource
+// list at all rather than an empty one.
+func TestRuntimeStatus_ResourcesReadAsTheyCome(t *testing.T) {
+	isolateConfig(t)
+	project := statusProject(t, true, true)
+	var doc string
+	var readErr error
+	orig := runRuntimeCapture
+	t.Cleanup(func() { runRuntimeCapture = orig })
+	runRuntimeCapture = func(_ string, _ []string) (string, error) { return doc, readErr }
+
+	doc = `{"projectName":"myproject","target":"default","region":"us-east-1","resources":[` +
+		`{"resourceType":"harness","name":"strands","arn":"arn:aws:bedrock-agentcore:us-east-1:1:harness/x"}]}`
+	out, _, err := execStatus(t, "--project", project, "--name", "strands", "-v")
+	if err != nil {
+		t.Fatalf("runtime status: %v", err)
+	}
+	if !strings.Contains(out, "state:       unknown (not deployed)") {
+		t.Errorf("a resource with no state should say so, not print a blank:\n%s", out)
+	}
+	if !strings.Contains(out, "arn:         arn:aws:bedrock-agentcore:us-east-1:1:harness/x") {
+		t.Errorf("an ARN the reply carried is a fact worth printing:\n%s", out)
+	}
+	if !strings.Contains(out, "harness        strands              unknown") {
+		t.Errorf("the resource list should carry the same word:\n%s", out)
+	}
+
+	// With no live read there is no topology to list — the project's own
+	// facts and the verbose configuration, and nothing invented.
+	doc, readErr = "", errors.New("no credentials")
+	out, _, err = execStatus(t, "--project", project, "--name", "strands", "-v")
+	if err != nil {
+		t.Fatalf("runtime status: %v", err)
+	}
+	if strings.Contains(out, "resources:") {
+		t.Errorf("a state that was not read should list no resources:\n%s", out)
+	}
+	for _, want := range []string{"memory:      on", "credential:  arn:aws:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the scaffold still answers under --verbose, missing %q:\n%s", want, out)
 		}
 	}
 }
