@@ -784,7 +784,7 @@ func TestDashGatewayShortFrame(t *testing.T) {
 }
 
 // The probe reports the stack's log group, and refuses a function that names
-// none — the same answers `gateway show` prints.
+// none — the same answers `gateway status` prints.
 func TestProbeGatewayStack(t *testing.T) {
 	origStack := stackInfoFn
 	origFunc := functionInfoFn

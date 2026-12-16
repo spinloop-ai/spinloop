@@ -136,7 +136,7 @@ ingress is preserved.
 
 ### Credentials
 
-`deploy`, `show` and `destroy` sign with the administrator's ambient
+`deploy`, `status` and `destroy` sign with the administrator's ambient
 credentials — environment credentials, an explicit profile or an SSO session —
 and never the stored control-plane credential (`spinloop cloud auth`), the
 same rule `bootstrap` and `bake` follow: the gateway stack is provisioned and
@@ -144,10 +144,10 @@ removed, and a day-to-day key must not stand in for the administrator's. A
 stored credential will not work for any of the three — the stored policy
 grants neither the gateway stack's reads nor the deploy's permissions.
 
-### Showing the gateway
+### Status of the gateway
 
 ```sh
-spinloop gateway show
+spinloop gateway status
 ```
 
 prints the gateway's address, the version the gateway itself reports and
@@ -170,7 +170,7 @@ timeout and log group, and the VPC it runs in with its subnets and security
 groups:
 
 ```sh
-spinloop gateway show --verbose
+spinloop gateway status --verbose
 ```
 
 The version and nodes lines are printed in both verbose and non-verbose
@@ -209,9 +209,9 @@ to add; a missing file fails naming the expected path.
 spinloop gateway destroy   # removes the gateway stack and nothing else
 ```
 
-The deploy, show and destroy all take `--region`; the deploy and destroy take
+The deploy, status and destroy all take `--region`; the deploy and destroy take
 `--ref`, `--dir`, `--package-manager`, `--dry-run` and `--yes`; the deploy
-also takes `--fleet` and `--api-token`; the show takes `--fleet`,
+also takes `--fleet` and `--api-token`; `status` takes `--fleet`,
 `--api-token` and `--verbose`. The destroy removes exactly the gateway stack — no
 environment, instance, control-plane function or other stack — and is a
 no-op when the stack is not deployed. The `logs` signpost takes `--fleet`
@@ -352,11 +352,11 @@ default. A model the gateway reports no size for is listed unlimited. See
 
 | Path | Meaning |
 | ---- | ------- |
-| `GET /health` | That the gateway is up, and the gateway's build-time version. It touches no node on purpose — it is how you tell the gateway down from the fleet down, and how `spinloop gateway show` reads the version without SSH access. |
+| `GET /health` | That the gateway is up, and the gateway's build-time version. It touches no node on purpose — it is how you tell the gateway down from the fleet down, and how `spinloop gateway status` reads the version without SSH access. |
 | `GET /v1/models` | The OpenAI list of what a request can reach: what the running nodes report (the served name when a node reports one, else the model id), and, for a stopped node [waking can reach](#waking-a-node), the model it would start with — its own Spinloop source for a `kind: daemon` node, its own stats reply for a `kind: cloud` one. Each item carries the context size the gateway knows for that model — the running node's own report, or the size the config a stopped node would start with declares — where it knows one; an extra field, which OpenAI-compatible clients ignore. Duplicates once. Nothing reachable is an empty list, not an error. |
 | `POST /v1/chat/completions` | Routed to the node serving the request's `model`, the way a launch routes. |
 | `POST /v1/completions` | The same, for the completions endpoint. |
-| `GET /v1/fleet` | The fleet's [topology](#the-fleets-topology) — what the fleet dashboard and `gateway show` read. |
+| `GET /v1/fleet` | The fleet's [topology](#the-fleets-topology) — what the fleet dashboard and `gateway status` read. |
 
 A request naming no `model` is refused saying so, and a path the gateway does
 not serve is refused with a `404` naming the ones it does.
@@ -411,7 +411,7 @@ that does not answer is reported in its place — the way the fleet's own views
 report it — rather than failing the whole reply.
 
 It is behind the [gateway's token](#the-gateways-token) like everything else it
-serves, and it is the fleet dashboard's and `gateway show`'s view of the fleet.
+serves, and it is the fleet dashboard's and `gateway status`'s view of the fleet.
 The [`spinloop factory`](factory.md) reads none of it: the run knows
 no node, and works its items against the gateway by the model they name.
 

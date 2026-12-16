@@ -2,12 +2,12 @@
 
 ## 1. Rename the gateway's verb
 
-- [ ] 1.1 Rename `gatewayShowCmd`, `runGatewayShow` and `showFleetGateway`
+- [x] 1.1 Rename `gatewayShowCmd`, `runGatewayShow` and `showFleetGateway`
       and their comments in `cmd/spinloop/gateway_hosting.go`, and register
       the verb in `cmd/spinloop/gateway.go`; verify `spinloop gateway status
       --help` prints and `spinloop gateway show` fails with the
       unknown-subcommand error.
-- [ ] 1.2 Retarget the tests to the new verb — rename
+- [x] 1.2 Retarget the tests to the new verb — rename
       `cmd/spinloop/gateway_show_test.go` to `gateway_status_test.go` and
       update the subcommand lists and comments in
       `cmd/spinloop/gateway_hosting_test.go`, `cmd/spinloop/fleet_env_test.go`
@@ -47,7 +47,7 @@
 
 ## 4. Documentation
 
-- [ ] 4.1 Rename the verb through `docs/commands/gateway.md` and
+- [x] 4.1 Rename the verb through `docs/commands/gateway.md` and
       `docs/guides/gateway.md` — headings, examples, and the flag table;
       verify no `gateway show` remains in `docs/` and that the flag table
       matches `--help`.

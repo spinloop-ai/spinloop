@@ -346,10 +346,10 @@ func TestGatewayDeployNeitherFlagNorVariableNamesBoth(t *testing.T) {
 	}
 }
 
-// The variable feeds gateway show: the directory's fleet.yaml names a
+// The variable feeds gateway status: the directory's fleet.yaml names a
 // gateway, the variable's does not, so only the variable's file's failure
 // proves which was read.
-func TestGatewayShowReadsTheVariableNamedFleetFile(t *testing.T) {
+func TestGatewayStatusReadsTheVariableNamedFleetFile(t *testing.T) {
 	isolateConfig(t)
 	stubPlaneUnresolvable(t)
 	dir := t.TempDir()
@@ -359,9 +359,9 @@ func TestGatewayShowReadsTheVariableNamedFleetFile(t *testing.T) {
 	t.Chdir(dir)
 	t.Setenv("SPINLOOP_FLEET", "cluster.yaml")
 
-	err := cmdGateway([]string{"show"})
+	err := cmdGateway([]string{"status"})
 	if err == nil {
-		t.Fatal("show should fail on the variable's file's missing gateway section")
+		t.Fatal("status should fail on the variable's file's missing gateway section")
 	}
 	if !strings.Contains(err.Error(), "cluster.yaml") {
 		t.Errorf("the failure should name the variable's fleet file, got %v", err)
