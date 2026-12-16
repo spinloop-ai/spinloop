@@ -32,10 +32,10 @@ const gatewayStackName = "cloud-vm-llm-gateway"
 // line, the stack outputs or the plan.
 const gatewayTokenEnvVar = "SPINLOOP_API_TOKEN"
 
-// Gateway-specific seams, shared by deploy, destroy and show. The binary
+// Gateway-specific seams, shared by deploy, destroy and status. The binary
 // stage is the one deploy-time build: it downloads the release's linux/arm64
 // binary for a clean release, or builds it from the source tree for a dev
-// build. The show command reads live — the stack and the function's own
+// build. The status command reads live — the stack and the function's own
 // config — and takes no CDK machinery, so it has no seams beyond the read.
 var (
 	downloadBinaryFn = cloud.DownloadBinary
@@ -43,7 +43,7 @@ var (
 	outputsFn        = cloud.StackOutputs
 	stackInfoFn      = cloud.ReadStackInfo
 	functionInfoFn   = cloud.GetGatewayFunctionInfo
-	// fetchGatewayTopology is the show command's read of the gateway's own
+	// fetchGatewayTopology is the status command's read of the gateway's own
 	// /v1/fleet endpoint: one authenticated GET, decoded into the topology,
 	// returning the configured node names in file order. It is a variable
 	// so tests substitute a fake.
@@ -55,7 +55,7 @@ var (
 // read, not a second opinion on the fleet.
 const fetchGatewayTopologyTimeout = 30 * time.Second
 
-// fetchGatewayTopologyFn is the seam the show command's probe uses. The
+// fetchGatewayTopologyFn is the seam the status command's probe uses. The
 // token is the gateway's bearer token — the same one the deploy sets on the
 // function — and a failure reads the same whichever way the probe fails:
 // the gateway is not answering, or its reply is not the topology.
@@ -167,12 +167,12 @@ stack.`,
 	return c
 }
 
-// gatewayShowCmd prints the gateway's URL, the version the gateway itself
+// gatewayStatusCmd prints the gateway's URL, the version the gateway itself
 // reports and the configured node names, and — with --verbose and a deployed
 // stack — the diagnostics: the stack's state, the function's name and config,
 // its VPC and security group, and its log group. With no gateway stack
 // deployed, the fleet file's gateway section is read instead.
-func gatewayShowCmd() *cobra.Command {
+func gatewayStatusCmd() *cobra.Command {
 	var (
 		region    string
 		verbose   bool
@@ -180,7 +180,7 @@ func gatewayShowCmd() *cobra.Command {
 		apiToken  string
 	)
 	c := &cobra.Command{
-		Use:   "show",
+		Use:   "status",
 		Short: "print the gateway's URL, version, node names and details",
 		Long: `prints the gateway's address, the version the gateway itself
 reports and the configured node names — the address the fleet is served
@@ -198,7 +198,7 @@ version and node names that gateway reports, with no AWS needed.`,
 		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, _ []string) error {
 			resolve(c)
-			return runGatewayShow(region, verbose, resolvedFleetFile(), apiToken)
+			return runGatewayStatus(region, verbose, resolvedFleetFile(), apiToken)
 		},
 	}
 	fs := c.Flags()
@@ -211,13 +211,13 @@ version and node names that gateway reports, with no AWS needed.`,
 	return c
 }
 
-// fetchShowHealth is the seam the show command uses: one GET /health against
+// fetchStatusHealth is the seam the status command uses: one GET /health against
 // the gateway's address with its bearer token, returning the version the
 // gateway reported and the reason the probe could not be made. It is a
 // variable so tests can substitute it. The token is never logged or echoed.
 // gatewayHealthTimeout bounds the probe — the dashboard's own bound, the same
 // 5 seconds.
-var fetchShowHealth = func(ctx context.Context, url, token string) (string, string) {
+var fetchStatusHealth = func(ctx context.Context, url, token string) (string, string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(url, "/")+"/health", nil)
 	if err != nil {
 		return "", err.Error()
@@ -250,14 +250,14 @@ var fetchShowHealth = func(ctx context.Context, url, token string) (string, stri
 	return parsed.Version, ""
 }
 
-// runGatewayShow is the body of `spinloop gateway show`. It reads the live
+// runGatewayStatus is the body of `spinloop gateway status`. It reads the live
 // state of the gateway stack — the URL, the stack state and the region, the
 // version the gateway itself reports, probed from its /health, and the
 // configured node names, probed from its /v1/fleet — and prints it. When no
 // gateway stack is deployed (or no AWS credentials resolve), it reads the
 // fleet file's gateway section instead: the address it names, and the
 // version and node names that gateway reports, with no AWS at all.
-func runGatewayShow(region string, verbose bool, fleetPath, apiToken string) error {
+func runGatewayStatus(region string, verbose bool, fleetPath, apiToken string) error {
 	resolvedRegion := resolveRegion(region)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -269,12 +269,12 @@ func runGatewayShow(region string, verbose bool, fleetPath, apiToken string) err
 	cfgAWS, err := loadCreds(ctx, resolvedRegion)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "note: could not read the gateway stack (%s) — showing the fleet file's gateway instead\n", err)
-		return showFleetGateway(ctx, fleetPath)
+		return printFleetGateway(ctx, fleetPath)
 	}
 	info, err := stackInfoFn(ctx, cfgAWS, gatewayStackName)
 	if err != nil {
 		if strings.Contains(err.Error(), "is not deployed") {
-			return showFleetGateway(ctx, fleetPath)
+			return printFleetGateway(ctx, fleetPath)
 		}
 		return err
 	}
@@ -352,7 +352,7 @@ func printGatewayVersion(ctx context.Context, url, token string) {
 		fmt.Fprintln(os.Stderr, "note: no caller token available — the health path refuses the probe; pass --api-token or set SPINLOOP_API_TOKEN")
 		return
 	}
-	version, reason := fetchShowHealth(ctx, url, token)
+	version, reason := fetchStatusHealth(ctx, url, token)
 	if reason != "" {
 		fmt.Fprintf(os.Stderr, "note: the gateway did not answer its health path: %s\n", reason)
 		return
@@ -360,12 +360,12 @@ func printGatewayVersion(ctx context.Context, url, token string) {
 	fmt.Printf("version:     %s\n", version)
 }
 
-// showFleetGateway is the body of `spinloop gateway show` when no gateway
+// printFleetGateway is the body of `spinloop gateway status` when no gateway
 // stack is deployed (or no AWS credentials resolve): it reads the fleet
 // file's gateway section, probes that gateway's /health and /v1/fleet with
 // the token the section names, and prints the address, the version and the
 // configured node names the gateway reports. It needs no AWS.
-func showFleetGateway(ctx context.Context, fleetPath string) error {
+func printFleetGateway(ctx context.Context, fleetPath string) error {
 	cfg, err := fleet.Resolve(fleetPath)
 	if err != nil {
 		return err
@@ -381,7 +381,7 @@ func showFleetGateway(ctx context.Context, fleetPath string) error {
 		fmt.Fprintf(os.Stderr, "note: %s\n", err)
 		return nil
 	}
-	version, reason := fetchShowHealth(ctx, url, token)
+	version, reason := fetchStatusHealth(ctx, url, token)
 	if reason != "" {
 		fmt.Fprintf(os.Stderr, "note: the gateway did not answer its health path: %s\n", reason)
 	} else {
@@ -404,7 +404,7 @@ func showFleetGateway(ctx context.Context, fleetPath string) error {
 }
 
 // resolveGatewayToken resolves the caller token the deploy sets on the
-// function and the show command presents to the gateway: --api-token when
+// function and the status command presents to the gateway: --api-token when
 // given, else the SPINLOOP_API_TOKEN environment variable. A missing token is
 // a refusal, not an ungated read.
 func resolveGatewayToken(flagValue string) (string, error) {

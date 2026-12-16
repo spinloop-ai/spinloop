@@ -199,6 +199,40 @@ func TestRuntimeDeploy_HappyPath(t *testing.T) {
 	}
 }
 
+// The ARN the deploy reports comes from the status document's own harness
+// record. A real record's ARN is an opaque id that names nothing the harness
+// is called by, so the shape-guessing walk could not have found it: the typed
+// read is what fired here, and the walk stays the fallback it did not need.
+func TestRuntimeDeploy_ReadsTheARNFromTheStatusDocument(t *testing.T) {
+	stubRuntimeSeams(t)
+	dir := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+
+	const arn = "arn:aws:bedrock-agentcore:us-east-1:1:harness/0f4a9c2e-6b1d-4c3a-9e77-1a2b3c4d5e6f"
+	orig := runRuntimeCapture
+	t.Cleanup(func() { runRuntimeCapture = orig })
+	runRuntimeCapture = func(_ string, args []string) (string, error) {
+		if len(args) > 0 && args[0] == "status" {
+			return `{"projectName":"p","target":"default","region":"us-east-1","resources":[` +
+				`{"resourceType":"harness","name":"strands","deploymentState":"deployed","arn":"` + arn + `"}]}`, nil
+		}
+		return "", errors.New("unexpected invocation")
+	}
+
+	stdout := captureStdout(t, func() {
+		if err := runRuntimeDeploy(runtimeDeployFlags{project: dir, name: "strands", fleet: fleetPath, model: "qwen3.6-27b", memory: "on"}); err != nil {
+			t.Fatalf("runRuntimeDeploy: %v", err)
+		}
+	})
+	if !strings.Contains(stdout, arn) {
+		t.Errorf("output missing the harness's own ARN from the document:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "strands-abc123") {
+		t.Errorf("the shape-guessing walk should not have been needed:\n%s", stdout)
+	}
+}
+
 // A redeploy updates the harness in place — the flow AWS documents for
 // changing a deployed project harness: the scaffold is rewritten from the
 // resolved configuration and 'agentcore deploy' reconciles it. The CLI is
@@ -535,6 +569,22 @@ func TestRuntimeDeploy_MissingARNIsNotAnError(t *testing.T) {
 	}
 }
 
+// The ARN read is best effort in a second way: the CLI can fail outright —
+// credentials that died mid-deploy, a target that stopped answering. The
+// harness is deployed either way, so the line is dropped and the deploy's own
+// success is what the command reports.
+func TestRuntimeHarnessARN_ACLIThatFailsReportsNothing(t *testing.T) {
+	orig := runRuntimeCapture
+	t.Cleanup(func() { runRuntimeCapture = orig })
+	runRuntimeCapture = func(_ string, _ []string) (string, error) {
+		return "", errors.New("exit status 1")
+	}
+
+	if arn := runtimeHarnessARN(t.TempDir(), "strands"); arn != "" {
+		t.Errorf("a failed status read reports no ARN, got %q", arn)
+	}
+}
+
 // The deploy reads factory.yaml where the flags do not: the project, the
 // harness name and the model come from the file beside the working
 // directory, and a bare `spinloop runtime deploy` deploys from it alone.
@@ -722,7 +772,7 @@ func TestRuntimeInit_CreatesFactoryYaml(t *testing.T) {
 		"agentcore create --name myproject --template empty",
 		"spinloop gateway deploy --fleet ./fleet.yaml",
 		"spinloop runtime deploy --fleet ./fleet.yaml",
-		"agentcore status --json",
+		"spinloop runtime status",
 		"workspace.create-if-not-exists",
 		"aws s3api create-bucket --bucket my-workspaces",
 		"spinloop factory",

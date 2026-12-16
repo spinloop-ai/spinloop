@@ -580,16 +580,22 @@ func TestGatewayHelpAndCompletion(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	for _, want := range []string{"deploy", "show", "destroy"} {
+	for _, want := range []string{"deploy", "status", "destroy"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("gateway --help should list %q:\n%s", want, out)
 		}
 	}
 
-	// Tab completion offers the subcommands.
+	// Tab completion offers the subcommands — and no longer the verb that
+	// `status` replaced.
 	candidates, _ := complete(t, "gateway", "")
-	if !hasAll(candidates, "deploy", "show", "destroy") {
-		t.Errorf("gateway completion should offer deploy, show and destroy, got: %v", candidates)
+	if !hasAll(candidates, "deploy", "status", "destroy") {
+		t.Errorf("gateway completion should offer deploy, status and destroy, got: %v", candidates)
+	}
+	for _, cand := range candidates {
+		if cand == "show" {
+			t.Errorf("gateway completion should not offer the removed verb show, got: %v", candidates)
+		}
 	}
 }
 

@@ -31,7 +31,7 @@ func runtimeCmd() *cobra.Command {
 		Long: `deploys the strands harness onto an existing Bedrock AgentCore
 project in an AWS account, via the AgentCore CLI's managed-harness
 approach, so the factory can run items on the deployed harness. The
-group does nothing on its own — ` + "`init` and `deploy`" + ` are its subcommands.
+group does nothing on its own — ` + "`init`, `deploy` and `status`" + ` are its subcommands.
 The operator creates the project with the AgentCore CLI first; spinloop
 never creates a project or a resource of any kind.`,
 		Args:          groupArgs,
@@ -41,6 +41,7 @@ never creates a project or a resource of any kind.`,
 	}
 	c.AddCommand(runtimeInitCmd())
 	c.AddCommand(runtimeDeployCmd())
+	c.AddCommand(runtimeStatusCmd())
 	return c
 }
 
@@ -267,7 +268,7 @@ func runRuntimeInit(force bool) error {
        spinloop runtime deploy --fleet ./fleet.yaml
 
   5. Check the deployment:
-       agentcore status --json
+       spinloop runtime status
 
   6. Items' workspaces live in an S3 bucket. The scaffold sets
      workspace.create-if-not-exists, so 'spinloop runtime deploy'
@@ -688,6 +689,14 @@ func runtimeHarnessARN(project, name string) string {
 	out, err := runRuntimeCapture(project, []string{"status", "--json"})
 	if err != nil {
 		return ""
+	}
+	// The typed read names the harness the project deployed. Where the
+	// document does not carry it the way this CLI's does, the tree walk
+	// still finds the ARN by shape, so the line survives a CLI change.
+	if report, err := runtime.ParseStatus(out); err == nil {
+		if res, ok := report.Resource(name); ok && res.Arn != "" {
+			return res.Arn
+		}
 	}
 	var doc any
 	if err := json.Unmarshal([]byte(out), &doc); err != nil {
