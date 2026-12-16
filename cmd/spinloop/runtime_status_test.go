@@ -179,6 +179,33 @@ func TestRuntimeStatus_NothingNamesTheProject(t *testing.T) {
 	}
 }
 
+// A project that is not an AgentCore project fails the way every verb that
+// takes one does — the directory named, nothing read.
+func TestRuntimeStatus_ProjectMustBeAProject(t *testing.T) {
+	isolateConfig(t)
+	stubRuntimeStatusRead(t, statusDocument("deployed"), nil)
+	dir := t.TempDir()
+
+	_, _, err := execStatus(t, "--project", filepath.Join(dir, "nowhere"), "--name", "strands")
+	if err == nil || !strings.Contains(err.Error(), "nowhere") {
+		t.Fatalf("err = %v, want the failure naming the directory", err)
+	}
+}
+
+// factory.yaml that will not parse is the command's own failure, file named —
+// the resolution the deploy makes, made the same way.
+func TestRuntimeStatus_UnparsableFactoryYamlNamesTheFile(t *testing.T) {
+	isolateConfig(t)
+	stubRuntimeStatusRead(t, statusDocument("deployed"), nil)
+	t.Chdir(t.TempDir())
+	mustWrite(t, "factory.yaml", "dispatch: agentcore\ndispatch-agentcore-project [")
+
+	_, _, err := execStatus(t)
+	if err == nil || !strings.Contains(err.Error(), "factory.yaml") {
+		t.Fatalf("err = %v, want the failure naming factory.yaml", err)
+	}
+}
+
 // The harness resolves the same way, and its failure reads the same way: the
 // flag it needs and the factory.yaml field that would carry it.
 func TestRuntimeStatus_NothingNamesTheHarness(t *testing.T) {

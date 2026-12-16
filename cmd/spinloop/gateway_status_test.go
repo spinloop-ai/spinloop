@@ -303,6 +303,27 @@ func TestGatewayStatus_StackAbsentShowsFleetGateway(t *testing.T) {
 	}
 }
 
+// A gateway that fronts an empty fleet says so — an empty list and "none" are
+// different answers, and the one that reads as a state is the second.
+func TestGatewayStatus_AGatewayWithNoNodesSaysNone(t *testing.T) {
+	gatewayStatusEnv(t)
+	stubGatewayStatusSeams(t)
+	origProbe := fetchGatewayTopology
+	t.Cleanup(func() { fetchGatewayTopology = origProbe })
+	fetchGatewayTopology = func(_ context.Context, _, _ string) ([]string, error) {
+		return nil, nil
+	}
+
+	out := captureStdout(t, func() {
+		if err := cmdGateway([]string{"status", "--region", "us-east-1", "--api-token", "tok"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "nodes:       (none)") {
+		t.Errorf("an empty fleet should read as none:\n%s", out)
+	}
+}
+
 func TestGatewayStatus_StackAbsentAndGatewayUnreachableStillPrintsAddress(t *testing.T) {
 	gatewayStatusEnv(t)
 	origStack, origHealth, origProbe := stackInfoFn, fetchStatusHealth, fetchGatewayTopology
