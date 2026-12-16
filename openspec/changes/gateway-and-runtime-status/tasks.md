@@ -61,7 +61,7 @@
 
 ## 5. Integration checks
 
-- [ ] 5.1 Run `go test ./... -cover` (total ≥ 80%), `go vet ./...`, `gofmt -l
+- [x] 5.1 Run `go test ./... -cover` (total ≥ 80%), `go vet ./...`, `gofmt -l
       .` and `openspec validate gateway-and-runtime-status --strict`, and fix
       whatever they report.
 
