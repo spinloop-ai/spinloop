@@ -307,20 +307,24 @@ func TestGatewayStatus_StackAbsentShowsFleetGateway(t *testing.T) {
 // different answers, and the one that reads as a state is the second.
 func TestGatewayStatus_AGatewayWithNoNodesSaysNone(t *testing.T) {
 	gatewayStatusEnv(t)
-	stubGatewayStatusSeams(t)
-	origProbe := fetchGatewayTopology
-	t.Cleanup(func() { fetchGatewayTopology = origProbe })
-	fetchGatewayTopology = func(_ context.Context, _, _ string) ([]string, error) {
-		return nil, nil
+	origStack, origHealth, origProbe := stackInfoFn, fetchStatusHealth, fetchGatewayTopology
+	t.Cleanup(func() { stackInfoFn, fetchStatusHealth, fetchGatewayTopology = origStack, origHealth, origProbe })
+	stackInfoFn = func(_ context.Context, _ aws.Config, stack string) (cloud.StackInfo, error) {
+		return cloud.StackInfo{}, errors.New("stack \"cloud-vm-llm-gateway\" is not deployed")
 	}
+	fetchStatusHealth = func(_ context.Context, _, _ string) (string, string) { return "1.56.0", "" }
+	fetchGatewayTopology = func(_ context.Context, _, _ string) ([]string, error) { return nil, nil }
+
+	writeFleetFile(t, "nodes:\n  - name: box\n    host: 127.0.0.1\n    port: 1\ngateway:\n  url: http://gateway.internal:4000\n  tokenEnv: GATEWAY_TOKEN\n")
+	t.Setenv("GATEWAY_TOKEN", "secret")
 
 	out := captureStdout(t, func() {
-		if err := cmdGateway([]string{"status", "--region", "us-east-1", "--api-token", "tok"}); err != nil {
+		if err := cmdGateway([]string{"status"}); err != nil {
 			t.Fatal(err)
 		}
 	})
 	if !strings.Contains(out, "nodes:       (none)") {
-		t.Errorf("an empty fleet should read as none:\n%s", out)
+		t.Errorf("a gateway fronting an empty fleet should read as none:\n%s", out)
 	}
 }
 

@@ -569,6 +569,22 @@ func TestRuntimeDeploy_MissingARNIsNotAnError(t *testing.T) {
 	}
 }
 
+// The ARN read is best effort in a second way: the CLI can fail outright —
+// credentials that died mid-deploy, a target that stopped answering. The
+// harness is deployed either way, so the line is dropped and the deploy's own
+// success is what the command reports.
+func TestRuntimeHarnessARN_ACLIThatFailsReportsNothing(t *testing.T) {
+	orig := runRuntimeCapture
+	t.Cleanup(func() { runRuntimeCapture = orig })
+	runRuntimeCapture = func(_ string, _ []string) (string, error) {
+		return "", errors.New("exit status 1")
+	}
+
+	if arn := runtimeHarnessARN(t.TempDir(), "strands"); arn != "" {
+		t.Errorf("a failed status read reports no ARN, got %q", arn)
+	}
+}
+
 // The deploy reads factory.yaml where the flags do not: the project, the
 // harness name and the model come from the file beside the working
 // directory, and a bare `spinloop runtime deploy` deploys from it alone.
