@@ -722,7 +722,7 @@ func TestRuntimeInit_CreatesFactoryYaml(t *testing.T) {
 		"agentcore create --name myproject --template empty",
 		"spinloop gateway deploy --fleet ./fleet.yaml",
 		"spinloop runtime deploy --fleet ./fleet.yaml",
-		"agentcore status --json",
+		"spinloop runtime status",
 		"workspace.create-if-not-exists",
 		"aws s3api create-bucket --bucket my-workspaces",
 		"spinloop factory",
