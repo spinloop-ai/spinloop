@@ -10,13 +10,11 @@ asks for — so a machine running an agent needs nothing but a URL and one token
 
 ### Requirement: The gateway command
 
-
 `spinloop gateway` SHALL run in the foreground, the way `spinloop serve`
 does, holding the fleet file it serves: `--fleet <path>` (with the `-f
 <path>` short form) when given, otherwise `SPINLOOP_FLEET` when set, otherwise
 `./fleet.yaml` in the working directory, and a missing file SHALL fail naming
 the expected path, as the fleet commands do.
-
 
 #### Scenario: The gateway starts and answers
 
@@ -37,14 +35,12 @@ the expected path, as the fleet commands do.
 
 ### Requirement: The gateway SHALL listen on an address
 
-
 The gateway SHALL listen on an address given by `--listen`, defaulting to
 port 4000 on all interfaces, and SHALL print the address to name in a fleet
 file's `gateway` section when it starts. The gateway's own startup failures
 SHALL be the fleet file's: a fleet file that does not parse, or that names a
 token variable set nowhere, SHALL fail the gateway at startup naming the
 problem, rather than listening and failing per request.
-
 
 #### Scenario: A missing fleet file names itself
 
@@ -60,13 +56,11 @@ problem, rather than listening and failing per request.
 
 ### Requirement: Caller authentication
 
-
 The gateway SHALL authenticate callers with one bearer token, on the same
 terms the daemon's control API authenticates: the token MAY be supplied by a
 file (`--api-token-file`), the environment (`SPINLOOP_API_TOKEN`), or the
 command line (`--api-token`); giving more than one SHALL fail naming the
 conflict. Requests without the correct token SHALL be rejected with `401`.
-
 
 #### Scenario: A wrong token is rejected
 
@@ -82,14 +76,12 @@ conflict. Requests without the correct token SHALL be rejected with `401`.
 
 ### Requirement: When no token is configured, the gateway
 
-
 When no token is configured, the gateway SHALL refuse to listen on a
 non-loopback address and SHALL say why, and listening on loopback without a
 token SHALL be allowed. The caller's token authorises use of the gateway
 only. It SHALL NOT be forwarded to a node's engine or control API: the
 gateway reaches a node with the node's own credentials, resolved from the
 fleet file the way every other fleet client does.
-
 
 #### Scenario: A tokenless loopback is permitted
 
@@ -104,13 +96,11 @@ fleet file the way every other fleet client does.
 
 ### Requirement: Listing the fleet's models
 
-
 The gateway SHALL serve `GET /v1/models` returning, in the OpenAI list
 shape, the union of the models a request can reach. For each node whose
 state is `running`, the list SHALL carry the name it reports serving — the
 served name when it reports one, otherwise the model id — and, where the
 node reports one, the context size the node reports for that model.
-
 
 #### Scenario: Running models are listed
 
@@ -133,7 +123,6 @@ node reports one, the context size the node reports for that model.
 
 ### Requirement: For each node that is not
 
-
 For each node that is not running and is a wake candidate — waking is
 allowed for it (its own `wake` setting, or the fleet-wide one when it names
 none) and it names a model to start with — the list SHALL additionally carry
@@ -141,7 +130,6 @@ that model, under the same served-name-first naming a wake would start it
 with — a daemon node's own Spinloop source describes it, and a cloud node's
 own stats reply carries it — with the context size the config it would start
 with declares.
-
 
 #### Scenario: A stopped node's wakeable model is listed with its context size
 
@@ -165,12 +153,10 @@ with declares.
 
 ### Requirement: A running node
 
-
 A running node SHALL contribute nothing but what it reports: a running
 engine is never displaced, so its source's model is not a request the
 gateway would answer from it — nor is its source's context size: the size a
 running node reports is the size it is serving.
-
 
 #### Scenario: A deployed cloud environment's model is listed with its context size
 
@@ -195,14 +181,12 @@ running node reports is the size it is serving.
 
 ### Requirement: An undeployed cloud node environment — one
 
-
 An undeployed cloud node environment — one whose stats read fails outright,
 having no deploy config to read — and a node for which waking is not allowed
 SHALL contribute nothing beyond what is running, and duplicates SHALL be
 listed once. The model a node would be started with SHALL be resolved at
 most once in a short window shared by all models requests, so a burst does
 not re-read every node's source or re-fetch every cloud node's stats.
-
 
 #### Scenario: A burst of models requests resolves each source once
 
@@ -219,7 +203,6 @@ not re-read every node's source or re-fetch every cloud node's stats.
 
 ### Requirement: Routing a request to a node
 
-
 The gateway SHALL serve `POST /v1/chat/completions` and `POST
 /v1/completions` by choosing a node and reverse-proxying the request to that
 node's engine. The choice SHALL be the fleet's own selection: every node's
@@ -227,7 +210,6 @@ state is considered, a node matches when what it reports serving — its model
 id or its served name — equals the model the request names, and matching
 nodes are ranked by the fleet file's activity preference, ties broken by
 fleet-file order.
-
 
 #### Scenario: A request goes to the node serving its model
 
@@ -245,7 +227,6 @@ fleet-file order.
 
 ### Requirement: A request naming
 
-
 A request naming no model SHALL be refused saying so, not routed at a guess.
 A node whose daemon reports the engine not ready SHALL NOT be selected: the
 state turns running when the engine's process exists, which is before the
@@ -253,7 +234,6 @@ weights are fetched and loaded, and during that window nothing is listening
 on the engine's port. A node whose daemon reports no readiness at all SHALL
 NOT be disqualified: the absence of a reading is not evidence of
 not-readiness.
-
 
 #### Scenario: Each cloud node is reached with its own plane key
 
@@ -270,13 +250,11 @@ not-readiness.
 
 ### Requirement: When nothing is serving the model the
 
-
 When nothing is serving the model the request names, a node already running
 it whose engine has not answered yet SHALL be waited for rather than passed
 over: it is loading the weights the request needs, so it serves sooner than
 anything a wake would start from cold, and waking a second node would leave
 two engines up for one request.
-
 
 #### Scenario: An engine error is the caller's error
 
@@ -291,13 +269,11 @@ two engines up for one request.
 
 ### Requirement: The wait SHALL be bounded by the
 
-
 The wait SHALL be bounded by the wake timeout, SHALL name the node it holds
 the request for, and a node that does not answer in time SHALL fail the
 request naming it, leaving its engine running. Waiting is not waking: a
 fleet whose wake is off SHALL still hold a request for a node already
 loading the model it named, since no engine is being started.
-
 
 #### Scenario: A loopback-bound engine is not selected
 
@@ -309,11 +285,9 @@ loading the model it named, since no engine is being started.
 
 ### Requirement: The request's body SHALL reach the chosen
 
-
 The request's body SHALL reach the chosen engine unmodified, and the
 engine's reply SHALL reach the caller unmodified, including a streamed
 reply, which the gateway SHALL pass through without holding it back.
-
 
 #### Scenario: A not-ready engine is not selected
 
@@ -324,7 +298,6 @@ reply, which the gateway SHALL pass through without holding it back.
 
 ### Requirement: The gateway SHALL replace
 
-
 The gateway SHALL replace the caller's authorisation with the engine key it
 holds for that node — resolved the way every other fleet client resolves it:
 for a cloud node, the key the control plane holds for that node, and for a
@@ -332,7 +305,6 @@ daemon node, the value its fleet entry names — and SHALL send no
 authorisation at all to an engine that needs none. The gateway SHALL NOT
 retry a failed request at another node: the reply the chosen engine gives is
 the reply the caller gets.
-
 
 #### Scenario: A request waits for an engine that is still starting
 
@@ -343,11 +315,9 @@ the reply the caller gets.
 
 ### Requirement: The engine's address SHALL be resolved the
 
-
 The engine's address SHALL be resolved the way routing resolves it: the
 node's declared engine override as given, otherwise the node's host with the
 port and path the engine reports.
-
 
 #### Scenario: A still-starting engine that does not answer fails the request
 
@@ -358,13 +328,11 @@ port and path the engine reports.
 
 ### Requirement: Where a node reports its engine's host
 
-
 Where a node reports its engine's host — a cloud node environment, whose
 control plane publishes the instance's address and which the fleet file
 names by environment alone — that reported host SHALL be used in place of
 the node's host, so the request reaches the instance rather than an address
 the fleet file never held.
-
 
 #### Scenario: Wake off still waits for an engine already starting
 
@@ -375,12 +343,10 @@ the fleet file never held.
 
 ### Requirement: A node that reports its engine bound
 
-
 A node that reports its engine bound to loopback, without an override taking
 responsibility for reachability, SHALL NOT be selected: it answers only on
 its own machine, and where no other node serves the wanted model the request
 SHALL fail saying so and naming the fix.
-
 
 #### Scenario: A burst of requests does not fan out per request
 
@@ -390,7 +356,6 @@ SHALL fail saying so and naming the fix.
 
 ### Requirement: The gateway SHALL reuse node state it
 
-
 The gateway SHALL reuse node state it has recently read — a reading taken
 within the last couple of seconds — rather than query every node on every
 request, so a burst of requests does not pay a fan-out each. The freshness
@@ -398,7 +363,6 @@ of the reading SHALL NOT matter to the choice: the same fleet in the same
 state chooses the same node. Each routed request SHALL be logged as one line
 when it completes — model, node, request and reply bytes, stream flag, status
 and timings — and SHALL log no request body.
-
 
 #### Scenario: A routed request leaves one log line
 
@@ -422,13 +386,11 @@ and timings — and SHALL log no request body.
 
 ### Requirement: Waking a node for a request
 
-
 When no running node serves the model a request names, and waking is allowed
 for at least one candidate, the gateway SHALL start an engine on a node that
 is not running one, and SHALL hold the request until the engine answers.
 Waking is allowed for a node when its own `wake` setting says so, or, when
 it names none, the fleet file's wake policy does.
-
 
 #### Scenario: A cold request wakes a node and is served
 
@@ -478,13 +440,11 @@ running, and unlike the stats reply itself, which carries no served name.
 
 ### Requirement: Whether such a node
 
-
 Whether such a node exists at all SHALL be settled by the plane's inventory
 of deployed nodes rather than inferred from that read failing: a cloud node
 whose node the plane does not hold names nothing and is not a candidate, and
 a node whose node the plane does hold stays a candidate even when a
 particular read of it fails for an unrelated reason.
-
 
 #### Scenario: The request is held while the engine loads
 
@@ -494,14 +454,12 @@ particular read of it fails for an unrelated reason.
 
 ### Requirement: A node is started with what it
 
-
 A node is started with what it names, never with a config invented for the
 request: a daemon node is started with the Spinloop source's config; a cloud
 node node is started as it is — its stored deploy config decides what it
 serves, and the gateway pushes it nothing new. Candidates whose stored
 config already names the model SHALL be tried first, since they have the
 weights, and the rest in fleet-file order.
-
 
 #### Scenario: A wake that does not finish in time fails the request
 
@@ -511,13 +469,11 @@ weights, and the rest in fleet-file order.
 
 ### Requirement: A node that refuses the start —
 
-
 A node that refuses the start — a runner or model it cannot serve — SHALL
 NOT fail the request while other candidates remain. A daemon engine started
 this way SHALL be gated with the key the node's fleet entry names, supplied
 by the gateway: the gateway is the client that starts the engine, so the key
 the client sets is the key the engine takes.
-
 
 #### Scenario: Concurrent cold requests share one wake
 
@@ -528,11 +484,9 @@ the client sets is the key the engine takes.
 
 ### Requirement: The behaviour described here SHALL apply. A cloud
 
-
 The behaviour described here SHALL apply. A cloud node node's engine is
 gated by its own key, resolved the same way a request already routed to it
 resolves one; the gateway does not change it.
-
 
 #### Scenario: Concurrent cold requests share one cloud node wake
 
@@ -543,13 +497,11 @@ resolves one; the gateway does not change it.
 
 ### Requirement: The wait
 
-
 The wait SHALL be bounded by a wake timeout, defaulting to five minutes and
 overridable by `--wake-timeout`; exceeding it SHALL fail the request saying
 the engine did not answer in time, and the started engine SHALL be left
 running rather than stopped, so a slow load — or, for a cloud node, a slow
 boot — is not thrown away.
-
 
 #### Scenario: A woken engine takes the gateway's key
 
@@ -560,12 +512,10 @@ boot — is not thrown away.
 
 ### Requirement: When several requests ask for a model
 
-
 When several requests ask for a model nothing is serving at once, the
 gateway SHALL start at most one engine per node and answer every request
 from it: the first request's wait is the wait the rest join, regardless of
 the node's kind.
-
 
 #### Scenario: Wake refused by the fleet file
 
@@ -576,14 +526,12 @@ the node's kind.
 
 ### Requirement: A daemon node's own control API refuses
 
-
 A daemon node's own control API refuses a second concurrent start on its
 own, but a cloud node's control plane does not, so the gateway SHALL NOT
 rely on that alone: two requests racing to wake the same node SHALL be
 coalesced before either reaches the node, not just reconciled after one of
 them answers. A node another request woke first SHALL be used the same way,
 and only once its engine answers.
-
 
 #### Scenario: A cloud node opted out is not woken though the fleet wakes
 
@@ -595,12 +543,10 @@ and only once its engine answers.
 
 ### Requirement: A request for a model nothing is
 
-
 A request for a model nothing is serving, and for which waking is not
 allowed on any node that names it, SHALL fail without starting anything,
 naming the nodes and what they could serve, and the command that would start
 one.
-
 
 #### Scenario: Nothing can serve the model
 
@@ -611,12 +557,10 @@ one.
 
 ### Requirement: A
 
-
 A model no node is running and no node names — no daemon source describes it
 and no cloud node is deployed with it — SHALL fail the same way regardless
 of any wake setting: nothing to wake with, and the failure SHALL say so
 rather than trying to start a node with nothing.
-
 
 #### Scenario: A sourceless node is not woken
 
@@ -627,16 +571,12 @@ rather than trying to start a node with nothing.
 
 ### Requirement: Request body limit
 
-
-
 The gateway SHALL read a completion request's body in full or refuse it: a
 body larger than the limit SHALL be answered `413` with a message naming the
 limit in bytes and the `--max-request-bytes` flag, and SHALL NOT be parsed or
 forwarded. The limit SHALL default to 64 MiB and SHALL be set by
 `--max-request-bytes`, which SHALL be a positive number of bytes. The gateway
 SHALL forward to an engine only a body it read in full, byte for byte.
-
-
 
 #### Scenario: A body under the limit is routed
 
@@ -660,16 +600,12 @@ SHALL forward to an engine only a body it read in full, byte for byte.
 
 ### Requirement: Paths the gateway does not serve
 
-
-
 A path other than `/v1/models`, `/v1/chat/completions`, `/v1/completions`, and
 the gateway's own health path SHALL be answered with `404` naming the paths the
 gateway serves. The health path SHALL answer that the gateway is up and report
 the gateway's build-time version string, without contacting any node, so an
 operator can tell the gateway down from the fleet down and can answer "is this
 gateway on the release I expect?" without SSH access.
-
-
 
 #### Scenario: An unknown path is named as such
 
@@ -688,7 +624,7 @@ gateway on the release I expect?" without SSH access.
 
 ### Requirement: Showing a non-deployed gateway
 
-When no gateway stack is deployed, `spinloop gateway show` SHALL read the
+When no gateway stack is deployed, `spinloop gateway status` SHALL read the
 fleet file's gateway section — `--fleet <path>` or `SPINLOOP_FLEET`, default
 `./fleet.yaml` — and
 probe the gateway it names: the gateway's own `/health`, reached with the
@@ -699,7 +635,7 @@ this path.
 
 #### Scenario: Show prints the address and the version
 
-- **WHEN** the user runs `spinloop gateway show` and no gateway stack is deployed
+- **WHEN** the user runs `spinloop gateway status` and no gateway stack is deployed
 - **THEN** the output names the gateway's address and the version the gateway's health path reported
 
 #### Scenario: An unreachable gateway still prints the address
@@ -709,22 +645,20 @@ this path.
 
 #### Scenario: No gateway section fails naming the fix
 
-- **WHEN** the user runs `spinloop gateway show`, no gateway stack is deployed, and the fleet file names no gateway section
+- **WHEN** the user runs `spinloop gateway status`, no gateway stack is deployed, and the fleet file names no gateway section
 - **THEN** the command fails naming the fleet file and the gateway section to add
 
 #### Scenario: The environment names the fleet file shown
 
-- **WHEN** the user runs `spinloop gateway show` with no `--fleet` and
+- **WHEN** the user runs `spinloop gateway status` with no `--fleet` and
   `SPINLOOP_FLEET` naming a file with no gateway section
 - **THEN** the failure names the variable's file and the section to add
 
 ### Requirement: Serving the fleet's topology
 
-
 The gateway SHALL serve the fleet's topology over a read endpoint, behind
 the same caller authentication as everything else it serves: a caller with
 the token gets it, a caller without does not, exactly as on its other paths.
-
 
 #### Scenario: A caller with the token reads the topology
 
@@ -740,13 +674,11 @@ the token gets it, a caller without does not, exactly as on its other paths.
 
 ### Requirement: The reply SHALL describe each node of
 
-
 The reply SHALL describe each node of the fleet the gateway holds: its name,
 its kind, its tags as the fleet file declares them, its state, and its
 serving facts — the model it serves when it is running, the name it serves
 that model under where it reports one, whether its engine has answered, and
 when it was last active.
-
 
 #### Scenario: A stopped node reports what it would start
 
@@ -764,7 +696,6 @@ when it was last active.
 
 ### Requirement: For a node that is not running
 
-
 For a node that is not running, the reply SHALL name the model a request
 would start it with, where the node names one — a daemon node's own source,
 or a cloud node's own stats reply — and waking is allowed for it (its own
@@ -772,7 +703,6 @@ or a cloud node's own stats reply — and waking is allowed for it (its own
 such model, or for which waking is not allowed, SHALL report none. A node
 that does not answer SHALL be reported as such in the fleet's order, not
 fail the whole reply.
-
 
 #### Scenario: A dead node does not sink the reply
 
@@ -783,14 +713,12 @@ fail the whole reply.
 
 ### Requirement: The reply SHALL carry the fleet file's
 
-
 The reply SHALL carry the fleet file's fleet-level settings the way the file
 declares them: whether the fleet wakes and how it ranks, each absent where
 the file declares it not. The gateway's fleet file remains the single source
 of truth for the topology: the reply is what the file says and what the
 nodes report, and the gateway holds no copy of either beyond what it already
 holds.
-
 
 #### Scenario: Absent settings are absent
 
@@ -800,16 +728,12 @@ holds.
 
 ### Requirement: Refreshing a cloud node's engine key
 
-
-
 The gateway SHALL keep each cloud node's engine key, as read from the control
 plane, in memory for the life of the process and never write it to disk. When a
 cloud node's engine answers a request with `401` and the key sent came from the
 plane, the gateway SHALL read the key from the plane again and, if it differs,
 send the same request once more to the same node with the new key. This is not
 a retry at another node.
-
-
 
 #### Scenario: A key changed since it was read is picked up
 
@@ -848,14 +772,10 @@ a retry at another node.
 
 ### Requirement: A cloud node needs no key reference at gateway startup
 
-
-
 The gateway SHALL NOT fail at startup because a cloud node, and the fleet file,
 name no engine key reference: the key comes from the control plane. A key
 reference that is named but set nowhere SHALL still fail startup naming the node
 and the variable.
-
-
 
 #### Scenario: A cloud fleet with no key references starts
 
@@ -872,8 +792,6 @@ and the variable.
 
 ### Requirement: `spinloop gateway logs` signposts to the command that reads them
 
-
-
 `spinloop gateway logs` SHALL NOT stream logs itself: the gateway's logs are
 read by `spinloop logs --node gateway`. Running it SHALL fail, naming
 `spinloop logs --node gateway` as the command that reads the fleet's gateway
@@ -881,8 +799,6 @@ logs, and naming the fleet file in play — the `--fleet` value given to it when
 one is given, `SPINLOOP_FLEET` where the flag was absent, otherwise the working
 directory's default `fleet.yaml` — so the
 command it names can be run verbatim.
-
-
 
 #### Scenario: The signpost names the command and the fleet file
 

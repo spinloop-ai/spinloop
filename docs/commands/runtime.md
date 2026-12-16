@@ -11,6 +11,7 @@ One `factory.yaml` drives both commands — the deploy and the dispatch:
 ```sh
 spinloop runtime init      # creates factory.yaml and workflows.yaml
 spinloop runtime deploy    # deploys per factory.yaml
+spinloop runtime status    # reports what is deployed
 spinloop factory           # dispatches per factory.yaml
 ```
 
@@ -28,8 +29,9 @@ contain only alphanumeric characters, up to 23 — `agentcore create
 --name my-project` is rejected by the CLI, `agentcore create --name
 myproject` is not. An existing factory.yaml is refused; `--force` replaces
 both files. `spinloop runtime deploy` adds the harness and deploys it, its
-configuration resolved from the file where the flags do not. The project is
-created first, with the AgentCore CLI — spinloop never creates one.
+configuration resolved from the file where the flags do not, and
+`spinloop runtime status` reports what that deployment looks like now. The
+project is created first, with the AgentCore CLI — spinloop never creates one.
 
 The deployed harness carries the fleet's **gateway** as its model endpoint:
 the harness is configured with the `lite_llm` provider, pointing at the
@@ -137,6 +139,8 @@ it carries — come from the deploy, and nothing else.
 
 ## Flags
 
+The deploy's flags:
+
 | Flag | Meaning |
 | ---- | ------- |
 | `--factory-config <path>` | The factory.yaml to read, defaulting to `./factory.yaml`, where one exists. |
@@ -191,3 +195,65 @@ redeploying the harness for it to take effect: run
 `spinloop runtime deploy` again, and it regenerates the harness with the
 new prompt. A factory started with `dispatch: agentcore` and no `s3` store
 is refused at startup, naming `workspace.store` and the fix.
+## Status of the deployment
+
+```sh
+spinloop runtime status
+```
+
+reports the harness the deploy configured. The project and the harness
+resolve the way `deploy` resolves them — `--project` and `--name`, else
+factory.yaml's `dispatch-agentcore-project` and
+`dispatch-agentcore-harness` — so a bare `status` in the directory `init`
+prepared answers about the same harness `deploy` put there:
+
+```
+project:     ./myproject
+harness:     strands
+target:      default
+region:      us-east-1
+state:       deployed
+arn:         arn:aws:bedrock-agentcore:us-east-1:123456789012:harness/myproject-default-strands
+model:       qwen3.6-27b
+endpoint:    https://abc123.lambda-url.us-east-1.on.aws/v1
+```
+
+`state` and `arn` are read live, from `agentcore status --json`: `deployed`
+means the stack published the harness, `local-only` that the project carries
+it with nothing deployed behind it. The second prints its state as such and
+notes `spinloop runtime deploy` on stderr, and the command still succeeds —
+"not yet" is the answer, not a failure. `model` and `endpoint` are what the
+harness carries, read from the scaffold the deploy wrote
+(`app/<name>/harness.yaml`), so a line the project does not carry is simply
+absent.
+
+Where the AgentCore CLI cannot answer — not on `PATH`, credentials that do
+not resolve, no stack — the reason is noted to stderr and what the project
+carries itself is still printed. A project that carries no such harness fails
+naming `spinloop runtime deploy`.
+
+`--verbose`/`-v` adds the harness's own configuration and the resources
+deployed beside it:
+
+```
+memory:      on
+max iterations: 25
+max tokens:  4096
+timeout:     600 s
+skills:      1
+credential:  arn:aws:bedrock-agentcore:us-east-1:123456789012:token-vault/default/apikeycredentialprovider/strands-gateway
+resources:
+  harness        strands              deployed
+  memory         agent-memory         local-only
+```
+
+The credential is the provider's ARN — an address to look up. The token inside
+it is never printed by anything: spinloop pipes it to the CLI on stdin and
+writes it nowhere.
+
+| Flag | Meaning |
+| ---- | ------- |
+| `--factory-config <path>` | The factory.yaml to read, defaulting to `./factory.yaml`, where one exists. |
+| `--project <dir>` | The AgentCore project to report on; factory.yaml's `dispatch-agentcore-project` where not given. Required either way. |
+| `--name <name>` | The harness to report on; factory.yaml's `dispatch-agentcore-harness` where not given. Required either way. |
+| `-v`, `--verbose` | Add the memory setting, the per-invocation limits, the skills, the credential provider and every other resource the project deploys. |

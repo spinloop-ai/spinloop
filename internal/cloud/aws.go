@@ -255,7 +255,7 @@ func StackOutputs(ctx context.Context, cfg aws.Config, stackName string) (map[st
 }
 
 // StackInfo is a stack's status and outputs, read in one call — what
-// `gateway show` reports: the state of the deploy and what it published.
+// `gateway status` reports: the state of the deploy and what it published.
 type StackInfo struct {
 	Status  string
 	Outputs map[string]string

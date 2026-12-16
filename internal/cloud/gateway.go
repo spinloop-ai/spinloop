@@ -15,7 +15,7 @@ import (
 const GatewayFunctionPrefix = "cloud-vm-llm-gateway"
 
 // GatewayFunctionInfo is the live configuration of the deployed gateway
-// Lambda — the diagnostics `gateway show --verbose` reports. It is read at
+// Lambda — the diagnostics `gateway status --verbose` reports. It is read at
 // invocation time, not from the stack's outputs, so it always describes the
 // function as it is now.
 type GatewayFunctionInfo struct {

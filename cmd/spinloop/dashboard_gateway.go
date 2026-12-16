@@ -181,7 +181,7 @@ type dashGatewayLogMsg struct {
 }
 
 // probeGatewayStack is the seam the first round of a details screen uses to
-// find the deployed gateway's log group — the same read `gateway show`
+// find the deployed gateway's log group — the same read `gateway status`
 // performs: the stack, then the function's own config, which names the group.
 // It is a variable so tests can substitute it. A stack that is not deployed is
 // the ordinary answer for a foreground gateway, and it is reported as such.
