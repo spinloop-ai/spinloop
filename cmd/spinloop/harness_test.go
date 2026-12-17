@@ -730,6 +730,26 @@ func TestCmdAdd_PiUnsupportedVertex(t *testing.T) {
 	}
 }
 
+// Pi and lucinate configure an OpenAI Chat Completions client, which cannot
+// read Mistral 5's list-of-parts replies, so both reject the provider and
+// write nothing.
+func TestCmdAdd_MistralUnsupportedByPiAndLucinate(t *testing.T) {
+	home := isolateConfig(t)
+	t.Setenv("MISTRAL_API_KEY", "secret-key") // a key is set, so the failure is harness support
+	for _, tc := range []struct{ harness, file string }{
+		{"pi", filepath.Join(home, ".pi", "agent", "models.json")},
+		{"lucinate", filepath.Join(home, ".lucinate", "connections.json")},
+	} {
+		err := cmdAdd([]string{"-H", tc.harness, "-p", "mistral", "-m", "mistral-5-flash"})
+		if err == nil || !strings.Contains(err.Error(), "not supported") {
+			t.Errorf("%s: expected a not-supported error, got %v", tc.harness, err)
+		}
+		if _, statErr := os.Stat(tc.file); !os.IsNotExist(statErr) {
+			t.Errorf("%s: config %s should not have been written", tc.harness, tc.file)
+		}
+	}
+}
+
 func TestCmdAdd_VertexRequiresProject(t *testing.T) {
 	home := isolateConfig(t)
 

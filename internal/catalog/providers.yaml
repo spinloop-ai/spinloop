@@ -101,6 +101,25 @@ providers:
       project: GOOGLE_VERTEX_PROJECT
       location: GOOGLE_VERTEX_LOCATION
 
+  mistral:
+    description: Mistral's hosted API (La Plateforme)
+    name: Mistral
+    # Mistral's own client, not @ai-sdk/openai-compatible: Mistral 5 models
+    # always reason, and return message content (delta content when streaming)
+    # as a list of `thinking` and `text` parts rather than a string. The
+    # OpenAI-compatible client rejects that list; @ai-sdk/mistral reads it. For
+    # the same reason there is no pi or lucinate block: both configure an
+    # OpenAI Chat Completions client.
+    npm: "@ai-sdk/mistral"
+    # The variable Mistral's SDKs and opencode's built-in Mistral provider read.
+    # No apiKeyPrefix: Mistral documents no stable key prefix.
+    apiKeyEnv: MISTRAL_API_KEY
+    apiKeyRequired: true
+    options:
+      baseURL: https://api.mistral.ai/v1
+    optionsFromEnv:
+      baseURL: MISTRAL_BASE_URL
+
   ollama:
     description: Local Ollama server (OpenAI-compatible API)
     name: Ollama (local)
