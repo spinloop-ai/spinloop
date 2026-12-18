@@ -376,6 +376,63 @@ func TestBuildProviderBlock_VertexLocationOverride(t *testing.T) {
 	}
 }
 
+// The mistral provider names Mistral's own client package: Mistral 5 replies
+// carry content as a list of thinking/text parts, which the OpenAI-compatible
+// client rejects.
+func TestBuildProviderBlock_Mistral(t *testing.T) {
+	cat, _ := Load()
+	p := cat.Providers["mistral"]
+	if p == nil {
+		t.Fatal("mistral provider missing from the catalogue")
+	}
+
+	block, model, err := BuildProviderBlock("mistral", p, "mistral-5-flash", "", envMap(map[string]string{
+		"MISTRAL_API_KEY": "secret-key",
+	}))
+	if err != nil {
+		t.Fatalf("BuildProviderBlock: %v", err)
+	}
+	if block["npm"] != "@ai-sdk/mistral" {
+		t.Errorf("npm = %v, want @ai-sdk/mistral", block["npm"])
+	}
+	if want := "mistral/mistral-5-flash"; model != want {
+		t.Errorf("default model = %q, want %q", model, want)
+	}
+	opts := block["options"].(map[string]any)
+	if opts["baseURL"] != "https://api.mistral.ai/v1" {
+		t.Errorf("baseURL = %v, want https://api.mistral.ai/v1", opts["baseURL"])
+	}
+	if opts["apiKey"] != "{env:MISTRAL_API_KEY}" {
+		t.Errorf("apiKey = %v, want the env reference", opts["apiKey"])
+	}
+
+	block, _, err = BuildProviderBlock("mistral", p, "mistral-5-flash", "", envMap(map[string]string{
+		"MISTRAL_API_KEY":  "secret-key",
+		"MISTRAL_BASE_URL": "https://eu.api.mistral.ai/v1",
+	}))
+	if err != nil {
+		t.Fatalf("BuildProviderBlock with MISTRAL_BASE_URL: %v", err)
+	}
+	if got := block["options"].(map[string]any)["baseURL"]; got != "https://eu.api.mistral.ai/v1" {
+		t.Errorf("baseURL = %v, want the MISTRAL_BASE_URL value", got)
+	}
+}
+
+func TestBuildProviderBlock_MistralKeyRequired(t *testing.T) {
+	cat, _ := Load()
+	_, _, err := BuildProviderBlock("mistral", cat.Providers["mistral"], "mistral-5-flash", "", noEnv)
+	if err == nil || !strings.Contains(err.Error(), "MISTRAL_API_KEY") {
+		t.Fatalf("expected an error naming MISTRAL_API_KEY, got %v", err)
+	}
+}
+
+func TestBuildPiProvider_MistralUnsupported(t *testing.T) {
+	cat, _ := Load()
+	if _, _, err := BuildPiProvider("mistral", cat.Providers["mistral"], "mistral-5-flash", "", noEnv); err == nil {
+		t.Fatal("expected pi to reject mistral, which has no pi block")
+	}
+}
+
 func TestBuildPiProvider_VertexUnsupported(t *testing.T) {
 	cat, _ := Load()
 	for _, id := range []string{"google-vertex", "google-vertex-anthropic"} {

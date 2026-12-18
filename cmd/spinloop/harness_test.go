@@ -9,6 +9,7 @@ import (
 
 	"github.com/spinloop-ai/spinloop/internal/cloud"
 	"github.com/spinloop-ai/spinloop/internal/spinloop"
+	"github.com/spinloop-ai/spinloop/internal/strands"
 )
 
 // readPiModels reads ~/.pi/agent/models.json (HOME must be set) for assertions.
@@ -730,6 +731,31 @@ func TestCmdAdd_PiUnsupportedVertex(t *testing.T) {
 	}
 }
 
+// Pi, lucinate and strands configure an OpenAI Chat Completions client,
+// which cannot read Mistral 5's list-of-parts replies, so all three reject
+// the provider and write nothing.
+func TestCmdAdd_MistralUnsupportedByPiLucinateAndStrands(t *testing.T) {
+	home := isolateConfig(t)
+	t.Setenv("MISTRAL_API_KEY", "secret-key") // a key is set, so the failure is harness support
+	wrapper, err := strands.WrapperPath("mistral")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ harness, file string }{
+		{"pi", filepath.Join(home, ".pi", "agent", "models.json")},
+		{"lucinate", filepath.Join(home, ".lucinate", "connections.json")},
+		{"strands", wrapper},
+	} {
+		err := cmdAdd([]string{"-H", tc.harness, "-p", "mistral", "-m", "mistral-5-flash"})
+		if err == nil || !strings.Contains(err.Error(), "not supported") {
+			t.Errorf("%s: expected a not-supported error, got %v", tc.harness, err)
+		}
+		if _, statErr := os.Stat(tc.file); !os.IsNotExist(statErr) {
+			t.Errorf("%s: config %s should not have been written", tc.harness, tc.file)
+		}
+	}
+}
+
 func TestCmdAdd_VertexRequiresProject(t *testing.T) {
 	home := isolateConfig(t)
 
@@ -1274,5 +1300,59 @@ func TestHarness_NamesTheMissingHarness(t *testing.T) {
 	})
 	if _, err := os.Stat(filepath.Join(home, ".lucinate", "connections.json")); err != nil {
 		t.Errorf("the apply should have written the config before the launch failed (stat: %v)", err)
+	}
+}
+
+// `spinloop code` runs opencode with --standalone, so the {env:} key reference
+// in its config resolves in the launched process, whose environment carries
+// the key from the .env beside the Spinloop, rather than in opencode's
+// background service. The config holds the reference, never the key.
+func TestCmdOpen_OpencodeStandaloneCarriesKeyFromDotEnv(t *testing.T) {
+	home := isolateConfig(t)
+	t.Setenv("MISTRAL_API_KEY", "")
+
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "Spinloop"), "PROVIDER mistral\nMODEL mistral-5-flash\n")
+	mustWrite(t, filepath.Join(dir, ".env"), "MISTRAL_API_KEY=from-dotenv\n")
+
+	argsFile := filepath.Join(t.TempDir(), "args")
+	envFile := filepath.Join(t.TempDir(), "env")
+	stubDir := t.TempDir()
+	body := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"--version\" ]; then echo 'opencode v2.4.4'; exit 0; fi\n" +
+		"printf '%s\\n' \"$@\" > " + argsFile + "\nenv > " + envFile + "\n"
+	if err := os.WriteFile(filepath.Join(stubDir, "opencode"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	captureStderr(t, func() {
+		captureStdout(t, func() {
+			if err := cmdOpen([]string{dir, "run", "hello"}); err != nil {
+				t.Fatalf("cmdOpen: %v", err)
+			}
+		})
+	})
+
+	got, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("harness was not launched: %v", err)
+	}
+	if strings.TrimSpace(string(got)) != "--standalone\nrun\nhello" {
+		t.Errorf("launch args = %q, want --standalone ahead of the forwarded run hello", got)
+	}
+	env, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := envValue(strings.Split(string(env), "\n"), "MISTRAL_API_KEY"); v != "from-dotenv" {
+		t.Errorf("launched agent's MISTRAL_API_KEY = %q, want the .env value", v)
+	}
+	cfg, err := os.ReadFile(filepath.Join(home, ".config", "opencode", "opencode.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cfg), "{env:MISTRAL_API_KEY}") || strings.Contains(string(cfg), "from-dotenv") {
+		t.Errorf("config should reference the variable and not hold the key:\n%s", cfg)
 	}
 }

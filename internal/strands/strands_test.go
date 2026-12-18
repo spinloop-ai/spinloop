@@ -440,3 +440,22 @@ func TestRender_RejectsUnsupportedProvider(t *testing.T) {
 		t.Errorf("error should name the missing option: %v", err)
 	}
 }
+
+// A provider the catalogue marks strandsUnsupported is refused, with the
+// reason, even though it requires no option: the mistral provider's replies
+// carry content as a list of parts the Chat Completions model cannot read.
+func TestRender_RefusesStrandsUnsupportedProvider(t *testing.T) {
+	cat, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cat.Providers["mistral"]
+	if Supports(p) {
+		t.Fatal("mistral should not be supported by strands")
+	}
+	sel := spinloop.Selection{Provider: "mistral", Model: "mistral-5-flash"}
+	_, err = Render(sel, p, func(string) string { return "" })
+	if err == nil || !strings.Contains(err.Error(), "cannot read") {
+		t.Fatalf("Render error = %v, want the unreadable-content reason", err)
+	}
+}

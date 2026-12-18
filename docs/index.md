@@ -15,7 +15,7 @@ Four words carry the whole tool:
   Pi, lucinate and strands are also supported. Chosen at runtime, so the same selection
   works for any of them. See [`spinloop harness`](commands/harness.md).
 - **Provider** — what `spinloop` can configure, from a built-in
-  catalogue: OpenRouter, AWS Bedrock, Ollama, llama.cpp, vLLM, oMLX and MTPLX
+  catalogue: OpenRouter, AWS Bedrock, Mistral, Ollama, llama.cpp, vLLM, oMLX and MTPLX
   (both Apple Silicon), Unsloth Studio, or any OpenAI-compatible endpoint. See
   [`spinloop provider list`](commands/provider.md).
 - **Spinloop file** — a small, declarative file (like a `Dockerfile`, but for

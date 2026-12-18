@@ -36,6 +36,16 @@ arguments to it. The harness's exit code is yours.
 `spinloop code` is a one-word shortcut for this same launch — the same flags,
 Spinloop application, and forwarding. See [`spinloop code`](code.md).
 
+opencode 2 is launched with `--standalone`, ahead of your arguments: it runs
+its own server in the launched process instead of attaching to opencode's
+shared background service. The config refers to API keys by variable, and
+opencode reads those variables in the process running its server. The
+background service has its own environment, without the keys spinloop
+resolves from your `.env`; the launched process has them. So a key never has
+to be written to disk, and a `spinloop code` session does not appear in other
+opencode clients attached to the background service. Pass `--server <url>` or
+`--standalone` yourself and spinloop adds nothing.
+
 ### Configure, then launch
 
 `--spinloop`/`-O` applies an [`Spinloop`](../spinloop-file.md) on the way in —
@@ -227,6 +237,12 @@ GOOGLE_VERTEX_PROJECT=my-gcp-project \
 # Gemini on GCP Vertex AI
 GOOGLE_VERTEX_PROJECT=my-gcp-project \
   spinloop harness add -p google-vertex -m gemini-2.0-flash
+
+# Mistral's hosted API, through opencode's own Mistral client. Not offered to
+# Pi, lucinate or strands: Mistral 5 models return their reasoning as content
+# parts that those harnesses' OpenAI-format clients cannot read
+MISTRAL_API_KEY=... \
+  spinloop harness add -p mistral -m mistral-5-flash
 
 # Any OpenAI-compatible endpoint
 OPENAI_API_KEY=sk-... \

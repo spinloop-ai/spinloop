@@ -66,6 +66,11 @@ type Provider struct {
 	// OpenAI-compatible endpoint). Nil when the provider has no `lucinate:`
 	// block, in which case BuildLucinateConnection reports it as unsupported.
 	Lucinate *LucinateConfig `yaml:"lucinate"`
+	// StrandsUnsupported marks a provider the strands harness cannot use, for
+	// a reason the catalogue's other fields do not show: the wrapper's
+	// Chat Completions model reads message content as a string, so a provider
+	// whose replies carry content as a list of parts is unreadable to it.
+	StrandsUnsupported bool `yaml:"strandsUnsupported"`
 }
 
 // PiConfig is a provider's Pi-harness settings, from the catalogue `pi:` block.
