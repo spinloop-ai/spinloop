@@ -23,7 +23,8 @@ list shape cannot be switched off. `@ai-sdk/openai-compatible` 3.0.108 types
 
 **Non-Goals:**
 
-- Changing how the strands harness renders a provider (see Risks).
+- Teaching the strands wrapper to read list-of-parts content; strands is
+  refused for `mistral` instead.
 - Request-level settings such as `reasoning_effort`; the API's default
   (`high`) applies.
 - A model list: the catalogue does not enumerate models.
@@ -60,6 +61,14 @@ list shape cannot be switched off. `@ai-sdk/openai-compatible` 3.0.108 types
   `opencode --version` and adds the flag only for major version 2 or later.
   A forwarded `--standalone` or `--server` is respected.
 
+- **A `strandsUnsupported` catalogue flag.** strands support is opt-out: the
+  wrapper renders any provider without a required option as an OpenAI Chat
+  Completions model. A streamed request to `mistral-5-flash` through
+  `@strands-agents/sdk` 1.29.0's `OpenAIModel` (`api: 'chat'`) returned
+  `[object Object]...` as text, because its chat adapter passes
+  `delta.content` on as a string. Pi and lucinate are opt-in blocks, so
+  leaving them out is enough there; strands needs the explicit flag.
+
 ## Risks / Trade-offs
 
 - [A `spinloop code` session no longer shares opencode's background service]
@@ -67,10 +76,6 @@ list shape cannot be switched off. `@ai-sdk/openai-compatible` 3.0.108 types
   harness applied with `harness apply` and then run as plain `opencode` still
   needs the key in the background service's environment.
 
-- [strands renders any provider with a base URL as an OpenAI Chat
-  Completions model] → a strands wrapper for `mistral` is generated, and may
-  fail on Mistral 5's list-of-parts replies. Recorded in the docs; changing
-  strands' rendering is a separate change.
 - [`spinloop-lint` has its own provider list] → a Spinloop naming `mistral`
   fails lint until spinloop-lint adds it. Flagged for a follow-up there.
 - [Older Mistral models return string content] → `@ai-sdk/mistral` handles

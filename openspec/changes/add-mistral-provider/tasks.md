@@ -20,10 +20,14 @@
 - [x] 4.2 Apply the arguments in `launchAgent`. Verify: `TestCmdOpen_OpencodeStandaloneCarriesKeyFromDotEnv` (args start with `--standalone`, env carries the `.env` key, config holds `{env:MISTRAL_API_KEY}`).
 - [x] 4.3 Document the launch in `docs/maintainer/internals.md` and the `code` command docs. Verify: both mention `--standalone`.
 
-## 5. Verification
+## 5. Refuse strands for mistral
 
-- [x] 5.1 Run `gofmt -l .`, `go vet ./...` and `go test ./... -cover`; all clean, total coverage stays at or above 80%.
-- [x] 5.2 Apply `PROVIDER mistral` / `MODEL mistral-5-flash` to a scratch opencode config (`XDG_CONFIG_HOME` in a temp dir) and check the written block names `@ai-sdk/mistral` and references `{env:MISTRAL_API_KEY}`.
+- [x] 5.1 Add `strandsUnsupported` to the catalogue schema, check it in `strands.Supports` and `strands.Render` (with its own error), and set it on `mistral`. Verify: `spinloop provider list mistral` lists opencode only; `TestRender_RefusesStrandsUnsupportedProvider`, `TestCmdAdd_MistralUnsupportedByPiLucinateAndStrands`.
+
+## 6. Verification
+
+- [x] 6.1 Run `gofmt -l .`, `go vet ./...` and `go test ./... -cover`; all clean, total coverage stays at or above 80%.
+- [x] 6.2 Apply `PROVIDER mistral` / `MODEL mistral-5-flash` to a scratch opencode config (`XDG_CONFIG_HOME` in a temp dir) and check the written block names `@ai-sdk/mistral` and references `{env:MISTRAL_API_KEY}`.
 
 ## Workflow follow-up
 

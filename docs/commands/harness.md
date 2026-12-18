@@ -239,8 +239,8 @@ GOOGLE_VERTEX_PROJECT=my-gcp-project \
   spinloop harness add -p google-vertex -m gemini-2.0-flash
 
 # Mistral's hosted API, through opencode's own Mistral client. Not offered to
-# Pi or lucinate: Mistral 5 models return their reasoning as content parts
-# that those harnesses' OpenAI-format clients cannot read
+# Pi, lucinate or strands: Mistral 5 models return their reasoning as content
+# parts that those harnesses' OpenAI-format clients cannot read
 MISTRAL_API_KEY=... \
   spinloop harness add -p mistral -m mistral-5-flash
 

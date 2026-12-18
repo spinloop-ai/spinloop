@@ -30,10 +30,11 @@ content. Its key SHALL be read from `MISTRAL_API_KEY` and SHALL be required.
 
 ### Requirement: Mistral is offered only to harnesses that read its replies
 
-The `mistral` provider SHALL declare neither a `pi` nor a `lucinate` block.
-Both harnesses talk to providers in the OpenAI Chat Completions format, whose
-string `content` cannot carry the list of parts Mistral's reasoning models
-return, so each SHALL report the provider as unsupported.
+The `mistral` provider SHALL declare neither a `pi` nor a `lucinate` block,
+and SHALL be marked unsupported by the strands harness. All three talk to
+providers in the OpenAI Chat Completions format, whose string `content`
+cannot carry the list of parts Mistral's reasoning models return, so each
+SHALL report the provider as unsupported and write nothing.
 
 #### Scenario: Mistral is not offered to the Pi harness
 
@@ -46,3 +47,30 @@ return, so each SHALL report the provider as unsupported.
 - **WHEN** the user targets the lucinate harness with the `mistral` provider
 - **THEN** the command reports the provider as unsupported by the lucinate
   harness, and no lucinate config is written
+
+#### Scenario: Mistral is not offered to the strands harness
+
+- **WHEN** the user targets the strands harness with the `mistral` provider
+- **THEN** the command reports the provider as unsupported by the strands
+  harness, naming the unreadable reply content as the reason, and no strands
+  wrapper is written
+
+#### Scenario: The provider listing names opencode only
+
+- **WHEN** the user runs `spinloop provider list mistral`
+- **THEN** the listing names opencode as the only harness the provider
+  supports
+
+### Requirement: A provider MAY be marked unsupported by strands
+
+A catalogue provider MAY declare `strandsUnsupported: true`. Such a provider
+SHALL be reported as unsupported by the strands harness, with that reason,
+even when it requires no option, and SHALL NOT be listed as a strands
+provider.
+
+#### Scenario: A marked provider is refused by strands
+
+- **WHEN** a provider that declares `strandsUnsupported: true` is applied for
+  the strands harness
+- **THEN** the command fails, saying the provider's replies carry content the
+  wrapper's model cannot read, and no wrapper is written

@@ -9,6 +9,7 @@ import (
 
 	"github.com/spinloop-ai/spinloop/internal/cloud"
 	"github.com/spinloop-ai/spinloop/internal/spinloop"
+	"github.com/spinloop-ai/spinloop/internal/strands"
 )
 
 // readPiModels reads ~/.pi/agent/models.json (HOME must be set) for assertions.
@@ -730,15 +731,20 @@ func TestCmdAdd_PiUnsupportedVertex(t *testing.T) {
 	}
 }
 
-// Pi and lucinate configure an OpenAI Chat Completions client, which cannot
-// read Mistral 5's list-of-parts replies, so both reject the provider and
-// write nothing.
-func TestCmdAdd_MistralUnsupportedByPiAndLucinate(t *testing.T) {
+// Pi, lucinate and strands configure an OpenAI Chat Completions client,
+// which cannot read Mistral 5's list-of-parts replies, so all three reject
+// the provider and write nothing.
+func TestCmdAdd_MistralUnsupportedByPiLucinateAndStrands(t *testing.T) {
 	home := isolateConfig(t)
 	t.Setenv("MISTRAL_API_KEY", "secret-key") // a key is set, so the failure is harness support
+	wrapper, err := strands.WrapperPath("mistral")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ harness, file string }{
 		{"pi", filepath.Join(home, ".pi", "agent", "models.json")},
 		{"lucinate", filepath.Join(home, ".lucinate", "connections.json")},
+		{"strands", wrapper},
 	} {
 		err := cmdAdd([]string{"-H", tc.harness, "-p", "mistral", "-m", "mistral-5-flash"})
 		if err == nil || !strings.Contains(err.Error(), "not supported") {

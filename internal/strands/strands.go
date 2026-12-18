@@ -63,8 +63,11 @@ func tsLiteral(s string) string {
 // (a Vertex project, say) is not renderable. Providers that carry a base URL
 // of any kind render through the OpenAIModel path; the rest — the Bedrock
 // provider and its neighbours — render as a bare Bedrock id.
+//
+// A provider the catalogue marks strandsUnsupported is not renderable either:
+// its replies carry content the wrapper's Chat Completions model cannot read.
 func Supports(p *catalog.Provider) bool {
-	return len(p.OptionsRequired) == 0
+	return len(p.OptionsRequired) == 0 && !p.StrandsUnsupported
 }
 
 // ResolveBaseURL returns the base URL a selection's wrapper should carry:
@@ -107,6 +110,9 @@ func ResolveBaseURL(sel spinloop.Selection, p *catalog.Provider, resolve func(st
 func Render(sel spinloop.Selection, p *catalog.Provider, resolve func(string) string) ([]byte, error) {
 	if sel.Model == "" {
 		return nil, fmt.Errorf("provider %q carries no model", sel.Provider)
+	}
+	if p.StrandsUnsupported {
+		return nil, fmt.Errorf("provider %q is not supported by the strands harness (its replies carry content the wrapper's Chat Completions model cannot read)", sel.Provider)
 	}
 	if !Supports(p) {
 		return nil, fmt.Errorf("provider %q is not supported by the strands harness (it needs %s, which the wrapper cannot carry)", sel.Provider, strings.Join(p.OptionsRequired, ", "))

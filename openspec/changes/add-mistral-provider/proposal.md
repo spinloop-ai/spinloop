@@ -16,10 +16,13 @@ rejects that shape, so every request fails in opencode with
   `@ai-sdk/mistral` package. Its key is read from `MISTRAL_API_KEY`, the
   variable Mistral's own SDKs and opencode's built-in Mistral provider read,
   and is required. `MISTRAL_BASE_URL` overrides the endpoint.
-- The provider declares no `pi` and no `lucinate` block: both harnesses talk
-  to providers in the OpenAI Chat Completions format, which cannot carry
+- The provider declares no `pi` and no `lucinate` block, and a new
+  catalogue flag, `strandsUnsupported`, rules out strands. All three harnesses
+  talk to providers in the OpenAI Chat Completions format, which cannot carry
   Mistral's list-of-parts content, so they report the provider as
   unsupported rather than write a config that fails on the first reply.
+  Tested against the API with `@strands-agents/sdk` 1.29.0: its chat adapter
+  returned `[object Object]` text.
 - `spinloop code` (and `harness open`) runs opencode 2 with `--standalone`.
   opencode's shared background service substitutes the config's
   `{env:VAR}` key references in its own environment, which does not hold the
