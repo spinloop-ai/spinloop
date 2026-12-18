@@ -20,6 +20,14 @@ rejects that shape, so every request fails in opencode with
   to providers in the OpenAI Chat Completions format, which cannot carry
   Mistral's list-of-parts content, so they report the provider as
   unsupported rather than write a config that fails on the first reply.
+- `spinloop code` (and `harness open`) runs opencode 2 with `--standalone`.
+  opencode's shared background service substitutes the config's
+  `{env:VAR}` key references in its own environment, which does not hold the
+  keys spinloop passes to the process it launches, so a key from a `.env`
+  never reached the provider (`Missing or unsupported credentials`). With a
+  private server in the launched process, the reference resolves there, and
+  no key is written to disk. This applies to every provider opencode is
+  launched with.
 - Docs list the new provider alongside the other hosted ones.
 
 ## Capabilities
@@ -32,10 +40,14 @@ None.
 
 - `provider-catalog`: the built-in catalogue gains a `mistral` provider for
   Mistral's hosted API, opencode-only, with a required `MISTRAL_API_KEY`.
+- `code-command`: a launch of opencode 2 runs it with `--standalone`.
 
 ## Impact
 
 - `internal/catalog/providers.yaml` — one new provider entry.
+- `internal/harness` and the launch in `cmd/spinloop` — opencode's launch
+  arguments. The factory's dispatch is unchanged: it already passes the
+  gateway token to opencode as a file.
 - `spinloop provider list`, tab completion of `--provider` and the
   `PROVIDER` line of a Spinloop accept `mistral` through the catalogue; no Go
   code enumerates providers.

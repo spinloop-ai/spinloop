@@ -245,6 +245,13 @@ func launchAgent(h harness.Harness, rest []string, dir, providers, envDir string
 
 	// Launch the harness, forwarding stdio and any trailing args.
 	bin := h.Command()
+	// A harness may need arguments of its own ahead of the forwarded ones:
+	// opencode gets --standalone, so the key references in its config resolve
+	// in the environment this launch builds below rather than in its
+	// background service's.
+	if la, ok := h.(harness.LaunchArgser); ok {
+		rest = la.LaunchArgs(bin, rest)
+	}
 	cmd := exec.Command(bin, rest...)
 	// dir is the --working-dir value, already checked to be a directory; empty
 	// leaves the harness in spinloop's own working directory.

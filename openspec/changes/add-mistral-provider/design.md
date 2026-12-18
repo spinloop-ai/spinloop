@@ -51,7 +51,21 @@ list shape cannot be switched off. `@ai-sdk/openai-compatible` 3.0.108 types
   provider as unsupported is the existing behaviour for a provider without
   the block.
 
+- **`--standalone` on launch, not a key file.** opencode's `{env:}`
+  references resolve in the process running its server. Writing resolved keys
+  to a managed file was tried and works, but leaves every key in plain text at
+  one predictable path, which credential-stealing malware looks for. Running
+  the server in the launched process keeps keys in that process's memory.
+  opencode 1 has no background service and no flag, so the launch reads
+  `opencode --version` and adds the flag only for major version 2 or later.
+  A forwarded `--standalone` or `--server` is respected.
+
 ## Risks / Trade-offs
+
+- [A `spinloop code` session no longer shares opencode's background service]
+  → it does not show in other opencode clients attached to that service. A
+  harness applied with `harness apply` and then run as plain `opencode` still
+  needs the key in the background service's environment.
 
 - [strands renders any provider with a base URL as an OpenAI Chat
   Completions model] → a strands wrapper for `mistral` is generated, and may

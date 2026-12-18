@@ -14,10 +14,16 @@
 
 - [x] 3.1 Add a Mistral example to the `harness add` examples in `docs/commands/harness.md`, and name Mistral in the provider lists in `docs/index.md` and `docs/faq.md`. Note in the example that it is opencode-only and why. Verify: the pages name `mistral` and `MISTRAL_API_KEY`.
 
-## 4. Verification
+## 4. Launch opencode with --standalone
 
-- [x] 4.1 Run `gofmt -l .`, `go vet ./...` and `go test ./... -cover`; all clean, total coverage stays at or above 80%.
-- [x] 4.2 Apply `PROVIDER mistral` / `MODEL mistral-5-flash` to a scratch opencode config (`XDG_CONFIG_HOME` in a temp dir) and check the written block names `@ai-sdk/mistral` and references `{env:MISTRAL_API_KEY}`.
+- [x] 4.1 Add a `LaunchArgser` interface in `internal/harness` and implement it for opencode: `--standalone` ahead of the forwarded arguments when `opencode --version` reports major 2 or later, unchanged when the forwarded arguments already pick a server. Verify: `TestOpencodeLaunchArgs`, `TestOnlyOpencodeAddsLaunchArgs`.
+- [x] 4.2 Apply the arguments in `launchAgent`. Verify: `TestCmdOpen_OpencodeStandaloneCarriesKeyFromDotEnv` (args start with `--standalone`, env carries the `.env` key, config holds `{env:MISTRAL_API_KEY}`).
+- [x] 4.3 Document the launch in `docs/maintainer/internals.md` and the `code` command docs. Verify: both mention `--standalone`.
+
+## 5. Verification
+
+- [x] 5.1 Run `gofmt -l .`, `go vet ./...` and `go test ./... -cover`; all clean, total coverage stays at or above 80%.
+- [x] 5.2 Apply `PROVIDER mistral` / `MODEL mistral-5-flash` to a scratch opencode config (`XDG_CONFIG_HOME` in a temp dir) and check the written block names `@ai-sdk/mistral` and references `{env:MISTRAL_API_KEY}`.
 
 ## Workflow follow-up
 

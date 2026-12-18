@@ -36,6 +36,16 @@ arguments to it. The harness's exit code is yours.
 `spinloop code` is a one-word shortcut for this same launch — the same flags,
 Spinloop application, and forwarding. See [`spinloop code`](code.md).
 
+opencode 2 is launched with `--standalone`, ahead of your arguments: it runs
+its own server in the launched process instead of attaching to opencode's
+shared background service. The config refers to API keys by variable, and
+opencode reads those variables in the process running its server. The
+background service has its own environment, without the keys spinloop
+resolves from your `.env`; the launched process has them. So a key never has
+to be written to disk, and a `spinloop code` session does not appear in other
+opencode clients attached to the background service. Pass `--server <url>` or
+`--standalone` yourself and spinloop adds nothing.
+
 ### Configure, then launch
 
 `--spinloop`/`-O` applies an [`Spinloop`](../spinloop-file.md) on the way in —
