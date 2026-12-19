@@ -165,24 +165,35 @@ func (t *awsTable) queryPrefix(ctx context.Context, ns, prefix string) ([]map[st
 	}
 }
 
-// leaseConditionals are the expression parts the lease's conditional
-// writes share; stated here so the verbs read plainly below.
-func (t *awsTable) leaseWrite(ctx context.Context, ns, holder string, expiresAt int64, condition string, set string) error {
+// leaseWrite is the lease's conditional write. DynamoDB faults an
+// ExpressionAttributeValues entry or ExpressionAttributeNames alias the
+// expressions do not mention — an error only a real table (or a faithful
+// emulator) ever shows — so every part rides along only when its own
+// expression names it. The epoch bumps on acquisition alone; a renewal
+// must not look like a new hold, so `fresh` adorns the acquire write and
+// nothing else, and both conditions check the clock with :now so a
+// renewal whose heartbeat arrived after its term is lost, not silent.
+func (t *awsTable) leaseWrite(ctx context.Context, ns, holder string, expiresAt int64, condition string, fresh bool) error {
+	values := map[string]types.AttributeValue{
+		":holder": &types.AttributeValueMemberS{Value: holder},
+		":exp":    &types.AttributeValueMemberN{Value: strconv.FormatInt(expiresAt, 10)},
+		":now":    &types.AttributeValueMemberN{Value: strconv.FormatInt(time.Now().UTC().Unix(), 10)},
+	}
+	set := "SET #h = :holder, #x = :exp"
+	names := map[string]string{"#h": "holder", "#x": "expiresAt"}
+	if fresh {
+		values[":zero"] = &types.AttributeValueMemberN{Value: "0"}
+		values[":one"] = &types.AttributeValueMemberN{Value: "1"}
+		set += ", #e = if_not_exists(#e, :zero) + :one"
+		names["#e"] = "epoch"
+	}
 	_, err := t.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName:           aws.String(t.table),
-		Key:                 t.key(ns, dynamoRowLease),
-		UpdateExpression:    aws.String("SET #h = :holder, #x = :exp" + set),
-		ConditionExpression: aws.String(condition),
-		ExpressionAttributeNames: map[string]string{
-			"#h": "holder", "#x": "expiresAt", "#e": "epoch",
-		},
-		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":holder": &types.AttributeValueMemberS{Value: holder},
-			":exp":    &types.AttributeValueMemberN{Value: strconv.FormatInt(expiresAt, 10)},
-			":now":    &types.AttributeValueMemberN{Value: strconv.FormatInt(time.Now().UTC().Unix(), 10)},
-			":zero":   &types.AttributeValueMemberN{Value: "0"},
-			":one":    &types.AttributeValueMemberN{Value: "1"},
-		},
+		TableName:                 aws.String(t.table),
+		Key:                       t.key(ns, dynamoRowLease),
+		UpdateExpression:          aws.String(set),
+		ConditionExpression:       aws.String(condition),
+		ExpressionAttributeNames:  names,
+		ExpressionAttributeValues: values,
 	})
 	return err
 }
@@ -190,8 +201,7 @@ func (t *awsTable) leaseWrite(ctx context.Context, ns, holder string, expiresAt 
 func (t *awsTable) acquireLease(ctx context.Context, ns, holder string, expiresAt int64) (bool, string, error) {
 	// Take the lease where it stands unheld, lapsed, or our own.
 	err := t.leaseWrite(ctx, ns, holder, expiresAt,
-		"attribute_not_exists(#h) OR #h = :holder OR #x < :now",
-		", #e = if_not_exists(#e, :zero) + :one")
+		"attribute_not_exists(#h) OR #h = :holder OR #x < :now", true)
 	if err == nil {
 		return true, "", nil
 	}
@@ -207,17 +217,22 @@ func (t *awsTable) acquireLease(ctx context.Context, ns, holder string, expiresA
 }
 
 func (t *awsTable) renewLease(ctx context.Context, ns, holder string, expiresAt int64) (bool, string, error) {
-	err := t.leaseWrite(ctx, ns, holder, expiresAt, "#h = :holder", "")
+	// Renew where the lease still stands ours and in its term: a
+	// heartbeat that arrives after the term has lapsed is a loss, so the
+	// next holder's open never races a still-working predecessor.
+	err := t.leaseWrite(ctx, ns, holder, expiresAt, "#h = :holder AND #x >= :now", false)
 	if err == nil {
 		return true, "", nil
 	}
 	var ae smithy.APIError
 	if errors.As(err, &ae) && ae.ErrorCode() == "ConditionalCheckFailedException" {
 		held, who := t.leaseHolder(ctx, ns)
-		if held {
+		// Our own name on a failed renewal is the lapse, not a rival:
+		// answer unnamed, the way Renew words a lapse.
+		if held && who != holder {
 			return false, who, nil
 		}
-		return false, "", errUnreachable(t.table, err)
+		return false, "", nil
 	}
 	return false, "", errUnreachable(t.table, err)
 }

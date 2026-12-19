@@ -4,13 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/smithy-go"
 )
@@ -93,6 +99,12 @@ func (m *memTable) renewLease(_ context.Context, ns, holder string, expiresAt in
 	held := attrStr(row, "holder")
 	if held != holder {
 		return false, held, nil
+	}
+	// A heartbeat arriving after the term lapsed is a loss, unnamed —
+	// the same law the real condition imposes, so a stalled holder can
+	// never keep working a backlog another factory has taken.
+	if attrNum(row, "expiresAt") < m.clock() {
+		return false, "", nil
 	}
 	row["expiresAt"] = nAttr(expiresAt)
 	return true, "", nil
@@ -218,14 +230,24 @@ func TestWorkload_DynamoRenewHoldsTheLeaseAndLossNamesTheHolder(t *testing.T) {
 	if err := w.Store.Renew(); err != nil {
 		t.Fatalf("Renew of a held lease: %v", err)
 	}
-	// The lease lapses unseen — the clock moves on — and another factory
-	// takes it up. The heartbeat now says so, naming the new holder.
-	who := "other:4242:aaaa"
+	// The term bounds the holder: a heartbeat arriving after the lease
+	// lapsed is a loss even with no rival in sight — the late holder
+	// never carries on past its own expiry.
 	tbl.skew += LeaseSeconds + 1
+	err := w.Store.Renew()
+	if err == nil {
+		t.Fatal("Renew after the term lapsed must fail: a held-expired lease is no longer a hold")
+	}
+	if !strings.Contains(err.Error(), "lapsed") {
+		t.Errorf("the lapse should name itself, got %v", err)
+	}
+	// Another factory takes the lapsed lease up. The heartbeat of the old
+	// holder now names the new one.
+	who := "other:4242:aaaa"
 	if ok, _, err := tbl.acquireLease(context.Background(), "ns", who, tbl.clock()+LeaseSeconds); err != nil || !ok {
 		t.Fatalf("a lapsed lease should be takable: ok=%v err=%v", ok, err)
 	}
-	err := w.Store.Renew()
+	err = w.Store.Renew()
 	if err == nil {
 		t.Fatal("Renew of a lost lease should fail")
 	}
@@ -635,5 +657,85 @@ func TestWorkload_FileBacklogChangedAndAbortsRideTheItemsFile(t *testing.T) {
 	}
 	if pending, _ := b.PendingAborts(); len(pending) != 0 {
 		t.Fatalf("the ask was not consumed: %v", pending)
+	}
+}
+
+// TestLeaseWritesSpeakWhatTheySend takes the real table's lease writes
+// through a stand-in endpoint that reads the JSON the way DynamoDB does.
+// DynamoDB faults an ExpressionAttributeValues key or
+// ExpressionAttributeNames alias the expressions never mention, and faults
+// silently wrong renewals at the wire rather than the map — the two
+// mistakes an in-memory double cannot see, and the two a stale emulator
+// or CI is the only other witness of. So: every part of a lease write must
+// appear in its condition or its update; the epoch rides the acquisition
+// alone; and a renewal bounds itself to its term.
+func TestLeaseWritesSpeakWhatTheySend(t *testing.T) {
+	var mu sync.Mutex
+	var last map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("a lease write is not JSON: %v", err)
+		}
+		mu.Lock()
+		last = body
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+
+	tbl := &awsTable{table: "t", client: dynamodb.NewFromConfig(aws.Config{
+		Region:      "us-east-1",
+		Credentials: credentials.StaticCredentialsProvider{Value: aws.Credentials{AccessKeyID: "t", SecretAccessKey: "t"}},
+	}, func(o *dynamodb.Options) { o.BaseEndpoint = aws.String(srv.URL) })}
+
+	speak := func(what string) map[string]any {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		if last == nil {
+			t.Fatalf("%s sent nothing", what)
+		}
+		expr, _ := last["ConditionExpression"].(string)
+		if set, ok := last["UpdateExpression"].(string); ok {
+			expr += " " + set
+		}
+		if values, ok := last["ExpressionAttributeValues"].(map[string]any); ok {
+			for k := range values {
+				if !strings.Contains(expr, k) {
+					t.Errorf("%s sends value %s it never speaks in its expressions: %q", what, k, expr)
+				}
+			}
+		}
+		if names, ok := last["ExpressionAttributeNames"].(map[string]any); ok {
+			for k := range names {
+				if !strings.Contains(expr, k) {
+					t.Errorf("%s sends alias %s it never speaks in its expressions: %q", what, k, expr)
+				}
+			}
+		}
+		out := last
+		last = nil
+		return out
+	}
+
+	ctx := context.Background()
+	if ok, who, err := tbl.acquireLease(ctx, "ns", "h1", 2_000_000_000); !ok || err != nil || who != "" {
+		t.Fatalf("acquire: ok=%v who=%q err=%v", ok, who, err)
+	}
+	acquired := speak("acquire")
+	if !strings.Contains(acquired["UpdateExpression"].(string), "#e") {
+		t.Error("acquisition does not bump the epoch")
+	}
+	if ok, who, err := tbl.renewLease(ctx, "ns", "h1", 2_000_000_001); !ok || err != nil || who != "" {
+		t.Fatalf("renew: ok=%v who=%q err=%v", ok, who, err)
+	}
+	renewed := speak("renew")
+	if strings.Contains(renewed["UpdateExpression"].(string), "#e") {
+		t.Error("a renewal bumps the epoch — it must look like a heartbeat, not a new hold")
+	}
+	if cond, _ := renewed["ConditionExpression"].(string); !strings.Contains(cond, "#x >= :now") {
+		t.Errorf("a renewal does not bound itself to its term: %q", cond)
 	}
 }
