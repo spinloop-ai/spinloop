@@ -1,0 +1,164 @@
+// The durable mirror behind the shared workload's logs: the launchers
+// keep writing files in scratch, and the store pushes what changed to one
+// object per log under the bucket's prefix, so a workload opened on any
+// machine answers any item's kept output — and an operator's bucket, with
+// a lifecycle rule on it, retires the logs on its own schedule. The
+// factory creates no bucket: a mirror the identity cannot work is a
+// startup refusal naming the fix, the way the workspace store's is.
+package factory
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
+)
+
+// logObjectStore is the seam the log mirror works through: fetch one
+// kept log, replace it, and take a prefix out. newLogObjects resolves the
+// real one; tests stand a map behind it.
+type logObjectStore interface {
+	// fetch reads one kept log; ok false where no mirror stands.
+	fetch(ctx context.Context, key string) (string, bool, error)
+	put(ctx context.Context, key, body string) error
+	// deletePrefix takes every mirror standing under key.
+	deletePrefix(ctx context.Context, key string) error
+}
+
+// newLogObjects opens the mirror and verifies it: the identity must be
+// able to read, write and delete under the prefix, and the bucket must
+// stand. A bucket it cannot work is a refusal naming the fix — the
+// factory creates nothing. A test seam.
+var newLogObjects = func(ctx context.Context, bucket, prefix string) (logObjectStore, error) {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("resolving the AWS configuration for the logs bucket %s: %v", bucket, err)
+	}
+	if cfg.Region == "" {
+		cfg.Region = "us-east-1"
+	}
+	m := &s3LogStore{bucket: bucket, prefix: prefix, client: s3.NewFromConfig(cfg, func(o *s3.Options) {
+		// An explicitly named endpoint — a local emulator, a MinIO, an
+		// S3-shaped gateway — is addressed path-style: virtual-host style
+		// would prepend the bucket to a host like `localhost` that
+		// resolves to nothing off a workstation's wildcard DNS. Real AWS
+		// names no base endpoint and is untouched.
+		if cfg.BaseEndpoint != nil && *cfg.BaseEndpoint != "" {
+			o.UsePathStyle = true
+		}
+	})}
+	if err := m.verify(ctx); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+const logProbeKey = ".spinloop-probe"
+
+type s3LogStore struct {
+	bucket string
+	prefix string
+	client *s3.Client
+}
+
+func (m *s3LogStore) key(k string) string {
+	if m.prefix == "" {
+		return k
+	}
+	return strings.TrimSuffix(m.prefix, "/") + "/" + k
+}
+
+func (m *s3LogStore) fetch(ctx context.Context, k string) (string, bool, error) {
+	out, err := m.client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(m.bucket),
+		Key:    aws.String(m.key(k)),
+	})
+	if err != nil {
+		if isS3Missing(err) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("reading the kept log %s from bucket %s: %v", k, m.bucket, err)
+	}
+	defer out.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(out.Body, 64<<20))
+	if err != nil {
+		return "", false, fmt.Errorf("reading the kept log %s from bucket %s: %v", k, m.bucket, err)
+	}
+	return string(data), true, nil
+}
+
+func (m *s3LogStore) put(ctx context.Context, k, body string) error {
+	_, err := m.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String(m.bucket),
+		Key:    aws.String(m.key(k)),
+		Body:   strings.NewReader(body),
+	})
+	if err != nil {
+		return fmt.Errorf("mirroring the kept log %s to bucket %s: %v", k, m.bucket, err)
+	}
+	return nil
+}
+
+func (m *s3LogStore) deletePrefix(ctx context.Context, prefix string) error {
+	var cont *string
+	for {
+		out, err := m.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+			Bucket:            aws.String(m.bucket),
+			Prefix:            aws.String(m.key(prefix)),
+			ContinuationToken: cont,
+		})
+		if err != nil {
+			return fmt.Errorf("listing the kept logs under %s in bucket %s: %v", prefix, m.bucket, err)
+		}
+		for _, o := range out.Contents {
+			_, err := m.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+				Bucket: aws.String(m.bucket),
+				Key:    o.Key,
+			})
+			if err != nil {
+				return fmt.Errorf("removing the kept log %s from bucket %s: %v", aws.ToString(o.Key), m.bucket, err)
+			}
+		}
+		if out.IsTruncated == nil || !*out.IsTruncated {
+			return nil
+		}
+		cont = out.NextContinuationToken
+	}
+}
+
+// verify asks the bucket, at startup, whether the run can work it: read,
+// write, delete, under the prefix. The probe lands beside the logs and is
+// gone again. The refusals tell the three faults apart — no bucket, no
+// grant, no way to reach S3 from here — because only the first two are
+// the operator's file or policy at fault.
+func (m *s3LogStore) verify(ctx context.Context) error {
+	if err := m.put(ctx, logProbeKey, ""); err != nil {
+		var ae smithy.APIError
+		if errors.As(err, &ae) && (ae.ErrorCode() == "NoSuchBucket" || ae.ErrorCode() == "NotFound") {
+			return fmt.Errorf("the logs bucket %q does not exist — stand it up (a lifecycle rule retiring old logs is the point of the mirror) or fix workload.logs-bucket in factory.yaml; the factory never creates it: %v", m.bucket, err)
+		}
+		if errors.As(err, &ae) && (ae.ErrorCode() == "AccessDenied" || ae.ErrorCode() == "AccessDeniedException") {
+			return fmt.Errorf("the logs bucket %q refuses writes: the factory's identity needs s3:PutObject on arn:aws:s3:::%s/%s/*: %v", m.bucket, m.bucket, m.prefix, err)
+		}
+		return fmt.Errorf("the logs bucket %q cannot be worked from this machine: check the run's AWS credentials and its route to S3, or fix workload.logs-bucket in factory.yaml: %v", m.bucket, err)
+	}
+	_ = m.deletePrefix(ctx, logProbeKey)
+	return nil
+}
+
+func isS3Missing(err error) bool {
+	var ae smithy.APIError
+	if errors.As(err, &ae) {
+		switch ae.ErrorCode() {
+		case "NoSuchKey", "NotFound", "404":
+			return true
+		}
+	}
+	return false
+}

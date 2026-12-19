@@ -63,6 +63,12 @@ type FactoryConfig struct {
 	// `workspace-store` directory on the factory host.
 	Workspace *WorkspaceConfig `yaml:"workspace"`
 
+	// Workload names where the work itself lives: the items, the
+	// records, the abort asks, the kept logs and the lease that keeps a
+	// second factory off them. Absent, every part stands beside the items
+	// file exactly as it always did — the file workload.
+	Workload *WorkloadConfig `yaml:"workload"`
+
 	// The agentcore deploy's configuration: what `spinloop runtime
 	// deploy` puts on the deployed harness. The factory never reads
 	// these — the deployed harness carries its own configuration — but
@@ -196,6 +202,93 @@ func (hc FactoryConfig) WorkspaceParams() workspace.Config {
 	}
 }
 
+// The workload kinds the workload section speaks: the file workload the
+// factory has always worked, and the shared DynamoDB workload whose items,
+// records, abort asks and lease stand in one table's namespace.
+const (
+	WorkloadFile     = "file"
+	WorkloadDynamoDB = "dynamodb"
+)
+
+// DefaultLogPrefix is where in the logs bucket the mirrored logs stand
+// when the section names no prefix.
+const DefaultLogPrefix = "logs"
+
+// WorkloadConfig is factory.yaml's `workload` section: where the work
+// lives. The two axes are independent: the table carries the items, the
+// records, the abort asks and the lease; the bucket mirrors the kept
+// logs. The absent section — or a section naming neither — is the file
+// workload: every part stands beside the items file exactly as it always
+// did, and no AWS is touched. The section is machine-portable by intent:
+// the namespace names the work across hosts, so the same backlog opens
+// from any machine that can reach the table.
+type WorkloadConfig struct {
+	// Store is the workload kind: "file" (the default) or "dynamodb".
+	Store string `yaml:"store"`
+	// Table is the DynamoDB table holding the items, the records, the
+	// abort asks and the lease; required where the store is dynamodb and
+	// meaningless where it is file.
+	Table string `yaml:"table"`
+	// Namespace is the partition every row of this workload stands under;
+	// required where the store is dynamodb, because the items file's path
+	// is machine-local and the shared backlog is not.
+	Namespace string `yaml:"namespace"`
+	// LogsBucket mirrors the kept logs to this S3 bucket, where it is
+	// set. Where the logs stand only on the factory host, cross-host
+	// reads see the last flush; with it, they see the last flush from
+	// anywhere.
+	LogsBucket string `yaml:"logs-bucket"`
+	// LogsPrefix is where in the logs bucket the mirrors stand,
+	// defaulting to `logs`.
+	LogsPrefix string `yaml:"logs-prefix"`
+	// Scratch is where the host keeps the log files the launchers open
+	// while they run, mirroring them to the logs bucket on state changes.
+	// It defaults to a directory under the machine's temp directory named
+	// for the namespace.
+	Scratch string `yaml:"scratch"`
+}
+
+// Validate refuses what the section can decide on its own: an unknown
+// store kind, a shared workload without the table or namespace it lives
+// under, and a logs bucket named without a workload to carry the state
+// the logs belong to. Each refusal names the field that fixes it.
+func (w *WorkloadConfig) Validate() error {
+	switch w.Store {
+	case "", WorkloadFile:
+	case WorkloadDynamoDB:
+		if w.Table == "" {
+			return fmt.Errorf("the workload store is dynamodb but names no table: set workload.table")
+		}
+		if w.Namespace == "" {
+			return fmt.Errorf("the workload store is dynamodb but names no namespace: set workload.namespace (it names the backlog across machines — the items file's path is machine-local)")
+		}
+	default:
+		return fmt.Errorf("the workload store %q is unknown: workload.store is file or dynamodb", w.Store)
+	}
+	if w.LogsBucket != "" && w.StoreName() == WorkloadFile {
+		return fmt.Errorf("workload.logs-bucket mirrors the logs of a shared workload: set workload.store: dynamodb with workload.table and workload.namespace, or drop logs-bucket")
+	}
+	return nil
+}
+
+// StoreName is the workload kind the run works, default resolved: the
+// absent section and an unstated store are both the file one.
+func (w *WorkloadConfig) StoreName() string {
+	if w == nil || w.Store == "" {
+		return WorkloadFile
+	}
+	return w.Store
+}
+
+// LogPrefix is where in the logs bucket the mirrors stand, default
+// resolved.
+func (w *WorkloadConfig) LogPrefix() string {
+	if w == nil || w.LogsPrefix == "" {
+		return DefaultLogPrefix
+	}
+	return w.LogsPrefix
+}
+
 // CheckWorkspaceDispatch refuses a store and backend that cannot work
 // together before the run works an item: the agentcore backend's agent
 // runs on a session microVM, and the local store's durable half — a
@@ -248,6 +341,11 @@ func LoadFactoryConfig(flagPath, itemsPath string) (FactoryConfig, error) {
 	if cfg.Workspace != nil {
 		if err := cfg.Workspace.Validate(); err != nil {
 			return FactoryConfig{}, fmt.Errorf("%s: workspace: %v", path, err)
+		}
+	}
+	if cfg.Workload != nil {
+		if err := cfg.Workload.Validate(); err != nil {
+			return FactoryConfig{}, fmt.Errorf("%s: workload: %v", path, err)
 		}
 	}
 	if cfg.BaseDir != "" && !filepath.IsAbs(cfg.BaseDir) {

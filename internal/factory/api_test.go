@@ -22,17 +22,19 @@ import (
 
 // memStore is a Store that keeps its record in memory and its logs in a
 // directory: the work list API's tests need no state on disk but the logs
-// the API reads and removes.
+// the API reads and removes. The log paths and operations ride the
+// fileStore's — they are the file semantics the fake is made of; the
+// record is the store's own.
 type memStore struct {
+	*fileStore
 	mu      sync.Mutex
-	dir     string
 	records map[string]ItemState
 	closed  bool
 }
 
 func newMemStore(t *testing.T) *memStore {
 	t.Helper()
-	return &memStore{dir: t.TempDir(), records: map[string]ItemState{}}
+	return &memStore{fileStore: &fileStore{logsDir: t.TempDir()}, records: map[string]ItemState{}}
 }
 
 func (m *memStore) Load() (map[string]ItemState, error) {
@@ -53,14 +55,6 @@ func (m *memStore) Save(items map[string]ItemState) error {
 		m.records[id] = st
 	}
 	return nil
-}
-
-func (m *memStore) LogPath(id string) string {
-	return filepath.Join(m.dir, id+".log")
-}
-
-func (m *memStore) StepLogPath(id, step string) string {
-	return filepath.Join(m.dir, id, step+".log")
 }
 
 func (m *memStore) Close() {
@@ -87,7 +81,7 @@ func testWorkList(t *testing.T, content string, seed func(*memStore)) (*WorkList
 	if seed != nil {
 		seed(store)
 	}
-	wl, err := NewWorkList(path, store, nil, "http://gateway:4000", nil, nil)
+	wl, err := NewWorkList(&fileBacklog{path: path}, store, nil, "http://gateway:4000", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -923,7 +917,7 @@ func TestWorkList_ARetriedItemIsAdmittedAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wl, err := NewWorkList(path, store, d, "http://gateway:4000", nil, nil)
+	wl, err := NewWorkList(&fileBacklog{path: path}, store, d, "http://gateway:4000", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -978,7 +972,7 @@ func TestWorkList_TheLoopAndTheAPIShareOneState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wl, err := NewWorkList(path, store, d, "http://gateway:4000", nil, nil)
+	wl, err := NewWorkList(&fileBacklog{path: path}, store, d, "http://gateway:4000", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1109,7 +1103,7 @@ func TestAPI_TheRunsChangesReachTheRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wl, err := NewWorkList(path, store, d, "http://gateway:4000", nil, nil)
+	wl, err := NewWorkList(&fileBacklog{path: path}, store, d, "http://gateway:4000", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

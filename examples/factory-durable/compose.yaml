@@ -1,0 +1,15 @@
+# One container standing in for the two AWS surfaces the shared workload
+# uses: DynamoDB for the backlog, the records, the abort asks and the
+# lease; S3 for the log mirror. ministack is the local emulator the
+# example's README pairs with the real thing: on real AWS the operator
+# stands these up instead, and the factory still creates nothing.
+#
+#   docker compose up -d
+#   ./run-tests.sh      # or drive it yourself — see README.md
+name: spinloop-factory-durable-example
+
+services:
+  aws:
+    image: ministackorg/ministack:1.6.2
+    ports:
+      - "4566:4566"
