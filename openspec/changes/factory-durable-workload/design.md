@@ -36,15 +36,22 @@ needs no table-shaped code.
 ### 3. The lease is a conditional-update heartbeat
 
 Acquire condition: `attribute_not_exists(holder) OR holder = self OR
-expiresAt < now`; renew condition: `holder = self`. Thirty seconds
-(`LeaseSeconds`), renewed once per pass of the run loop; loss ends the run
-with an error naming the new holder, because two live writers can both be
-right only until the first save. Self-reacquire means a crash-restart on
-the same machine is not locked out by its own ghost. Renewal rides the
-loop's tick rather than a goroutine: the pass is where a stalled process
-shows, and a process too stuck to pass is too stuck to hold the lease.
-`Close()` deletes the lease conditionally so a waiting factory needs no
-lapse.
+expiresAt < now`; renew condition: `holder = self AND expiresAt >= now`
+— the term bounds its holder, so a heartbeat that arrives after the lapse
+is a loss, and a stalled holder can never keep rewriting the backlog
+under the next one's feet. Thirty seconds (`LeaseSeconds`), renewed once
+per pass of the run loop; loss ends the run with an error naming the new
+holder — or naming the lapse where the lost lease was still nominally the
+runner's own — because two live writers can both be right only until the
+first save. Self-reacquire means a crash-restart on the same machine is
+not locked out by its own ghost. Renewal rides the loop's tick rather
+than a goroutine: the pass is where a stalled process shows, and a
+process too stuck to pass is too stuck to hold the lease. `Close()`
+deletes the lease conditionally so a waiting factory needs no lapse.
+Both writes send only the expression parts their own expressions name:
+DynamoDB faults an unused `ExpressionAttributeValues` key or
+`ExpressionAttributeNames` alias, so the epoch bump rides the acquisition
+alone.
 
 ### 4. No agent re-adoption
 

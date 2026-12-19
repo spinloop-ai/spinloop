@@ -131,12 +131,12 @@ it was last read, so a pass rereads only on real change.
 ### Requirement: The lease is the single writer's heartbeat
 
 A shared workload's single writer SHALL be a lease, not a pid:
-conditionally acquired at open — unheld, lapsed, or the opener's own —
-and heartbeated every pass of the run's loop, for thirty seconds at a
-time. A second opener SHALL be refused naming the holder; a heartbeat
-finding the lease lost SHALL end that run naming the new holder. A clean
-end SHALL release it best-effort; a lapsed lease SHALL be takable
-without waiting.
+conditionally acquired at open and heartbeated every pass of the run's
+loop, for thirty seconds at a time. The term SHALL bound its holder: a
+renewal outside it is refused, and a heartbeat finding the lease taken,
+gone, or its own term spent SHALL end its run naming the new holder. A
+clean end SHALL release it; a lapsed lease SHALL be takable without
+waiting.
 
 #### Scenario: The second factory is refused by name
 
@@ -150,6 +150,13 @@ without waiting.
 - **WHEN** a running factory's heartbeat finds the lease held by another
 - **THEN** that run stops admitting work and ends, naming the new holder,
   while the new holder works the backlog
+
+#### Scenario: A late heartbeat never works past its term
+
+- **WHEN** a factory's heartbeat reaches the table only after its own
+  lease term has lapsed
+- **THEN** the renewal is refused, the run ends naming the lapse, and
+  the holder works nothing further — a late one can never race the next
 
 #### Scenario: A lapsed lease is takable
 
@@ -202,8 +209,9 @@ both halves. Without a bucket, scratch is all there is.
 - **WHEN** a workload opens on a host whose scratch has never held an
   item's log and its output is requested
 - **THEN** the output comes from the mirror, and an append afterwards —
-  a recovery note, a retry's words — stands after the agent's words it
-  never held locally, never in place of them
+  a recovery note — stands after the agent's words it never held
+  locally, never in place of them; a fresh attempt's launch then writes
+  its output over, the retry contract unchanged
 
 #### Scenario: Removal empties both halves
 

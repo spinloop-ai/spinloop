@@ -88,3 +88,18 @@
   heartbeat, and the materialise-before-append rule
 - [x] `AGENTS.md`: layout line for `internal/factory` naming the
   workload stores
+
+## End to end (second increment: the wire's rehearsal)
+
+- [x] `examples/factory-durable/`: ministack stands DynamoDB and S3, a
+  stub gateway and stub agents; seven scenes — absent-table refusal,
+  backlog through rows, stranger refused by name, crash, lapse, take;
+  cold-host recovery and its appended note, a new attempt's write, the
+  lease given back
+- [x] `provision` helper: the operator's stand-up and read verbs, and
+  the rows and objects an earlier host leaves
+- [x] CI `durable-integration` job — the same script, run by hand or by
+  CI, never a path that drifts
+- [x] Fix what the wire exposed: unused expression parts in the lease
+  writes (a 400 at the first heartbeat), renewals bounded to their term,
+  and the `httptest` gate that sees both
