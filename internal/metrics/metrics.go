@@ -43,6 +43,22 @@ type Stats struct {
 	// zero, for an engine that prints none and a daemon that predates the
 	// figure.
 	Speed *float64 `json:"speed,omitempty"`
+	// PromptProgress is how far through a prompt the engine is, as a
+	// percent (0–100), parsed from the progress lines it prints into its
+	// captured output (llama.cpp's `print_timing` `prompt processing`
+	// figure today). Present only while the engine runs and has printed
+	// a figure since the last sampler tick: an engine between prompts
+	// has no progress to report, and the old figure of a finished prompt
+	// is not an answer to "how far through is it now?". Absent, not
+	// zero, for an engine that prints none and a daemon that predates
+	// the figure.
+	PromptProgress *float64 `json:"promptProgress,omitempty"`
+	// PromptEtaSeconds is the estimated time remaining to complete the
+	// prompt, in seconds, from how fast the progress fraction has been
+	// advancing. Present only alongside PromptProgress and once two
+	// observations have established a rate of advance; absent rather
+	// than guessed where no rate can yet be read.
+	PromptEtaSeconds *float64 `json:"promptEtaSeconds,omitempty"`
 	// LastActiveAt is when the engine last did any work, RFC 3339, and
 	// IdleSeconds how long it has been since. They mirror the same two fields
 	// on the daemon's status reply and are filled from the same record, so a
@@ -146,6 +162,12 @@ type HistorySample struct {
 	// where the engine printed no figure since the previous tick — silence
 	// means nothing was generated, not a rate of zero.
 	Speed *float64 `json:"s,omitempty"`
+	// Prompt is how far through a prompt the engine was, percent, from
+	// the progress lines its output carried during this tick's interval.
+	// Absent where the engine printed no progress figure since the
+	// previous tick — silence means it was not processing a prompt, not
+	// a progress of zero.
+	Prompt *float64 `json:"p,omitempty"`
 	// GPUs is each GPU's figures, percent.
 	GPUs []HistoryGPU `json:"g,omitempty"`
 }

@@ -206,6 +206,11 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
       // counts as a figure, and an absent speed means "not reported" rather
       // than a rate of zero.
       result.speed = metrics.speed;
+      // Relayed verbatim, like the speed above: the daemon decides what
+      // counts as a figure, and an absent progress means "not reported"
+      // rather than a prompt at zero.
+      result.promptProgress = metrics.promptProgress;
+      result.promptEtaSeconds = metrics.promptEtaSeconds;
       // Relayed verbatim: the daemon decides what counts as activity, and an
       // absent pair means "nothing to report" rather than "idle since boot".
       result.lastActiveAt = metrics.lastActiveAt;

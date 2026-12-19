@@ -94,12 +94,13 @@ func (d *Daemon) systemSampleOnce(ctx context.Context) {
 	// host, so a daemon with no collector still folds it and still has a
 	// sample to retain for it.
 	speed := d.speed.sampleTick(d.now())
+	progress := d.progress.sampleTick(d.now())
 	var stats metrics.Stats
 	if d.Collector != nil {
 		d.Collector.System(ctx, &stats)
 		d.system.record(stats)
 	}
-	sample := metrics.HistorySample{Time: d.now().Unix(), Speed: speed}
+	sample := metrics.HistorySample{Time: d.now().Unix(), Speed: speed, Prompt: progress}
 	if stats.CPU != nil {
 		v := stats.CPU.Utilization
 		sample.CPU = &v
@@ -116,7 +117,7 @@ func (d *Daemon) systemSampleOnce(ctx context.Context) {
 		}
 		sample.GPUs = append(sample.GPUs, hg)
 	}
-	if sample.CPU == nil && sample.Mem == nil && len(sample.GPUs) == 0 && sample.Speed == nil {
+	if sample.CPU == nil && sample.Mem == nil && len(sample.GPUs) == 0 && sample.Speed == nil && sample.Prompt == nil {
 		return
 	}
 	d.hist.add(sample)

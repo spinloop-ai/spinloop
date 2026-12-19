@@ -451,6 +451,24 @@ components:
             interval; absent — never zero — for a stopped or quiet engine, an
             engine that prints no rate, and a daemon that predates the
             figure.
+        promptProgress:
+          type: number
+          description: |
+            How far through a prompt the engine is, as a percent (0–100),
+            parsed from the progress lines it prints into its captured
+            output (llama.cpp's print_timing `prompt processing` figure
+            today). Present only while the engine runs and has printed a
+            figure within the last sampler interval; absent — never zero —
+            for a stopped or quiet engine, an engine that prints no
+            progress, and a daemon that predates the figure.
+        promptEtaSeconds:
+          type: number
+          description: |
+            The estimated time remaining to complete the prompt, in
+            seconds, from how fast the progress fraction has been
+            advancing. Present only alongside `promptProgress` and once
+            two observations have established a rate of advance; absent
+            rather than guessed where no rate can yet be read.
         history:
           type: array
           description: |
@@ -589,6 +607,14 @@ components:
             timing lines its output carried during this tick's interval.
             Absent where the engine printed no figure since the previous
             tick — silence means nothing was generated, not a rate of zero.
+        p:
+          type: number
+          description: |
+            How far through a prompt the engine was, percent, from the
+            progress lines its output carried during this tick's interval.
+            Absent where the engine printed no progress figure since the
+            previous tick — silence means it was not processing a prompt,
+            not a progress of zero.
         g:
           type: array
           items:

@@ -187,13 +187,13 @@ func renderFleetMetrics(w io.Writer, results []fleet.NodeResult, format string) 
 			// none: a stopped node's retained history says what its engine
 			// was doing until it stopped, and a stopped node's current
 			// reading carries no figures for it to fall back on.
-			renderStatBars(w, stats.CPU, stats.Memory, stats.GPUs, stats.Speed, stats.History, barLineW)
+			renderStatBars(w, stats.CPU, stats.Memory, stats.GPUs, stats.Speed, stats.PromptProgress, stats.PromptEtaSeconds, stats.History, barLineW)
 			renderTokenLines(w, stats.Tokens)
 		case "gauge":
 			if stats.State != "running" {
 				continue
 			}
-			renderStatGauges(w, stats.CPU, stats.Memory, stats.GPUs, stats.Speed, stats.History)
+			renderStatGauges(w, stats.CPU, stats.Memory, stats.GPUs, stats.Speed, stats.PromptProgress, stats.PromptEtaSeconds, stats.History)
 			renderTokenLines(w, stats.Tokens)
 		default:
 			if stats.State != "running" {
@@ -201,6 +201,7 @@ func renderFleetMetrics(w io.Writer, results []fleet.NodeResult, format string) 
 			}
 			renderTokenLines(w, stats.Tokens)
 			renderSpeedTable(w, stats.Speed, stats.History)
+			renderPromptTable(w, stats.PromptProgress, stats.PromptEtaSeconds)
 			renderGPUTable(w, stats.GPUs)
 			renderCPUMemTable(w, stats.CPU, stats.Memory)
 		}

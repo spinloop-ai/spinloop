@@ -402,7 +402,7 @@ func currentGPUMem(gpus []metrics.GpuStat, idx int) *float64 {
 // view and dashBarLineW for a dashboard tile. The generation speed closes
 // the block when the engine reports one, its sparkline drawing in the same
 // columns as the bars above it.
-func renderStatBars(w io.Writer, cpu *metrics.CpuStat, mem *metrics.MemoryStat, gpus []metrics.GpuStat, speed *float64, history []metrics.HistorySample, lineW int) {
+func renderStatBars(w io.Writer, cpu *metrics.CpuStat, mem *metrics.MemoryStat, gpus []metrics.GpuStat, speed, promptProgress, promptEtaSeconds *float64, history []metrics.HistorySample, lineW int) {
 	labelW := statLabelWidth(gpus, history)
 	for _, s := range barSeriesList(cpu, mem, gpus, history) {
 		if len(s.history) > 0 {
@@ -412,6 +412,7 @@ func renderStatBars(w io.Writer, cpu *metrics.CpuStat, mem *metrics.MemoryStat, 
 		}
 	}
 	renderSpeedBar(w, speed, history, lineW, labelW)
+	renderPromptBar(w, promptProgress, promptEtaSeconds, history, lineW, labelW)
 }
 
 // speedSeries gathers the retained generation-rate points, oldest first, one
@@ -572,7 +573,7 @@ const (
 // history leaves its bar half blank and a series with no current reading its
 // gauge half blank, so the lines align and the figure never draws a half's
 // own number twice.
-func renderStatCombined(w io.Writer, cpu *metrics.CpuStat, mem *metrics.MemoryStat, gpus []metrics.GpuStat, speed *float64, history []metrics.HistorySample) {
+func renderStatCombined(w io.Writer, cpu *metrics.CpuStat, mem *metrics.MemoryStat, gpus []metrics.GpuStat, speed, promptProgress, promptEtaSeconds *float64, history []metrics.HistorySample) {
 	labelW := statLabelWidth(gpus, history)
 	for _, s := range barSeriesList(cpu, mem, gpus, history) {
 		gaugeHalf := strings.Repeat(" ", serveGaugeW)
@@ -600,13 +601,20 @@ func renderStatCombined(w io.Writer, cpu *metrics.CpuStat, mem *metrics.MemorySt
 		// sparkline's own right edge empties tick by tick beside it.
 		fmt.Fprintf(w, "  %-*s %-*s%s\n", labelW, "Speed", serveGaugeW+6, speedText(speedFigure(speed)), speedBlock(speedSeries(history), serveBarW))
 	}
+	if promptProgress != nil {
+		// The prompt's gauge half fills against its true ceiling, its
+		// figure stands where the other rows' percentages stand, and its
+		// sparkline starts where every other sparkline does — the
+		// estimate trailing, marked as one, after the bar half.
+		fmt.Fprintf(w, "  %-*s %s %3.0f%% %s%s\n", labelW, "Prompt", promptGaugeBlock(*promptProgress, serveGaugeW), *promptProgress, promptBlock(promptSeries(history), serveBarW), etaSuffix(promptEtaSeconds))
+	}
 }
 
 // renderStatGauges draws the resource series in the gauge format: the current
 // reading only, whatever the history holds. The generation speed joins as a
 // figure-only row wherever the engine reports one — the history decides that
 // even though the format draws none — and a lapsed reading draws 0.00.
-func renderStatGauges(w io.Writer, cpu *metrics.CpuStat, mem *metrics.MemoryStat, gpus []metrics.GpuStat, speed *float64, history []metrics.HistorySample) {
+func renderStatGauges(w io.Writer, cpu *metrics.CpuStat, mem *metrics.MemoryStat, gpus []metrics.GpuStat, speed, promptProgress, promptEtaSeconds *float64, history []metrics.HistorySample) {
 	labelW := statLabelWidth(gpus, history)
 	for _, s := range barSeriesList(cpu, mem, gpus, nil) {
 		if s.current != nil {
@@ -614,6 +622,7 @@ func renderStatGauges(w io.Writer, cpu *metrics.CpuStat, mem *metrics.MemoryStat
 		}
 	}
 	renderSpeedGauge(w, speed, history, labelW)
+	renderPromptGauge(w, promptProgress, promptEtaSeconds, labelW)
 }
 
 // renderTokenLines draws the engine's token and request counters, the block
@@ -642,6 +651,98 @@ func renderSpeedTable(w io.Writer, speed *float64, history []metrics.HistorySamp
 		return
 	}
 	fmt.Fprintf(w, "  speed:          %s\n", speedText(speedFigure(speed)))
+}
+
+// promptSeries gathers the retained prompt-progress points, oldest first,
+// one slot per history sample: the percent where the sample has one, a nil
+// gap where the engine was not processing a prompt. Like speedSeries, a slot
+// sits at its own sample's place on the window's time axis, so a finished
+// prompt slides left as the quiet ticks pile up behind it.
+func promptSeries(history []metrics.HistorySample) []*float64 {
+	out := make([]*float64, len(history))
+	for i, s := range history {
+		out[i] = s.Prompt
+	}
+	return out
+}
+
+// promptBlock draws the prompt-progress sparkline against the figure's true
+// ceiling — 100 percent — unlike the speed sparkline's window-relative
+// scaling: a prompt at 25 percent draws one far lighter than one at 100
+// whatever the window holds. Every point draws in the terminal's default
+// colour: a prompt nearly done is not a pressure to flag, and the 80/90
+// thresholds belong to utilisation percentages.
+func promptBlock(samples []*float64, width int) string {
+	pooled := poolMaxGaps(samples, width)
+	var b strings.Builder
+	b.WriteString(strings.Repeat(" ", width-len(pooled)))
+	for _, v := range pooled {
+		if v == nil {
+			b.WriteRune(' ')
+			continue
+		}
+		b.WriteRune(barGlyph(*v))
+	}
+	return b.String()
+}
+
+// promptGaugeBlock draws the prompt-progress gauge at width, in the
+// terminal's default colour: the filled portion is the fraction of the
+// prompt done, and no threshold colours it, for the same reason the
+// sparkline carries none.
+func promptGaugeBlock(pct float64, width int) string {
+	filled := int(pct / 100.0 * float64(width))
+	if filled > width {
+		filled = width
+	}
+	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
+}
+
+// etaSuffix is the estimated time remaining, marked as an estimate, or ""
+// where no estimate exists: the percent alone is the row's figure then.
+func etaSuffix(etaSeconds *float64) string {
+	if etaSeconds == nil {
+		return ""
+	}
+	return " ~" + formatDuration(int(*etaSeconds)) + " left"
+}
+
+// promptText is the Prompt row's figure: the current percent, and the
+// estimate beside it where one exists.
+func promptText(progress float64, etaSeconds *float64) string {
+	return fmt.Sprintf("%.0f%%%s", progress, etaSuffix(etaSeconds))
+}
+
+// renderPromptBar draws the Prompt row of the bar-format surfaces: the
+// progress sparkline in the bars' own column, and the percent figure —
+// with the estimate — trailing. The row is drawn only while a current
+// figure stands: a finished prompt has no progress to report, and a row
+// reading 0% would look like a fresh prompt starting.
+func renderPromptBar(w io.Writer, progress, etaSeconds *float64, history []metrics.HistorySample, lineW, labelW int) {
+	if progress == nil {
+		return
+	}
+	fmt.Fprintf(w, "  %-*s %s %s\n", labelW, "Prompt", promptBlock(promptSeries(history), lineW), promptText(*progress, etaSeconds))
+}
+
+// renderPromptGauge draws the Prompt row where no history is drawn — the
+// gauge format and the gauge-mode tile: the figure at the column the
+// gauges start, and no bar the prompt's own ceiling would fill twice.
+func renderPromptGauge(w io.Writer, progress, etaSeconds *float64, labelW int) {
+	if progress == nil {
+		return
+	}
+	fmt.Fprintf(w, "  %-*s %s\n", labelW, "Prompt", promptText(*progress, etaSeconds))
+}
+
+// renderPromptTable draws the table format's prompt line, beside the speed
+// line it shares the engine block with. The line is absent only for an
+// engine that reports no progress at all.
+func renderPromptTable(w io.Writer, progress, etaSeconds *float64) {
+	if progress == nil {
+		return
+	}
+	fmt.Fprintf(w, "  prompt:          %s\n", promptText(*progress, etaSeconds))
 }
 
 // renderGPUTable draws the per-GPU lines of the table format, plus the

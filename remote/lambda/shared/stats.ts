@@ -126,6 +126,22 @@ export interface StatsResult {
    * reported", never as zero.
    */
   speed?: number;
+  /**
+   * How far through a prompt the engine is, as a percent (0–100), relayed
+   * verbatim from the daemon's reply — present only while the engine runs
+   * and has printed a progress figure since the last sampling tick. Absent
+   * when the daemon predates the field, when the engine reports none, and
+   * when the daemon is unreachable: a reader treats its absence as "not
+   * reported", never as zero.
+   */
+  promptProgress?: number;
+  /**
+   * The estimated time remaining to complete the prompt, in seconds,
+   * relayed verbatim from the daemon's reply. Present only alongside
+   * `promptProgress` and once two observations have established a rate of
+   * advance.
+   */
+  promptEtaSeconds?: number;
   /** Any errors encountered while collecting metrics. */
   errors?: string[];
   /**

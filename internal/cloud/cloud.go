@@ -963,8 +963,19 @@ type StatsResponse struct {
 	// relayed verbatim from the daemon's reply. Nil for a daemon that predates
 	// the field, a stopped or quiet engine, or a daemon the control plane
 	// could not reach — every case where the engine has no figure to report.
-	Speed  *float64 `json:"speed,omitempty"`
-	Errors []string `json:"errors"`
+	Speed *float64 `json:"speed,omitempty"`
+	// PromptProgress is how far through a prompt the engine is, as a
+	// percent, relayed verbatim from the daemon's reply. Nil for a daemon
+	// that predates the field, an engine between prompts, or a daemon the
+	// control plane could not reach — every case where the engine has no
+	// figure to report.
+	PromptProgress *float64 `json:"promptProgress,omitempty"`
+	// PromptEtaSeconds is the estimated time remaining to complete the
+	// prompt, in seconds, relayed verbatim from the daemon's reply. Nil
+	// alongside a nil PromptProgress, and also while no rate of advance
+	// has yet been established.
+	PromptEtaSeconds *float64 `json:"promptEtaSeconds,omitempty"`
+	Errors           []string `json:"errors"`
 	// LastActiveAt and IdleSeconds relay the on-instance daemon's answer to
 	// "has this engine been working?", verbatim. Empty when the daemon was
 	// unreachable, when no engine has run, or when the control plane predates

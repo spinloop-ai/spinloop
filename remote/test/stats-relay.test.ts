@@ -219,6 +219,57 @@ describe('stats relays the daemon’s generation speed', () => {
   });
 });
 
+describe('stats relays the daemon’s prompt progress', () => {
+  it('carries it and its estimate through unchanged', async () => {
+    stubDaemon(
+      JSON.stringify({ state: 'running', cpu: { utilization: 62 }, promptProgress: 6, promptEtaSeconds: 1942.67 }),
+    );
+
+    const body = bodyOf(await handler(statsEvent));
+    expect(body.promptProgress).toBe(6);
+    expect(body.promptEtaSeconds).toBe(1942.67);
+    expect(body.cpu).toBeDefined();
+  });
+
+  it('carries the progress points in the history unchanged', async () => {
+    const history = [
+      { t: 1785000000, c: 12.5, p: 3, g: [{ i: 0, u: 88, m: 51.3 }] },
+      { t: 1785000015, c: 62, g: [{ i: 0, u: 95 }] },
+    ];
+    stubDaemon(JSON.stringify({ state: 'running', cpu: { utilization: 62 }, promptProgress: 6, history }));
+
+    const body = bodyOf(await handler(statsEvent));
+    expect(body.promptProgress).toBe(6);
+    expect(body.history).toEqual(history);
+  });
+
+  it('leaves it absent when the daemon reports none', async () => {
+    stubDaemon(JSON.stringify({ state: 'running', cpu: { utilization: 5 } }));
+
+    const body = bodyOf(await handler(statsEvent));
+    expect(body).not.toHaveProperty('promptProgress');
+    expect(body).not.toHaveProperty('promptEtaSeconds');
+    expect(body.cpu).toBeDefined();
+  });
+
+  it('leaves it absent when the daemon is unreachable', async () => {
+    fetchMock.mockRejectedValue(new Error('connection refused'));
+
+    const body = bodyOf(await handler(statsEvent));
+    expect(body).not.toHaveProperty('promptProgress');
+    expect(body.errors).toContain('daemon: unreachable or unrecognisable metrics reply');
+  });
+
+  it('leaves it absent for a stopped instance', async () => {
+    findManagedInstance.mockResolvedValue({ instanceId: 'i-abc', state: 'stopped' });
+
+    const body = bodyOf(await handler(statsEvent));
+    expect(body).not.toHaveProperty('promptProgress');
+    // Reaching the daemon needs a running box.
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('stats relays the daemon’s version', () => {
   it('carries it through unchanged', async () => {
     stubDaemon(
