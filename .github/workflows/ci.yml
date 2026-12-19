@@ -109,3 +109,21 @@ jobs:
 
       - name: Gateway integration test
         run: examples/gateway-docker/run-tests.sh
+
+  # The durable workload driven end to end against emulated AWS: ministack
+  # stands DynamoDB and S3, stub agents work the backlog, and the lease,
+  # crash-lapse, cross-host recovery and log mirror are all asserted
+  # against the real wire — the expressions and conditionals unit doubles
+  # cannot see. Same double duty as the fleet jobs.
+  durable-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Durable workload integration test
+        run: examples/factory-durable/run-tests.sh
