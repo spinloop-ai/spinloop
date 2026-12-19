@@ -185,7 +185,8 @@ silently missing whatever was down:
 node — and, when the fleet file names a gateway, one card for it, drawn
 first — repainted in place, each drawing exactly what `metrics`' gauge
 format prints for the node — state and uptime, what it serves, the CPU/GPU/RAM
-gauges, the speed its engine reports, the token counters — so the view and the
+gauges, the speed its engine reports, the prompt progress while it processes
+one, the token counters — so the view and the
 one-shot command never
 word a number differently. `g` toggles every tile between the gauge drawing
 of the current reading and the sparklines; the board opens in gauge. A node

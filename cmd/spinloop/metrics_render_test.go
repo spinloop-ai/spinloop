@@ -851,3 +851,25 @@ func TestRenderPromptRow(t *testing.T) {
 		t.Errorf("no figure drew a table line: %q", got)
 	}
 }
+
+// A gap in the history — a tick that saw no progress figure — draws blank
+// at its own column, and a window wider than the draw pools by maximum,
+// so a single high point survives the pooling.
+func TestPromptBlockGapsAndPooling(t *testing.T) {
+	points := []*float64{ptrPct(10), nil, ptrPct(90)}
+	if got := promptBlock(points, 5); got != "  ▁ ▇" {
+		t.Errorf("promptBlock with a gap: %q", got)
+	}
+	// Eight samples into three columns: the last column takes the newest
+	// sample whatever the split's rounding says.
+	many := []*float64{ptrPct(10), ptrPct(20), ptrPct(30), ptrPct(40), ptrPct(50), ptrPct(60), ptrPct(70), ptrPct(100)}
+	if got := promptBlock(many, 3); got != "▂▄▇" {
+		t.Errorf("promptBlock pooled: %q", got)
+	}
+	if got := promptGaugeBlock(100, 10); got != strings.Repeat("█", 10) {
+		t.Errorf("promptGaugeBlock at 100: %q", got)
+	}
+	if got := promptGaugeBlock(25, 10); got != "██░░░░░░░░" {
+		t.Errorf("promptGaugeBlock at 25: %q", got)
+	}
+}

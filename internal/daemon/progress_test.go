@@ -55,6 +55,13 @@ func TestPromptProgressFoldAndLapse(t *testing.T) {
 		t.Errorf("an aged figure still reads %v, want none", percent)
 	}
 
+	// A completed prompt reports its hundred percent with an estimate of
+	// nothing left.
+	p.observe(1.0, baseTime.Add(90*time.Second))
+	if percent, eta := p.current(baseTime.Add(90*time.Second), 15*time.Second); percent == nil || *percent != 100 || eta == nil || *eta != 0 {
+		t.Errorf("at completion current = %v/%v, want 100 percent and no time left", percent, eta)
+	}
+
 	// A forgotten record answers nothing: one engine's prompt is not the
 	// next engine's.
 	p.observe(0.5, baseTime.Add(120*time.Second))
