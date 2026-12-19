@@ -43,7 +43,16 @@ var newLogObjects = func(ctx context.Context, bucket, prefix string) (logObjectS
 	if cfg.Region == "" {
 		cfg.Region = "us-east-1"
 	}
-	m := &s3LogStore{bucket: bucket, prefix: prefix, client: s3.NewFromConfig(cfg)}
+	m := &s3LogStore{bucket: bucket, prefix: prefix, client: s3.NewFromConfig(cfg, func(o *s3.Options) {
+		// An explicitly named endpoint — a local emulator, a MinIO, an
+		// S3-shaped gateway — is addressed path-style: virtual-host style
+		// would prepend the bucket to a host like `localhost` that
+		// resolves to nothing off a workstation's wildcard DNS. Real AWS
+		// names no base endpoint and is untouched.
+		if cfg.BaseEndpoint != nil && *cfg.BaseEndpoint != "" {
+			o.UsePathStyle = true
+		}
+	})}
 	if err := m.verify(ctx); err != nil {
 		return nil, err
 	}
