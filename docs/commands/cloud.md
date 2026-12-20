@@ -289,6 +289,16 @@ plain `pnpm deploy` is pnpm's own built-in command); an older control
 plane simply omits it, and the commands draw the row's sparkline with a
 lapsed figure.
 
+An engine that reports how far through a prompt it is (llama.cpp does)
+adds a **Prompt** row beside it: the percent complete, and — once two
+progress figures have established how fast it is advancing — an
+estimated time remaining, marked with a `~`. In bar format the row's
+sparkline scales against the true 100% ceiling rather than the window's
+own maximum, and every glyph draws in the default colour: a prompt
+nearly done is not a pressure to flag. Unlike the Speed row, the Prompt
+row is drawn only while the engine is processing a prompt; once it
+moves on to generation the row goes, rather than reading 0%.
+
 While a start is under way, `status` shows **`starting`** for the endpoint —
 carrying the control plane's record of the wait — whichever machine began the
 start, until the instance is running. Once it is running but still loading

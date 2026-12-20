@@ -528,9 +528,9 @@ func dashTileReportBody(w io.Writer, m metrics.Stats, resources bool, gauge bool
 	renderActiveIndented(w, m.LastActiveAt, m.IdleSeconds, m.RetainUntil, now, statLabelWidth(m.GPUs, m.History))
 	if resources {
 		if gauge {
-			renderStatGauges(w, m.CPU, m.Memory, m.GPUs, m.Speed, m.History)
+			renderStatGauges(w, m.CPU, m.Memory, m.GPUs, m.Speed, m.PromptProgress, m.PromptEtaSeconds, m.History)
 		} else {
-			renderStatBars(w, m.CPU, m.Memory, m.GPUs, m.Speed, m.History, lineW)
+			renderStatBars(w, m.CPU, m.Memory, m.GPUs, m.Speed, m.PromptProgress, m.PromptEtaSeconds, m.History, lineW)
 		}
 		renderTokenLines(w, m.Tokens)
 	}

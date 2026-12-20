@@ -163,8 +163,8 @@ func TestRenderStatBarsFallsBackToGaugeWithoutHistory(t *testing.T) {
 	gpus := []metrics.GpuStat{{Index: 0, Name: "H100", Utilization: 61, MemoryUsed: 80, MemoryTotal: 160}}
 
 	var got, want bytes.Buffer
-	renderStatBars(&got, cpu, mem, gpus, nil, nil, barLineW)
-	renderStatGauges(&want, cpu, mem, gpus, nil, nil)
+	renderStatBars(&got, cpu, mem, gpus, nil, nil, nil, nil, barLineW)
+	renderStatGauges(&want, cpu, mem, gpus, nil, nil, nil, nil)
 	if got.String() != want.String() {
 		t.Errorf("no-history bar differs from the old drawing:\ngot:\n%q\nwant:\n%q", got.String(), want.String())
 	}
@@ -180,7 +180,7 @@ func TestRenderStatBarsDrawsHistory(t *testing.T) {
 		{Time: 3, CPU: ptrPct(95), Mem: ptrPct(40)},
 	}
 	var b bytes.Buffer
-	renderStatBars(&b, nil, nil, nil, nil, history, barLineW)
+	renderStatBars(&b, nil, nil, nil, nil, nil, nil, history, barLineW)
 	lines := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
 	if len(lines) != 2 {
 		t.Fatalf("drew %d lines, want CPU and RAM: %q", len(lines), b.String())
@@ -211,7 +211,7 @@ func TestRenderStatBarsMaxedRowsStopShortOfFull(t *testing.T) {
 		{Time: 2, CPU: ptrPct(100), Mem: ptrPct(100)},
 	}
 	var b bytes.Buffer
-	renderStatBars(&b, nil, nil, nil, nil, history, barLineW)
+	renderStatBars(&b, nil, nil, nil, nil, nil, nil, history, barLineW)
 	out := b.String()
 	if strings.Contains(out, "█") {
 		t.Errorf("a maxed series drew a full block:\n%s", out)
@@ -232,7 +232,7 @@ func TestRenderStatBarsFallsBackPerSeries(t *testing.T) {
 		{Time: 2, CPU: ptrPct(20)},
 	}
 	var b bytes.Buffer
-	renderStatBars(&b, nil, &metrics.MemoryStat{Total: 1000, Used: 300}, nil, nil, history, barLineW)
+	renderStatBars(&b, nil, &metrics.MemoryStat{Total: 1000, Used: 300}, nil, nil, nil, nil, history, barLineW)
 	lines := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
 	if len(lines) != 2 {
 		t.Fatalf("drew %d lines, want 2: %q", len(lines), b.String())
@@ -254,7 +254,7 @@ func TestRenderStatBarsStoppedEngineDrawsHistoryAlone(t *testing.T) {
 		{Time: 2, CPU: ptrPct(20), GPUs: []metrics.HistoryGPU{{Index: 0, Util: 60, Mem: ptrPct(60)}}},
 	}
 	var b bytes.Buffer
-	renderStatBars(&b, nil, nil, nil, nil, history, barLineW)
+	renderStatBars(&b, nil, nil, nil, nil, nil, nil, history, barLineW)
 	lines := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("drew %d lines, want CPU, GPU and GPU mem: %q", len(lines), b.String())
@@ -278,7 +278,7 @@ func TestRenderStatBarsStoppedEngineDrawsHistoryAlone(t *testing.T) {
 		}},
 	}
 	b.Reset()
-	renderStatBars(&b, nil, nil, nil, nil, history, barLineW)
+	renderStatBars(&b, nil, nil, nil, nil, nil, nil, history, barLineW)
 	out := b.String()
 	if !strings.Contains(out, "GPU 0") || !strings.Contains(out, "GPU 1") ||
 		!strings.Contains(out, "GPU 0 mem") || !strings.Contains(out, "GPU 1 mem") {
@@ -289,7 +289,7 @@ func TestRenderStatBarsStoppedEngineDrawsHistoryAlone(t *testing.T) {
 // A memory reading with no total reports 0, not a division by it.
 func TestBarSeriesListMemoryWithoutTotal(t *testing.T) {
 	var b bytes.Buffer
-	renderStatBars(&b, nil, &metrics.MemoryStat{Total: 0, Used: 100}, nil, nil, nil, barLineW)
+	renderStatBars(&b, nil, &metrics.MemoryStat{Total: 0, Used: 100}, nil, nil, nil, nil, nil, barLineW)
 	if !strings.Contains(b.String(), " 0%") || strings.Contains(b.String(), "NaN") {
 		t.Errorf("a memory reading with no total: %q", b.String())
 	}
@@ -303,7 +303,7 @@ func TestRenderStatBarsGPUInOnlySomeSamples(t *testing.T) {
 		{Time: 2, GPUs: []metrics.HistoryGPU{{Index: 1, Util: 90, Mem: ptrPct(80)}}},
 	}
 	var b bytes.Buffer
-	renderStatBars(&b, nil, nil, nil, nil, history, barLineW)
+	renderStatBars(&b, nil, nil, nil, nil, nil, nil, history, barLineW)
 	out := b.String()
 	// Both GPUs are named in the union, so all four series draw.
 	for _, want := range []string{"GPU 0", "GPU 1", "GPU 0 mem", "GPU 1 mem"} {
@@ -324,12 +324,12 @@ func TestRenderStatBarsGPUInOnlySomeSamples(t *testing.T) {
 func TestRenderStatGaugesIgnoresHistory(t *testing.T) {
 	cpu := &metrics.CpuStat{Utilization: 50}
 	var b bytes.Buffer
-	renderStatGauges(&b, cpu, nil, nil, nil, nil)
+	renderStatGauges(&b, cpu, nil, nil, nil, nil, nil, nil)
 	if !strings.Contains(b.String(), " 50%") || strings.Contains(b.String(), "▁") {
 		t.Errorf("gauge drew history or the wrong value: %q", b.String())
 	}
 	b.Reset()
-	renderStatGauges(&b, nil, nil, nil, nil, nil)
+	renderStatGauges(&b, nil, nil, nil, nil, nil, nil, nil)
 	if b.String() != "" {
 		t.Errorf("a stopped engine drew gauges: %q", b.String())
 	}
@@ -348,7 +348,7 @@ func TestRenderStatCombined(t *testing.T) {
 		{Time: 2, CPU: ptrPct(95), Mem: ptrPct(30), GPUs: []metrics.HistoryGPU{{Index: 0, Util: 91, Mem: ptrPct(20)}}},
 	}
 	var b bytes.Buffer
-	renderStatCombined(&b, cpu, mem, gpus, nil, history)
+	renderStatCombined(&b, cpu, mem, gpus, nil, nil, nil, history)
 	lines := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
 	// One line per series, in the bar series' order.
 	if len(lines) != 4 {
@@ -410,7 +410,7 @@ func TestRenderStatCombinedFigureDoesNotShiftTheBar(t *testing.T) {
 	}
 	for _, c := range cases {
 		var b bytes.Buffer
-		renderStatCombined(&b, &metrics.CpuStat{Utilization: c.value}, nil, nil, nil, history)
+		renderStatCombined(&b, &metrics.CpuStat{Utilization: c.value}, nil, nil, nil, nil, nil, history)
 		lines := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
 		if len(lines) != 1 {
 			t.Fatalf("figure %s drew %d lines, want 1: %q", c.figure, len(lines), b.String())
@@ -429,7 +429,7 @@ func TestRenderStatCombinedFigureDoesNotShiftTheBar(t *testing.T) {
 // half of the combined format.
 func TestRenderStatCombinedMemoryWithoutTotal(t *testing.T) {
 	var b bytes.Buffer
-	renderStatCombined(&b, nil, &metrics.MemoryStat{Total: 0, Used: 100}, nil, nil, nil)
+	renderStatCombined(&b, nil, &metrics.MemoryStat{Total: 0, Used: 100}, nil, nil, nil, nil, nil)
 	if !strings.Contains(b.String(), "  0%") || strings.Contains(b.String(), "NaN") {
 		t.Errorf("a memory reading with no total: %q", b.String())
 	}
@@ -442,7 +442,7 @@ func TestRenderStatCombinedWithoutHistory(t *testing.T) {
 	mem := &metrics.MemoryStat{Total: 1000, Used: 300}
 	gpus := []metrics.GpuStat{{Index: 0, Name: "H100", Utilization: 61, MemoryUsed: 80, MemoryTotal: 160}}
 	var b bytes.Buffer
-	renderStatCombined(&b, cpu, mem, gpus, nil, nil)
+	renderStatCombined(&b, cpu, mem, gpus, nil, nil, nil, nil)
 	lines := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
 	blankBar := strings.Repeat(" ", serveBarW)
 	want := []string{
@@ -473,7 +473,7 @@ func TestRenderStatCombinedStoppedEngineDrawsHistoryAlone(t *testing.T) {
 		{Time: 2, CPU: ptrPct(20), Mem: ptrPct(30), GPUs: []metrics.HistoryGPU{{Index: 0, Util: 60, Mem: ptrPct(60)}}},
 	}
 	var b bytes.Buffer
-	renderStatCombined(&b, nil, nil, nil, nil, history)
+	renderStatCombined(&b, nil, nil, nil, nil, nil, nil, history)
 	lines := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
 	if len(lines) != 4 {
 		t.Fatalf("drew %d lines, want CPU, RAM, GPU and GPU mem: %q", len(lines), b.String())
@@ -662,7 +662,7 @@ func TestRenderSpeedRow(t *testing.T) {
 	}
 	bar := strings.Repeat(" ", barLineW-3) + "▂▄▇"
 	var b bytes.Buffer
-	renderStatBars(&b, &metrics.CpuStat{Utilization: 95}, nil, nil, &speed, history, barLineW)
+	renderStatBars(&b, &metrics.CpuStat{Utilization: 95}, nil, nil, &speed, nil, nil, history, barLineW)
 	lines := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
 	line := lines[len(lines)-1]
 	want := "  Speed   " + bar + " 8.50 t/s"
@@ -692,7 +692,7 @@ func TestRenderSpeedRow(t *testing.T) {
 	// burst still sits at the right edge and the figure reads zero — the
 	// row tells what the engine was doing until it stopped.
 	b.Reset()
-	renderStatBars(&b, nil, nil, nil, nil, history, barLineW)
+	renderStatBars(&b, nil, nil, nil, nil, nil, nil, history, barLineW)
 	line = strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")[0]
 	if want := "  Speed   " + bar + " 0.00 t/s"; line != want {
 		t.Errorf("a stopped engine's speed row:\ngot  %q\nwant %q", line, want)
@@ -705,7 +705,7 @@ func TestRenderSpeedRow(t *testing.T) {
 	b.Reset()
 	quiet := append(append([]metrics.HistorySample{}, history...),
 		metrics.HistorySample{Time: 4}, metrics.HistorySample{Time: 5})
-	renderStatBars(&b, nil, nil, nil, nil, quiet, barLineW)
+	renderStatBars(&b, nil, nil, nil, nil, nil, nil, quiet, barLineW)
 	line = strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")[0]
 	if want := "  Speed   " + strings.Repeat(" ", barLineW-5) + "▂▄▇  " + " 0.00 t/s"; line != want {
 		t.Errorf("an engine gone quiet's speed row:\ngot  %q\nwant %q", line, want)
@@ -713,7 +713,7 @@ func TestRenderSpeedRow(t *testing.T) {
 
 	// Neither reading nor history: no row.
 	b.Reset()
-	renderStatBars(&b, &metrics.CpuStat{Utilization: 10}, nil, nil, nil, nil, barLineW)
+	renderStatBars(&b, &metrics.CpuStat{Utilization: 10}, nil, nil, nil, nil, nil, nil, barLineW)
 	if strings.Contains(b.String(), "Speed") {
 		t.Errorf("an engine without speed drew a row: %q", b.String())
 	}
@@ -726,7 +726,7 @@ func TestRenderSpeedRow(t *testing.T) {
 func TestRenderSpeedFigureOnly(t *testing.T) {
 	speed := 12.34
 	var b bytes.Buffer
-	renderStatGauges(&b, nil, nil, nil, &speed, nil)
+	renderStatGauges(&b, nil, nil, nil, &speed, nil, nil, nil)
 	if got := b.String(); got != "  Speed   12.34 t/s\n" {
 		t.Errorf("gauge speed row: %q", got)
 	}
@@ -734,7 +734,7 @@ func TestRenderSpeedFigureOnly(t *testing.T) {
 	// Lapsed but reporting, the gauge-format row says 0.00 rather than
 	// vanishing under a watching eye.
 	b.Reset()
-	renderStatGauges(&b, nil, nil, nil, nil, []metrics.HistorySample{{Time: 1, Speed: ptrPct(4.0)}})
+	renderStatGauges(&b, nil, nil, nil, nil, nil, nil, []metrics.HistorySample{{Time: 1, Speed: ptrPct(4.0)}})
 	if got := b.String(); got != "  Speed   0.00 t/s\n" {
 		t.Errorf("lapsed gauge speed row: %q", got)
 	}
@@ -751,7 +751,7 @@ func TestRenderSpeedFigureOnly(t *testing.T) {
 	} {
 		v := c.value
 		b.Reset()
-		renderStatCombined(&b, nil, nil, nil, &v, nil)
+		renderStatCombined(&b, nil, nil, nil, &v, nil, nil, nil)
 		line := strings.TrimSuffix(b.String(), "\n")
 		want := "  Speed   " + fmt.Sprintf("%-26s", c.want) + strings.Repeat(" ", serveBarW)
 		if line != want {
@@ -761,13 +761,115 @@ func TestRenderSpeedFigureOnly(t *testing.T) {
 
 	// No speed anywhere: neither surface mentions it.
 	b.Reset()
-	renderStatGauges(&b, nil, nil, nil, nil, nil)
+	renderStatGauges(&b, nil, nil, nil, nil, nil, nil, nil)
 	if strings.Contains(b.String(), "Speed") {
 		t.Errorf("no figure still drew a gauge row: %q", b.String())
 	}
 	b.Reset()
-	renderStatCombined(&b, nil, nil, nil, nil, nil)
+	renderStatCombined(&b, nil, nil, nil, nil, nil, nil, nil)
 	if strings.Contains(b.String(), "Speed") {
 		t.Errorf("no figure still drew a combined row: %q", b.String())
+	}
+}
+
+// The Prompt row: the sparkline starts in the bars' column and scales
+// against the true 100% ceiling, the percent figure trails with the
+// estimate marked as one, and the row is drawn only while a current
+// figure stands — a finished prompt is not a row reading 0%.
+func TestRenderPromptRow(t *testing.T) {
+	progress := 22.0
+	eta := 1943.0
+	history := []metrics.HistorySample{
+		{Time: 1, Prompt: ptrPct(3.0)},
+		{Time: 2, Prompt: ptrPct(6.0)},
+		{Time: 3, Prompt: ptrPct(22.0)},
+	}
+	// 3 and 6 percent draw the lightest grade, 22 percent the second:
+	// the heights answer the ceiling, not the window's own maximum.
+	bar := strings.Repeat(" ", barLineW-3) + "▁▁▂"
+	var b bytes.Buffer
+	renderStatBars(&b, &metrics.CpuStat{Utilization: 95}, nil, nil, nil, &progress, &eta, history, barLineW)
+	lines := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
+	line := lines[len(lines)-1]
+	want := "  Prompt  " + bar + " 22% ~32m 23s left"
+	if line != want {
+		t.Fatalf("prompt row:\ngot  %q\nwant %q", line, want)
+	}
+	// The prompt row draws no threshold colour at 22% of its ceiling —
+	// while the 95% CPU row on the same screen is free to be coloured.
+	if strings.Contains(line, "\x1b[") {
+		t.Errorf("the prompt row drew colour: %q", line)
+	}
+	if !strings.Contains(lines[0], "\x1b[") {
+		t.Errorf("the CPU row should still colour: %q", lines[0])
+	}
+
+	// No estimate yet: the percent alone, no time remaining.
+	b.Reset()
+	renderStatBars(&b, nil, nil, nil, nil, &progress, nil, history, barLineW)
+	line = strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")[0]
+	if want := "  Prompt  " + bar + " 22%"; line != want {
+		t.Errorf("prompt row without an estimate:\ngot  %q\nwant %q", line, want)
+	}
+
+	// History alone — the figure has lapsed — draws no row: a finished
+	// prompt has no progress to report.
+	b.Reset()
+	renderStatBars(&b, nil, nil, nil, nil, nil, nil, history, barLineW)
+	if strings.Contains(b.String(), "Prompt") {
+		t.Errorf("a lapsed figure still drew a row: %q", b.String())
+	}
+
+	// The gauge format carries the figure where the gauges start.
+	b.Reset()
+	renderStatGauges(&b, nil, nil, nil, nil, &progress, &eta, nil)
+	if got := b.String(); got != "  Prompt  22% ~32m 23s left\n" {
+		t.Errorf("gauge prompt row: %q", got)
+	}
+
+	// The combined row: gauge half against the ceiling, figure at the
+	// percentage column, sparkline at the sparkline column, estimate
+	// trailing after the bar half.
+	b.Reset()
+	renderStatCombined(&b, nil, nil, nil, nil, &progress, &eta, history)
+	line = strings.TrimSuffix(b.String(), "\n")
+	want = "  Prompt  " + strings.Repeat("█", 4) + strings.Repeat("░", serveGaugeW-4) +
+		"  22% " + strings.Repeat(" ", serveBarW-3) + "▁▁▂" + " ~32m 23s left"
+	if line != want {
+		t.Errorf("combined prompt row:\ngot  %q\nwant %q", line, want)
+	}
+
+	// The table format's prompt line beside the speed line.
+	b.Reset()
+	renderPromptTable(&b, &progress, &eta)
+	if got := b.String(); got != "  prompt:          22% ~32m 23s left\n" {
+		t.Errorf("table prompt line: %q", got)
+	}
+	b.Reset()
+	renderPromptTable(&b, nil, nil)
+	if got := b.String(); got != "" {
+		t.Errorf("no figure drew a table line: %q", got)
+	}
+}
+
+// A gap in the history — a tick that saw no progress figure — draws blank
+// at its own column, and a window wider than the draw pools by maximum,
+// so a single high point survives the pooling.
+func TestPromptBlockGapsAndPooling(t *testing.T) {
+	points := []*float64{ptrPct(10), nil, ptrPct(90)}
+	if got := promptBlock(points, 5); got != "  ▁ ▇" {
+		t.Errorf("promptBlock with a gap: %q", got)
+	}
+	// Eight samples into three columns: the last column takes the newest
+	// sample whatever the split's rounding says.
+	many := []*float64{ptrPct(10), ptrPct(20), ptrPct(30), ptrPct(40), ptrPct(50), ptrPct(60), ptrPct(70), ptrPct(100)}
+	if got := promptBlock(many, 3); got != "▂▄▇" {
+		t.Errorf("promptBlock pooled: %q", got)
+	}
+	if got := promptGaugeBlock(100, 10); got != strings.Repeat("█", 10) {
+		t.Errorf("promptGaugeBlock at 100: %q", got)
+	}
+	if got := promptGaugeBlock(25, 10); got != "██░░░░░░░░" {
+		t.Errorf("promptGaugeBlock at 25: %q", got)
 	}
 }

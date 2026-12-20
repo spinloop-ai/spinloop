@@ -63,12 +63,13 @@ type Daemon struct {
 	// CLI at construction time.
 	Version string
 
-	act    activity
-	sample engineSample
-	ready  readiness
-	hist   systemHistory
-	system systemSample
-	speed  engineSpeed
+	act      activity
+	sample   engineSample
+	ready    readiness
+	hist     systemHistory
+	system   systemSample
+	speed    engineSpeed
+	progress promptProgress
 
 	mu          sync.Mutex
 	runner      string
@@ -271,6 +272,7 @@ func (d *Daemon) StartEngine() error {
 	d.system.forget()
 	d.hist.clear()
 	d.speed.forget()
+	d.progress.forget()
 	// The engine's account of itself — its generation rate — is read from
 	// the output the supervisor is about to capture. Wired before the start:
 	// the supervisor builds its capture sink as it launches, and a hook set
@@ -488,6 +490,12 @@ func (d *Daemon) Metrics(ctx context.Context) metrics.Stats {
 		// counter block says how much it has generated; this line answers
 		// how fast, and a quiet engine has no answer.
 		stats.Speed = d.speed.current(d.now(), d.speedStaleAfter())
+		// The engine's account of how far through its prompt it is, if it
+		// has printed one this close to now. A finished prompt lapses the
+		// figure just as a quiet engine lapses the speed: the counters
+		// say how much it has done; this line answers how far through it
+		// is, and an engine between prompts has no answer.
+		stats.PromptProgress, stats.PromptEtaSeconds = d.progress.current(d.now(), d.speedStaleAfter())
 		stats.Ready = d.readinessField()
 	}
 	// Outside the running branch, so a stopped or crashed engine still reports

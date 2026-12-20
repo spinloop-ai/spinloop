@@ -82,6 +82,7 @@ func (d *Daemon) ObserveEngineLine(line string) {
 	if v, ok := metrics.ParseGenerationSpeed(line); ok {
 		d.speed.observe(v, d.now())
 	}
+	d.observeProgress(line)
 }
 
 // speedStaleAfter is how long a current speed figure stands without a new

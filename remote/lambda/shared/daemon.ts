@@ -46,6 +46,22 @@ export interface DaemonMetrics {
    * engine that prints no rate, and a daemon that predates the field.
    */
   speed?: number;
+  /**
+   * How far through a prompt the engine is, as a percent (0–100), parsed by
+   * the daemon from the progress lines its output carried — llama.cpp's
+   * print_timing `prompt processing` figure today. Present only while the
+   * engine runs and has printed a figure since the last sampling tick:
+   * absent for a stopped or quiet engine, an engine that prints no
+   * progress, and a daemon that predates the field.
+   */
+  promptProgress?: number;
+  /**
+   * The estimated time remaining to complete the prompt, in seconds, from
+   * how fast the progress fraction has been advancing. Present only
+   * alongside `promptProgress` and once two observations have established
+   * a rate of advance.
+   */
+  promptEtaSeconds?: number;
   errors?: string[];
   /**
    * The same activity pair `/v1/status` reports, from the same record on the
