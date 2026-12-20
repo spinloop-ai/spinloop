@@ -97,6 +97,7 @@ nav:
   - Maintainer:
     - Development: maintainer/development.md
     - Implementation notes: maintainer/internals.md
+    - Cloud factory architecture: maintainer/factory-cloud-architecture.md
   - GitHub: https://github.com/spinloop-ai/spinloop
 
 copyright: spinloop
