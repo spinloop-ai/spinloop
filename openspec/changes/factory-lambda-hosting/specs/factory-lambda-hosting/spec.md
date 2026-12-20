@@ -52,14 +52,14 @@ The factory stack SHALL create a missing DynamoDB table with string `ns` and `k`
 
 ### Requirement: Hosted configuration is restricted
 
-Hosted deployment SHALL require `state.store: dynamodb`, `workspace.store: s3`, and a container dispatch/runtime configuration. It SHALL refuse file state, bare dispatch, a local workspace store, or missing runtime prerequisites before making changes. It SHALL NOT require AgentCore.
+Hosted deployment SHALL require `state.store: dynamodb`, `workspace.store: s3`, and `dispatch: fargate`. It SHALL refuse file state, any other dispatch value, a local workspace store, or missing runtime prerequisites before making changes.
 
 #### Scenario: A local dispatch is refused
-- **WHEN** the operator deploys with bare dispatch or a local workspace store
-- **THEN** the command fails naming the field and the hosted requirement, and creates nothing
+- **WHEN** the operator deploys with bare, docker or agentcore dispatch, or a local workspace store
+- **THEN** the command fails naming `dispatch` and the accepted hosted backend `fargate`, and creates nothing
 
 #### Scenario: Missing runtime prerequisites are refused
-- **WHEN** the configured container runtime has no deployable task definition or required workspace store
+- **WHEN** the configured Fargate runtime has no deployable task definition or required workspace store
 - **THEN** the command fails naming the missing prerequisite and the fix, and creates nothing
 
 ### Requirement: The API uses durable state

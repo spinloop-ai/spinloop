@@ -2,7 +2,7 @@
 
 ## 1. Hosted configuration and API entrypoint
 
-- [ ] 1.1 Add hosted configuration validation for DynamoDB state, S3 workspaces and container runtime prerequisites; verify invalid combinations fail before deployment with `go test ./internal/factory ./cmd/spinloop`
+- [ ] 1.1 Add hosted configuration validation for DynamoDB state, S3 workspaces and `dispatch: fargate` prerequisites; verify invalid combinations fail before deployment with `go test ./internal/factory ./cmd/spinloop`
 - [ ] 1.2 Add the distinct factory Lambda marker and API entrypoint dispatch ahead of the gateway marker; verify entrypoint tests show no gateway handler or local listener is started
 
 ## 2. Durable API and event-driven dispatch

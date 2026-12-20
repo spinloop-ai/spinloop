@@ -34,7 +34,7 @@ The outbox change is read through DynamoDB Streams and delivered by an EventBrid
 
 ### 3. Fargate supervisors share the container architecture with Docker
 
-The hosted execution model uses ECS Fargate one-shot supervisor tasks rather than Lambda for agents. The supervisor owns the harness process, its stdout/stderr, workspace and conditional state transitions. Docker and Fargate are runtime adapters behind the same container launch, recovery and log contract; the foreground Docker backend keeps its local daemon semantics. AgentCore remains a separate managed-harness backend and is not required for hosted deployment.
+The hosted execution model uses `dispatch: fargate` and ECS Fargate one-shot supervisor tasks rather than Lambda for agents. The supervisor owns the harness process, its stdout/stderr, workspace and conditional state transitions. Docker and Fargate are runtime adapters behind the same container launch, recovery and log contract; the foreground Docker backend keeps its local daemon semantics. AgentCore remains a separate managed-harness backend and is not required for hosted deployment.
 
 ### 4. CDK owns the stack; the Go SDK owns runtime access
 
@@ -63,4 +63,4 @@ The Function URL has `authType: NONE`; the factory bearer token is the only call
 
 ## Migration Plan
 
-Existing foreground `factory.yaml` files need no migration: absent `state:` remains file state, and the foreground command is unchanged. A hosted deployment starts with an explicit DynamoDB state configuration, an S3 workspace store and container runtime prerequisites. Rollback is `spinloop factory destroy`, which removes the hosted compute while retaining durable state; redeployment uses the same stack and namespace. The outbox reconciler is delivered separately in #362.
+Existing foreground `factory.yaml` files need no migration: absent `state:` remains file state, and the foreground command is unchanged. A hosted deployment starts with an explicit DynamoDB state configuration, an S3 workspace store and `dispatch: fargate` with its runtime prerequisites. Rollback is `spinloop factory destroy`, which removes the hosted compute while retaining durable state; redeployment uses the same stack and namespace. The outbox reconciler is delivered separately in #362.

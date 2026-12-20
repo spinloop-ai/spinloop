@@ -71,8 +71,8 @@ flowchart LR
   dispatches, and re-dispatch them with idempotent execution and per-item
   fencing or leases.
 - **Docker and Fargate share the container contract.** The supervisor shares
-  launch, recovery, workspace and log semantics behind runtime adapters. Fargate
-  is the hosted runtime for this change; AgentCore remains a separate backend.
+  launch, recovery, workspace and log semantics behind runtime adapters. The
+  hosted backend is explicitly `dispatch: fargate`; AgentCore remains separate.
 - **Supervisors own execution.** A supervisor stays alive to collect harness
   stdout/stderr and update state. ECS Fargate avoids Lambda's invocation limit;
   Lambda is used only for the API hop.
