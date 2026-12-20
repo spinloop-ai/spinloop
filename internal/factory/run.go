@@ -15,11 +15,13 @@ var stopGrace = 5 * time.Second
 var tickInterval = 2 * time.Second
 
 // Config is what the loop runs on: the gateway it names in its failures,
-// the items file it works, the gateway's health it checks, the limits its
-// items are admitted under, and the launcher that starts an admitted item's
-// harness.
+// the backlog it works, the gateway's health it checks, the limits its
+// items are admitted under, and the launcher that starts an admitted
+// item's harness.
 type Config struct {
-	Gateway   string
+	Gateway string
+	// ItemsPath is where the loop opens the file state when it is given
+	// no WorkList — the command's path. Ignored when WorkList stands.
 	ItemsPath string
 	// Health is the run's one contact with the fleet: whether the gateway
 	// it dispatches to answers. Checked before the first pass and on each
@@ -75,11 +77,12 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	wl := cfg.WorkList
 	if wl == nil {
+		backlog := &fileBacklog{path: cfg.ItemsPath}
 		store, err := OpenStore(cfg.ItemsPath)
 		if err != nil {
 			return err
 		}
-		wl, err = NewWorkList(cfg.ItemsPath, store, cfg.Dispatcher, cfg.Gateway, cfg.Workflows, log)
+		wl, err = NewWorkList(backlog, store, cfg.Dispatcher, cfg.Gateway, cfg.Workflows, log)
 		if err != nil {
 			return err
 		}

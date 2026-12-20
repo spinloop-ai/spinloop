@@ -26,19 +26,21 @@ type flight struct {
 	stepDef WorkflowStep
 }
 
-// WorkList is the work the factory is working: the items the items file
-// carries, in the file's order, the run's record for each, the children the
-// run has launched, and the store the records and the logs live in — under
-// one lock, so the run's pass and the work list API's operations are
-// functions on the same state and cannot race each other over the files.
+// WorkList is the work the factory is working: the backlog's items, in
+// order, the run's record for each, the children the run has launched,
+// and the store the records and the logs live in — under one lock, so
+// the run's pass and the work list API's operations are functions on the
+// same state and cannot race each other over it. The backlog and the
+// store are the state's seams: the run works the same list whether it
+// stands beside the items file or in one namespace of a table.
 type WorkList struct {
 	mu sync.Mutex
 
-	itemsPath string
-	store     Store
-	dispatch  Launcher
-	gateway   string
-	log       *slog.Logger
+	backlog  Backlog
+	store    Store
+	dispatch Launcher
+	gateway  string
+	log      *slog.Logger
 
 	// workflows are the definitions read from workflows.yaml at startup and
 	// held for the run: an item naming a workflow runs the steps these
@@ -83,22 +85,16 @@ type WorkList struct {
 	// cannot launch a second agent into the same directory while the first
 	// is still exiting.
 	stopping map[string]bool
-
-	// lastMod and lastSize are the items file's mtime and size the last
-	// read saw: a change to either is a re-read.
-	lastMod  time.Time
-	lastSize int64
 }
 
-// NewWorkList reads the work a run works from: the items file's items, the
-// record the store keeps, factory.yaml's workflow definitions, and the file's
-// last-modified facts the re-read checks against. The store's lock is the one
-// it took opening.
-func NewWorkList(itemsPath string, store Store, dispatch Launcher, gateway string, workflows map[string][]WorkflowStep, log *slog.Logger) (*WorkList, error) {
+// NewWorkList reads the work a run works from: the backlog's items, the
+// record the store keeps, factory.yaml's workflow definitions. The
+// store's lease or lock is the one it took opening.
+func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string, workflows map[string][]WorkflowStep, log *slog.Logger) (*WorkList, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	items, err := LoadItems(itemsPath)
+	items, err := backlog.Load()
 	if err != nil {
 		return nil, err
 	}
@@ -106,8 +102,8 @@ func NewWorkList(itemsPath string, store Store, dispatch Launcher, gateway strin
 	if err != nil {
 		return nil, err
 	}
-	wl := &WorkList{
-		itemsPath: itemsPath,
+	return &WorkList{
+		backlog:   backlog,
 		store:     store,
 		dispatch:  dispatch,
 		gateway:   gateway,
@@ -119,11 +115,7 @@ func NewWorkList(itemsPath string, store Store, dispatch Launcher, gateway strin
 		inflight:  map[string]*flight{},
 		results:   make(chan result),
 		stopping:  map[string]bool{},
-	}
-	if fi, err := os.Stat(itemsPath); err == nil {
-		wl.lastMod, wl.lastSize = fi.ModTime(), fi.Size()
-	}
-	return wl, nil
+	}, nil
 }
 
 // WithBaseDir sets factory.yaml's own baseDir — see dispatchConfig's
@@ -218,6 +210,15 @@ func (w *WorkList) run(ctx context.Context, cfg Config) error {
 
 		suppressed := w.consumeAborts()
 
+		// Hold the lease for another pass. A lease lost is a second
+		// factory that now sees this work as its own backlog to work:
+		// one of the two must stop, and it is the one that lost — it
+		// ends the way a clean interrupt does, and the error says so.
+		if err := w.store.Renew(); err != nil {
+			w.shutdown()
+			return err
+		}
+
 		if err := cfg.Health.Healthy(ctx); err != nil {
 			if ctx.Err() != nil {
 				// The check failed because the interrupt cancelled it, not
@@ -248,24 +249,23 @@ func (w *WorkList) run(ctx context.Context, cfg Config) error {
 	}
 }
 
-// refreshItems re-reads the items file where its mtime or size has changed:
-// a new item enters the backlog, and an item dropped from it keeps its
-// recorded end. The read is outside the lock; the view it returns goes in
-// under it.
+// refreshItems re-reads the backlog where it has changed: a new item
+// enters the backlog, and an item dropped from it keeps its recorded end.
+// The read is outside the lock; the view it returns goes in under it.
 func (w *WorkList) refreshItems() error {
-	fi, err := os.Stat(w.itemsPath)
+	changed, err := w.backlog.Changed()
 	if err != nil {
-		return fmt.Errorf("reading the work items file: %v", err)
+		return err
 	}
-	if fi.ModTime().Equal(w.lastMod) && fi.Size() == w.lastSize {
+	if !changed {
 		return nil
 	}
-	items, err := LoadItems(w.itemsPath)
+	items, err := w.backlog.Load()
 	if err != nil {
 		return err
 	}
 	// The re-read resolves through the run's rules before the view
-	// changes: the file may author no model, and an item the run cannot
+	// changes: the backlog may author no model, and an item the run cannot
 	// name is refused the re-read rather than admitted to fail later.
 	if err := w.resolveItems(items); err != nil {
 		return err
@@ -274,20 +274,20 @@ func (w *WorkList) refreshItems() error {
 	w.items = items
 	w.written = authoredModels(items)
 	w.mu.Unlock()
-	w.lastMod, w.lastSize = fi.ModTime(), fi.Size()
 	return nil
 }
 
-// consumeAborts takes up every marker standing beside the file: the marked
-// item's agent stopped the way a clean interrupt stops it — the record and
-// the flight gone, the state saved, the stop, the grace, the hard end — and
-// the marker removed when the child has ended, the id returned so the pass
-// that took it up does not re-admit it. A marker for an item not in flight
-// is taken up alone: the ask is consumed, and nothing else changes.
+// consumeAborts takes up every abort ask standing on the state: the
+// marked item's agent stopped the way a clean interrupt stops it — the
+// record and the flight gone, the state saved, the stop, the grace, the
+// hard end — and the ask consumed when the child has ended, the id
+// returned so the pass that took it up does not re-admit it. A marker for
+// an item not in flight is taken up alone: the ask is consumed, and
+// nothing else changes.
 func (w *WorkList) consumeAborts() map[string]bool {
-	ids, err := AbortsPending(w.itemsPath)
+	ids, err := w.backlog.PendingAborts()
 	if err != nil {
-		w.log.Error("reading the abort markers", slog.String("error", err.Error()))
+		w.log.Error("reading the abort asks", slog.String("error", err.Error()))
 		return nil
 	}
 	suppressed := map[string]bool{}
@@ -309,7 +309,9 @@ func (w *WorkList) consumeAborts() map[string]bool {
 			w.mu.Unlock()
 			suppressed[id] = true
 		}
-		os.Remove(filepath.Join(abortsDirFor(w.itemsPath), id))
+		if err := w.backlog.TakeAbort(id); err != nil {
+			w.log.Error("consuming the abort ask", slog.String("item", id), slog.String("error", err.Error()))
+		}
 	}
 	return suppressed
 }
@@ -453,12 +455,21 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 		if st.StartedAt == "" {
 			st.StartedAt = now
 		}
+		// The agent's identity goes into the durable record with the
+		// launch, not just the log: a crash takes the factory's watch,
+		// not the session's turn, and the recovery of an interrupted item
+		// names where its agent may still be working.
+		st.Session = sessionID
 		if item.Workflow != "" {
 			steps[stepIdx] = StepState{Name: stepDef.Name, State: StepRunning, StartedAt: now}
 			st.Steps = steps
 		}
 		syncStep(&st)
 		w.records[item.ID] = st
+		// The record is saved with the launch, before the next thing that
+		// can go wrong: a crashed pass must never be able to leave an
+		// agent working under a record that does not say so.
+		w.saveLocked()
 		attrs := []any{slog.String("item", item.ID), slog.String("model", item.Model)}
 		if stepDef.Name != "" {
 			attrs = append(attrs, slog.String("step", stepDef.Name))
@@ -635,6 +646,9 @@ func (w *WorkList) finishStepLocked(fl *flight, stepErr error, now string) {
 		}
 	}
 	w.appendStepOutputLocked(fl.item, fl.stepDef.Name)
+	// The step's agent has ended its turn: the session it ran under goes
+	// with it, and the next step's launch carries its own.
+	st.Session = ""
 	note := fmt.Sprintf("step %q done", fl.stepDef.Name)
 	switch {
 	case stepErr != nil:
@@ -669,28 +683,18 @@ func (w *WorkList) finishStepLocked(fl *flight, stepErr error, now string) {
 // Best-effort: a step whose output cannot be read or appended keeps its own
 // file, and the run goes on. The caller holds the lock.
 func (w *WorkList) appendStepOutputLocked(item Item, stepName string) {
-	data, err := os.ReadFile(w.store.StepLogPath(item.ID, stepName))
+	data, ok, err := w.store.ReadStepLog(item.ID, stepName)
 	if err != nil {
-		if !os.IsNotExist(err) {
-			w.log.Error("reading the step's kept output",
-				slog.String("item", item.ID),
-				slog.String("step", stepName),
-				slog.String("error", err.Error()))
-		}
-		return
-	}
-	if len(data) == 0 {
-		return
-	}
-	f, err := os.OpenFile(w.store.LogPath(item.ID), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		w.log.Error("appending the step's output to the item's log",
+		w.log.Error("reading the step's kept output",
 			slog.String("item", item.ID),
+			slog.String("step", stepName),
 			slog.String("error", err.Error()))
 		return
 	}
-	defer f.Close()
-	if _, err := f.Write(data); err != nil {
+	if !ok || data == "" {
+		return
+	}
+	if err := w.store.AppendLog(item.ID, []byte(data)); err != nil {
 		w.log.Error("appending the step's output to the item's log",
 			slog.String("item", item.ID),
 			slog.String("error", err.Error()))
@@ -726,14 +730,14 @@ func (w *WorkList) rewriteItemCopyLocked(item Item) {
 // a fault. The caller holds the lock.
 func (w *WorkList) assembledLogLocked(id string) (string, bool, error) {
 	var b strings.Builder
-	if data, err := os.ReadFile(w.store.LogPath(id)); err == nil {
-		b.Write(data)
-	} else if !os.IsNotExist(err) {
-		return "", false, fmt.Errorf("reading the output kept for item %q: %v", id, err)
+	if data, ok, err := w.store.ReadLog(id); err != nil {
+		return "", false, err
+	} else if ok {
+		b.WriteString(data)
 	}
 	if fl, running := w.inflight[id]; running && fl.stepDef.Name != "" {
-		if data, err := os.ReadFile(w.store.StepLogPath(id, fl.stepDef.Name)); err == nil {
-			b.Write(data)
+		if data, ok, err := w.store.ReadStepLog(id, fl.stepDef.Name); err == nil && ok {
+			b.WriteString(data)
 		}
 	}
 	text := b.String()
@@ -751,10 +755,16 @@ func (w *WorkList) save() {
 	w.saveLocked()
 }
 
-// saveLocked writes the records, the caller holding the lock.
+// saveLocked writes the records, the caller holding the lock, and pushes
+// whatever the logs gained to the durable mirror: the state and the story
+// of the attempt move together, so a restart — here or anywhere — reads
+// both at the same moment.
 func (w *WorkList) saveLocked() {
 	if err := w.store.Save(w.records); err != nil {
 		w.log.Error("saving the state", slog.String("error", err.Error()))
+	}
+	if err := w.store.Sync(); err != nil {
+		w.log.Error("mirroring the kept logs", slog.String("error", err.Error()))
 	}
 }
 
@@ -848,21 +858,14 @@ func (w *WorkList) Log(id string) (string, bool, error) {
 		return "", false, &errMissing{msg: fmt.Sprintf("the items file carries no item with id %q", id)}
 	}
 	it, _ := w.itemByIDLocked(id)
+	w.mu.Unlock()
 	if it.Workflow != "" {
+		w.mu.Lock()
 		text, ok, err := w.assembledLogLocked(id)
 		w.mu.Unlock()
 		return text, ok, err
 	}
-	path := w.store.LogPath(id)
-	w.mu.Unlock()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", false, nil
-		}
-		return "", false, fmt.Errorf("reading the output kept for item %q: %v", id, err)
-	}
-	return string(data), true, nil
+	return w.store.ReadLog(id)
 }
 
 // Add puts an item in the items file and the backlog: the file's validation
@@ -902,7 +905,7 @@ func (w *WorkList) Add(item Item) error {
 		kept = append(kept, w.fileItemOf(it))
 	}
 	kept = append(kept, f)
-	if err := writeItemsFile(w.itemsPath, kept); err != nil {
+	if err := w.backlog.PutAll(kept); err != nil {
 		return err
 	}
 	if warn != "" {
@@ -938,7 +941,7 @@ func (w *WorkList) SetPriority(id string, priority int) error {
 	for _, it := range kept {
 		files = append(files, w.fileItemOf(it))
 	}
-	if err := writeItemsFile(w.itemsPath, files); err != nil {
+	if err := w.backlog.PutAll(files); err != nil {
 		return err
 	}
 	w.items = kept
@@ -973,20 +976,19 @@ func (w *WorkList) Remove(id string) error {
 	for _, it := range kept {
 		files = append(files, w.fileItemOf(it))
 	}
-	if err := writeItemsFile(w.itemsPath, files); err != nil {
+	if err := w.backlog.PutAll(files); err != nil {
 		return err
 	}
 	w.items = kept
 	delete(w.records, id)
 	w.saveLocked()
 	w.log.Info("item removed", slog.String("item", id))
-	// The kept output goes with it; an item that wrote none has no file.
-	os.Remove(w.store.LogPath(id))
-	// A workflow item's step logs go with it too: the item's own log
-	// directory under the logs directory, holding every step's latest
-	// attempt. A plain item has none — RemoveAll of a directory that is
-	// not there is a silent no-op.
-	os.RemoveAll(filepath.Join(filepath.Dir(w.store.LogPath(id)), id))
+	// The kept output goes with it: the canonical file, the step
+	// directory, and the durable mirrors alike. An item that wrote none
+	// has no file, and the delete says nothing.
+	if err := w.store.DeleteLogs(id); err != nil {
+		w.log.Error("removing the kept output", slog.String("item", id), slog.String("error", err.Error()))
+	}
 	dir := ResolveItemDir(w.baseDir, removed.Dir)
 	// The docker backend's scoped config goes with it too — a config
 	// subdirectory of the item's own directory, left behind by the item's
@@ -1148,28 +1150,34 @@ func backToBacklogLocked(st ItemState, stepName string) ItemState {
 	st.State = StateBacklog
 	st.Why = ""
 	st.EndedAt = ""
+	st.Session = ""
 	syncStep(&st)
 	return st
 }
 
 // note appends one state-change line about an item to its kept logs: the
-// canonical log beside the items file always, and the item's own directory
-// copy where it already stands — the copy is written when the agent ends, so
-// a note made before the first end finds none, and one made after keeps the
-// two in step. A note's failure is logged to the run's own log and changes
-// nothing else: the notes are best-effort, and an item's outcome stands
-// without them. The caller holds the lock, so two notes can never interleave
-// with each other — however they interleave with the agent's own writes,
-// which is the point.
+// store's canonical log always — through the store, so a state whose
+// logs mirror elsewhere carries the note into the durable copy and never
+// over it — and the item's own directory copy where it already stands;
+// the copy is written when the agent ends, so a note made before the first
+// end finds none, and one made after keeps the two in step. A note's
+// failure is logged to the run's own log and changes nothing else: the
+// notes are best-effort, and an item's outcome stands without them. The
+// caller holds the lock, so two notes can never interleave with each
+// other — however they interleave with the agent's own writes, which is
+// the point.
 func (w *WorkList) note(item Item, message string) {
-	paths := []string{w.store.LogPath(item.ID)}
-	if copy := ItemLogFile(ResolveItemDir(w.baseDir, item.Dir)); isExistingFile(copy) {
-		paths = append(paths, copy)
-	}
-	if err := noteState(item.ID, message, paths...); err != nil {
+	if err := w.store.AppendLog(item.ID, []byte(noteLine(item.ID, message))); err != nil {
 		w.log.Error("noting the state change in the item's log",
 			slog.String("item", item.ID),
 			slog.String("error", err.Error()))
+	}
+	if copy := ItemLogFile(ResolveItemDir(w.baseDir, item.Dir)); isExistingFile(copy) {
+		if err := noteState(item.ID, message, copy); err != nil {
+			w.log.Error("noting the state change in the item's own copy",
+				slog.String("item", item.ID),
+				slog.String("error", err.Error()))
+		}
 	}
 }
 
@@ -1235,6 +1243,10 @@ type ItemView struct {
 	// StartedAt and EndedAt are the record's, RFC 3339.
 	StartedAt string `json:"startedAt,omitempty"`
 	EndedAt   string `json:"endedAt,omitempty"`
+	// Session is the agent's identity where the record names one: the
+	// AgentCore session an in-flight item runs under. Empty for backends
+	// with no session beyond the factory host.
+	Session string `json:"session,omitempty"`
 	// Step is the step a workflow item is on: the step in flight where one
 	// runs, the next pending step otherwise. Empty where the item names no
 	// workflow.

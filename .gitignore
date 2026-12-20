@@ -12,6 +12,13 @@
 # 15MB executable sitting untracked in the working tree.
 /examples/fleet-docker/.spinloop-test-bin
 
+# The binaries and sandbox examples/factory-state/run-tests.sh builds and
+# drives against the emulated AWS.
+/examples/factory-state/.spinloop-test-bin
+/examples/factory-state/.provision-bin
+/examples/factory-state/.stubgateway-bin
+/examples/factory-state/.state-sandbox/
+
 # Coverage artefacts
 coverage.out
 coverage.html
