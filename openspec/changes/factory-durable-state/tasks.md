@@ -1,8 +1,8 @@
-# Tasks: durable factory workload
+# Tasks: durable factory state
 
 ## Configuration
 
-- [x] Add `WorkloadConfig` (`store`, `table`, `namespace`, `logs-bucket`,
+- [x] Add `StateConfig` (`store`, `table`, `namespace`, `logs-bucket`,
   `logs-prefix`, `scratch`) to `factoryconfig.go` with `StoreName()` and
   `LogPrefix()` defaults resolved
 - [x] Validate the section at load: unknown store, dynamodb without
@@ -10,19 +10,19 @@
   and the fix
 - [x] Wire validation into `LoadFactoryConfig`
 
-## Workload seams
+## State seams
 
 - [x] Define `Backlog` (Load/Changed/PutAll/PendingAborts/AskAbort/
-  TakeAbort) and `OpenedWorkload` (Backlog/Store/Addr/LogsMirror) in
-  `workload.go`
+  TakeAbort) and `OpenedState` (Backlog/Store/Addr/LogsMirror) in
+  `backlog.go`
 - [x] Implement `fileBacklog` over the items file, reusing the existing
   atomic rewrite and abort-marker primitives
-- [x] `OpenWorkload` resolving the backend from the section; absent
-  section opens the file workload
+- [x] `OpenState` resolving the backend from the section; absent
+  section opens the file state
 - [x] Extend `Store` with ReadLog/ReadStepLog/AppendLog/DeleteLogs/Sync/
   Renew; file store implements them (Sync/Renew no-ops)
 
-## Shared workload: DynamoDB
+## Shared state: DynamoDB
 
 - [x] `dynamoTable` seam with lease verbs (acquire/renew/release) beside
   the plain row verbs; AWS implementation building the expressions
@@ -38,7 +38,7 @@
 - [x] Scratch defaulting to a namespace-sanitised directory under the
   temporary root
 
-## Shared workload: S3 log mirror
+## Shared state: S3 log mirror
 
 - [x] `logObjectStore` seam (fetch/put/deletePrefix) with `newLogObjects`
   resolving the real one behind a startup verify
@@ -60,9 +60,9 @@
 
 ## Command
 
-- [x] `factory run` opens the workload last, after every local check and
+- [x] `factory run` opens the state last, after every local check and
   the workspace probe; workflow validation against the loaded backlog
-- [x] Banner names the workload address and the log mirror
+- [x] Banner names the state address and the log mirror
 - [x] Items entered through the backlog, not a pre-read file
 
 ## Tests
@@ -75,30 +75,30 @@
 - [x] Records recovery parity on open: interrupted plain names session,
   workflow resumes at step
 - [x] Mirror tests: sync pushes, new host reads, append materialises,
-  removal empties both halves; no-bucket workload reads scratch alone
+  removal empties both halves; no-bucket state reads scratch alone
 - [x] Section validation and file-backlog change tests
 - [x] Full suite green with coverage held at or above 80%
 
 ## Docs
 
-- [x] Factory configuration reference: the `workload:` section, keys,
+- [x] Factory configuration reference: the `state:` section, keys,
   defaults, and the operator's standing-up duties (table shape, bucket,
   grants)
-- [x] `docs/maintainer/internals.md`: the workload seams, the lease's
+- [x] `docs/maintainer/internals.md`: the state seams, the lease's
   heartbeat, and the materialise-before-append rule
 - [x] `AGENTS.md`: layout line for `internal/factory` naming the
-  workload stores
+  state stores
 
 ## End to end (second increment: the wire's rehearsal)
 
-- [x] `examples/factory-durable/`: ministack stands DynamoDB and S3, a
+- [x] `examples/factory-state/`: ministack stands DynamoDB and S3, a
   stub gateway and stub agents; seven scenes — absent-table refusal,
   backlog through rows, stranger refused by name, crash, lapse, take;
   cold-host recovery and its appended note, a new attempt's write, the
   lease given back
 - [x] `provision` helper: the operator's stand-up and read verbs, and
   the rows and objects an earlier host leaves
-- [x] CI `durable-integration` job — the same script, run by hand or by
+- [x] CI `state-integration` job — the same script, run by hand or by
   CI, never a path that drifts
 - [x] Fix what the wire exposed: unused expression parts in the lease
   writes (a 400 at the first heartbeat), renewals bounded to their term,

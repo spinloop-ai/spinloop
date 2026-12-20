@@ -1,4 +1,4 @@
-// Command stubgateway is the fake gateway of the durable-workload example:
+// Command stubgateway is the fake gateway of the durable-state example:
 // enough of the OpenAI surface for a factory run to start (health), admit
 // items whose models the run resolves locally, and let a stub agent's
 // inference arrive (chat completions). It knows nothing of fleets or nodes;

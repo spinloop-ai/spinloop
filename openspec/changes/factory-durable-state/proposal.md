@@ -1,4 +1,4 @@
-# Durable factory workload
+# Durable factory state
 
 ## Why
 
@@ -16,7 +16,7 @@ this, because an invocation is a process that dies by design.
 
 ## What Changes
 
-- A `workload:` section in `factory.yaml` says where a run's work stands,
+- A `state:` section in `factory.yaml` says where a run's work stands,
   on independent axes: `store: file | dynamodb` for the backlog, the
   records, the abort asks and the lease; `logs-bucket`/`logs-prefix` to
   keep the logs durably mirrored; `scratch` for the local paths launchers
@@ -27,14 +27,14 @@ this, because an invocation is a process that dies by design.
   asks and the single-writer lease stand in one namespace of one
   DynamoDB table the operator owns; the factory creates nothing and an
   unreachable table is a startup refusal naming its shape and the fix.
-  The lease replaces the pid lock for shared workloads: a conditional
+  The lease replaces the pid lock for shared states: a conditional
   heartbeat every pass, a second opener refused naming its holder, a lost
   heartbeat ending the run naming the new holder, and a lapsed lease
   acquirable without waiting.
 - The kept logs stay files for the launchers — in `scratch` — but every
   state save mirrors what changed to `s3://logs-bucket/logs-prefix/`,
   reads fall back to the mirror where the scratch has never held the log,
-  and appends materialise from it first, so a workload opened on a new
+  and appends materialise from it first, so a state opened on a new
   host still answers any item's output and never writes over words it
   never saw.
 - A launched agent's session id goes into the durable record with the
@@ -50,7 +50,7 @@ this, because an invocation is a process that dies by design.
 
 ### New Capabilities
 
-- `factory-workload-stores`: where a factory run's work stands — the
+- `factory-state-stores`: where a factory run's work stands — the
   backlog, the records, the abort asks, the lease and the logs — as
   files beside the items file (the default, unchanged) or as one
   namespace of a DynamoDB table with an S3 log mirror.
@@ -59,18 +59,18 @@ this, because an invocation is a process that dies by design.
 
 - `fleet-factory`: the command's startup, the backlog's grammar, where
   the output is kept and its session, the state and its recovery, the
-  abort ask, and the state-change notes all speak of the workload rather
+  abort ask, and the state-change notes all speak of the state rather
   than the items file wherever the file had stood in for "where the work
   is".
 
 ## Impact
 
-- `internal/factory`: new `workload.go` (the `Backlog`/workload seams and
-  the file implementations) and `workload_dynamodb.go` /
-  `workload_logs_s3.go` (the table and mirror behind a fakeable client
+- `internal/factory`: new `backlog.go` (the `Backlog`/state seams and
+  the file implementations) and `state_dynamodb.go` /
+  `state_logs_s3.go` (the table and mirror behind a fakeable client
   seam); `factoryconfig.go` gains the section; `state.go`, `worklist.go`,
   `workfile.go` and `run.go` speak through the seams.
-- `cmd/spinloop/factory.go`: startup opens the workload where the section
+- `cmd/spinloop/factory.go`: startup opens the state where the section
   says, last among the startup questions; the banner names it.
 - Dependencies: `aws-sdk-go-v2/service/dynamodb` (the S3 client is
   already in).

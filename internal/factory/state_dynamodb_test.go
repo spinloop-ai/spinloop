@@ -21,7 +21,7 @@ import (
 	"github.com/aws/smithy-go"
 )
 
-// memTable is the in-memory double for the shared workload's table seam:
+// memTable is the in-memory double for the shared state's table seam:
 // rows in a map, a lease with a movable clock, and the same conditional
 // acquire the real expressions impose.
 type memTable struct {
@@ -142,10 +142,10 @@ func (o *memObjects) deletePrefix(_ context.Context, key string) error {
 	return nil
 }
 
-// openTestWorkload opens the shared workload with the table and the log
+// openTestState opens the shared state with the table and the log
 // mirror standing in memory, the scratch in a temp directory. It returns
-// the opened workload beside its doubles.
-func openTestWorkload(t *testing.T, ns string) (*OpenedWorkload, *memTable, *memObjects) {
+// the opened state beside its doubles.
+func openTestState(t *testing.T, ns string) (*OpenedState, *memTable, *memObjects) {
 	t.Helper()
 	tbl, objects := newMemTable(), newMemObjects()
 	oldTable, oldObjects := newDynamoTable, newLogObjects
@@ -154,16 +154,16 @@ func openTestWorkload(t *testing.T, ns string) (*OpenedWorkload, *memTable, *mem
 	t.Cleanup(func() { newDynamoTable, newLogObjects = oldTable, oldObjects })
 
 	itemsPath := filepath.Join(t.TempDir(), "work.yaml")
-	hc := FactoryConfig{Workload: &WorkloadConfig{
-		Store:      WorkloadDynamoDB,
-		Table:      "spinloop-workload",
+	hc := FactoryConfig{State: &StateConfig{
+		Store:      StateDynamoDB,
+		Table:      "spinloop-state",
 		Namespace:  ns,
 		LogsBucket: "spinloop-logs",
 		Scratch:    t.TempDir(),
 	}}
-	w, err := OpenWorkload(context.Background(), itemsPath, hc)
+	w, err := OpenState(context.Background(), itemsPath, hc)
 	if err != nil {
-		t.Fatalf("OpenWorkload: %v", err)
+		t.Fatalf("OpenState: %v", err)
 	}
 	t.Cleanup(func() { w.Store.Close() })
 	return w, tbl, objects
@@ -177,9 +177,9 @@ func dynamoItems() []fileItem {
 	}
 }
 
-func TestWorkload_DynamoOpenTakesTheLeaseAndSecondOpenIsRefusedNamingTheHolder(t *testing.T) {
-	w, _, _ := openTestWorkload(t, "ns")
-	// The lease stands under this workload's holder.
+func TestState_DynamoOpenTakesTheLeaseAndSecondOpenIsRefusedNamingTheHolder(t *testing.T) {
+	w, _, _ := openTestState(t, "ns")
+	// The lease stands under this state's holder.
 	s := w.Store.(*dynamoStore)
 	if s.holder == "" {
 		t.Fatal("the opened store holds no lease")
@@ -187,35 +187,35 @@ func TestWorkload_DynamoOpenTakesTheLeaseAndSecondOpenIsRefusedNamingTheHolder(t
 	// A second factory cannot open the same backlog: the refusal names
 	// the holder and the backlog.
 	itemsPath := filepath.Join(t.TempDir(), "work.yaml")
-	hc := FactoryConfig{Workload: &WorkloadConfig{
-		Store: WorkloadDynamoDB, Table: "t", Namespace: "ns", Scratch: t.TempDir(),
+	hc := FactoryConfig{State: &StateConfig{
+		Store: StateDynamoDB, Table: "t", Namespace: "ns", Scratch: t.TempDir(),
 	}}
 	oldTable := newDynamoTable
 	newDynamoTable = func(context.Context, string) (dynamoTable, error) {
 		return w.Store.(*dynamoStore).w.tbl, nil
 	}
 	defer func() { newDynamoTable = oldTable }()
-	if _, err := OpenWorkload(context.Background(), itemsPath, hc); err == nil {
+	if _, err := OpenState(context.Background(), itemsPath, hc); err == nil {
 		t.Fatal("a second factory on the same backlog should be refused")
 	} else if !strings.Contains(err.Error(), "ns") || !strings.Contains(err.Error(), s.holder) {
 		t.Errorf("the refusal should name the backlog and the holder, got %v", err)
 	}
 }
 
-func TestWorkload_DynamoLapsedLeaseIsAcquirableByTheNextFactory(t *testing.T) {
-	w, tbl, _ := openTestWorkload(t, "ns")
+func TestState_DynamoLapsedLeaseIsAcquirableByTheNextFactory(t *testing.T) {
+	w, tbl, _ := openTestState(t, "ns")
 	first := w.Store.(*dynamoStore).holder
 	w.Store.Close() // returns the lease — simulate the lapse without waiting
 	// Stand the lease back up held by the first factory, lapsed.
 	tbl.acquireLease(context.Background(), "ns", first, tbl.clock()-1)
 	tbl.rows[tkey("ns", dynamoRowLease)]["holder"] = sAttr("ghost:9999:ffff")
-	hc := FactoryConfig{Workload: &WorkloadConfig{
-		Store: WorkloadDynamoDB, Table: "t", Namespace: "ns", Scratch: t.TempDir(),
+	hc := FactoryConfig{State: &StateConfig{
+		Store: StateDynamoDB, Table: "t", Namespace: "ns", Scratch: t.TempDir(),
 	}}
 	oldTable := newDynamoTable
 	newDynamoTable = func(context.Context, string) (dynamoTable, error) { return tbl, nil }
 	defer func() { newDynamoTable = oldTable }()
-	w2, err := OpenWorkload(context.Background(), filepath.Join(t.TempDir(), "work.yaml"), hc)
+	w2, err := OpenState(context.Background(), filepath.Join(t.TempDir(), "work.yaml"), hc)
 	if err != nil {
 		t.Fatalf("a lapsed lease should be acquirable: %v", err)
 	}
@@ -225,8 +225,8 @@ func TestWorkload_DynamoLapsedLeaseIsAcquirableByTheNextFactory(t *testing.T) {
 	}
 }
 
-func TestWorkload_DynamoRenewHoldsTheLeaseAndLossNamesTheHolder(t *testing.T) {
-	w, tbl, _ := openTestWorkload(t, "ns")
+func TestState_DynamoRenewHoldsTheLeaseAndLossNamesTheHolder(t *testing.T) {
+	w, tbl, _ := openTestState(t, "ns")
 	if err := w.Store.Renew(); err != nil {
 		t.Fatalf("Renew of a held lease: %v", err)
 	}
@@ -256,8 +256,8 @@ func TestWorkload_DynamoRenewHoldsTheLeaseAndLossNamesTheHolder(t *testing.T) {
 	}
 }
 
-func TestWorkload_DynamoBacklogRoundTripsInOrderThroughRows(t *testing.T) {
-	w, _, _ := openTestWorkload(t, "ns")
+func TestState_DynamoBacklogRoundTripsInOrderThroughRows(t *testing.T) {
+	w, _, _ := openTestState(t, "ns")
 	if err := w.Backlog.PutAll(dynamoItems()); err != nil {
 		t.Fatal(err)
 	}
@@ -303,8 +303,8 @@ func TestWorkload_DynamoBacklogRoundTripsInOrderThroughRows(t *testing.T) {
 	}
 }
 
-func TestWorkload_DynamoAbortsAskTakeAndChangeTheBacklogSees(t *testing.T) {
-	w, _, _ := openTestWorkload(t, "ns")
+func TestState_DynamoAbortsAskTakeAndChangeTheBacklogSees(t *testing.T) {
+	w, _, _ := openTestState(t, "ns")
 	if err := w.Backlog.PutAll(dynamoItems()); err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ func TestWorkload_DynamoAbortsAskTakeAndChangeTheBacklogSees(t *testing.T) {
 	}
 }
 
-func TestWorkload_DynamoRecordsRoundTripAndRecoveryOnOpen(t *testing.T) {
+func TestState_DynamoRecordsRoundTripAndRecoveryOnOpen(t *testing.T) {
 	tbl, _ := newMemTable(), newMemObjects()
 	oldTable, oldObjects := newDynamoTable, newLogObjects
 	newDynamoTable = func(context.Context, string) (dynamoTable, error) { return tbl, nil }
@@ -355,10 +355,10 @@ func TestWorkload_DynamoRecordsRoundTripAndRecoveryOnOpen(t *testing.T) {
 		doc, _ := json.Marshal(st)
 		tbl.put(context.Background(), ns, dynamoRowState+id, map[string]types.AttributeValue{"id": sAttr(id), "doc": sAttr(string(doc))})
 	}
-	hc := FactoryConfig{Workload: &WorkloadConfig{
-		Store: WorkloadDynamoDB, Table: "t", Namespace: ns, Scratch: t.TempDir(),
+	hc := FactoryConfig{State: &StateConfig{
+		Store: StateDynamoDB, Table: "t", Namespace: ns, Scratch: t.TempDir(),
 	}}
-	w, err := OpenWorkload(context.Background(), filepath.Join(t.TempDir(), "work.yaml"), hc)
+	w, err := OpenState(context.Background(), filepath.Join(t.TempDir(), "work.yaml"), hc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,8 +396,8 @@ func TestWorkload_DynamoRecordsRoundTripAndRecoveryOnOpen(t *testing.T) {
 	}
 }
 
-func TestWorkload_DynamoLogsMirrorOnSyncAndMaterialiseAcrossHosts(t *testing.T) {
-	w, _, objects := openTestWorkload(t, "ns")
+func TestState_DynamoLogsMirrorOnSyncAndMaterialiseAcrossHosts(t *testing.T) {
+	w, _, objects := openTestState(t, "ns")
 	s := w.Store.(*dynamoStore)
 
 	// The launcher writes its scratch; the state-change note goes through
@@ -452,16 +452,16 @@ func TestWorkload_DynamoLogsMirrorOnSyncAndMaterialiseAcrossHosts(t *testing.T) 
 	}
 }
 
-func TestWorkload_DynamoAbsentTableRefusesNamingTheFix(t *testing.T) {
+func TestState_DynamoAbsentTableRefusesNamingTheFix(t *testing.T) {
 	oldTable := newDynamoTable
 	// The resolver's own refusal shape: the table it tried to reach,
 	// named, with the reason.
 	newDynamoTable = func(_ context.Context, table string) (dynamoTable, error) {
-		return nil, fmt.Errorf("resolving the AWS configuration for the workload table %s: no credentials answer", table)
+		return nil, fmt.Errorf("resolving the AWS configuration for the state table %s: no credentials answer", table)
 	}
 	defer func() { newDynamoTable = oldTable }()
-	hc := FactoryConfig{Workload: &WorkloadConfig{Store: WorkloadDynamoDB, Table: "gone", Namespace: "ns"}}
-	_, err := OpenWorkload(context.Background(), filepath.Join(t.TempDir(), "work.yaml"), hc)
+	hc := FactoryConfig{State: &StateConfig{Store: StateDynamoDB, Table: "gone", Namespace: "ns"}}
+	_, err := OpenState(context.Background(), filepath.Join(t.TempDir(), "work.yaml"), hc)
 	if err == nil || !strings.Contains(err.Error(), "gone") {
 		t.Errorf("the refusal should name the table, got %v", err)
 	}
@@ -469,11 +469,11 @@ func TestWorkload_DynamoAbsentTableRefusesNamingTheFix(t *testing.T) {
 
 // A table that does not answer — absent, or refusing the identity — is
 // refused at the data plane too, naming the shape it needs and the fix.
-func TestWorkload_TableThatDoesNotAnswerNamesTheShapeItNeeds(t *testing.T) {
+func TestState_TableThatDoesNotAnswerNamesTheShapeItNeeds(t *testing.T) {
 	for _, code := range []string{"ResourceNotFoundException", "AccessDeniedException", "UnrecognizedClientException"} {
-		err := errUnreachable("spinloop-workload", &smithy.GenericAPIError{Code: code, Message: "nope"})
+		err := errUnreachable("spinloop-state", &smithy.GenericAPIError{Code: code, Message: "nope"})
 		msg := err.Error()
-		if !strings.Contains(msg, "spinloop-workload") || !strings.Contains(msg, "stand the table up first") {
+		if !strings.Contains(msg, "spinloop-state") || !strings.Contains(msg, "stand the table up first") {
 			t.Errorf("%s: the refusal should name the table and the fix, got %v", code, err)
 		}
 	}
@@ -483,12 +483,12 @@ func TestWorkload_TableThatDoesNotAnswerNamesTheShapeItNeeds(t *testing.T) {
 	if strings.Contains(err.Error(), "stand the table up") {
 		t.Errorf("a throttled call should not say the table is missing: %v", err)
 	}
-	if !strings.Contains(err.Error(), "working the workload table t") {
+	if !strings.Contains(err.Error(), "working the state table t") {
 		t.Errorf("the plain wrapping should name the table worked: %v", err)
 	}
 }
 
-func TestWorkload_WorkloadSectionValidations(t *testing.T) {
+func TestState_SectionValidations(t *testing.T) {
 	cases := []struct {
 		name string
 		yaml string
@@ -496,23 +496,23 @@ func TestWorkload_WorkloadSectionValidations(t *testing.T) {
 	}{
 		{
 			name: "dynamodb without a table",
-			yaml: "workload:\n  store: dynamodb\n  namespace: ns\n",
-			want: "workload.table",
+			yaml: "state:\n  store: dynamodb\n  namespace: ns\n",
+			want: "state.table",
 		},
 		{
 			name: "dynamodb without a namespace",
-			yaml: "workload:\n  store: dynamodb\n  table: t\n",
-			want: "workload.namespace",
+			yaml: "state:\n  store: dynamodb\n  table: t\n",
+			want: "state.namespace",
 		},
 		{
 			name: "an unknown store",
-			yaml: "workload:\n  store: couchbase\n",
-			want: "workload.store",
+			yaml: "state:\n  store: couchbase\n",
+			want: "state.store",
 		},
 		{
-			name: "logs without a shared workload",
-			yaml: "workload:\n  logs-bucket: b\n",
-			want: "workload.store: dynamodb",
+			name: "logs without a shared state",
+			yaml: "state:\n  logs-bucket: b\n",
+			want: "state.store: dynamodb",
 		},
 	}
 	for _, tc := range cases {
@@ -531,23 +531,23 @@ func TestWorkload_WorkloadSectionValidations(t *testing.T) {
 	// The whole section, well-formed, loads with its defaults resolved.
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"),
-		[]byte("workload:\n  store: dynamodb\n  table: t\n  namespace: ns\n  logs-bucket: b\n"), 0o600); err != nil {
+		[]byte("state:\n  store: dynamodb\n  table: t\n  namespace: ns\n  logs-bucket: b\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	hc, err := LoadFactoryConfig("", filepath.Join(dir, "work.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hc.Workload == nil || hc.Workload.LogPrefix() != DefaultLogPrefix {
-		t.Errorf("the prefix default did not resolve: %+v", hc.Workload)
+	if hc.State == nil || hc.State.LogPrefix() != DefaultLogPrefix {
+		t.Errorf("the prefix default did not resolve: %+v", hc.State)
 	}
 }
 
 // The scratch stands where the section left it, the step logs ride the
-// mirror too, and a workload with no bucket reads only its own scratch —
+// mirror too, and a state with no bucket reads only its own scratch —
 // the paths and fallbacks of the shared store, seen whole.
-func TestWorkload_DynamoScratchDefaultsAndStepLogsAcrossHosts(t *testing.T) {
-	w, _, objects := openTestWorkload(t, "ns/deep:test")
+func TestState_DynamoScratchDefaultsAndStepLogsAcrossHosts(t *testing.T) {
+	w, _, objects := openTestState(t, "ns/deep:test")
 	s := w.Store.(*dynamoStore)
 
 	// The namespace's separators become one safe directory name.
@@ -580,16 +580,16 @@ func TestWorkload_DynamoScratchDefaultsAndStepLogsAcrossHosts(t *testing.T) {
 		t.Errorf("an absent step log: ok=%v err=%v", ok, err)
 	}
 
-	// A workload with no bucket: the scratch is all there is, and a log
+	// A state with no bucket: the scratch is all there is, and a log
 	// it never held reads absent, not wrong.
 	oldTable := newDynamoTable
 	tbl := newMemTable()
 	newDynamoTable = func(context.Context, string) (dynamoTable, error) { return tbl, nil }
 	defer func() { newDynamoTable = oldTable }()
-	hc := FactoryConfig{Workload: &WorkloadConfig{
-		Store: WorkloadDynamoDB, Table: "t", Namespace: "plain",
+	hc := FactoryConfig{State: &StateConfig{
+		Store: StateDynamoDB, Table: "t", Namespace: "plain",
 	}}
-	w2, err := OpenWorkload(context.Background(), filepath.Join(t.TempDir(), "work.yaml"), hc)
+	w2, err := OpenState(context.Background(), filepath.Join(t.TempDir(), "work.yaml"), hc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -602,7 +602,7 @@ func TestWorkload_DynamoScratchDefaultsAndStepLogsAcrossHosts(t *testing.T) {
 	}
 	defer os.RemoveAll(wantScratch)
 	if w2.LogsMirror != "" {
-		t.Errorf("a workload without a bucket claims a mirror: %q", w2.LogsMirror)
+		t.Errorf("a state without a bucket claims a mirror: %q", w2.LogsMirror)
 	}
 	if got, ok, err := w2.Store.ReadLog("nothing"); err != nil || ok || got != "" {
 		t.Errorf("no mirror, no log: %q ok=%v err=%v", got, ok, err)
@@ -620,7 +620,7 @@ func TestWorkload_DynamoScratchDefaultsAndStepLogsAcrossHosts(t *testing.T) {
 	}
 }
 
-func TestWorkload_FileBacklogChangedAndAbortsRideTheItemsFile(t *testing.T) {
+func TestState_FileBacklogChangedAndAbortsRideTheItemsFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "work.yaml")
 	if err := os.WriteFile(path, []byte("- id: a\n  instructions: do\n  dir: .\n"), 0o600); err != nil {

@@ -1,7 +1,7 @@
-// The workload: where the work itself lives. The backlog, the records,
+// The state: where the work itself lives. The backlog, the records,
 // the abort asks, the kept logs, and the hold that keeps a second factory
-// off them. The file workload stands beside the items file, as the factory
-// has always worked it; the shared workload stands in one namespace of one
+// off them. The file state stands beside the items file, as the factory
+// has always worked it; the shared state stands in one namespace of one
 // DynamoDB table with its logs mirrored to S3, so a process can die and
 // another — on any machine that can reach the table — picks the work up
 // with the same eyes. The run and the work list API move through these
@@ -100,45 +100,45 @@ func marshalFiles(files []fileItem) []byte {
 	return data
 }
 
-// LeaseSeconds is how long the shared workload's lease stands between
+// LeaseSeconds is how long the shared state's lease stands between
 // heartbeats: three times the run's tick with room for one slow pass, so a
 // wedged factory stops holding the work long before an operator notices,
 // and a live one never loses it.
 const LeaseSeconds = 30
 
-// OpenedWorkload is a workload opened for a run: the backlog the run works,
+// OpenedState is a state opened for a run: the backlog the run works,
 // the store it keeps its records and logs in, and the one line that says
 // where the work stands — for the startup banner, so a restart says its
 // ground before it works.
-type OpenedWorkload struct {
+type OpenedState struct {
 	Backlog Backlog
 	Store   Store
 	// Addr names where the work stands: the items file for the file
-	// workload, `dynamodb://<table>/<namespace>` for the shared one.
+	// state, `dynamodb://<table>/<namespace>` for the shared one.
 	Addr string
 	// LogsMirror names where the kept logs mirror, empty where they stand
-	// only with the workload.
+	// only with the state.
 	LogsMirror string
 }
 
-// OpenWorkload opens the workload factory.yaml names — the file workload
-// beside itemsPath where the section is absent, the shared workload where
+// OpenState opens the state factory.yaml names — the file state
+// beside itemsPath where the section is absent, the shared state where
 // it sets the table. Opening is the verify: the shared lease is acquired
 // here, so a table that cannot be reached or a backlog another factory
 // holds fails the startup naming the fix, and the factory creates nothing
 // — no table, no bucket. The AWS probes come last, after every local
 // refusal has spoken, the way the workspace store's do.
-func OpenWorkload(ctx context.Context, itemsPath string, hc FactoryConfig) (*OpenedWorkload, error) {
-	cfg := hc.Workload
-	if cfg.StoreName() == WorkloadFile {
+func OpenState(ctx context.Context, itemsPath string, hc FactoryConfig) (*OpenedState, error) {
+	cfg := hc.State
+	if cfg.StoreName() == StateFile {
 		backlog := &fileBacklog{path: itemsPath}
 		store, err := OpenStore(itemsPath)
 		if err != nil {
 			return nil, err
 		}
-		return &OpenedWorkload{Backlog: backlog, Store: store, Addr: itemsPath}, nil
+		return &OpenedState{Backlog: backlog, Store: store, Addr: itemsPath}, nil
 	}
-	return openDynamoWorkload(ctx, itemsPath, cfg)
+	return openDynamoState(ctx, itemsPath, cfg)
 }
 
 // sortItemsByPos orders rows by their position column, stable by id where

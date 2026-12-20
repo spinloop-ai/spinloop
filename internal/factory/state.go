@@ -105,7 +105,7 @@ type stateFile struct {
 
 // Store is the state a factory works from: the record of what happened to
 // each item, the per-item logs, and the hold that keeps a second factory
-// off the workload. The file-backed store beside the items file is the
+// off the state. The file-backed store beside the items file is the
 // default implementation, and the store that mirrors logs to S3 keeps the
 // launchers' files in scratch and the durable copies in the bucket; the
 // run and the work list API both work through this seam, and a test needs
@@ -127,7 +127,7 @@ type Store interface {
 	StepLogPath(id, step string) string
 	// ReadLog is one item's kept output as the store keeps it: the file
 	// where the file store stands, the scratch where it is fresh, the
-	// durable mirror where the scratch has none — so a workload opened
+	// durable mirror where the scratch has none — so a state opened
 	// on another machine still answers the log. ok false where none was
 	// ever kept.
 	ReadLog(id string) (string, bool, error)
@@ -146,9 +146,9 @@ type Store interface {
 	// Renew holds the store's lock for another interval: the file store's
 	// pid lock needs nothing, a shared lease must be heartbeat or it is
 	// lost. A lost lease is an error naming the holder who took the
-	// workload.
+	// state.
 	Renew() error
-	// Close releases the store's hold on the workload.
+	// Close releases the store's hold on the state.
 	Close()
 }
 
@@ -321,7 +321,7 @@ type fileStore struct {
 // work stopped — the step it left running back to pending, the steps before
 // it standing done. It reports whether the record changed and what it
 // touched, so the caller can save the record and note each log. The file
-// store and the shared lease workload owe the same recovery; this is the
+// store and the shared state owe the same recovery; this is the
 // one place it is stated.
 func recoverRecords(items map[string]ItemState) (changed bool, recovered []string, resumed []struct{ id, step string }) {
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -363,7 +363,7 @@ func recoverRecords(items map[string]ItemState) (changed bool, recovered []strin
 // recovery always has: at a store's open the item's own directory is not
 // resolved, and a note that cannot be written must not fail the recovery,
 // and the run's own log does not stand yet. The note goes through the
-// store, so a workload whose logs mirror from elsewhere carries the note
+// store, so a state whose logs mirror from elsewhere carries the note
 // onto the durable copy rather than over it.
 func noteRecovery(s Store, items map[string]ItemState, recovered []string, resumed []struct{ id, step string }) {
 	for _, id := range recovered {
@@ -390,7 +390,7 @@ func OpenStore(itemsPath string) (Store, error) {
 }
 
 // recoverStore loads a store's record, performs the recovery a restart
-// owes, and saves and notes it where it changed. Every workload backend
+// owes, and saves and notes it where it changed. Every state backend
 // opens through here, so a restart recovers the same way wherever the work
 // stands.
 func recoverStore(s Store) error {

@@ -1,9 +1,9 @@
-// The shared workload: the backlog, the records, the abort asks and the
+// The shared state: the backlog, the records, the abort asks and the
 // lease, standing in one namespace of one DynamoDB table, with the kept
 // logs mirrored to S3 where the section names a bucket. The lease is what
 // keeps the single-writer contract true across machines: one factory holds
 // it, heartbeats it every pass, and a second factory is refused naming the
-// holder. The workload is machine-portable by intent — the namespace names
+// holder. The state is machine-portable by intent — the namespace names
 // the work, not the path — so a process that dies anywhere leaves the work
 // where another process, on any machine that can reach the table, can pick
 // it up with the same eyes.
@@ -38,7 +38,7 @@ const (
 	dynamoRowLease = "lease"
 )
 
-// dynamoTable is the seam the shared workload works the table through.
+// dynamoTable is the seam the shared state works the table through.
 // The lease's conditional writes carry its own verbs rather than
 // expression strings, so the semantics a fake answers for are the lease's,
 // not a parser's; the AWS implementation builds the expressions.
@@ -62,12 +62,12 @@ type dynamoTable interface {
 	releaseLease(ctx context.Context, ns, holder string)
 }
 
-// newDynamoTable resolves the client the shared workload signs with and
+// newDynamoTable resolves the client the shared state signs with and
 // names the table it works. A test seam.
 var newDynamoTable = func(ctx context.Context, table string) (dynamoTable, error) {
 	cfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("resolving the AWS configuration for the workload table %s: %v", table, err)
+		return nil, fmt.Errorf("resolving the AWS configuration for the state table %s: %v", table, err)
 	}
 	if cfg.Region == "" {
 		cfg.Region = "us-east-1"
@@ -80,9 +80,9 @@ var newDynamoTable = func(ctx context.Context, table string) (dynamoTable, error
 func errUnreachable(table string, err error) error {
 	var ae smithy.APIError
 	if errors.As(err, &ae) && (ae.ErrorCode() == "ResourceNotFoundException" || ae.ErrorCode() == "AccessDeniedException" || ae.ErrorCode() == "UnrecognizedClientException") {
-		return fmt.Errorf("the workload table %s does not answer: %v — stand the table up first (partition key ns, sort key k, both strings) and grant the run's identity read-write access; spinloop never creates it", table, err)
+		return fmt.Errorf("the state table %s does not answer: %v — stand the table up first (partition key ns, sort key k, both strings) and grant the run's identity read-write access; spinloop never creates it", table, err)
 	}
-	return fmt.Errorf("working the workload table %s: %v", table, err)
+	return fmt.Errorf("working the state table %s: %v", table, err)
 }
 
 // awsTable is the real seam: one DynamoDB table, expressions built here.
@@ -293,14 +293,14 @@ func nAttr(v int64) types.AttributeValue {
 // tell one write from the next without racing the clock's second.
 var stampClock = func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
-// dynamoWorkload is one namespace of one table, shared by the backlog and
+// dynamoState is one namespace of one table, shared by the backlog and
 // the store that work it.
-type dynamoWorkload struct {
+type dynamoState struct {
 	tbl dynamoTable
 	ns  string
 }
 
-func (w *dynamoWorkload) now() int64 { return time.Now().UTC().Unix() }
+func (w *dynamoState) now() int64 { return time.Now().UTC().Unix() }
 
 // --- backlog ---
 
@@ -308,7 +308,7 @@ func (w *dynamoWorkload) now() int64 { return time.Now().UTC().Unix() }
 // them in position order, PutAll rewrites the set whole the way the run's
 // file rewrite always did.
 type dynamoBacklog struct {
-	w *dynamoWorkload
+	w *dynamoState
 
 	fp string // the fingerprint of the rows the last Load saw
 }
@@ -453,12 +453,12 @@ func (b *dynamoBacklog) TakeAbort(id string) error {
 
 // --- store ---
 
-// dynamoStore is the shared workload's store: the records as state rows,
+// dynamoStore is the shared state's store: the records as state rows,
 // the kept logs as scratch files the launchers open, mirrored to the log
 // objects store where the section names a bucket, and the lease the run
 // heartbeats every pass.
 type dynamoStore struct {
-	w       *dynamoWorkload
+	w       *dynamoState
 	scratch string
 	mirror  logObjectStore // nil where the logs stand only in scratch
 
@@ -538,7 +538,7 @@ func (s *dynamoStore) Save(items map[string]ItemState) error {
 
 // ReadLog is the kept output: the scratch where the launcher wrote it,
 // the durable mirror where this machine has never seen it — so a
-// workload opened on a new host still answers the log.
+// state opened on a new host still answers the log.
 func (s *dynamoStore) ReadLog(id string) (string, bool, error) {
 	if data, err := os.ReadFile(s.LogPath(id)); err == nil {
 		return string(data), true, nil
@@ -662,18 +662,18 @@ func (s *dynamoStore) Close() {
 	s.w.tbl.releaseLease(context.Background(), s.w.ns, s.holder)
 }
 
-// openDynamoWorkload opens the shared workload: the table and its
+// openDynamoState opens the shared state: the table and its
 // lease — the lease is the verify of the table and the claim at once —
 // then the scratch the launchers write to and the durable log mirror
 // where the section names a bucket. A backlog another factory holds is a
 // refusal naming its holder; a table or bucket that cannot be reached is
 // a refusal naming the fix; nothing is created.
-func openDynamoWorkload(ctx context.Context, itemsPath string, cfg *WorkloadConfig) (*OpenedWorkload, error) {
+func openDynamoState(ctx context.Context, itemsPath string, cfg *StateConfig) (*OpenedState, error) {
 	tbl, err := newDynamoTable(ctx, cfg.Table)
 	if err != nil {
 		return nil, err
 	}
-	w := &dynamoWorkload{tbl: tbl, ns: cfg.Namespace}
+	w := &dynamoState{tbl: tbl, ns: cfg.Namespace}
 
 	// The lease first: it is the open's verify of the table itself, and
 	// the claim is the thing a second factory collides with — the
@@ -718,7 +718,7 @@ func openDynamoWorkload(ctx context.Context, itemsPath string, cfg *WorkloadConf
 		return nil, err
 	}
 
-	opened := &OpenedWorkload{
+	opened := &OpenedState{
 		Backlog: backlog,
 		Store:   store,
 		Addr:    fmt.Sprintf("dynamodb://%s/%s", cfg.Table, cfg.Namespace),
@@ -742,7 +742,7 @@ func sanitizeNamespace(ns string) string {
 		}
 	}
 	if b.Len() == 0 {
-		return "workload"
+		return "state"
 	}
 	return b.String()
 }

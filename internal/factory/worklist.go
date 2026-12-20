@@ -31,7 +31,7 @@ type flight struct {
 // and the store the records and the logs live in — under one lock, so
 // the run's pass and the work list API's operations are functions on the
 // same state and cannot race each other over it. The backlog and the
-// store are the workload's seams: the run works the same list whether it
+// store are the state's seams: the run works the same list whether it
 // stands beside the items file or in one namespace of a table.
 type WorkList struct {
 	mu sync.Mutex
@@ -277,7 +277,7 @@ func (w *WorkList) refreshItems() error {
 	return nil
 }
 
-// consumeAborts takes up every abort ask standing on the workload: the
+// consumeAborts takes up every abort ask standing on the state: the
 // marked item's agent stopped the way a clean interrupt stops it — the
 // record and the flight gone, the state saved, the stop, the grace, the
 // hard end — and the ask consumed when the child has ended, the id
@@ -1156,7 +1156,7 @@ func backToBacklogLocked(st ItemState, stepName string) ItemState {
 }
 
 // note appends one state-change line about an item to its kept logs: the
-// store's canonical log always — through the store, so a workload whose
+// store's canonical log always — through the store, so a state whose
 // logs mirror elsewhere carries the note into the durable copy and never
 // over it — and the item's own directory copy where it already stands;
 // the copy is written when the agent ends, so a note made before the first

@@ -1,4 +1,4 @@
-# One container standing in for the two AWS surfaces the shared workload
+# One container standing in for the two AWS surfaces the shared state
 # uses: DynamoDB for the backlog, the records, the abort asks and the
 # lease; S3 for the log mirror. ministack is the local emulator the
 # example's README pairs with the real thing: on real AWS the operator

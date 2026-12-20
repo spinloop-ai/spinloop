@@ -229,25 +229,25 @@ backlog at its in-flight step, the steps before it standing done.
 One factory per items file: a second one for the same file is refused,
 naming the holder.
 
-Where the [workload](#where-the-work-stands-the-workload-section) is
+Where the [state](#where-the-work-stands-the-state-section) is
 shared, none of these files exist: the backlog, the record, the abort
 asks and the single-writer contract stand in one namespace of a
 DynamoDB table, and the logs are mirrored to S3 as they are written.
 
-## Where the work stands: the `workload:` section
+## Where the work stands: the `state:` section
 
 By default a factory's durable state is the [files beside the items
 file](#what-it-keeps), and the run is tied to the machine that holds
-them. The `workload:` section of `factory.yaml` puts that state
+them. The `state:` section of `factory.yaml` puts that state
 somewhere the process does not own, so a factory can die — be killed,
 restarted, moved to another machine — and the next run picks the work up
 with the same eyes. The section's axes are independent; the section's
 absence is the whole story today, byte for byte.
 
 ```yaml
-workload:
+state:
   store: dynamodb           # file (default) | dynamodb
-  table: spinloop-workload  # required with dynamodb
+  table: spinloop-state  # required with dynamodb
   namespace: nightly-sweep  # required with dynamodb: the work's name
   logs-bucket: my-factory-logs
   logs-prefix: factory-logs # default
@@ -645,13 +645,13 @@ shutdown: |
   `.venv`); each refusal names the field that fixes it. The `agentcore`
   backend requires `store: s3` — the combination is refused at startup,
   before any item is worked, naming the fix.
-- **`workload`** — where the run's backlog, records, abort asks, lease
+- **`state`** — where the run's backlog, records, abort asks, lease
   and logs stand, an axis independent of the backend: `store` is `file`
   (the default — the files beside the items file, unchanged) or
   `dynamodb`, with `table` and `namespace` both required; `logs-bucket`
   and `logs-prefix` mirror the logs to S3 (with `dynamodb` only);
   `scratch` is the local log directory launchers write. See [Where the
-  work stands](#where-the-work-stands-the-workload-section); every
+  work stands](#where-the-work-stands-the-state-section); every
   refusal names the field that fixes it.
 - **`harness`** — the harness the run uses, the way `--harness`/`-H` does.
   An explicit `--harness` wins over it; where the flag is not given, this

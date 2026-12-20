@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
-# Drives the durable workload end to end against locally emulated AWS: a
+# Drives the durable state end to end against locally emulated AWS: a
 # ministack container stands in for DynamoDB and S3, a stub gateway
 # answers inference, and stub agents work the items. The scenarios are the
-# contract `workload:` adds — an absent table is refused naming its shape;
+# contract `state:` adds — an absent table is refused naming its shape;
 # the backlog, records and lease stand in rows that outlive the process; a
 # second factory is refused naming its holder; a killed holder's lease
 # lapses and the next process takes it; recovery names the session a dead
@@ -29,11 +29,11 @@ readonly REPO_ROOT
 readonly SPINLOOP_BIN="${HERE}/.spinloop-test-bin"
 readonly PROVISION_BIN="${HERE}/.provision-bin"
 readonly STUBGW_BIN="${HERE}/.stubgateway-bin"
-readonly SANDBOX="${HERE}/.durable-sandbox"
+readonly SANDBOX="${HERE}/.state-sandbox"
 readonly MINISTACK_URL=http://127.0.0.1:4566
 readonly STUB_URL=http://127.0.0.1:4111
 readonly WORK_URL=http://127.0.0.1:4010
-readonly TABLE=spinloop-workload
+readonly TABLE=spinloop-state
 readonly BUCKET=spinloop-logs
 readonly NAMESPACE=e2e
 readonly READY_TIMEOUT_SECS=90
@@ -208,7 +208,7 @@ wait_state() {
 }
 
 #######################################
-# Start a factory run against the shared workload, in the background. The
+# Start a factory run against the shared state, in the background. The
 # harness is the sandbox's stub agent, and HOME/XDG stand in the sandbox so
 # the dispatch writes nothing real. The pid is left in factory_pid.
 # Globals:
@@ -245,7 +245,7 @@ factory_start() {
 
 #######################################
 # Wait for a started factory to print the work list address — the point the
-# workload opened and the lease was taken. False when the process died
+# state opened and the lease was taken. False when the process died
 # first (the refusal is then in its logfile).
 # Globals:
 #   factory_pid
@@ -358,7 +358,7 @@ test_absent_table_is_refused_then_stood_up() {
 }
 
 #######################################
-# The first run: the banner names the workload, an item added over the API
+# The first run: the banner names the state, an item added over the API
 # enters as a row, runs to done, and its log — agent output and notes —
 # stands in the mirror.
 # Globals:
@@ -368,7 +368,7 @@ test_run_one_works_through_the_table() {
   echo "A backlog added over the API is worked through the table"
   factory_start "${SANDBOX}/run1.log"
   if ! factory_wait_up "${SANDBOX}/run1.log"; then
-    fail "the run starts on the shared workload" "the work list address" "$(cat "${SANDBOX}/run1.log")"
+    fail "the run starts on the shared state" "the work list address" "$(cat "${SANDBOX}/run1.log")"
     return
   fi
   local log
@@ -657,15 +657,15 @@ done
 
 echo "Building the binary and helpers..."
 (cd "${REPO_ROOT}" && go build -o "${SPINLOOP_BIN}" ./cmd/spinloop \
-  && go build -o "${PROVISION_BIN}" ./examples/factory-durable/provision \
-  && go build -o "${STUBGW_BIN}" ./examples/factory-durable/stubgateway)
+  && go build -o "${PROVISION_BIN}" ./examples/factory-state/provision \
+  && go build -o "${STUBGW_BIN}" ./examples/factory-state/stubgateway)
 
 rm -rf "${SANDBOX}"
 mkdir -p "${SANDBOX}/home" "${SANDBOX}/work/alpha" "${SANDBOX}/work/hold" \
   "${SANDBOX}/work/wf" "${SANDBOX}/work/ghost"
 write_stub_agent
 cat > "${SANDBOX}/factory.yaml" <<EOF
-workload:
+state:
   store: dynamodb
   table: ${TABLE}
   namespace: ${NAMESPACE}
@@ -702,4 +702,4 @@ if (( failures > 0 )); then
   echo "${failures} failure(s)." >&2
   exit 1
 fi
-echo "All durable-workload assertions passed."
+echo "All durable-state assertions passed."

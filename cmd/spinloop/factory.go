@@ -267,9 +267,9 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	// The workflow definitions are checked before the run works an item —
 	// a fault fails the command naming the workflow and the fault, the
 	// way an unparseable backlog fails it. The items themselves enter
-	// through the workload's backlog, loaded where the work stands: the
+	// through the state's backlog, loaded where the work stands: the
 	// shared backlog is a table's rows, not a file, and a file the shared
-	// workload could not carry is not read at all.
+	// state could not carry is not read at all.
 	if err := factory.ValidateWorkflows(workflows); err != nil {
 		return err
 	}
@@ -387,29 +387,29 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		return err
 	}
 
-	// The workload opens last, the same rule the workspace store's probe
+	// The state opens last, the same rule the workspace store's probe
 	// answers to: the shared backlog's table and lease are the run's last
 	// startup questions, and the open verifies them — a backlog another
 	// factory holds, or a table that does not answer, fails the command
 	// naming the fix, and nothing is created.
 	openCtx, openCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	workload, err := factory.OpenWorkload(openCtx, itemsPath, hc)
+	state, err := factory.OpenState(openCtx, itemsPath, hc)
 	openCancel()
 	if err != nil {
 		return err
 	}
-	items, err := workload.Backlog.Load()
+	items, err := state.Backlog.Load()
 	if err != nil {
-		workload.Store.Close()
+		state.Store.Close()
 		return err
 	}
 	if err := factory.CheckItemsWorkflows(items, workflows); err != nil {
-		workload.Store.Close()
+		state.Store.Close()
 		return err
 	}
-	wl, err := factory.NewWorkList(workload.Backlog, workload.Store, dispatch, gatewayAddr, workflows, logger)
+	wl, err := factory.NewWorkList(state.Backlog, state.Store, dispatch, gatewayAddr, workflows, logger)
 	if err != nil {
-		workload.Store.Close()
+		state.Store.Close()
 		return err
 	}
 	wl = wl.WithBaseDir(hc.BaseDir)
@@ -435,9 +435,9 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	if len(items) == 1 {
 		unit = "item"
 	}
-	fmt.Printf("Working %s against %s: %d %s in the backlog\n", workload.Addr, gatewayAddr, len(items), unit)
-	if workload.LogsMirror != "" {
-		fmt.Printf("Logs mirror to %s\n", workload.LogsMirror)
+	fmt.Printf("Working %s against %s: %d %s in the backlog\n", state.Addr, gatewayAddr, len(items), unit)
+	if state.LogsMirror != "" {
+		fmt.Printf("Logs mirror to %s\n", state.LogsMirror)
 	}
 	fmt.Printf("Work list on %s\n\n", ln.Addr().String())
 	printFactoryStartupWorkList(wl.List())

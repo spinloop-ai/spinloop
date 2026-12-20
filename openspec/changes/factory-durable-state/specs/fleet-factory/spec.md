@@ -6,7 +6,7 @@
 way `spinloop gateway` and `spinloop serve` do: its lifecycle is the
 process's, and it is a top-level command beside them. It SHALL take the
 address of a fleet's gateway and the path of its work items file, and
-open the workload the `workload:` section of `factory.yaml` names last
+open the state the `state:` section of `factory.yaml` names last
 among its startup questions: a backlog another factory holds, or a table
 that does not answer, fails the command naming the fix, creating
 nothing.
@@ -36,7 +36,7 @@ nothing.
 ### Requirement: Work items
 
 The backlog a run works SHALL declare a list of items — by default in
-a work items file, or in a shared workload's rows — under one grammar
+a work items file, or in a shared state's rows — under one grammar
 wherever it stands. Each item SHALL carry a unique `id`, instructions or
 a `workflow`, a directory, and a `model`; it MAY carry tags and a
 numeric priority, higher first, defaulting to last among equals by
@@ -80,7 +80,7 @@ its non-interactive single-task form, given the item's or the step's
 instructions, working in a `workspace` subdirectory of the item's
 directory, inference pointed at the gateway and the item's model. A
 workflow item SHALL run one step at a time. Output SHALL be kept where
-the workload keeps logs, per item or per step. Where a launch names a
+the state keeps logs, per item or per step. Where a launch names a
 session, the record saved with the launch SHALL carry it.
 
 #### Scenario: An admitted item runs against the gateway
@@ -110,7 +110,7 @@ session, the record saved with the launch SHALL carry it.
 ### Requirement: Item lifecycle and state
 
 Each item SHALL move from the backlog to running to a finished end:
-done, or failed. The factory SHALL keep this state in its workload's
+done, or failed. The factory SHALL keep this state in its state's
 store, so on starting it sees which items are done or failed and treats
 an item left running as failed — not re-run — save that a workflow item
 resumes at its first step not done. The recovery SHALL be one wherever
@@ -146,7 +146,7 @@ still be working.
 
 ### Requirement: An abort marker stops a running item
 
-Where an ask stands on the workload for an item — a marker beside the
+Where an ask stands on the state for an item — a marker beside the
 items file, or a row of the shared backlog — the run SHALL take it up on
 its pass: the item's agent stopped the way a clean interrupt stops it,
 the record removed from the state, and the ask consumed, so the item is

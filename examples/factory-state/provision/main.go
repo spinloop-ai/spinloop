@@ -1,4 +1,4 @@
-// Command provision is the operator's side of the durable-workload example
+// Command provision is the operator's side of the durable-state example
 // made runnable: the factory creates no table and no bucket by contract, so
 // here that first step is a command. `up` stands the table and the bucket up
 // (a CDK stack or two console clicks on real AWS); the reading verbs —
@@ -26,7 +26,7 @@ import (
 )
 
 func main() {
-	table := flag.String("table", envOr("TABLE", "spinloop-workload"), "the workload table")
+	table := flag.String("table", envOr("TABLE", "spinloop-state"), "the state table")
 	bucket := flag.String("bucket", envOr("BUCKET", "spinloop-logs"), "the logs bucket")
 	flag.Parse()
 	args := flag.Args()

@@ -20,7 +20,7 @@ var tickInterval = 2 * time.Second
 // item's harness.
 type Config struct {
 	Gateway string
-	// ItemsPath is where the loop opens a file workload when it is given
+	// ItemsPath is where the loop opens the file state when it is given
 	// no WorkList — the command's path. Ignored when WorkList stands.
 	ItemsPath string
 	// Health is the run's one contact with the fleet: whether the gateway

@@ -1,4 +1,4 @@
-# Design: durable factory workload
+# Design: durable factory state
 
 ## Context
 
@@ -10,12 +10,12 @@ follow-up.
 
 ## Decisions
 
-### 1. One `workload:` section, independent axes
+### 1. One `state:` section, independent axes
 
 `store: file|dynamodb` moves backlog, records, abort asks and lease;
 `logs-bucket`/`logs-prefix` attach the durable log mirror; `scratch`
 names the local launcher-log root; `namespace` is required with
-`dynamodb`. Rejected: one `workload: s3|dynamo|file` axis (forces
+`dynamodb`. Rejected: one `state: s3|dynamo|file` axis (forces
 log/persistence couplings the operator doesn't want), and per-surface
 sections (`backlog:`, `state:`, `logs:` separately addressable — three
 failure modes where a run half-runs on two machines). Absent section =

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The workload is where a factory run's durable work stands: the backlog,
+The state is where a factory run's durable work stands: the backlog,
 the per-item records, the abort asks, the single-writer lease and the
 kept logs. Today they are files beside the items file and a pid lock,
 which ties the run to one machine and makes the process the place the
@@ -15,19 +15,19 @@ eyes.
 
 ## ADDED Requirements
 
-### Requirement: The workload names where the run's work stands
+### Requirement: The state names where the run's work stands
 
 A factory run's durable state — backlog, records, abort asks,
-single-writer lease and kept logs — SHALL live behind one workload seam
-resolved from the `workload:` section of `factory.yaml`. The section's
-absence SHALL select the file workload — the items file, the state file
+single-writer lease and kept logs — SHALL live behind one state seam
+resolved from the `state:` section of `factory.yaml`. The section's
+absence SHALL select the file state — the items file, the state file
 and log directory beside it, and the pid lock — exactly as today, so an
 existing `factory.yaml` behaves byte-identically. The process is never
 the place the work lives.
 
 #### Scenario: No section, no change
 
-- **WHEN** a run starts with a `factory.yaml` carrying no `workload:`
+- **WHEN** a run starts with a `factory.yaml` carrying no `state:`
   section
 - **THEN** the backlog is the items file, the record is the state file
   beside it, the logs are the log directory beside it, the lock is the
@@ -36,17 +36,17 @@ the place the work lives.
 
 #### Scenario: The run works the same list either way
 
-- **WHEN** the same backlog and limits stand under a file workload and
-  under a shared workload
+- **WHEN** the same backlog and limits stand under a file state and
+  under a shared state
 - **THEN** admission, launch, steps, ends, notes and the work list API
-  behave the same: the workload is a place, not a policy
+  behave the same: the state is a place, not a policy
 
 ### Requirement: The section's axes are independent and validated at startup
 
 The section SHALL read: `store` — `file` (default) or `dynamodb`;
 `table` and `namespace`, both required with `dynamodb`; `logs-bucket`
 and `logs-prefix` — the durable log mirror, attaching only to a shared
-workload; and `scratch`, the local log directory, defaulting under the
+state; and `scratch`, the local log directory, defaulting under the
 system's temporary root. An unknown store, a missing table or namespace,
 or a mirror named with `store: file` SHALL each fail startup naming the
 key and the fix.
@@ -55,7 +55,7 @@ key and the fix.
 
 - **WHEN** `factory.yaml` names `store: dynamodb` and a table but no
   namespace
-- **THEN** the command fails naming `workload.namespace` and works no
+- **THEN** the command fails naming `state.namespace` and works no
   item
 
 #### Scenario: A mirror needs a shared backlog
@@ -66,7 +66,7 @@ key and the fix.
 
 ### Requirement: The namespace names the work, not the machine
 
-A shared workload's `namespace` SHALL be the work's identity: every
+A shared state's `namespace` SHALL be the work's identity: every
 backlog, record, abort ask and lease row SHALL stand under it, so two
 runs naming it work one backlog wherever their files sit. The items-file
 path SHALL be machine-local, its absence from a new host costing
@@ -107,7 +107,7 @@ nothing.
 
 ### Requirement: The backlog's rows carry the items file's grammar
 
-Under a shared workload the backlog SHALL be one row per item, carrying
+Under a shared state the backlog SHALL be one row per item, carrying
 everything the items grammar declares — instructions or workflow,
 directory, model, tags and priority. Load SHALL return items in the
 backlog's order, a rewrite SHALL replace the backlog whole, and the
@@ -130,7 +130,7 @@ it was last read, so a pass rereads only on real change.
 
 ### Requirement: The lease is the single writer's heartbeat
 
-A shared workload's single writer SHALL be a lease, not a pid:
+A shared state's single writer SHALL be a lease, not a pid:
 conditionally acquired at open and heartbeated every pass of the run's
 loop, for thirty seconds at a time. The term SHALL bound its holder: a
 renewal outside it is refused, and a heartbeat finding the lease taken,
@@ -166,31 +166,31 @@ waiting.
 
 ### Requirement: Records stand complete, and recovery is the recovery
 
-Under a shared workload each item's record SHALL stand whole in one
+Under a shared state each item's record SHALL stand whole in one
 row — the state file's document, session id included — and opening SHALL
 perform the recovery a restart owes: an interrupted plain item failed
 and not re-run, naming the interruption and any session its agent may
 still be working; a workflow item resumed at its interrupted step. It
-SHALL be the one function the file workload runs, recovering the same
+SHALL be the one function the file state runs, recovering the same
 way wherever work stands.
 
 #### Scenario: An interrupted plain item recovers with its session
 
-- **WHEN** a workload is opened over a record left running under a
+- **WHEN** a state is opened over a record left running under a
   session
 - **THEN** the record is failed, naming the interruption and the session,
   and the item is not re-run
 
 #### Scenario: An interrupted step runs again
 
-- **WHEN** a workload is opened over a workflow record left mid-step
+- **WHEN** a state is opened over a workflow record left mid-step
 - **THEN** the step is pending again, the completed steps stand done, and
   the next admission runs the interrupted step — the completed ones are
   not run twice
 
 ### Requirement: Logs stay files to the launcher and mirror durably
 
-Launchers SHALL keep writing the paths the workload hands them, under
+Launchers SHALL keep writing the paths the state hands them, under
 its `scratch`. Every state save SHALL mirror to
 `s3://<logs-bucket>/<logs-prefix>/` the logs whose size or mtime moved;
 a read SHALL fall back to the mirror where the scratch never held the
@@ -206,7 +206,7 @@ both halves. Without a bucket, scratch is all there is.
 
 #### Scenario: A new host reads an old host's log
 
-- **WHEN** a workload opens on a host whose scratch has never held an
+- **WHEN** a state opens on a host whose scratch has never held an
   item's log and its output is requested
 - **THEN** the output comes from the mirror, and an append afterwards —
   a recovery note — stands after the agent's words it never held
@@ -215,12 +215,12 @@ both halves. Without a bucket, scratch is all there is.
 
 #### Scenario: Removal empties both halves
 
-- **WHEN** an item of a mirrored workload is removed
+- **WHEN** an item of a mirrored state is removed
 - **THEN** its scratch logs and its mirror objects are all gone
 
 ### Requirement: The run names where it works
 
-The startup line the factory prints SHALL name the workload it works —
+The startup line the factory prints SHALL name the state it works —
 the items file's path, or the table and namespace — and the log mirror
 where there is one. The work list API, its token and the `spinloop work`
 commands SHALL be unchanged: where the work stands is the run's own
