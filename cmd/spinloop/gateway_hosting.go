@@ -850,7 +850,10 @@ func writeZip(zipPath, stagingDir string) error {
 		if rel == "." {
 			return nil
 		}
-		if rel == "gateway.zip" {
+		// The output archive itself lives at the staging root. Exclude any
+		// root-level ZIP so the factory can reuse this writer for factory.zip
+		// without recursively adding its own output to the archive.
+		if filepath.Dir(rel) == "." && strings.HasSuffix(rel, ".zip") {
 			return nil
 		}
 		if info.IsDir() {

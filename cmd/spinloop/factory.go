@@ -123,7 +123,7 @@ without a separate call to spinloop work list.`,
 	fs.BoolVarP(&loopback, "loopback", "l", false, "serve the work list API on loopback on the default port ("+factory.LoopbackListen+"); needs no token")
 	fs.StringVar(&apiTokenFile, "api-token-file", "", "read the work list API's bearer token from this file")
 	fs.StringVar(&apiToken, "api-token", "", "the work list API's bearer token")
-	fs.StringVar(&dispatchBackend, "dispatch", "bare", "how an admitted item's agent runs: bare (a host process), docker (a container) or agentcore (a deployed AgentCore harness)")
+	fs.StringVar(&dispatchBackend, "dispatch", "bare", "how an admitted item's agent runs: bare (a host process), docker (a container), fargate (an ECS task) or agentcore (a deployed AgentCore harness)")
 	fs.StringVar(&dispatchImage, "dispatch-image", "", "the agent image the docker backend runs (default: ghcr.io/spinloop-ai/agent:<spinloop's version>); only meaningful with --dispatch docker")
 	fs.StringVar(&dispatchAgentcoreProject, "dispatch-agentcore-project", "", "the AgentCore project the agentcore backend invokes — the project spinloop runtime deploy deploys into; only meaningful with --dispatch agentcore")
 	fs.StringVar(&dispatchAgentcoreHarness, "dispatch-agentcore-harness", "", "the harness the agentcore backend invokes (the name it was deployed under); only meaningful with --dispatch agentcore")
@@ -137,6 +137,7 @@ without a separate call to spinloop work list.`,
 	compRegister(c, "factory-config", compFiles)
 	compRegister(c, "workflows", compFiles)
 	compRegister(c, "dispatch-agentcore-project", compFiles)
+	c.AddCommand(factoryDeployCmd(), factoryStatusCmd(), factoryDestroyCmd())
 	return c
 }
 
@@ -334,6 +335,15 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 			image = factory.DefaultDockerImage(version)
 		}
 		dispatch = factory.NewDockerLauncher(h, gatewayAddr, gatewayLabel, token, image, createItemDirs).WithFactoryConfig(hc).WithBaseDir(hc.BaseDir)
+	case factory.DispatchFargate:
+		if err := factory.CheckWorkspaceDispatch(hc, backend); err != nil {
+			return err
+		}
+		fargateConfig, err := factoryFargateConfig(hc)
+		if err != nil {
+			return err
+		}
+		dispatch = factory.NewFargateLauncher(h, gatewayAddr, gatewayLabel, token, fargateConfig, createItemDirs).WithFactoryConfig(hc).WithBaseDir(hc.BaseDir)
 	case "agentcore":
 		if agentcoreProject == "" {
 			return fmt.Errorf("the agentcore backend needs a project: set --dispatch-agentcore-project, or carry dispatch-agentcore-project in factory.yaml")
@@ -366,7 +376,7 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		}
 		dispatch = factory.NewAgentcoreLauncher(h, gatewayAddr, token, agentcoreProject, agentcoreHarness, createItemDirs).WithBaseDir(hc.BaseDir).WithWorkspace(s3ws)
 	default:
-		return fmt.Errorf("unknown %s %q: expected bare, docker or agentcore", backendSource, backend)
+		return fmt.Errorf("unknown %s %q: expected bare, docker, fargate or agentcore", backendSource, backend)
 	}
 	// Every launch runs inside the workspace contract: the attempt works
 	// a scratch mirrored from the store, and only a clean end syncs it

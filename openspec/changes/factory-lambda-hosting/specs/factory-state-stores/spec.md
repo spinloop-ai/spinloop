@@ -31,3 +31,32 @@ The factory run SHALL create no table and no bucket. The table — keys `ns` and
 - **WHEN** the named table exists with a different key shape
 - **THEN** deployment fails naming the table and the required shape and
   leaves the existing table untouched
+
+## ADDED Requirements
+
+### Requirement: The hosted outbox is durable dispatch intent
+
+Hosted factory mutations SHALL write an outbox row in the same DynamoDB table
+and namespace as the item or state change, in one transaction. The row SHALL
+use string `ns` and `k` keys, with `k` beginning `outbox#`, and SHALL carry the
+item id, attempt id, operation, dispatch state and timestamps. The item's state
+row SHALL carry the active attempt identity for fencing. The transaction SHALL
+complete before the API returns `202 Accepted`.
+
+#### Scenario: An accepted mutation commits its dispatch intent
+
+- **WHEN** the hosted API accepts an add, retry, abort or priority change
+- **THEN** the item or state change and its outbox row commit together and the
+  caller receives `202 Accepted`
+
+### Requirement: The outbox stream is a fast path
+
+DynamoDB Streams SHALL carry item and attempt ids to the dispatch pipe, but
+SHALL NOT be the sole recovery record. Duplicate delivery SHALL be safe through
+idempotent execution and per-item fencing or leases.
+
+#### Scenario: A stream event is not the only recovery record
+
+- **WHEN** a dispatch event is missing or arrives after stream retention
+- **THEN** the outbox row remains available for the separate reconciler
+  follow-up, and duplicate dispatch does not duplicate execution

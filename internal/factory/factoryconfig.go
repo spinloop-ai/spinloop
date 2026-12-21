@@ -12,8 +12,13 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/workspace"
 )
 
+// DispatchFargate is the hosted container backend: an ECS Fargate supervisor
+// task, sharing the container launch contract with Docker without using a
+// local Docker daemon.
+const DispatchFargate = "fargate"
+
 // FactoryConfig is what an operator's factory.yaml carries: environment
-// variables added to every launch under either dispatch backend, shell
+// variables added to every container launch, shell
 // scripts bracketing the harness, the dispatch the run chooses, and the
 // agentcore deploy's configuration — see the agent-dispatch spec's
 // "Configuring the factory with factory.yaml" and "The startup and
@@ -28,9 +33,10 @@ type FactoryConfig struct {
 	// Set by LoadFactoryConfig; never authored.
 	Path string            `yaml:"-"`
 	Env  map[string]string `yaml:"env"`
-	// Dispatch names the backend the run uses — "bare" or "docker" — the
-	// way --dispatch does. An explicit --dispatch wins over it; where the
-	// flag is not given, this is the run's choice.
+	// Dispatch names the backend the run uses — "bare", "docker",
+	// "fargate" or "agentcore" — the way --dispatch does. An explicit
+	// --dispatch wins over it; where the flag is not given, this is the
+	// run's choice.
 	Dispatch string `yaml:"dispatch"`
 	// Harness names the harness the run uses — the way --harness/-H does.
 	// An explicit --harness wins over it; where the flag is not given,
@@ -295,8 +301,8 @@ func (w *StateConfig) LogPrefix() string {
 // directory on the factory host — never reaches it. The refusal names
 // the section and the fix; no combination silently degrades.
 func CheckWorkspaceDispatch(hc FactoryConfig, backend string) error {
-	if backend == "agentcore" && hc.Workspace.StoreName() != "s3" {
-		return fmt.Errorf("the agentcore backend needs a durable workspace it can reach: set workspace.store: s3 and workspace.bucket in factory.yaml (the local store lives on the factory host, where a session cannot see it)")
+	if (backend == "agentcore" || backend == DispatchFargate) && hc.Workspace.StoreName() != "s3" {
+		return fmt.Errorf("the %s backend needs a durable workspace it can reach: set workspace.store: s3 and workspace.bucket in factory.yaml (the local store lives on the factory host, where a remote task cannot see it)", backend)
 	}
 	return nil
 }

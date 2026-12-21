@@ -1,0 +1,373 @@
+package factory
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+)
+
+// hostedMemTable extends the existing shared-state fake with the transaction
+// capability required by the hosted API. It applies a transaction only after
+// the whole request succeeds, which also makes partial-write failures visible.
+type hostedMemTable struct {
+	*memTable
+	transactions [][]durableWrite
+	transactErr  error
+	leaseCalls   int
+}
+
+func newHostedMemTable() *hostedMemTable {
+	return &hostedMemTable{memTable: newMemTable()}
+}
+
+func (t *hostedMemTable) transact(_ context.Context, ns string, writes []durableWrite) error {
+	if t.transactErr != nil {
+		return t.transactErr
+	}
+	// Evaluate every condition before applying any write, just as a
+	// DynamoDB transaction does. This makes partial-write and lost-claim
+	// tests meaningful.
+	for _, write := range writes {
+		key := tkey(ns, write.kind)
+		row, exists := t.rows[key]
+		met, err := hostedConditionMet(row, exists, write.condition, write.names, write.values)
+		if err != nil {
+			return err
+		}
+		if !met {
+			return &errConflict{msg: "the durable factory state changed while the request was being applied; retry the request"}
+		}
+	}
+	for _, write := range writes {
+		key := tkey(ns, write.kind)
+		if write.delete {
+			delete(t.rows, key)
+			continue
+		}
+		attrs := make(map[string]types.AttributeValue, len(write.attrs)+2)
+		for name, value := range write.attrs {
+			attrs[name] = value
+		}
+		attrs["ns"] = sAttr(ns)
+		attrs["k"] = sAttr(write.kind)
+		t.rows[key] = attrs
+	}
+	t.transactions = append(t.transactions, writes)
+	return nil
+}
+
+func hostedConditionMet(row map[string]types.AttributeValue, exists bool, condition string, names map[string]string, values map[string]types.AttributeValue) (bool, error) {
+	if condition == "" {
+		return true, nil
+	}
+	for _, raw := range strings.Split(condition, " AND ") {
+		part := strings.TrimSpace(raw)
+		if part == "attribute_not_exists(#attempt)" {
+			if exists && attrStr(row, "attemptId") != "" {
+				return false, nil
+			}
+			continue
+		}
+		if part == "attribute_exists(#attempt)" {
+			if !exists || attrStr(row, "attemptId") == "" {
+				return false, nil
+			}
+			continue
+		}
+		switch part {
+		case "attribute_not_exists(#k)":
+			if exists {
+				return false, nil
+			}
+			continue
+		case "attribute_exists(#k)":
+			if !exists {
+				return false, nil
+			}
+			continue
+		}
+		if strings.Contains(part, " IN ") {
+			lhs, rhs, ok := strings.Cut(part, " IN ")
+			if !ok {
+				return false, fmt.Errorf("bad test condition %q", part)
+			}
+			name := names[strings.TrimSpace(lhs)]
+			rhs = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(rhs, "("), ")"))
+			matched := false
+			for _, valueName := range strings.Split(rhs, ",") {
+				if attrStr(row, name) == attrStr(values, strings.TrimSpace(valueName)) {
+					matched = true
+				}
+			}
+			if !matched {
+				return false, nil
+			}
+			continue
+		}
+		lhs, rhs, ok := strings.Cut(part, " = ")
+		if !ok {
+			return false, fmt.Errorf("unsupported test condition %q", part)
+		}
+		name := names[strings.TrimSpace(lhs)]
+		if attrStr(row, name) != attrStr(values, strings.TrimSpace(rhs)) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (t *hostedMemTable) acquireLease(ctx context.Context, ns, holder string, expiresAt int64) (bool, string, error) {
+	t.leaseCalls++
+	return t.memTable.acquireLease(ctx, ns, holder, expiresAt)
+}
+
+func hostedTestState(tbl *hostedMemTable, objects logObjectStore) *DynamoDurableState {
+	state := NewDynamoDurableState(tbl, "ns", objects, DurableStateOptions{
+		ModelRules: ModelRules{Default: "org/default"},
+		Workflows: map[string][]WorkflowStep{
+			"design-build": {
+				{Name: "design", Instructions: "design it", Tags: []string{"team=design"}},
+				{Name: "build", Instructions: "build it", Tags: []string{"team=build"}},
+			},
+		},
+	})
+	state.now = func() time.Time { return time.Date(2026, 12, 20, 1, 2, 3, 0, time.UTC) }
+	state.attemptID = func() (string, error) { return "att_test", nil }
+	return state
+}
+
+func seedHostedItem(tbl *hostedMemTable, item Item, pos int) {
+	_ = tbl.put(context.Background(), "ns", dynamoRowItem+item.ID, durableItemAttrs(fileItemFromItem(item), pos, "2026-01-01T00:00:00Z"))
+}
+
+func seedHostedState(t *testing.T, tbl *hostedMemTable, id string, state ItemState) {
+	t.Helper()
+	attrs, err := durableStateAttrs(id, state, "2026-01-01T00:00:00Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tbl.put(context.Background(), "ns", dynamoRowState+id, attrs); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDynamoDurableState_AddCommitsItemAndOutboxTogether(t *testing.T) {
+	tbl := newHostedMemTable()
+	objects := newMemObjects()
+	state := hostedTestState(tbl, objects)
+	if err := state.Add(context.Background(), Item{ID: "a", Instructions: "do a", Dir: "./a"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(tbl.transactions) != 1 || len(tbl.transactions[0]) != 2 {
+		t.Fatalf("add did not make one two-write transaction: %+v", tbl.transactions)
+	}
+	if _, ok := tbl.rows[tkey("ns", dynamoRowItem+"a")]; !ok {
+		t.Fatal("the item row was not committed")
+	}
+	row, ok := tbl.rows[tkey("ns", dynamoRowOutbox+"att_test")]
+	if !ok {
+		t.Fatal("the outbox row was not committed with the item")
+	}
+	intent, err := durableIntentFromRow(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if intent.Namespace != "ns" || intent.ItemID != "a" || intent.AttemptID != "att_test" || intent.Operation != OutboxOperationDispatch || !intent.Dispatch {
+		t.Errorf("outbox identity or operation is wrong: %+v", intent)
+	}
+	if intent.Item.Model != "org/default" {
+		t.Errorf("the intent did not carry the effective model: %+v", intent.Item)
+	}
+	if got := attrStr(tbl.rows[tkey("ns", dynamoRowItem+"a")], "model"); got != "" {
+		t.Errorf("the authored item row unexpectedly contains a resolved model: %q", got)
+	}
+
+	views, err := state.List(context.Background())
+	if err != nil || len(views) != 1 || views[0].State != StateBacklog {
+		t.Fatalf("durable list did not read the committed row: %+v, %v", views, err)
+	}
+	// A second handler/state instance sees an external table change; there is
+	// no WorkList-style cached view to hide it.
+	if err := tbl.put(context.Background(), "ns", dynamoRowItem+"b", durableItemAttrs(fileItemFromItem(Item{ID: "b", Instructions: "do b", Dir: "./b", Model: "org/m"}), 1, "2026-01-02T00:00:00Z")); err != nil {
+		t.Fatal(err)
+	}
+	views, err = state.List(context.Background())
+	if err != nil || len(views) != 2 {
+		t.Fatalf("a fresh durable read did not see the external row: %+v, %v", views, err)
+	}
+
+	objects.objs["a.log"] = "durable output"
+	log, ok, err := state.Log(context.Background(), "a")
+	if err != nil || !ok || log != "durable output" {
+		t.Fatalf("durable S3 log read = %q, %v, %v", log, ok, err)
+	}
+}
+
+func TestDynamoDurableState_EnsureBacklogSeedsMissingRowsOnlyOnce(t *testing.T) {
+	tbl := newHostedMemTable()
+	state := hostedTestState(tbl, newMemObjects())
+	attempts := []string{"att_1", "att_2"}
+	nextAttempt := 0
+	state.attemptID = func() (string, error) {
+		id := attempts[nextAttempt]
+		nextAttempt++
+		return id, nil
+	}
+	items := []Item{
+		{ID: "a", Instructions: "do a", Dir: "./a"},
+		{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: "./wf"},
+	}
+	if err := state.EnsureBacklog(context.Background(), items); err != nil {
+		t.Fatal(err)
+	}
+	if len(tbl.transactions) != 2 {
+		t.Fatalf("seed made %d transactions, want one per missing item", len(tbl.transactions))
+	}
+	for _, id := range []string{"a", "wf"} {
+		if _, ok := tbl.rows[tkey("ns", dynamoRowItem+id)]; !ok {
+			t.Errorf("seed did not write item %s", id)
+		}
+	}
+	workflowRow, ok := tbl.rows[tkey("ns", dynamoRowOutbox+"att_2")]
+	if !ok {
+		t.Fatal("workflow dispatch was not seeded")
+	}
+	workflowIntent, err := durableIntentFromRow(workflowRow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workflowIntent.Launch == nil || workflowIntent.Step != "design" || workflowIntent.StepIndex == nil || *workflowIntent.StepIndex != 0 {
+		t.Fatalf("workflow seed does not name its first step: %+v", workflowIntent)
+	}
+
+	before := len(tbl.transactions)
+	if err := state.EnsureBacklog(context.Background(), items); err != nil {
+		t.Fatal(err)
+	}
+	if len(tbl.transactions) != before {
+		t.Fatal("a repeated cold start rewrote an existing backlog")
+	}
+}
+
+func TestDynamoDurableState_EnsureBacklogDoesNotResurrectEndedItems(t *testing.T) {
+	tbl := newHostedMemTable()
+	state := hostedTestState(tbl, newMemObjects())
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	seedHostedItem(tbl, item, 0)
+	seedHostedState(t, tbl, "a", ItemState{State: StateDone})
+	if err := state.EnsureBacklog(context.Background(), []Item{item}); err != nil {
+		t.Fatal(err)
+	}
+	if len(tbl.transactions) != 0 {
+		t.Fatal("an ended item was seeded again")
+	}
+}
+
+func TestDynamoDurableState_AddFailureDoesNotLeavePartialRows(t *testing.T) {
+	tbl := newHostedMemTable()
+	tbl.transactErr = errors.New("transaction failed")
+	state := hostedTestState(tbl, newMemObjects())
+	if err := state.Add(context.Background(), Item{ID: "a", Instructions: "do", Dir: "./a"}); err == nil {
+		t.Fatal("a failed transaction was reported as accepted")
+	}
+	if len(tbl.rows) != 0 {
+		t.Fatalf("a failed transaction left rows behind: %+v", tbl.rows)
+	}
+}
+
+func TestDynamoDurableState_RetryCarriesWorkflowLaunchAndStepIdentity(t *testing.T) {
+	tbl := newHostedMemTable()
+	state := hostedTestState(tbl, newMemObjects())
+	item := Item{ID: "wf", Workflow: "design-build", Instructions: "item brief", Dir: "./wf", Model: "org/m"}
+	seedHostedItem(tbl, item, 0)
+	seedHostedState(t, tbl, "wf", ItemState{
+		State: StateFailed, Why: "build failed", Step: "build",
+		Steps: []StepState{
+			{Name: "design", State: StepDone},
+			{Name: "build", State: StepFailed, Why: "build failed"},
+		},
+	})
+	if err := state.Retry(context.Background(), "wf"); err != nil {
+		t.Fatal(err)
+	}
+	if len(tbl.transactions) != 1 || len(tbl.transactions[0]) != 2 {
+		t.Fatalf("retry did not commit state and outbox together: %+v", tbl.transactions)
+	}
+	var outbox durableWrite
+	for _, write := range tbl.transactions[0] {
+		if write.kind == dynamoRowOutbox+"att_test" {
+			outbox = write
+		}
+	}
+	if outbox.kind == "" {
+		t.Fatal("retry wrote no outbox row")
+	}
+	intent, err := durableIntentFromRow(outbox.attrs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if intent.Launch == nil || intent.Step != "build" || intent.StepIndex == nil || *intent.StepIndex != 1 {
+		t.Fatalf("retry launch identity is incomplete: %+v", intent)
+	}
+	if intent.Launch.Instructions != "build it" || len(intent.Launch.Tags) != 1 || intent.Launch.Tags[0] != "team=build" {
+		t.Errorf("retry launch does not carry the step's effective input: %+v", intent.Launch)
+	}
+	var next ItemState
+	for _, write := range tbl.transactions[0] {
+		if write.kind == dynamoRowState+"wf" {
+			if err := json.Unmarshal([]byte(attrStr(write.attrs, "doc")), &next); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if next.State != StateBacklog || next.Steps[0].State != StepDone || next.Steps[1].State != StepPending {
+		t.Errorf("retry did not preserve completed steps and requeue the failed step: %+v", next)
+	}
+}
+
+func TestDynamoDurableState_AbortTargetsTheLatestAttempt(t *testing.T) {
+	tbl := newHostedMemTable()
+	state := hostedTestState(tbl, newMemObjects())
+	seedHostedItem(tbl, Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}, 0)
+	seedHostedState(t, tbl, "a", ItemState{State: StateRunning, StartedAt: "2026-01-01T00:00:00Z"})
+	old := DispatchIntent{
+		Version: 1, Namespace: "ns", ItemID: "a", AttemptID: "att_old",
+		Operation: OutboxOperationDispatch, Dispatch: true, TaskARN: "arn:aws:ecs:us-east-1:123456789012:task/cluster/old",
+		Item: dispatchItemFromItem(Item{ID: "a"}), CreatedAt: "2026-01-01T00:00:00Z",
+	}
+	attrs, err := durableIntentRow(old, "running")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tbl.put(context.Background(), "ns", dynamoRowOutbox+"att_old", attrs); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Abort(context.Background(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if len(tbl.transactions) != 1 || len(tbl.transactions[0]) != 3 {
+		t.Fatalf("abort did not commit state, abort ask and outbox together: %+v", tbl.transactions)
+	}
+	var abort durableWrite
+	for _, write := range tbl.transactions[0] {
+		if write.kind == dynamoRowOutbox+"att_test" {
+			abort = write
+		}
+	}
+	intent, err := durableIntentFromRow(abort.attrs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if intent.Operation != OutboxOperationAbort || intent.TargetAttemptID != "att_old" || intent.AttemptID != "att_test" || intent.TargetTaskARN != old.TaskARN {
+		t.Errorf("abort intent does not name its target and new identity: %+v", intent)
+	}
+	if _, ok := tbl.rows[tkey("ns", dynamoRowAbort+"a")]; !ok {
+		t.Fatal("abort ask was not committed")
+	}
+}

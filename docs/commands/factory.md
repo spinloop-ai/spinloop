@@ -188,7 +188,7 @@ And inside each item's own directory (`dir` in the items file):
 <dir>/workspace/        the attempt's scratch: the harness's own working directory
 <dir>/workspace-store/  under the local workspace store: the durable half, while it stands
 <dir>/relocated-<stamp>/ where a clean start's pre-existing files were moved aside
-<dir>/config/           under --dispatch docker: one item's scoped config, while it runs
+<dir>/config/           under --dispatch docker/fargate: one item's scoped config, while it runs
 <dir>/log               a second copy of the item's kept output, written once the agent ends
 ```
 
@@ -201,8 +201,8 @@ attempt that ends cleanly syncs it back. Under `--dispatch agentcore` the
 agent works the session's own copy of the scratch, not this directory, but
 it is created locally too so the item's directory always holds the same
 shape; the operator's own files elsewhere in `dir` are left alone.
-`config/` only appears under the docker backend, and only while the item
-runs. `log` is a static copy, not a live one: `work logs`/the work list API
+`config/` only appears under the docker and fargate backends, and only while
+the item runs. `log` is a static copy, not a live one: `work logs`/the work list API
 read the canonical copy beside the items file, which streams while the
 agent runs; `<dir>/log` is written once the agent ends, so the item's own
 directory carries everything about its launch on its own. The run's
@@ -277,10 +277,12 @@ durable copy down before writing onto it — so a fresh host continues an
 item's log, notes and all, rather than replacing words it never saw.
 Without `logs-bucket` the logs live in scratch alone.
 
-The factory creates nothing. The table — partition key `ns`, sort key
+The foreground factory creates nothing. The table — partition key `ns`, sort key
 `k`, both strings — and the bucket, with read-write grants for the
 run's identity, are the operator's to stand up; a startup that cannot
-reach either fails naming it and the fix. An interrupted item's recovery
+reach either fails naming it and the fix. `spinloop factory deploy` is the
+exception: it provisions the hosted stack's shared resources before the
+stateless API and Fargate supervisors start. An interrupted item's recovery
 works the same either way, and names the session its agent may still be
 working where the record carries one: the contract is that nothing is
 lost and the work resumes at its durable boundaries — the workflow
@@ -291,6 +293,64 @@ dynamodb://<table>/<namespace> against <gateway>`, with `Logs mirror to
 s3://...` where a bucket stands. Everything else — the work list API,
 `spinloop work`, retries, aborts, workflows — is unchanged: where the
 work stands is the run's own affair.
+
+## Hosted factory on AWS
+
+`spinloop factory deploy`, `spinloop factory status` and `spinloop factory
+destroy` manage the hosted form without changing the foreground command. The
+hosted configuration is deliberately explicit:
+
+```yaml
+dispatch: fargate
+state:
+  store: dynamodb
+  table: spinloop-factory
+  namespace: nightly-sweep
+  logs-bucket: my-factory-logs
+workspace:
+  store: s3
+  bucket: my-factory-workspaces
+```
+
+Deployment validates this shape before changing AWS, prints a plan, and stages
+the API binary, items, workflows and sanitized configuration without secret
+values. `state.logs-bucket` is required so retained logs keep a stable name.
+A real deploy also needs a remotely reachable `--gateway` and its token (through
+`--gateway-token` or `--token-env`); loopback gateways are refused because a
+Fargate task cannot use the factory host's loopback. The CDK account must already
+be bootstrapped. Use `--supervisor-image` to select an existing supervisor image,
+or let deploy stage the linux/arm64 image from this binary.
+
+The stack provides a stateless API Lambda, DynamoDB table and outbox, S3 logs,
+an encrypted EventBridge Pipe DLQ and one-shot ECS Fargate supervisors in
+private subnets. Compatible retained tables and log buckets are imported after
+live shape/access checks; incompatible resources are refused rather than
+replaced. A fresh deploy that finds pre-existing state resources must pass
+`--adopt-existing` explicitly; fresh adoption also requires table encryption
+to remain enabled and an S3-managed encrypted log bucket with all
+public-access blocks and an SSL-deny policy. Customer-managed KMS keys on the
+log bucket are refused; a DynamoDB table using a customer-managed KMS key
+instead requires the operator to grant the hosted roles access to that key.
+Redeploying the same stack is checked against its live outputs. The API token
+and supervisor environment live in
+namespace-scoped Secrets Manager objects, and CDK receives only their ARNs.
+The API reads durable state on each request and idempotently seeds only missing
+staged backlog/outbox rows after bearer authentication; it does not wrap the
+foreground in-memory `WorkList`, take the foreground lease or start a local run
+loop. Accepted dispatch mutations return `202 Accepted`, meaning the durable
+change was committed, not that an agent has finished.
+
+DynamoDB Streams is the fast dispatch path. The pipe passes only the attempt ID;
+the supervisor reads the full outbox row from DynamoDB, avoiding ECS's container
+override size limit. Each supervisor mirrors the S3 workspace in, runs the
+harness, and syncs it back only after a clean attempt. The outbox remains the
+durable record because stream retention is limited; [GitHub #362](https://github.com/spinloop-ai/spinloop/issues/362)
+tracks reconciliation of missing or stale dispatches. Destroy stops the
+dispatch pipe and waits for it to stop before draining active supervisors,
+removes hosted compute and deploy-time secrets, and retains the
+DynamoDB table, S3 log bucket and workspace snapshots by default. See the
+[maintainer architecture note](../maintainer/factory-cloud-architecture.md)
+for the component and recovery diagram.
 
 ## The work list API
 
@@ -330,6 +390,13 @@ shows in that state, not `backlog`.
 | `POST /v1/items/{id}/retry` | Put a failed item back in the backlog: its record is removed, so the run admits it again on a later pass. A workflow item's record stands instead, its failed step pending again and the steps before it standing done — the retry resumes at the failed step. The items file is unchanged and the failed attempt's output stays until the new attempt writes over it. |
 | `POST /v1/items/{id}/priority` | Set the item's priority: the number the request carries, re-written into the items file with the run's view of every other item unchanged, and carried by the view too, so the loop's next admission pass reads the item at the rank the request set. |
 | Any other path or method | A `404` naming the paths the API serves. |
+
+The hosted Function URL serves the read and control operations above, but not
+the foreground `DELETE /v1/items/{id}` route. Its accepted add, abort, retry
+and priority mutations return `202 Accepted` after the durable item/state and
+outbox transaction commits; the response does not mean an agent has started or
+finished. The foreground listener keeps its existing `201`/`200` responses and
+`DELETE` behaviour.
 
 The mutations refuse rather than force:
 
@@ -457,6 +524,11 @@ whole run — not per node, not per item:
   item, naming the fix. `--dispatch-image` names the image to run,
   defaulting to `ghcr.io/spinloop-ai/agent:<spinloop's own version>` — the
   image built alongside that release.
+- **`fargate`** — an ECS Fargate supervisor task, started through ECS `RunTask`
+  by the hosted factory's event-driven dispatch. It shares the container
+  launch, workspace and log contract with `docker`, but needs no local Docker
+  daemon. Hosted deployment requires this backend together with DynamoDB state
+  and an S3 workspace store.
 - **`agentcore`** — a deployed Bedrock AgentCore harness, invoked through
   the AgentCore data plane — the same `InvokeHarness` call the AgentCore
   CLI's own invoke makes — so running items needs no AgentCore CLI at all.
@@ -508,8 +580,8 @@ for what the official image carries.
 ## The workspace store
 
 Two axes shape where an item's work happens, chosen independently of each
-other: **where the agent runs** — `bare`, `docker`, `agentcore`, per
-[`--dispatch`](#where-an-items-agent-runs---dispatch) — and **where its
+other: **where the agent runs** — `bare`, `docker`, `fargate`, `agentcore`, per
+[`--dispatch`](#where-an-items-agent-runs-dispatch) — and **where its
 files live between attempts** — the `workspace` section of
 [`factory.yaml`](#factoryyaml-environment-and-lifecycle-scripts), the
 item's durable *workspace store*. Every attempt works a **scratch**
@@ -572,7 +644,7 @@ or `node`, whichever the image carries, probed once per run — before and
 after the
 turn — no extra IAM, no AWS CLI in the image. A `local` store with that
 backend is refused at startup, naming `workspace.store` and the fix. The
-failure matrix is the same on all three backends: mirror failure fails
+failure matrix is the same on the container and managed backends: mirror failure fails
 the attempt before the agent runs; sync-back failure fails the step; a
 stopped or failing attempt stores nothing.
 
@@ -617,7 +689,7 @@ shutdown: |
   echo "item finished" >> /tmp/agent-activity.log
 ```
 
-- **`dispatch`** — the backend the run uses, `bare`, `docker` or `agentcore`,
+- **`dispatch`** — the backend the run uses, `bare`, `docker`, `fargate` or `agentcore`,
   the way `--dispatch` does. An explicit `--dispatch` wins over it; where
   the flag is not given, this is the run's choice.
 - **`dispatch-agentcore-project`** — the AgentCore project the `agentcore` backend
@@ -642,9 +714,9 @@ shutdown: |
   independently of the backend: `store` is `local` (the default) or
   `s3`; `s3` requires `bucket` and takes an optional `prefix`
   (default `workspaces`) and `excludes` (default `node_modules`,
-  `.venv`); each refusal names the field that fixes it. The `agentcore`
-  backend requires `store: s3` — the combination is refused at startup,
-  before any item is worked, naming the fix.
+  `.venv`); each refusal names the field that fixes it. The `agentcore` and
+  `fargate` backends require `store: s3` — the combination is refused at
+  startup, before any item is worked, naming the fix.
 - **`state`** — where the run's backlog, records, abort asks, lease
   and logs stand, an axis independent of the backend: `store` is `file`
   (the default — the files beside the items file, unchanged) or
@@ -681,13 +753,14 @@ shutdown: |
   backend this does not apply — there is no local process to wrap.
 - **`shutdown`** — a shell script run once the harness has ended —
   cleanly, failed, or aborted alike — provided a startup script ran at
-  all, under the bare and docker backends. An abort's own answer waits for
+  all, under the bare, docker and fargate backends. An abort's own answer waits for
   it, bound by the same grace the harness's own stop already has. Under the
   agentcore backend this does not apply.
 
 Both scripts' output joins the harness's own in the item's kept log, in
 the order they ran: startup's, then the harness's, then shutdown's —
-neither applies under the agentcore backend.
+neither applies under the agentcore backend; Fargate uses the same container
+lifecycle contract as Docker.
 
 ## What it does not do
 
@@ -722,12 +795,17 @@ neither applies under the agentcore backend.
 | `--api-token <value>` | The work list API's bearer token |
 | `-H`, `--harness <name>` | Which harness to run the agents with (default the resolved one) |
 | `--log-level` | `debug`, `info`, `warn`, or `error` — overrides `SPINLOOP_LOG_LEVEL` (default `info`) |
-| `--dispatch <backend>` | How an admitted item's agent runs: `bare` (default), `docker` or `agentcore` |
+| `--dispatch <backend>` | How an admitted item's agent runs: `bare` (default), `docker`, `fargate` or `agentcore` |
 | `--dispatch-image <ref>` | The agent image the docker backend runs (default `ghcr.io/spinloop-ai/agent:<spinloop's version>`); only meaningful with `--dispatch docker` |
 | `--dispatch-agentcore-project <dir>` | The AgentCore project the `agentcore` backend invokes; only meaningful with `--dispatch agentcore` |
 | `--dispatch-agentcore-harness <name>` | The harness the `agentcore` backend invokes (the name it was deployed under); only meaningful with `--dispatch agentcore` |
 | `--factory-config <path>` | The `factory.yaml` to read (default: one beside the items file, where it exists) |
 | `--workflows <path>` | The `workflows.yaml` to read (default: one beside `factory.yaml`, where one exists) |
+| `--supervisor-image <ref>` | Existing ECS supervisor image for `factory deploy` (default: stage one from this binary) |
+| `--adopt-existing` | Explicitly adopt compatible pre-existing state resources on a fresh `factory deploy` |
+| `--dry-run` / `--yes` | Print the deploy/destroy plan without changes / confirm non-interactively |
+| `--region <name>` | AWS region for hosted status, deploy and destroy |
+| `--package-manager <name>` | `pnpm` or `npm` for the version-matched CDK sources |
 
 ## See also
 

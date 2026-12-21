@@ -1,9 +1,7 @@
 # Cloud factory architecture
 
-> Architecture note for the [`factory-lambda-hosting` OpenSpec change](../../openspec/changes/factory-lambda-hosting/).
-> Companion artifacts: [proposal](../../openspec/changes/factory-lambda-hosting/proposal.md),
-> [design](../../openspec/changes/factory-lambda-hosting/design.md), and
-> [specification delta](../../openspec/changes/factory-lambda-hosting/specs/factory-lambda-hosting/spec.md).
+> Architecture note for the factory cloud hosting design. The behaviour
+> specification is the `factory-lambda-hosting` OpenSpec change in this repository.
 > This is an architecture note, not a behaviour specification.
 
 The factory API and item execution have different lifetimes. The API is a
@@ -25,9 +23,12 @@ flowchart LR
     Logs[("S3<br/>item logs")]
   end
 
+  Secrets[("Secrets Manager<br/>API token and supervisor environment")]
+
   subgraph Dispatch["Event-driven dispatch"]
     Stream["DynamoDB Streams"]
     Pipe["EventBridge Pipe"]
+    DLQ[("SQS DLQ<br/>failed dispatch records")]
   end
 
   subgraph Execution["Item execution"]
@@ -43,10 +44,13 @@ flowchart LR
   Handler -->|202 Accepted| Caller
   Handler -->|list, log, abort, retry, priority| DB
   Handler -->|read item log| Logs
+  Handler -. "API token secret ARN" .-> Secrets
 
   DB -->|outbox change| Stream
   Stream -->|dispatch event| Pipe
   Pipe -->|RunTask| Task
+  Pipe -. "failed records" .-> DLQ
+  Task -. "supervisor environment secret ARN" .-> Secrets
 
   Task -->|launch and supervise| Agent
   Agent -->|stdout/stderr| Logs
@@ -63,16 +67,25 @@ flowchart LR
   `WorkList` in memory; the hosted API must instead read DynamoDB and S3 on each
   request. It must not be wrapped unchanged.
 - **The outbox is the durable record; the stream is the fast path.** The API
-  writes the item and its outbox record in one DynamoDB transaction. A stream
-  event starts the supervisor through EventBridge Pipe, but stream retention is
-  approximately 24 hours, so the stream is not the sole recovery mechanism.
+  writes the item and its outbox record in one DynamoDB transaction. Outbox rows
+  use the table's string `ns`/`k` keys with an `outbox#` sort-key prefix and
+  carry item id, attempt id, operation, dispatch state and timestamps. The pipe
+  passes only the attempt ID; the supervisor reads the durable row, so large
+  intents never exceed ECS's override limit. A supervisor records its ECS task
+  ARN before starting the harness; an abort carries the target attempt and task
+  ARN. A stream event starts the supervisor through EventBridge Pipe, but stream
+  retention is approximately 24 hours, so the stream is not the sole recovery
+  mechanism.
 - **Recovery is a follow-up.** [GitHub #362](https://github.com/spinloop-ai/spinloop/issues/362)
   tracks the outbox reconciler: scan pending records, find missing or stale
   dispatches, and re-dispatch them with idempotent execution and per-item
   fencing or leases.
 - **Docker and Fargate share the container contract.** The supervisor shares
-  launch, recovery, workspace and log semantics behind runtime adapters. The
-  hosted backend is explicitly `dispatch: fargate`; AgentCore remains separate.
+  launch, recovery, workspace and log semantics behind runtime adapters. It
+  mirrors the S3 workspace before the harness and syncs it back only after a
+  clean attempt; the host does not perform a second, ineffective scratch sync.
+  The hosted backend is explicitly `dispatch: fargate`; AgentCore remains
+  separate.
 - **Supervisors own execution.** A supervisor stays alive to collect harness
   stdout/stderr and update state. ECS Fargate avoids Lambda's invocation limit;
   Lambda is used only for the API hop.
@@ -81,5 +94,14 @@ flowchart LR
   rather than relying on a single namespace-wide writer.
 - **Logs do not depend on task disk.** Supervisor and harness output are shipped
   continuously to S3 or CloudWatch so a task ending does not erase the record.
-- **Destroy retains durable state.** The hosted compute and Function URL are
-  removed, while the DynamoDB table and S3 log bucket remain by default.
+- **Retained state is adopted explicitly, not recreated.** Deploy describes an
+  existing table and log bucket before CDK runs. Compatible resources are
+  imported with their live stream/name; incompatible shapes, inactive tables or
+  incompatible streams are refused. A fresh deploy requires `--adopt-existing`
+  for unrelated pre-existing resources. Destroy drains active supervisors,
+  removes hosted compute and deploy-time secrets, and retains the DynamoDB
+  table, S3 log bucket and workspace snapshots by default.
+- **Secrets and network boundaries are explicit.** The API and supervisors read
+  only their own Secrets Manager ARNs. DynamoDB item access is constrained by
+  the namespace's leading key, log/workspace object access is prefix-scoped,
+  and Fargate tasks use private subnets with public IP assignment disabled.

@@ -14,6 +14,11 @@ inference; stub agents work the items. Nothing here touches AWS: the
 factory's real code speaks to the emulator over the SDK's own
 service-endpoint overrides, under fake credentials.
 
+The final hosted scene also starts `hostedstub`: its API and Fargate
+supervisor run locally, while its polling outbox stand-in invokes pending
+rows directly. It does **not** emulate DynamoDB Streams, EventBridge Pipe or
+ECS; those remain real-AWS deployment concerns.
+
 ## Run it
 
 ```sh
@@ -21,7 +26,7 @@ service-endpoint overrides, under fake credentials.
 ```
 
 The script builds the binaries from your working tree, starts the stack,
-and asserts the contract in seven scenes:
+and asserts the contract in eight scenes:
 
 - **The absent table is refused** naming the shape it wants — and the
   helper (`provision`) then plays the operator: the factory itself
@@ -46,6 +51,16 @@ and asserts the contract in seven scenes:
   has always done.
 - **A clean end gives the lease back** — the lease row is gone, and a
   waiting factory needs no lapse.
+- **A hosted API item dispatches through the outbox** — `hostedstub` starts
+  with `dispatch: fargate`, `harness: opencode`, `model: durable-model`, a
+  separate DynamoDB namespace, a logs bucket and an S3 workspace bucket.
+  Health requires the bearer token, an authenticated add returns `202`, and
+  the polling stand-in runs the item to done. The item, record and outbox
+  rows remain durable with no lease, and the S3 log carries the stub agent's
+  output. The staged `work.yaml` is intentionally empty: startup's
+  `EnsureBacklog` seeds staged items, so this scene keeps that path distinct
+  from the API add. The hosted process and binary are cleaned up even with
+  `--keep`.
 
 ## Driving it yourself
 

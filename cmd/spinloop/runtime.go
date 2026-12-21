@@ -182,13 +182,13 @@ workspace:
 # against this file's own directory.
 # baseDir: ./items
 
-# env: variables added to every bare/docker launch. The agentcore
+# env: variables added to every bare/docker/fargate launch. The agentcore
 # backend runs remotely and carries its own configuration, so env does
 # not apply to it.
 # env:
 #   EXAMPLE: value
 
-// startup and shutdown: shell scripts bracketing a bare/docker launch.
+// startup and shutdown: shell scripts bracketing a bare/docker/fargate launch.
 # startup: |
 #   echo "starting"
 # shutdown: |

@@ -1,0 +1,928 @@
+package factory
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+)
+
+// DurableState is the hosted API's state seam. Every method reads the
+// durable backend for that call; implementations must not keep a foreground
+// WorkList-style in-memory view. Mutations return only after their durable
+// transaction has committed, and describe acceptance rather than agent
+// completion.
+type DurableState interface {
+	List(ctx context.Context) ([]ItemView, error)
+	Log(ctx context.Context, id string) (string, bool, error)
+	Add(ctx context.Context, item Item) error
+	Abort(ctx context.Context, id string) error
+	Retry(ctx context.Context, id string) error
+	SetPriority(ctx context.Context, id string, priority int) error
+}
+
+// DurableStateOptions carries the configuration needed to turn an item into
+// a launch without putting harness or credential material in the outbox.
+type DurableStateOptions struct {
+	ModelRules ModelRules
+	Workflows  map[string][]WorkflowStep
+	BaseDir    string
+	Log        *slog.Logger
+}
+
+// DynamoDurableState is the DynamoDB/S3 implementation of DurableState. It
+// has no lease, scratch log, child process, or cached work list. The table
+// and object store are the existing state seams, so tests can use the same
+// fakes as the foreground shared-state implementation.
+type DynamoDurableState struct {
+	tbl     dynamoTable
+	objects logObjectStore
+	ns      string
+
+	models    ModelRules
+	workflows map[string][]WorkflowStep
+	baseDir   string
+	log       *slog.Logger
+
+	now       func() time.Time
+	attemptID func() (string, error)
+}
+
+// NewDynamoDurableState builds a durable state over an existing table seam.
+// It does not acquire the foreground run's lease or perform recovery; hosted
+// API instances are stateless and supervisors own execution recovery.
+func NewDynamoDurableState(tbl dynamoTable, ns string, objects logObjectStore, opts DurableStateOptions) *DynamoDurableState {
+	log := opts.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	return &DynamoDurableState{
+		tbl: tbl, objects: objects, ns: ns,
+		models: opts.ModelRules, workflows: opts.Workflows, baseDir: opts.BaseDir, log: log,
+		now: durableClock, attemptID: newDurableAttemptID,
+	}
+}
+
+// OpenDurableState resolves the real table and optional S3 log mirror from a
+// state section. Unlike OpenState it does not take the single-writer lease:
+// the API is a collection of stateless request handlers, not a second run.
+func OpenDurableState(ctx context.Context, cfg *StateConfig, opts DurableStateOptions) (state *DynamoDurableState, err error) {
+	if cfg == nil || cfg.StoreName() != StateDynamoDB {
+		return nil, fmt.Errorf("the hosted factory API requires state.store: dynamodb with state.table and state.namespace")
+	}
+	tbl, err := newDynamoTable(ctx, cfg.Table)
+	if err != nil {
+		return nil, err
+	}
+	// Verify the table with a read-only get, not the foreground lease. A
+	// missing table or denied identity fails at construction; no lease row is
+	// read, acquired, renewed, or released by the hosted API.
+	if _, _, err := tbl.get(ctx, cfg.Namespace, dynamoRowItem+".probe"); err != nil {
+		return nil, err
+	}
+	// The state contract requires proof of write access as well as read
+	// access. Use a unique abort-prefixed probe row so it cannot be mistaken
+	// for an item, record or dispatch intent, and remove it before serving.
+	probeID, err := newDurableAttemptID()
+	if err != nil {
+		return nil, err
+	}
+	probeKind := dynamoRowAbort + ".probe-" + probeID
+	if err := tbl.put(ctx, cfg.Namespace, probeKind, map[string]types.AttributeValue{
+		"id": sAttr(probeID), "updatedAt": sAttr(time.Now().UTC().Format(time.RFC3339Nano)),
+	}); err != nil {
+		return nil, err
+	}
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if cleanupErr := tbl.del(cleanupCtx, cfg.Namespace, probeKind); cleanupErr != nil && err == nil {
+			state = nil
+			err = fmt.Errorf("removing the hosted state probe: %w", cleanupErr)
+		}
+	}()
+	var objects logObjectStore
+	if cfg.LogsBucket != "" {
+		objects, err = newLogObjects(ctx, cfg.LogsBucket, cfg.LogPrefix())
+		if err != nil {
+			return nil, err
+		}
+	}
+	return NewDynamoDurableState(tbl, cfg.Namespace, objects, opts), nil
+}
+
+// durableSnapshot is one consistent-enough read of the two row families used
+// by the API. DynamoDB does not provide a multi-row read transaction here;
+// each request re-reads both, and mutations use conditional writes to avoid
+// overwriting a concurrent change.
+type durableSnapshot struct {
+	items     []Item
+	records   map[string]ItemState
+	itemRows  map[string]map[string]types.AttributeValue
+	stateRows map[string]map[string]types.AttributeValue
+}
+
+func (s *DynamoDurableState) snapshot(ctx context.Context) (*durableSnapshot, error) {
+	if s.tbl == nil {
+		return nil, fmt.Errorf("the durable factory state has no table")
+	}
+	itemRows, err := s.tbl.queryPrefix(ctx, s.ns, dynamoRowItem)
+	if err != nil {
+		return nil, err
+	}
+	stateRows, err := s.tbl.queryPrefix(ctx, s.ns, dynamoRowState)
+	if err != nil {
+		return nil, err
+	}
+	sortItemsByPos(itemRows,
+		func(row map[string]types.AttributeValue) int64 { return attrNum(row, "pos") },
+		func(row map[string]types.AttributeValue) string { return attrStr(row, "id") })
+	files := make([]fileItem, 0, len(itemRows))
+	snap := &durableSnapshot{
+		records: map[string]ItemState{}, itemRows: map[string]map[string]types.AttributeValue{},
+		stateRows: map[string]map[string]types.AttributeValue{},
+	}
+	for _, row := range itemRows {
+		priority := int(attrNum(row, "priority"))
+		files = append(files, fileItem{
+			ID: attrStr(row, "id"), Instructions: attrStr(row, "instructions"),
+			Workflow: attrStr(row, "workflow"), Dir: attrStr(row, "dir"),
+			Model: attrStr(row, "model"), Tags: attrList(row, "tags"), Priority: &priority,
+		})
+		snap.itemRows[attrStr(row, "id")] = row
+	}
+	items, err := ParseItems(marshalFiles(files))
+	if err != nil {
+		return nil, fmt.Errorf("the backlog of namespace %q: %v", s.ns, err)
+	}
+	snap.items = items
+	for _, row := range stateRows {
+		id := attrStr(row, "id")
+		var state ItemState
+		if err := json.Unmarshal([]byte(attrStr(row, "doc")), &state); err != nil {
+			return nil, fmt.Errorf("the record for item %q in namespace %q is not a record: %v", id, s.ns, err)
+		}
+		snap.records[id] = state
+		snap.stateRows[id] = row
+	}
+	return snap, nil
+}
+
+func (s *DynamoDurableState) item(snap *durableSnapshot, id string) (Item, bool) {
+	for _, item := range snap.items {
+		if item.ID == id {
+			return item, true
+		}
+	}
+	return Item{}, false
+}
+
+func missingItem(id string) error {
+	return &errMissing{msg: fmt.Sprintf("the durable backlog carries no item with id %q", id)}
+}
+
+// List joins the current table rows with their current records. It does not
+// consult WorkList.items, WorkList.records, or any launch state.
+func (s *DynamoDurableState) List(ctx context.Context) ([]ItemView, error) {
+	snap, err := s.snapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return Join(snap.items, snap.records), nil
+}
+
+// Log reads the durable S3 mirror directly. For a workflow item whose current
+// step is running, the live step object is appended to the canonical object,
+// matching the foreground API's assembled-log shape without local scratch.
+func (s *DynamoDurableState) Log(ctx context.Context, id string) (string, bool, error) {
+	snap, err := s.snapshot(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	item, ok := s.item(snap, id)
+	if !ok {
+		return "", false, missingItem(id)
+	}
+	if s.objects == nil {
+		return "", false, nil
+	}
+	state, recorded := snap.records[id]
+	if item.Workflow != "" && recorded && len(state.Steps) > 0 {
+		var assembled strings.Builder
+		foundStep := false
+		for _, step := range state.Steps {
+			if step.State != StepDone && step.State != StepFailed && step.State != StepRunning {
+				continue
+			}
+			data, stepOK, err := s.objects.fetch(ctx, id+"/"+step.Name+".log")
+			if err != nil {
+				return "", false, err
+			}
+			if stepOK {
+				assembled.WriteString(data)
+				foundStep = true
+			}
+		}
+		if foundStep {
+			return assembled.String(), true, nil
+		}
+	}
+	canonical, ok, err := s.objects.fetch(ctx, id+".log")
+	if err != nil {
+		return "", false, err
+	}
+	if recorded && state.State == StateRunning && state.Step != "" {
+		// Only a step actually marked running is live output. A pending step
+		// between attempts must not append a stale object to the canonical log.
+		for _, step := range state.Steps {
+			if step.Name == state.Step && step.State == StepRunning {
+				data, stepOK, err := s.objects.fetch(ctx, id+"/"+state.Step+".log")
+				if err != nil {
+					return "", false, err
+				}
+				if stepOK {
+					canonical += data
+					ok = true
+				}
+				break
+			}
+		}
+	}
+	return canonical, ok, nil
+}
+
+func (s *DynamoDurableState) commit(ctx context.Context, writes []durableWrite) error {
+	tx, ok := s.tbl.(dynamoTransactor)
+	if !ok {
+		return fmt.Errorf("the durable factory API requires DynamoDB transactions; the configured table seam does not support them")
+	}
+	if err := tx.transact(ctx, s.ns, writes); err != nil {
+		return durableConditionalConflict(err)
+	}
+	return nil
+}
+
+func (s *DynamoDurableState) timestamp() string {
+	return s.now().UTC().Format(time.RFC3339Nano)
+}
+
+func (s *DynamoDurableState) newIntent(item Item, operation, targetAttempt string, state *ItemState, launch *DispatchItem) (DispatchIntent, error) {
+	attempt, err := s.attemptID()
+	if err != nil {
+		return DispatchIntent{}, err
+	}
+	return DispatchIntent{
+		Version: 1, Namespace: s.ns, ItemID: item.ID, AttemptID: attempt,
+		TargetAttemptID: targetAttempt, Operation: operation,
+		Dispatch: operation != OutboxOperationPriority,
+		Item:     dispatchItemFromItem(item), Launch: launch, State: state,
+		CreatedAt: s.timestamp(),
+	}, nil
+}
+
+func (s *DynamoDurableState) outboxWrite(intent DispatchIntent) (durableWrite, error) {
+	attrs, err := durableIntentRow(intent, OutboxStatusPending)
+	if err != nil {
+		return durableWrite{}, err
+	}
+	condition, names, values := durablePutIfAbsent()
+	return durableWrite{
+		kind: dynamoRowOutbox + intent.AttemptID, attrs: attrs,
+		condition: condition, names: names, values: values,
+	}, nil
+}
+
+func durableItemAttrs(item fileItem, pos int, updatedAt string) map[string]types.AttributeValue {
+	attrs := map[string]types.AttributeValue{
+		"id": sAttr(item.ID), "instructions": sAttr(item.Instructions),
+		"dir": sAttr(item.Dir), "pos": nAttr(int64(pos)),
+		"priority": nAttr(int64(derefInt(item.Priority))), "updatedAt": sAttr(updatedAt),
+	}
+	if item.Workflow != "" {
+		attrs["workflow"] = sAttr(item.Workflow)
+	}
+	if item.Model != "" {
+		attrs["model"] = sAttr(item.Model)
+	}
+	if len(item.Tags) > 0 {
+		attrs["tags"] = &types.AttributeValueMemberSS{Value: append([]string(nil), item.Tags...)}
+	}
+	return attrs
+}
+
+func durableStateAttrs(id string, state ItemState, updatedAt string) (map[string]types.AttributeValue, error) {
+	doc, err := json.Marshal(state)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]types.AttributeValue{
+		"id": sAttr(id), "doc": sAttr(string(doc)), "updatedAt": sAttr(updatedAt),
+	}, nil
+}
+
+// durableStateAttrsForAttempt records the hosted attempt identity beside the
+// whole state document. It is table metadata rather than a new item-view
+// field, so the existing file/state JSON contract remains unchanged.
+func durableStateAttrsForAttempt(id string, state ItemState, updatedAt, attemptID string) (map[string]types.AttributeValue, error) {
+	attrs, err := durableStateAttrs(id, state, updatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if attemptID != "" {
+		attrs["attemptId"] = sAttr(attemptID)
+	}
+	return attrs, nil
+}
+
+// durableStateAttrsPreservingRow retains an existing hosted attempt identity
+// when the API moves a workflow item between running, backlog and failed.
+func durableStateAttrsPreservingRow(id string, state ItemState, updatedAt string, row map[string]types.AttributeValue) (map[string]types.AttributeValue, error) {
+	return durableStateAttrsForAttempt(id, state, updatedAt, attrStr(row, "attemptId"))
+}
+
+func durableConditionForRow(row map[string]types.AttributeValue, exists bool) (string, map[string]string, map[string]types.AttributeValue) {
+	if !exists {
+		return "", nil, nil
+	}
+	if updatedAt := attrStr(row, "updatedAt"); updatedAt != "" {
+		return durableUpdatedAtCondition(updatedAt)
+	}
+	return "attribute_exists(#k)", map[string]string{"#k": "k"}, nil
+}
+
+func durableDeleteWrite(kind string, row map[string]types.AttributeValue, exists bool) durableWrite {
+	condition, names, values := durableConditionForRow(row, exists)
+	return durableWrite{delete: true, kind: kind, condition: condition, names: names, values: values}
+}
+
+func durablePutWrite(kind string, attrs map[string]types.AttributeValue, row map[string]types.AttributeValue, exists bool) durableWrite {
+	condition, names, values := durableConditionForRow(row, exists)
+	return durableWrite{kind: kind, attrs: attrs, condition: condition, names: names, values: values}
+}
+
+// durableAttemptCondition fences a read-modify-write to the hosted attempt
+// that read the row. The empty-attempt form also refuses a concurrent hosted
+// claim appearing after the read.
+func durableAttemptCondition(write *durableWrite, attemptID string) {
+	if write.condition != "" {
+		write.condition += " AND "
+	}
+	if attemptID != "" {
+		write.condition += "#attempt = :attempt"
+		if write.names == nil {
+			write.names = map[string]string{}
+		}
+		if write.values == nil {
+			write.values = map[string]types.AttributeValue{}
+		}
+		write.names["#attempt"] = "attemptId"
+		write.values[":attempt"] = sAttr(attemptID)
+		return
+	}
+	write.condition += "attribute_not_exists(#attempt)"
+	if write.names == nil {
+		write.names = map[string]string{}
+	}
+	write.names["#attempt"] = "attemptId"
+}
+
+func nextDurablePosition(rows map[string]map[string]types.AttributeValue) int {
+	next := 0
+	for _, row := range rows {
+		if pos := int(attrNum(row, "pos")) + 1; pos > next {
+			next = pos
+		}
+	}
+	return next
+}
+
+// latestDispatchIntent finds the most recent dispatch intent for an item,
+// including the ECS task ARN a supervisor registered before starting work.
+func (s *DynamoDurableState) latestDispatchIntent(ctx context.Context, itemID string) (DispatchIntent, error) {
+	rows, err := s.tbl.queryPrefix(ctx, s.ns, dynamoRowOutbox)
+	if err != nil {
+		return DispatchIntent{}, err
+	}
+	var latest DispatchIntent
+	found := false
+	for _, row := range rows {
+		rowItem := attrStr(row, "itemId")
+		if rowItem == "" {
+			rowItem = attrStr(row, "id")
+		}
+		if rowItem != "" && rowItem != itemID {
+			continue
+		}
+		intent, err := durableIntentFromRow(row)
+		if err != nil {
+			return DispatchIntent{}, err
+		}
+		if intent.ItemID != itemID || intent.Operation != OutboxOperationDispatch {
+			continue
+		}
+		if err := validateDurableIntentNamespace(intent, s.ns); err != nil {
+			return DispatchIntent{}, err
+		}
+		if !found || dispatchIntentNewer(intent, latest) {
+			latest, found = intent, true
+		}
+	}
+	if !found {
+		return DispatchIntent{}, nil
+	}
+	return latest, nil
+}
+
+func dispatchIntentNewer(candidate, current DispatchIntent) bool {
+	candidateTime, candidateErr := time.Parse(time.RFC3339Nano, candidate.CreatedAt)
+	currentTime, currentErr := time.Parse(time.RFC3339Nano, current.CreatedAt)
+	if candidateErr == nil && currentErr == nil && !candidateTime.Equal(currentTime) {
+		return candidateTime.After(currentTime)
+	}
+	if candidate.CreatedAt != current.CreatedAt {
+		return candidate.CreatedAt > current.CreatedAt
+	}
+	return candidate.AttemptID > current.AttemptID
+}
+
+// activeDispatchIntent returns the running attempt an abort may stop. The
+// state row's attemptId is authoritative when it is present: a latest-created
+// row can already be done, and stale running rows must not become abort
+// targets merely because they happen to be newer or older.
+func (s *DynamoDurableState) activeDispatchIntent(ctx context.Context, itemID string) (DispatchIntent, error) {
+	current := ""
+	if row, found, err := s.tbl.get(ctx, s.ns, dynamoRowState+itemID); err != nil {
+		return DispatchIntent{}, err
+	} else if found {
+		current = attrStr(row, "attemptId")
+	}
+	return s.activeDispatchIntentForAttempt(ctx, itemID, current)
+}
+
+func (s *DynamoDurableState) runningDispatchIntents(ctx context.Context, itemID string) ([]DispatchIntent, error) {
+	rows, err := s.tbl.queryPrefix(ctx, s.ns, dynamoRowOutbox)
+	if err != nil {
+		return nil, err
+	}
+	var active []DispatchIntent
+	for _, row := range rows {
+		if attrStr(row, "status") != OutboxStatusRunning {
+			continue
+		}
+		rowItem := attrStr(row, "itemId")
+		if rowItem == "" {
+			rowItem = attrStr(row, "id")
+		}
+		if rowItem != "" && rowItem != itemID {
+			continue
+		}
+		intent, err := durableIntentFromRow(row)
+		if err != nil {
+			return nil, err
+		}
+		if intent.ItemID == itemID && intent.Operation == OutboxOperationDispatch {
+			if err := validateDurableIntentNamespace(intent, s.ns); err != nil {
+				return nil, err
+			}
+			active = append(active, intent)
+		}
+	}
+	return active, nil
+}
+
+func (s *DynamoDurableState) activeDispatchIntentForAttempt(ctx context.Context, itemID, currentAttempt string) (DispatchIntent, error) {
+	active, err := s.runningDispatchIntents(ctx, itemID)
+	if err != nil {
+		return DispatchIntent{}, err
+	}
+	if currentAttempt != "" {
+		var current []DispatchIntent
+		for _, intent := range active {
+			if intent.AttemptID == currentAttempt {
+				current = append(current, intent)
+			}
+		}
+		if len(current) == 1 {
+			return current[0], nil
+		}
+		if len(current) > 1 {
+			return DispatchIntent{}, &errConflict{msg: fmt.Sprintf("item %q has duplicate running rows for current attempt %s", itemID, currentAttempt)}
+		}
+		// Do not fall back to another running row: the record says a
+		// different attempt owns the item, so aborting one would be wrong.
+		return DispatchIntent{}, nil
+	}
+	if len(active) == 0 {
+		return DispatchIntent{}, nil
+	}
+	if len(active) > 1 {
+		return DispatchIntent{}, &errConflict{msg: fmt.Sprintf("item %q has %d running dispatch attempts and no current-attempt identity; abort was refused rather than guessing a target", itemID, len(active))}
+	}
+	return active[0], nil
+}
+
+// latestAttempt is retained for callers that only need the attempt identity.
+func (s *DynamoDurableState) latestAttempt(ctx context.Context, itemID string) (string, error) {
+	latest, err := s.latestDispatchIntent(ctx, itemID)
+	if err != nil {
+		return "", err
+	}
+	return latest.AttemptID, nil
+}
+
+// durableWorkflowLaunch resolves the next step without changing the durable
+// record. The returned launch is the exact item a supervisor should run for
+// this attempt; the original item remains in DispatchIntent.Item.
+func (s *DynamoDurableState) durableWorkflowLaunch(item Item, state *ItemState) (DispatchItem, string, int, []StepState, error) {
+	defs, ok := s.workflows[item.Workflow]
+	if !ok {
+		return DispatchItem{}, "", -1, nil, &errInvalid{msg: fmt.Sprintf("item %q names the workflow %q, which workflows.yaml does not define", item.ID, item.Workflow)}
+	}
+	var steps []StepState
+	if state != nil && len(state.Steps) > 0 {
+		steps = append([]StepState(nil), state.Steps...)
+		if !sameStepNames(recordedStepNames(steps), definitionStepNames(defs)) {
+			return DispatchItem{}, "", -1, nil, &errConflict{msg: fmt.Sprintf("item %q's workflow steps no longer match its record", item.ID)}
+		}
+	} else {
+		steps = initSteps(defs)
+	}
+	index := nextPendingIndex(steps)
+	if index < 0 {
+		return DispatchItem{}, "", -1, steps, nil
+	}
+	step := defs[index]
+	launch := item
+	launch.Instructions = step.Instructions
+	if index == 0 && item.Instructions != "" {
+		launch.Instructions = appendLead(step.Instructions, item.Instructions)
+	}
+	launch.Tags = stepTags(step, item)
+	return dispatchItemFromItem(launch), step.Name, index, steps, nil
+}
+
+func statePointer(state ItemState, present bool) *ItemState {
+	if !present {
+		return nil
+	}
+	copy := state
+	copy.Steps = append([]StepState(nil), state.Steps...)
+	return &copy
+}
+
+// Add validates and writes the authored item row and its dispatch intent in
+// one transaction. The item row keeps the authored model; the intent carries
+// the effective model used by the supervisor.
+func (s *DynamoDurableState) Add(ctx context.Context, item Item) error {
+	file := fileItemFromItem(item)
+	if file.ID == "" {
+		return &errInvalid{msg: "the item has no id"}
+	}
+	if err := checkItem(file); err != nil {
+		return &errInvalid{msg: err.Error()}
+	}
+	if item.Workflow != "" {
+		return &errInvalid{msg: fmt.Sprintf("an item naming the workflow %q enters through the items file: the add path carries plain items", item.Workflow)}
+	}
+	snap, err := s.snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	if _, exists := s.item(snap, item.ID); exists {
+		return &errConflict{msg: fmt.Sprintf("the durable backlog already carries an item with id %q", item.ID)}
+	}
+	record, recorded := snap.records[item.ID]
+	if recorded && (record.State == StateDone || record.State == StateFailed) {
+		return &errConflict{msg: fmt.Sprintf("item %q is recorded %s: an ended item is not added again", item.ID, record.State)}
+	}
+	work := item
+	if _, err := s.models.resolve(&work); err != nil {
+		return &errInvalid{msg: err.Error()}
+	}
+	intent, err := s.newIntent(work, OutboxOperationDispatch, "", statePointer(record, recorded), nil)
+	if err != nil {
+		return err
+	}
+	outbox, err := s.outboxWrite(intent)
+	if err != nil {
+		return err
+	}
+	now := intent.CreatedAt
+	itemWrite := durableWrite{
+		kind:  dynamoRowItem + item.ID,
+		attrs: durableItemAttrs(fileItemFromItem(item), nextDurablePosition(snap.itemRows), now),
+	}
+	condition, names, values := durablePutIfAbsent()
+	itemWrite.condition, itemWrite.names, itemWrite.values = condition, names, values
+	return s.commit(ctx, []durableWrite{itemWrite, outbox})
+}
+
+// EnsureBacklog seeds the staged items into a newly provisioned namespace.
+// It is deliberately additive: an existing item, record or dispatch is never
+// rewritten, and an ended or actively running item is left for the normal
+// recovery/reconciliation path. Each missing item and its first dispatch are
+// committed in one conditional transaction, so another API cold start can
+// safely repeat the seed.
+func (s *DynamoDurableState) EnsureBacklog(ctx context.Context, items []Item) error {
+	if err := ValidateWorkflows(s.workflows); err != nil {
+		return fmt.Errorf("validating staged factory workflows: %v", err)
+	}
+	if err := CheckItemsWorkflows(items, s.workflows); err != nil {
+		return fmt.Errorf("validating staged factory items: %v", err)
+	}
+	if err := ValidateHostedModels(items, s.models.Default); err != nil {
+		return err
+	}
+	snap, err := s.snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	outboxRows, err := s.tbl.queryPrefix(ctx, s.ns, dynamoRowOutbox)
+	if err != nil {
+		return err
+	}
+	hasDispatch := map[string]bool{}
+	for _, row := range outboxRows {
+		intent, err := durableIntentFromRow(row)
+		if err != nil {
+			return err
+		}
+		if intent.Operation == OutboxOperationDispatch {
+			hasDispatch[intent.ItemID] = true
+		}
+	}
+
+	nextPos := nextDurablePosition(snap.itemRows)
+	for _, authored := range items {
+		work := authored
+		if _, err := s.models.resolve(&work); err != nil {
+			return &errInvalid{msg: err.Error()}
+		}
+		record, recorded := snap.records[authored.ID]
+		_, itemExists := s.item(snap, authored.ID)
+		// A staged file is an initial/backfill source, not a reason to
+		// resurrect an ended item or duplicate an attempt already represented
+		// by an outbox row.
+		if hasDispatch[authored.ID] || (recorded && record.State != StateBacklog) {
+			continue
+		}
+
+		var launch *DispatchItem
+		var step string
+		var stepIndex *int
+		if work.Workflow != "" {
+			launchItem, stepName, index, _, err := s.durableWorkflowLaunch(work, statePointer(record, recorded))
+			if err != nil {
+				return err
+			}
+			if launchItem.ID == "" {
+				continue
+			}
+			launch = &launchItem
+			step, stepIndex = stepName, &index
+		}
+		intent, err := s.newIntent(work, OutboxOperationDispatch, "", statePointer(record, recorded), launch)
+		if err != nil {
+			return err
+		}
+		intent.Step, intent.StepIndex = step, stepIndex
+		outbox, err := s.outboxWrite(intent)
+		if err != nil {
+			return err
+		}
+		writes := []durableWrite{outbox}
+		if !itemExists {
+			itemWrite := durableWrite{
+				kind:  dynamoRowItem + authored.ID,
+				attrs: durableItemAttrs(fileItemFromItem(authored), nextPos, intent.CreatedAt),
+			}
+			condition, names, values := durablePutIfAbsent()
+			itemWrite.condition, itemWrite.names, itemWrite.values = condition, names, values
+			writes = append([]durableWrite{itemWrite}, writes...)
+		}
+		if err := s.commit(ctx, writes); err != nil {
+			// A concurrent cold start may have won the same conditional
+			// seed. Treat that as success only when the rows it wrote are
+			// actually visible; all other failures remain startup faults.
+			if _, conflict := err.(*errConflict); conflict {
+				if itemExists {
+					if _, found, getErr := s.tbl.get(ctx, s.ns, dynamoRowOutbox+intent.AttemptID); getErr != nil {
+						return getErr
+					} else if found {
+						continue
+					}
+				} else {
+					_, itemFound, itemErr := s.tbl.get(ctx, s.ns, dynamoRowItem+authored.ID)
+					if itemErr != nil {
+						return itemErr
+					}
+					_, outboxFound, outboxErr := s.tbl.get(ctx, s.ns, dynamoRowOutbox+intent.AttemptID)
+					if outboxErr != nil {
+						return outboxErr
+					}
+					if itemFound && outboxFound {
+						continue
+					}
+				}
+			}
+			return err
+		}
+		if !itemExists {
+			nextPos++
+		}
+	}
+	return nil
+}
+
+// SetPriority changes only the item row and writes a non-dispatch audit
+// intent in the same transaction. Other fields and the record stay untouched.
+func (s *DynamoDurableState) SetPriority(ctx context.Context, id string, priority int) error {
+	snap, err := s.snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	item, ok := s.item(snap, id)
+	if !ok {
+		return missingItem(id)
+	}
+	row := snap.itemRows[id]
+	item.Priority = priority
+	record, recorded := snap.records[id]
+	intent, err := s.newIntent(item, OutboxOperationPriority, "", statePointer(record, recorded), nil)
+	if err != nil {
+		return err
+	}
+	outbox, err := s.outboxWrite(intent)
+	if err != nil {
+		return err
+	}
+	attrs := make(map[string]types.AttributeValue, len(row)+2)
+	for name, value := range row {
+		attrs[name] = value
+	}
+	attrs["priority"] = nAttr(int64(priority))
+	attrs["updatedAt"] = sAttr(intent.CreatedAt)
+	itemWrite := durablePutWrite(dynamoRowItem+id, attrs, row, true)
+	return s.commit(ctx, []durableWrite{itemWrite, outbox})
+}
+
+// Retry returns a failed item to the backlog and writes a fresh dispatch
+// intent. A workflow's failed steps become pending, preserving completed
+// steps, and the launch names the step that will run next.
+func (s *DynamoDurableState) Retry(ctx context.Context, id string) error {
+	snap, err := s.snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	item, ok := s.item(snap, id)
+	if !ok {
+		return missingItem(id)
+	}
+	state, recorded := snap.records[id]
+	if !recorded || state.State != StateFailed {
+		current := StateBacklog
+		if recorded {
+			current = state.State
+		}
+		return &errConflict{msg: fmt.Sprintf("item %q is not failed: it is %s", id, current)}
+	}
+	work := item
+	if _, err := s.models.resolve(&work); err != nil {
+		return &errInvalid{msg: err.Error()}
+	}
+	var nextState ItemState
+	var stateWrite durableWrite
+	var launch *DispatchItem
+	var step string
+	var stepIndex *int
+	if item.Workflow != "" && len(state.Steps) > 0 {
+		nextState = state
+		nextState.State = StateBacklog
+		nextState.Why = ""
+		nextState.EndedAt = ""
+		nextState.Session = ""
+		for i := range nextState.Steps {
+			if nextState.Steps[i].State == StepFailed {
+				nextState.Steps[i] = StepState{Name: nextState.Steps[i].Name, State: StepPending}
+			}
+		}
+		syncStep(&nextState)
+		launchItem, stepName, index, _, err := s.durableWorkflowLaunch(work, &nextState)
+		if err != nil {
+			return err
+		}
+		if launchItem.ID != "" {
+			launch = &launchItem
+			step, stepIndex = stepName, &index
+		}
+		attrs, err := durableStateAttrsPreservingRow(id, nextState, s.timestamp(), snap.stateRows[id])
+		if err != nil {
+			return err
+		}
+		stateWrite = durablePutWrite(dynamoRowState+id, attrs, snap.stateRows[id], true)
+	} else {
+		stateWrite = durableDeleteWrite(dynamoRowState+id, snap.stateRows[id], recorded)
+	}
+	durableAttemptCondition(&stateWrite, attrStr(snap.stateRows[id], "attemptId"))
+	intent, err := s.newIntent(work, OutboxOperationDispatch, "", statePointer(nextState, item.Workflow != "" && len(state.Steps) > 0), launch)
+	if err != nil {
+		return err
+	}
+	intent.Step, intent.StepIndex = step, stepIndex
+	outbox, err := s.outboxWrite(intent)
+	if err != nil {
+		return err
+	}
+	// Use one timestamp for the record and intent where a record stands.
+	if item.Workflow != "" && len(state.Steps) > 0 {
+		attrs, err := durableStateAttrsPreservingRow(id, nextState, intent.CreatedAt, snap.stateRows[id])
+		if err != nil {
+			return err
+		}
+		stateWrite.attrs = attrs
+	}
+	return s.commit(ctx, []durableWrite{stateWrite, outbox})
+}
+
+// Abort records the backlog transition, an abort ask, and an abort intent in
+// one transaction. The hosted API cannot signal a local child; the supervisor
+// consumes the intent and owns the actual ECS task stop. The state and marker
+// conditions make this a claim: a concurrent abort cannot overwrite the
+// current attempt or consume a newer request.
+func (s *DynamoDurableState) Abort(ctx context.Context, id string) error {
+	snap, err := s.snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	item, ok := s.item(snap, id)
+	if !ok {
+		return missingItem(id)
+	}
+	state, recorded := snap.records[id]
+	if !recorded || state.State != StateRunning {
+		current := StateBacklog
+		if recorded {
+			current = state.State
+		}
+		return &errConflict{msg: fmt.Sprintf("item %q is not running: it is %s", id, current)}
+	}
+	currentAttempt := attrStr(snap.stateRows[id], "attemptId")
+	active, err := s.activeDispatchIntentForAttempt(ctx, id, currentAttempt)
+	if err != nil {
+		return err
+	}
+	if active.AttemptID == "" {
+		return &errConflict{msg: fmt.Sprintf("item %q has no active hosted dispatch attempt to abort", id)}
+	}
+	if active.TaskARN == "" {
+		return &errConflict{msg: fmt.Sprintf("item %q's supervisor has not registered its ECS task yet: retry the abort", id)}
+	}
+	if !validECSTaskARN(active.TaskARN) {
+		return &errConflict{msg: fmt.Sprintf("item %q's active dispatch has an invalid ECS task ARN", id)}
+	}
+	var nextState ItemState
+	var stateWrite durableWrite
+	workflow := item.Workflow != "" && len(state.Steps) > 0
+	if workflow {
+		nextState = backToBacklogLocked(state, state.Step)
+		attrs, err := durableStateAttrsPreservingRow(id, nextState, s.timestamp(), snap.stateRows[id])
+		if err != nil {
+			return err
+		}
+		stateWrite = durablePutWrite(dynamoRowState+id, attrs, snap.stateRows[id], true)
+	} else {
+		stateWrite = durableDeleteWrite(dynamoRowState+id, snap.stateRows[id], recorded)
+	}
+	durableAttemptCondition(&stateWrite, currentAttempt)
+	intent, err := s.newIntent(item, OutboxOperationAbort, active.AttemptID, statePointer(state, recorded), nil)
+	if err != nil {
+		return err
+	}
+	intent.TargetTaskARN = active.TaskARN
+	if workflow {
+		attrs, err := durableStateAttrsPreservingRow(id, nextState, intent.CreatedAt, snap.stateRows[id])
+		if err != nil {
+			return err
+		}
+		stateWrite.attrs = attrs
+	}
+	outbox, err := s.outboxWrite(intent)
+	if err != nil {
+		return err
+	}
+	condition, names, values := durablePutIfAbsent()
+	abortWrite := durableWrite{
+		kind: dynamoRowAbort + id,
+		attrs: map[string]types.AttributeValue{
+			"id": sAttr(id), "requestedAt": sAttr(intent.CreatedAt),
+			"attemptId": sAttr(intent.AttemptID), "targetAttemptId": sAttr(active.AttemptID),
+			"targetTaskArn": sAttr(active.TaskARN),
+		},
+		condition: condition, names: names, values: values,
+	}
+	return s.commit(ctx, []durableWrite{stateWrite, abortWrite, outbox})
+}

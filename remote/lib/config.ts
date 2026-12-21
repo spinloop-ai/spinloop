@@ -239,10 +239,12 @@ function loadDotEnv(dotEnvPath: string): Record<string, string> {
 export function loadConfig(
   app: App,
   dotEnvPath: string = path.join(__dirname, '..', '.env'),
+  includeHFToken = true,
 ): LlmConfig {
   // Secrets live in the gitignored .env file; explicit -c context values
-  // always win over it.
-  const dotEnv = loadDotEnv(dotEnvPath);
+  // always win over it. Factory-only synthesis opts out so unrelated control
+  // plane templates cannot carry that token.
+  const dotEnv = includeHFToken ? loadDotEnv(dotEnvPath) : {};
 
   // `spinloop cloud bootstrap` sets CLOUD_VM_LLM_REGION to the region its plan
   // names, so the stacks deploy where the CLI said they would; an explicit
@@ -256,7 +258,7 @@ export function loadConfig(
       'controlPlaneVersion',
       process.env.SPINLOOP_CONTROL_PLANE_VERSION || 'dev',
     ),
-    hfToken: contextString(app, 'hfToken', dotEnv.HF_TOKEN ?? DEFAULTS.hfToken),
+    hfToken: includeHFToken ? contextString(app, 'hfToken', dotEnv.HF_TOKEN ?? DEFAULTS.hfToken) : '',
     instanceType: contextString(app, 'instanceType', DEFAULTS.instanceType),
     vllmVersion: contextString(app, 'vllmVersion', DEFAULTS.vllmVersion),
     llamacppRelease: contextString(app, 'llamacppRelease', DEFAULTS.llamacppRelease),

@@ -49,6 +49,23 @@ func NewS3(bucket, prefix string, excludes []string) *S3Store {
 	return &S3Store{Bucket: bucket, Prefix: prefix, Excludes: excludes, client: defaultS3Client}
 }
 
+// NewS3WithRegion is NewS3 with an explicitly pinned AWS region. Hosted
+// deployment uses it so a --region flag cannot be ignored by the ambient
+// credential chain when probing a remote workspace.
+func NewS3WithRegion(bucket, prefix string, excludes []string, region string) *S3Store {
+	store := NewS3(bucket, prefix, excludes)
+	if region != "" {
+		store.client = func(ctx context.Context) (*s3.Client, error) {
+			cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
+			if err != nil {
+				return nil, fmt.Errorf("resolving the AWS configuration for the workspace store: %v", err)
+			}
+			return s3.NewFromConfig(cfg), nil
+		}
+	}
+	return store
+}
+
 // defaultS3Client resolves the standard chain, defaulting the region
 // where the chain names none — a presigned URL and an S3 call both need
 // one, and the bucket's own region is what the operator pins with

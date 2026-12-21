@@ -85,9 +85,16 @@ func (l *workspaceLauncher) Launch(item Item, logPath string) (Child, string, er
 		return nil, "", fmt.Errorf("item %q's workspace marker: %v", item.ID, err)
 	}
 
-	has, err := l.store.HasSnapshot(ctx, scope)
-	if err != nil {
-		return nil, "", fmt.Errorf("item %q: workspace: %v", item.ID, err)
+	has := false
+	if !l.sessionSynced {
+		// A session-synchronised backend owns the snapshot read as well as the
+		// mirror and sync-back. Do not make a host-side AWS call which can fail
+		// an attempt before the remote supervisor gets a chance to run.
+		var err error
+		has, err = l.store.HasSnapshot(ctx, scope)
+		if err != nil {
+			return nil, "", fmt.Errorf("item %q: workspace: %v", item.ID, err)
+		}
 	}
 	var notes []string
 	if first {

@@ -50,6 +50,55 @@ The factory stack SHALL create a missing DynamoDB table with string `ns` and `k`
 - **WHEN** the named table exists without the required `ns`/`k` key shape
 - **THEN** deployment fails naming the table and the required shape, without replacing it
 
+### Requirement: Hosted execution uses private networking and a durable dispatch DLQ
+
+Fargate supervisors SHALL use private subnets with public IP assignment disabled. The EventBridge Pipe SHALL send failed records to an encrypted SQS DLQ, use automatic partial-batch bisection, and expire records before DynamoDB Streams retention ends.
+
+#### Scenario: A failed dispatch is retained for diagnosis
+- **WHEN** the ECS target repeatedly fails or a record exceeds the pipe age bound
+- **THEN** the record is sent to the encrypted DLQ rather than silently discarded
+
+### Requirement: Hosted credentials use secret references
+
+The API token and supervisor environment SHALL be stored in namespace-scoped Secrets Manager objects. CDK SHALL receive only their ARNs, and the API and supervisor execution roles SHALL have `secretsmanager:GetSecretValue` grants on exactly those objects. Secret values SHALL NOT appear in the staged ZIP or synthesized template.
+
+#### Scenario: A token cannot enter the template
+- **WHEN** the factory is deployed with API, gateway and provider credentials
+- **THEN** the complete synthesized template contains only secret ARNs and no credential values
+
+### Requirement: Retained state is adopted
+
+Before deployment, the CLI SHALL describe an existing table and log bucket.
+Compatible resources SHALL be imported with their live stream and name; an
+incompatible key shape, inactive table or incompatible stream SHALL be refused
+without replacing it. A fresh deploy SHALL require `--adopt-existing` for
+unrelated pre-existing resources; a redeploy SHALL check identities against
+the existing stack's live outputs.
+
+#### Scenario: Retained resources are reused
+- **WHEN** a compatible table and log bucket remain after destroy
+- **THEN** redeploy imports them and preserves their backlog and logs
+
+#### Scenario: Unrelated existing resources need explicit adoption
+- **WHEN** a fresh deploy finds compatible but unowned table or bucket resources
+- **THEN** deployment refuses them unless `--adopt-existing` is supplied
+
+### Requirement: Fresh adoption validates resource security
+
+Fresh explicit adoption SHALL refuse a log bucket with customer-managed KMS
+encryption or without S3-managed AES256 encryption, all four public-access
+block settings, or a bucket-policy Deny for `aws:SecureTransport=false`. A
+DynamoDB table using a customer-managed KMS key SHALL require the operator to
+supply the corresponding hosted-role grants.
+
+#### Scenario: An insecure retained log bucket is refused
+- **WHEN** a fresh adoption finds a KMS-encrypted or publicly accessible log bucket without the required encryption and SSL-deny policy
+- **THEN** deployment fails with the security fix and does not import the bucket
+
+#### Scenario: A DynamoDB customer-managed key needs operator grants
+- **WHEN** fresh adoption finds a table encrypted by a customer-managed KMS key
+- **THEN** deployment requires the operator to grant the hosted roles access to that key
+
 ### Requirement: Hosted configuration is restricted
 
 Hosted deployment SHALL require `state.store: dynamodb`, `workspace.store: s3`, and `dispatch: fargate`. It SHALL refuse file state, any other dispatch value, a local workspace store, or missing runtime prerequisites before making changes.
@@ -70,29 +119,58 @@ The hosted API SHALL authenticate the factory bearer token and serve work-list l
 - **WHEN** a caller adds an item through the hosted API
 - **THEN** the item and outbox record are committed together and the caller receives `202 Accepted`
 
+#### Scenario: A fresh namespace imports the staged backlog once
+- **WHEN** the hosted API starts over a table with no staged item rows
+- **THEN** missing item and dispatch rows are committed conditionally, and a later cold start does not rewrite them
+
 #### Scenario: A request without the factory token is refused
 - **WHEN** a caller requests a work-list operation without the factory bearer token
 - **THEN** the request is refused `401` and no state is opened or changed
 
+#### Scenario: An unauthenticated cold start cannot initialise state
+- **WHEN** the first invocation has no valid bearer token
+- **THEN** no DynamoDB or S3 call, probe, backlog seed or supervisor launch occurs
+
 ### Requirement: Dispatch starts item supervisors
 
-DynamoDB outbox changes SHALL flow through DynamoDB Streams and an EventBridge Pipe to start an ECS Fargate supervisor for the item or workflow step. Each supervisor SHALL own harness stdout/stderr and conditional state updates. The API Lambda SHALL NOT run the foreground loop or launch local subprocesses.
+DynamoDB outbox changes SHALL flow through DynamoDB Streams and an EventBridge Pipe to start an ECS Fargate supervisor for the item or workflow step. The pipe SHALL pass only the attempt ID and the supervisor SHALL read the full durable row from DynamoDB. Each supervisor SHALL own harness stdout/stderr, S3 workspace mirror-in/sync-back and conditional state updates. The API Lambda SHALL NOT run the foreground loop or launch local subprocesses.
 
 #### Scenario: One dispatch starts one supervisor
 - **WHEN** an outbox record names an eligible item or step
 - **THEN** the pipe starts an ECS Fargate supervisor and the API does not start a loop or local agent
 
-#### Scenario: A second writer is refused by the lease
-- **WHEN** another factory holds the namespace lease when a supervisor opens
+#### Scenario: A second attempt is refused by fencing
+- **WHEN** another attempt holds the item's dispatch claim when a supervisor opens
 - **THEN** the supervisor fails naming the holder and works no item
+
+#### Scenario: A clean workflow step dispatches the next step
+- **WHEN** a supervisor finishes a workflow step successfully
+- **THEN** the next step's dispatch intent is committed with the step completion and runs with that step's effective input
 
 #### Scenario: An interrupted supervisor preserves recovery information
 - **WHEN** a supervisor is interrupted while an item is in flight
 - **THEN** the durable record retains its session id and the next opener applies the existing interrupted-item recovery rule
 
+### Requirement: Hosted supervisors fence attempts
+
+A hosted supervisor SHALL record its ECS task ARN in the dispatch intent before
+starting the harness. An abort intent SHALL carry the target attempt and task
+ARN. The item record SHALL carry the active attempt identity. State claim and
+completion SHALL be conditional on both that identity and the attempt's outbox
+claim, so a duplicate delivery, a distinct concurrent attempt or a late
+completion cannot start or overwrite work twice.
+
+#### Scenario: Duplicate delivery does not run the harness twice
+- **WHEN** two supervisors receive the same pending dispatch intent
+- **THEN** only the attempt that wins the conditional claim executes the harness
+
+#### Scenario: An abort fences the original attempt
+- **WHEN** an abort stops the target ECS task and marks its dispatch aborted
+- **THEN** a late completion cannot overwrite the item's backlog state
+
 ### Requirement: The Function URL authenticates callers
 
-The Function URL SHALL use no Function URL authorisation of its own; the factory bearer token SHALL be the only caller gate. It SHALL serve health and the durable work-list operations, and SHALL answer an unknown path with `404` naming the served paths.
+The Function URL SHALL use no Function URL authorisation of its own and SHALL use response streaming; the factory bearer token SHALL be the only caller gate. It SHALL serve health and the durable work-list operations, and SHALL answer an unknown path with `404` naming the served paths. Durable-state initialisation SHALL occur only after bearer authentication.
 
 #### Scenario: An unknown path is named
 - **WHEN** a caller requests an unserved path with a valid token
@@ -108,8 +186,8 @@ The Function URL SHALL use no Function URL authorisation of its own; the factory
 
 ### Requirement: Destroying retains durable state
 
-`spinloop factory destroy` SHALL remove the hosted function, Function URL and other compute resources, but SHALL retain the DynamoDB table and S3 log bucket by default. Its plan SHALL name the resources retained so teardown cannot silently erase the backlog, records, abort asks or kept logs.
+`spinloop factory destroy` SHALL stop the dispatch pipe and wait for it to stop before draining active Fargate supervisors, remove the hosted function, Function URL and other compute resources, and remove deploy-time secrets only after a successful stack destroy. It SHALL retain the DynamoDB table, S3 log bucket and workspace snapshots by default. Its plan SHALL name the resources retained so teardown cannot silently erase the backlog, records, abort asks, workspaces or kept logs.
 
 #### Scenario: Destroy leaves the work behind
 - **WHEN** the operator destroys a deployed factory with a populated namespace and log bucket
-- **THEN** the hosted function and URL are removed, and the table and bucket remain with their data intact
+- **THEN** active tasks are drained, the hosted function and URL are removed, and the table, log bucket and workspace snapshots remain with their data intact

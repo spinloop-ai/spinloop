@@ -65,7 +65,8 @@ launches goes through the same backend, not a choice per node or per item.
 
 The Fargate backend SHALL run an admitted item's harness as an ECS Fargate
 supervisor task using the same container launch, workspace, log and state
-contract as the Docker backend. It SHALL start through ECS `RunTask`, ship
+contract as the Docker backend. It SHALL start through ECS `RunTask`, mirror the
+S3 workspace before launch and sync it back only after a clean attempt, ship
 output to durable log storage, and stop through the ECS task lifecycle.
 
 #### Scenario: An item runs on Fargate

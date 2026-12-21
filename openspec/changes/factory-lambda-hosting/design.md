@@ -26,15 +26,15 @@ The foreground factory owns an infinite run loop, local child processes and an i
 
 ### 1. A stateless API Lambda over durable state
 
-The API Lambda authenticates callers and serves list, log, add, abort, retry and priority operations from DynamoDB and S3 on each request. It does not reuse the foreground handler's in-memory `WorkList` view. An add or state-changing operation writes the item/state and its outbox record in one DynamoDB transaction, then returns `202 Accepted`; it never implies that an agent has started or finished.
+The API Lambda authenticates callers and serves list, log, add, abort, retry and priority operations from DynamoDB and S3 on each request. It does not reuse the foreground handler's in-memory `WorkList` view. An add or state-changing operation writes the item/state and its outbox record in one DynamoDB transaction, then returns `202 Accepted`; it never implies that an agent has started or finished. On startup it idempotently seeds only missing staged backlog/outbox rows, without taking the foreground lease or rewriting retained state. Outbox rows use the table's string `ns`/`k` keys with an `outbox#` sort-key prefix and carry item id, attempt id, operation, dispatch state and timestamps, so the later reconciler can identify and safely re-dispatch work. A supervisor records its ECS task ARN before starting the harness; an abort carries the target attempt and task ARN, and completion is conditional on both the attempt's outbox claim and the item record's attempt identity.
 
 ### 2. DynamoDB Streams and EventBridge Pipe provide the fast dispatch path
 
-The outbox change is read through DynamoDB Streams and delivered by an EventBridge Pipe to ECS `RunTask`. The stream is the fast path, not the durable record: DynamoDB Streams retains events for approximately 24 hours, so pipe downtime or retention expiry can miss a dispatch. The outbox remains available for the reconciler follow-up in #362, which scans pending or stale records and re-dispatches missing work with idempotent execution and per-item fencing or leases.
+The outbox change is read through DynamoDB Streams and delivered by an EventBridge Pipe to ECS `RunTask`. The pipe passes only the attempt ID; the supervisor reads the full row from DynamoDB rather than inlining a potentially oversized document. The stream starts at `TRIM_HORIZON` so idempotent replay can recover records present when the pipe is created. The stream is the fast path, not the durable record: DynamoDB Streams retains events for approximately 24 hours, so pipe downtime or retention expiry can miss a dispatch. The outbox remains available for the reconciler follow-up in #362, which scans pending or stale records and re-dispatches missing work with idempotent execution and per-item fencing or leases.
 
 ### 3. Fargate supervisors share the container architecture with Docker
 
-The hosted execution model uses `dispatch: fargate` and ECS Fargate one-shot supervisor tasks rather than Lambda for agents. The supervisor owns the harness process, its stdout/stderr, workspace and conditional state transitions. Docker and Fargate are runtime adapters behind the same container launch, recovery and log contract; the foreground Docker backend keeps its local daemon semantics. AgentCore remains a separate managed-harness backend and is not required for hosted deployment.
+The hosted execution model uses `dispatch: fargate` and ECS Fargate one-shot supervisor tasks rather than Lambda for agents. The supervisor owns the harness process, its stdout/stderr, workspace and conditional state transitions. Before claiming an intent it verifies remote workspace and log access; an access failure leaves the outbox intent pending for a later delivery or the reconciler rather than recording a false attempt. It mirrors the S3 workspace before launch and syncs it back only after a clean attempt; the host does not perform a second scratch sync. Docker and Fargate are runtime adapters behind the same container launch, recovery and log contract; the foreground Docker backend keeps its local daemon semantics. AgentCore remains a separate managed-harness backend and is not required for hosted deployment.
 
 ### 4. CDK owns the stack; the Go SDK owns runtime access
 
@@ -42,15 +42,15 @@ A CDK stack is the deployment owner for the API Lambda, Function URL, IAM roles,
 
 ### 5. Stage configuration and sanitized metadata only
 
-The ZIP carries the API binary, `factory.yaml`, items/workflows and only the sanitized runtime metadata needed by the selected backend under `/var/task/config/`. It does not copy credential files, token values or a whole AgentCore project. Tokens are supplied as function environment variables at deploy time. Staging tests inspect the ZIP contents so a secret cannot ride along with the configuration.
+The ZIP carries the API binary, `factory.yaml`, items/workflows and only the sanitized runtime metadata needed by the selected backend under `/var/task/config/`. It does not copy credential files, token values or a whole AgentCore project. After confirmation, deploy stores the API token and supervisor environment in namespace-scoped Secrets Manager objects; CDK receives only their ARNs, and the API and task execution roles have `GetSecretValue` grants on exactly those objects. Staging and synthesis tests inspect the assets and complete template so a secret cannot ride along with either.
 
 ### 6. Provision missing state and retain it on destroy
 
-The stack creates missing table, outbox, stream and bucket resources and verifies an existing table's `ns`/`k` shape before deploying. It does not replace incompatible resources. The table and bucket use retain-on-delete semantics, so `factory destroy` removes the hosted compute and Function URL but leaves the backlog, records, abort asks and kept logs available for a later redeploy or another factory. The destroy plan names those retained resources explicitly.
+The stack creates missing table, outbox, stream and bucket resources. Before deploying, the CLI describes an existing table and log bucket; compatible resources are imported with their live stream/name, while an incompatible `ns`/`k` shape, inactive table or incompatible stream is refused. A fresh deploy must pass `--adopt-existing` to adopt unrelated pre-existing resources; a redeploy of the same stack is checked against its live outputs. It does not replace incompatible resources. The table and bucket use retain-on-delete semantics, so `factory destroy` stops the dispatch pipe and waits for it to stop before draining active supervisors, removes the hosted compute and Function URL, and leaves the backlog, records, abort asks, workspace snapshots and kept logs available for a later redeploy or another factory. Fresh explicit adoption refuses customer-managed KMS encryption on the log bucket and other insecure log-bucket shapes rather than silently adopting resources the hosted roles cannot use safely; DynamoDB customer-managed KMS grants remain an operator-supplied adoption prerequisite. Deploy-time secrets are removed only after a successful stack destroy. The destroy plan names those retained resources explicitly.
 
 ### 7. A small authenticated HTTP surface
 
-The Function URL has `authType: NONE`; the factory bearer token is the only caller gate. The API serves health and the durable work-list operations, with token refusal and a `404` that names the served paths. There is no long-lived in-memory work-list view in Lambda.
+The Function URL has `authType: NONE` and uses response streaming; the factory bearer token is the only caller gate. The API serves health and the durable work-list operations, with token refusal and a `404` that names the served paths. Durable-state construction and backlog seeding are lazy and occur only after bearer authentication, so an unauthenticated cold start cannot open or mutate state. There is no long-lived in-memory work-list view in Lambda.
 
 ## Risks / Trade-offs
 
@@ -58,7 +58,8 @@ The Function URL has `authType: NONE`; the factory bearer token is the only call
 - **ECS `RunTask` success does not mean the agent finished** → drive retries and recovery from ECS task state and durable records, not from the pipe response alone.
 - **At-least-once delivery can duplicate work** → use item/attempt IDs and conditional state transitions or per-item leases rather than a single namespace-wide writer.
 - **Fargate task storage is ephemeral** → ship supervisor and harness output continuously to S3 or CloudWatch; do not rely on task-local scratch.
-- **Secrets can enter staged configuration** → stage only sanitized metadata and test the ZIP for token and credential absence.
+- **Secrets can enter staged configuration or a synthesized template** → use namespace-scoped Secrets Manager objects and ARN-only CDK references, and test both the ZIP and complete template for token and credential absence.
+- **Pipe failures need a recovery path** → use an encrypted SQS DLQ, automatic partial-batch bisection and a record-age bound below stream retention; #362 still owns reconciliation of stale durable rows.
 - **Limited emulator coverage of Lambda, EventBridge and ECS** → cover the API, dispatch, staging and stack with unit/fake tests, and use the existing ministack example for DynamoDB/S3 wire behaviour; real AWS deployment remains an operator validation step.
 
 ## Migration Plan
