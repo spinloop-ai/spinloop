@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/spinloop-ai/spinloop/internal/workspace"
@@ -232,6 +233,7 @@ func pluralise(n int) string {
 // the timestamp of the start the log lost.
 type workspaceChild struct {
 	Child
+	mu         sync.Mutex
 	l          *workspaceLauncher
 	item       Item
 	logPath    string
@@ -240,7 +242,11 @@ type workspaceChild struct {
 	startNotes []string
 }
 
+func (c *workspaceChild) Unwrap() Child { return c.Child }
+
 func (c *workspaceChild) Wait() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	err := c.Child.Wait()
 	for _, note := range c.startNotes {
 		c.note(note)

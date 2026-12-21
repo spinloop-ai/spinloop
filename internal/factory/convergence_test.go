@@ -237,7 +237,9 @@ func TestAPIAbortUnconfirmedStopKeepsFenceAndCanRetry(t *testing.T) {
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
 		launches++
 		if launches == 1 {
-			return first, nil
+			// Exercise the workspace decorator as well as the log-copy and
+			// lifecycle decorators around the confirmation hook.
+			return &workspaceChild{Child: first}, nil
 		}
 		release := make(chan struct{})
 		close(release)
