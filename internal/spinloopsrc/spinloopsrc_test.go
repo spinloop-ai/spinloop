@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -148,5 +149,47 @@ func TestFetchURLUnreachable(t *testing.T) {
 
 	if _, err := Fetch(url); err == nil {
 		t.Fatal("expected an error for an unreachable host")
+	}
+}
+
+func TestFetchNoRedirectDoesNotFollowTarget(t *testing.T) {
+	var targetRequests atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetRequests.Add(1)
+	}))
+	defer target.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/preset.ini", http.StatusFound)
+	}))
+	defer origin.Close()
+	if _, err := FetchNoRedirect(origin.URL); err == nil {
+		t.Fatal("expected a redirect response to fail")
+	}
+	if targetRequests.Load() != 0 {
+		t.Fatalf("redirect target received %d requests", targetRequests.Load())
+	}
+}
+
+func TestFetchNoRedirectRejectsUnsafeURLs(t *testing.T) {
+	for _, ref := range []string{
+		"http://user:password@example.com/Spinloop",
+		"http://example.com/Spinloop?token=secret",
+		"http://example.com/Spinloop#fragment",
+		"http://example.com/$TOKEN",
+		"http://[::1",
+	} {
+		if _, err := FetchNoRedirect(ref); err == nil {
+			t.Errorf("FetchNoRedirect accepted %q", ref)
+		}
+	}
+}
+
+func TestFetchNoRedirectLocal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preset.ini")
+	if err := os.WriteFile(path, []byte("[model]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FetchNoRedirect(path); err != nil {
+		t.Fatalf("FetchNoRedirect local: %v", err)
 	}
 }

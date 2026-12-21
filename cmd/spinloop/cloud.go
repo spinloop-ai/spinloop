@@ -1019,8 +1019,10 @@ func modelPresetKey(runner string) string {
 	switch runner {
 	case "mtplx":
 		return "model"
-	case "llamacpp", "vllm":
+	case "llamacpp":
 		return "hf"
+	case "vllm":
+		return "hf-repo"
 	default:
 		return ""
 	}
@@ -1223,10 +1225,9 @@ func deployConfigWithCredential(sel spinloop.Selection, spinloopPath string, tar
 		model, _ = paramModel(engine, paramLayer)
 	}
 	if model == "" {
-		// Model-source aliases are semantic rather than a rendering dialect:
-		// vLLM accepts the same hf/hf-repo source spellings during derivation
-		// even though its final model argument is positional.
-		model = presetValue(modelPresetKey(dc.Runner), global, params)
+		// Use the selected engine's canonical mapping for the final fallback.
+		// In particular, llama.cpp's `m` alias must not become an MTPLX model.
+		model = presetValueWithDialect(engine.dialect, modelPresetKey(dc.Runner), global, params)
 	}
 	if model == "" {
 		fix := fmt.Sprintf("set MODEL in %s, or %s in its preset", spinloopPath, modelPresetKey(dc.Runner))

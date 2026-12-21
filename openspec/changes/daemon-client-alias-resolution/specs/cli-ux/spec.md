@@ -12,3 +12,11 @@ A daemon-client failure SHALL be a lowercase, actionable phrase without a usage 
 #### Scenario: A daemon error is not forwarded verbatim
 - **WHEN** a daemon error body contains a token or engine key
 - **THEN** the CLI reports a generic request failure and does not print the body
+
+#### Scenario: Flag parsing does not echo a credential
+- **WHEN** a repeated `--instance-id` or another flag value contains a credential
+- **THEN** the CLI returns a generic flag diagnostic without the supplied value and sends no request
+
+#### Scenario: JSON escapes do not hide a response credential
+- **WHEN** a successful daemon response contains a known credential using JSON escapes
+- **THEN** structured decoded comparison rejects the response instead of printing it

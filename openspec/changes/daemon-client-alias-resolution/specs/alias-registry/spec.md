@@ -12,3 +12,7 @@ The daemon client SHALL resolve a start alias through the existing registry usin
 #### Scenario: The registry uses the explicit directory
 - **WHEN** `SPINLOOP_CONFIG_DIR` names a registry containing the requested alias and the process has another registry available
 - **THEN** the explicit directory's entry is resolved
+
+#### Scenario: Ambient read token does not select an alias
+- **WHEN** `list`, `metrics`, or `stop` has ambient `SPINLOOP_API_TOKEN` but no explicit token-source flag
+- **THEN** no authentication alias is inferred and the command requires an explicit credential source before any request

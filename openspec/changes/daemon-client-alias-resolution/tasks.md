@@ -23,6 +23,13 @@
 - [x] 4.2 Run gofmt, relevant Go tests, `go vet ./...`, coverage, broader Go tests where feasible, and OpenSpec validation; resolve regressions and record results
 - [x] 4.3 Review the final diff for unrelated changes, cloud identifiers, and accidental edits to the separate worktree; verify the new branch is ready for a conventional-commit draft PR
 
+## 5. Independent review hardening
+
+- [x] 5.1 Reject credential references and values in every outbound URL component and instance ID, including remote PRESET expansion, BASEURL, daemon URLs, engine-key references, encoded forms, and malformed URL preflight; add zero-request canaries
+- [x] 5.2 Enforce the instance-scoped stop contract strictly, reject repeated/invalid targets and empty/null/malformed responses, prevent legacy singular stop, disable redirects, and contain engine keys across deploy fields and derived argv using structured JSON comparison
+- [x] 5.3 Reconcile explicit read authentication and MTPLX model fallback; update the OpenSpec delta, command guide, environment documentation, HTTP API prose, and maintainer internals without archiving the change
+- [x] 5.4 Run gofmt, relevant and full Go tests, `go vet ./...`, coverage, and OpenSpec validation; resolve regressions and record results
+
 ## Workflow follow-up
 
-- Archive `daemon-client-alias-resolution` after review and before merging; do not merge with the change un-archived.
+- Do not archive `daemon-client-alias-resolution` during this review-fix. Leave it un-archived for the parent's independent review and archive only after that review and before any merge.

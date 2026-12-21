@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spinloop-ai/spinloop/internal/daemonclient"
@@ -35,6 +34,9 @@ stdout is only the daemon's JSON response.`,
 		SilenceUsage:  true,
 		RunE:          groupFallback,
 	}
+	c.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error {
+		return errors.New("daemon client invalid flag or flag value")
+	})
 	c.AddCommand(
 		daemonClientStartCmd(),
 		daemonClientListCmd(),
@@ -98,7 +100,7 @@ func daemonClientMetricsCmd() *cobra.Command {
 		SilenceUsage:  true,
 	}
 	addDaemonClientFlags(c, &opts, false)
-	c.Flags().StringVar(&opts.instanceID, "instance-id", "", "instance ID to read metrics for (required)")
+	c.Flags().Var(&daemonClientInstanceIDFlag{target: &opts.instanceID}, "instance-id", "instance ID to read metrics for (required)")
 	return c
 }
 
@@ -116,9 +118,34 @@ func daemonClientStopCmd() *cobra.Command {
 		SilenceUsage:  true,
 	}
 	addDaemonClientFlags(c, &opts, false)
-	c.Flags().StringVar(&opts.instanceID, "instance-id", "", "instance ID to stop (required; never all)")
+	c.Flags().Var(&daemonClientInstanceIDFlag{target: &opts.instanceID}, "instance-id", "instance ID to stop (required; never all)")
 	return c
 }
+
+// daemonClientInstanceIDFlag rejects repetition at parse time. Cobra's ordinary
+// string flag would otherwise silently keep the last value.
+type daemonClientInstanceIDFlag struct {
+	target *string
+	set    bool
+}
+
+func (f *daemonClientInstanceIDFlag) Set(value string) error {
+	if f.set {
+		return errors.New("daemon client instance ID may be supplied only once")
+	}
+	f.set = true
+	*f.target = value
+	return nil
+}
+
+func (f *daemonClientInstanceIDFlag) String() string {
+	if f.target == nil {
+		return ""
+	}
+	return *f.target
+}
+
+func (f *daemonClientInstanceIDFlag) Type() string { return "string" }
 
 func daemonClientNoArgs(_ *cobra.Command, args []string) error {
 	if len(args) != 0 {
@@ -128,6 +155,9 @@ func daemonClientNoArgs(_ *cobra.Command, args []string) error {
 }
 
 func addDaemonClientFlags(c *cobra.Command, opts *daemonClientOptions, start bool) {
+	c.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error {
+		return errors.New("daemon client invalid flag or flag value")
+	})
 	fs := c.Flags()
 	fs.StringVar(&opts.daemonURL, "daemon-url", daemonclient.DefaultBaseURL, "daemon control API base URL")
 	fs.StringVar(&opts.authAlias, "auth-alias", "", "registered alias whose environment supplies the daemon bearer token")
@@ -146,11 +176,15 @@ func runDaemonClientStart(c *cobra.Command, args []string, opts daemonClientOpti
 	if err != nil {
 		return err
 	}
+	initialSecrets := appendDaemonEnvironmentSecrets([]string{explicitToken}, opts)
+	if err := validateDaemonURLWithSecrets(opts.daemonURL, initialSecrets); err != nil {
+		return err
+	}
 	source := ""
 	if len(args) == 1 {
 		source = args[0]
 	}
-	plan, err := resolveDaemonStartPlan(source, opts, explicitToken)
+	plan, err := resolveDaemonStartPlan(source, opts, explicitToken, initialSecrets...)
 	if err != nil {
 		return err
 	}
@@ -204,7 +238,7 @@ func runDaemonClientStop(c *cobra.Command, opts daemonClientOptions) error {
 }
 
 func requireDaemonClientInstanceID(id, operation string) error {
-	if id == "" || id != strings.TrimSpace(id) || strings.ContainsAny(id, "/\\?#") {
+	if !daemonclient.ValidInstanceID(id) {
 		return fmt.Errorf("daemon client %s requires one explicit instance ID", operation)
 	}
 	return nil

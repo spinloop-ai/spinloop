@@ -72,14 +72,41 @@ const maxFetchSize = 1 << 20 // 1 MiB
 
 var client = &http.Client{Timeout: fetchTimeout}
 
+var noRedirectClient = &http.Client{
+	Timeout: fetchTimeout,
+	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
 // Fetch reads ref's content: os.ReadFile for a local path, a bounded HTTP GET
 // for a URL. A non-2xx status or an oversized response body is an error.
 func Fetch(ref string) ([]byte, error) {
+	return fetchWithClient(client, ref)
+}
+
+// FetchNoRedirect is the credential-sensitive source boundary used by
+// daemon-client. It rejects redirects instead of following them to a URL whose
+// credentials or path were not present in the original snapshot. It also
+// rejects credential-bearing URL components before constructing a request.
+func FetchNoRedirect(ref string) ([]byte, error) {
+	if !IsURL(ref) {
+		return os.ReadFile(ref)
+	}
+	u, err := url.Parse(ref)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
+		u.Fragment != "" || u.RawFragment != "" || strings.Contains(ref, "#") || strings.Contains(ref, "$") {
+		return nil, fmt.Errorf("unsafe source URL")
+	}
+	return fetchWithClient(noRedirectClient, ref)
+}
+
+func fetchWithClient(httpClient *http.Client, ref string) ([]byte, error) {
 	if !IsURL(ref) {
 		return os.ReadFile(ref)
 	}
 
-	resp, err := client.Get(ref)
+	resp, err := httpClient.Get(ref)
 	if err != nil {
 		return nil, fmt.Errorf("fetching %s: %w", ref, err)
 	}

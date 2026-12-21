@@ -37,18 +37,19 @@ func spinloopDefaultFileForTest() string { return "Spinloop" }
 func TestDaemonClientListDecodesOnlyDaemonResponse(t *testing.T) {
 	isolateConfig(t)
 	const secret = "daemon-token-must-not-leak"
+	t.Setenv("DAEMON_TOKEN", secret)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/engines" {
 			t.Errorf("path = %s", r.URL.Path)
 		}
-		if got := r.Header.Get("Authorization"); got != "" {
-			t.Errorf("tokenless loopback sent Authorization %q", got)
+		if got := r.Header.Get("Authorization"); got != "Bearer "+secret {
+			t.Errorf("Authorization = %q", got)
 		}
 		_, _ = w.Write([]byte(`{"instances":[{"state":"running","instanceId":"engine-1","model":"org/model"}],"token":"` + secret + `"}`))
 	}))
 	defer server.Close()
 
-	out, err := rootExec(t, "daemon-client", "list", "--daemon-url", server.URL)
+	out, err := rootExec(t, "daemon-client", "list", "--daemon-url", server.URL, "--token-env", "DAEMON_TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,9 +67,14 @@ func TestDaemonClientListDecodesOnlyDaemonResponse(t *testing.T) {
 
 func TestDaemonClientMetricsAndStopRequireExplicitInstance(t *testing.T) {
 	isolateConfig(t)
+	t.Setenv("DAEMON_TOKEN", "read-token")
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
+		if r.URL.Path == "/v1/engines" {
+			_, _ = w.Write([]byte(`{"instances":[{"state":"running","instanceId":"engine-9"}]}`))
+			return
+		}
 		if r.URL.Path == "/v1/stop" {
 			var body map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -100,7 +106,7 @@ func TestDaemonClientMetricsAndStopRequireExplicitInstance(t *testing.T) {
 		t.Errorf("stop --all was not rejected before I/O: err=%v requests=%d", err, requests.Load()-before)
 	}
 
-	out, err := rootExec(t, "daemon-client", "metrics", "--daemon-url", server.URL, "--instance-id", "engine-9")
+	out, err := rootExec(t, "daemon-client", "metrics", "--daemon-url", server.URL, "--instance-id", "engine-9", "--token-env", "DAEMON_TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +114,7 @@ func TestDaemonClientMetricsAndStopRequireExplicitInstance(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &metrics); err != nil || metrics.InstanceID != "engine-9" {
 		t.Fatalf("metrics response = %+v, err = %v", metrics, err)
 	}
-	out, err = rootExec(t, "daemon-client", "stop", "--daemon-url", server.URL, "--instance-id", "engine-9")
+	out, err = rootExec(t, "daemon-client", "stop", "--daemon-url", server.URL, "--instance-id", "engine-9", "--token-env", "DAEMON_TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +128,7 @@ func TestDaemonClientNonLoopbackRequiresAuthentication(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv(daemon.TokenEnvVar, "")
 	_, err := rootExec(t, "daemon-client", "list", "--daemon-url", "http://192.0.2.1:4242")
-	if err == nil || !strings.Contains(err.Error(), "authentication is required") {
+	if err == nil || !strings.Contains(err.Error(), "authentication") {
 		t.Fatalf("error = %v", err)
 	}
 }
@@ -130,12 +136,13 @@ func TestDaemonClientNonLoopbackRequiresAuthentication(t *testing.T) {
 func TestDaemonClientDaemonErrorIsSanitised(t *testing.T) {
 	isolateConfig(t)
 	const secret = "secret-that-must-not-appear"
+	t.Setenv("DAEMON_TOKEN", secret)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"error":"` + secret + `"}`))
 	}))
 	defer server.Close()
-	out, err := rootExec(t, "daemon-client", "list", "--daemon-url", server.URL)
+	out, err := rootExec(t, "daemon-client", "list", "--daemon-url", server.URL, "--token-env", "DAEMON_TOKEN")
 	if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "HTTP 500") {
 		t.Fatalf("error = %v", err)
 	}

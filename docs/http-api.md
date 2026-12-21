@@ -133,9 +133,13 @@ instance's `/metrics` route, and a stop request carrying one `instanceId`. It
 uses `POST /v1/start` with a complete start request and returns only the
 daemon's response DTO. It does not change the singular routes documented above;
 the instance routes belong to the separate instance-scoped daemon contract and
-are not part of this branch's singular OpenAPI document. The client never falls
-back to stop-all or guesses an instance from status. The daemon token remains an
-`Authorization`-only value inside the CLI.
+are not part of this branch's singular OpenAPI document. Before stop, the client
+requires a valid instance envelope containing the requested target; it never
+falls back to the singular stop route, stop-all, or status guessing. Metrics and
+stop require a non-empty response identifying exactly that instance, and list
+requires a valid envelope. Redirects are not followed. Read operations require
+an explicitly selected credential rather than ambient `SPINLOOP_API_TOKEN`.
+The daemon token remains an `Authorization`-only value inside the CLI.
 
 ## What the host logs about your requests
 

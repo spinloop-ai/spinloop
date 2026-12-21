@@ -103,11 +103,14 @@ func TestInstanceRoutesAndStopBody(t *testing.T) {
 
 func TestInstanceResponseIdentityIsChecked(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/stop" {
+		switch r.URL.Path {
+		case "/v1/engines":
+			_, _ = w.Write([]byte(`{"instances":[{"instanceId":"engine-1"}]}`))
+		case "/v1/stop":
 			_, _ = w.Write([]byte(`{"all":true,"instances":[{"instanceId":"engine-1"}]}`))
-			return
+		default:
+			_, _ = w.Write([]byte(`{"state":"running","instanceId":"engine-other"}`))
 		}
-		_, _ = w.Write([]byte(`{"state":"running","instanceId":"engine-other"}`))
 	}))
 	defer server.Close()
 	client, err := New(server.URL, "")

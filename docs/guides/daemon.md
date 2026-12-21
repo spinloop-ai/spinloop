@@ -46,10 +46,12 @@ environment snapshot, or token. See [`spinloop daemon-client`](../commands/daemo
 for the flags and examples.
 
 `list`, `metrics`, and `stop` use the instance-scoped API and require an
-explicit instance ID for the latter two. The CLI never guesses an instance from
-previous status and never sends `all:true`; the desktop UI owns stop
-confirmation. A singular daemon that lacks those routes is reported as
-unsupported rather than being driven through a risky fallback.
+explicit credential source; ambient `SPINLOOP_API_TOKEN` is not an implicit
+fallback for reads. `metrics` and `stop` require one explicit, unambiguous
+instance ID. `stop` first verifies the instance envelope contains that target,
+then sends only that ID; it never falls back to the singular stop route or
+sends `all:true`. Empty, null, aggregate, or different-instance responses are
+errors, and redirects are not followed. The desktop UI owns stop confirmation.
 
 ## What a node holds
 
