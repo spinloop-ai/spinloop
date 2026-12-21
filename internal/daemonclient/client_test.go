@@ -101,6 +101,27 @@ func TestInstanceRoutesAndStopBody(t *testing.T) {
 	}
 }
 
+func TestInstanceResponseIdentityIsChecked(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/stop" {
+			_, _ = w.Write([]byte(`{"all":true,"instances":[{"instanceId":"engine-1"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"state":"running","instanceId":"engine-other"}`))
+	}))
+	defer server.Close()
+	client, err := New(server.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Metrics(context.Background(), "engine-1"); err == nil || !strings.Contains(err.Error(), "different instance") {
+		t.Fatalf("metrics error = %v", err)
+	}
+	if _, err := client.Stop(context.Background(), "engine-1"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("stop error = %v", err)
+	}
+}
+
 func TestErrorsDoNotContainResponseSecrets(t *testing.T) {
 	const secret = "do-not-print-this"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

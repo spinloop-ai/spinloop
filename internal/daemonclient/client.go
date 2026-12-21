@@ -116,6 +116,9 @@ func (c *Client) Metrics(ctx context.Context, instanceID string) (MetricsRespons
 		return out, fmt.Errorf("daemon client metrics requires one explicit instance ID")
 	}
 	err := c.do(ctx, "metrics", http.MethodGet, "/v1/engines/"+url.PathEscape(instanceID)+"/metrics", nil, &out)
+	if err == nil && out.InstanceID != "" && out.InstanceID != instanceID {
+		return out, fmt.Errorf("daemon client metrics returned a different instance")
+	}
 	return out, err
 }
 
@@ -126,6 +129,9 @@ func (c *Client) Stop(ctx context.Context, instanceID string) (StopResponse, err
 		return out, fmt.Errorf("daemon client stop requires one explicit instance ID")
 	}
 	err := c.do(ctx, "stop", http.MethodPost, "/v1/stop", StopRequest{InstanceID: instanceID}, &out)
+	if err == nil && (out.All || len(out.Instances) > 0 || out.InstanceID != "" && out.InstanceID != instanceID) {
+		return out, fmt.Errorf("daemon client stop returned an ambiguous response")
+	}
 	return out, err
 }
 

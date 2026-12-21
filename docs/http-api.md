@@ -125,6 +125,18 @@ Updates the configuration for the *next* engine start.
 - Returns `200 OK` with a message indicating if the change is active now or will take effect on the next start.
 - Returns `400 Bad Request` if the configuration is invalid or fails to push.
 
+## The CLI daemon-client boundary
+
+[`spinloop daemon-client`](commands/daemon-client.md) is a client-side boundary
+for daemons implementing the instance-scoped contract: `GET /v1/engines`, an
+instance's `/metrics` route, and a stop request carrying one `instanceId`. It
+uses `POST /v1/start` with a complete start request and returns only the
+daemon's response DTO. It does not change the singular routes documented above;
+the instance routes belong to the separate instance-scoped daemon contract and
+are not part of this branch's singular OpenAPI document. The client never falls
+back to stop-all or guesses an instance from status. The daemon token remains an
+`Authorization`-only value inside the CLI.
+
 ## What the host logs about your requests
 
 Every request is summarised in one line on the host's **stderr**, whether it was

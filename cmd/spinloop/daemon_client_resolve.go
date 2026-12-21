@@ -206,6 +206,17 @@ func resolveDaemonStartPlan(sourceArg string, opts daemonClientOptions, explicit
 		if engine.apiKeyFileFlag == "" {
 			return nil, errors.New("daemon client engine does not support key-file credentials")
 		}
+	} else if engine.apiKeyFileFlag == "" {
+		// Inline PARAM credentials are known before a preset is needed. Refuse
+		// them before any preset fetch, rather than discovering the unsupported
+		// runner only after network I/O.
+		inline := make([]preset.Param, len(resolved.Params))
+		for i, param := range resolved.Params {
+			inline[i] = preset.Param{Key: param.Key, Value: param.Value}
+		}
+		if credential := credentialFromLayers(engine, inline); credential.Form != "" {
+			return nil, errors.New("daemon client engine does not support key-file credentials")
+		}
 	}
 	pre, err := readDaemonPreset(resolved, snapshot.target)
 	if err != nil {
@@ -252,7 +263,7 @@ func resolveDaemonStartPlan(sourceArg string, opts daemonClientOptions, explicit
 
 func newDaemonStartPlan(opts daemonClientOptions, dc inference.DeployConfig, engineKey, token string) (*daemonStartPlan, error) {
 	if token != "" {
-		if engineKey == token {
+		if strings.Contains(engineKey, token) {
 			return nil, errors.New("daemon client daemon token and engine credential must be distinct")
 		}
 		data, err := json.Marshal(dc)

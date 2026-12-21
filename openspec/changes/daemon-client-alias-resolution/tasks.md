@@ -19,9 +19,9 @@
 
 ## 4. Documentation and verification
 
-- [ ] 4.1 Update the daemon guide, command reference, environment-variable documentation, OpenAPI-facing prose where relevant, and maintainer internals with the client contract and security boundaries; verify documentation links and examples are consistent
-- [ ] 4.2 Run gofmt, relevant Go tests, `go vet ./...`, coverage, broader Go tests where feasible, and OpenSpec validation; resolve regressions and record results
-- [ ] 4.3 Review the final diff for unrelated changes, cloud identifiers, and accidental edits to the separate worktree; verify the new branch is ready for a conventional-commit draft PR
+- [x] 4.1 Update the daemon guide, command reference, environment-variable documentation, OpenAPI-facing prose where relevant, and maintainer internals with the client contract and security boundaries; verify documentation links and examples are consistent
+- [x] 4.2 Run gofmt, relevant Go tests, `go vet ./...`, coverage, broader Go tests where feasible, and OpenSpec validation; resolve regressions and record results
+- [x] 4.3 Review the final diff for unrelated changes, cloud identifiers, and accidental edits to the separate worktree; verify the new branch is ready for a conventional-commit draft PR
 
 ## Workflow follow-up
 

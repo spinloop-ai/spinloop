@@ -156,7 +156,7 @@ func TestDaemonClientRunnerContextDialects(t *testing.T) {
 		flag     string
 		want     int
 	}{
-		{runner: "vllm", modelKey: "hf", context: "max-model-len = 32768", flag: "--max-model-len", want: 32768},
+		{runner: "vllm", modelKey: "hf-repo", context: "max-model-len = 32768", flag: "--max-model-len", want: 32768},
 		{runner: "mtplx", modelKey: "model", context: "context-window = 16384", flag: "--context-window", want: 16384},
 	}
 	for _, test := range tests {
@@ -265,6 +265,50 @@ func TestDaemonClientExplicitConfigDirectorySurvivesEnvironmentLayers(t *testing
 	}
 	if got := os.Getenv(config.DirEnvVar); got != original {
 		t.Fatalf("config directory = %q, want %q", got, original)
+	}
+}
+
+func TestDaemonClientStartUsesSPINLOOP_ALIAS(t *testing.T) {
+	isolateConfig(t)
+	configDir := t.TempDir()
+	t.Setenv(config.DirEnvVar, configDir)
+	source := daemonClientWriteSpinloop(t, t.TempDir(), "PROVIDER llamacpp\nMODEL org/from-environment-alias\n")
+	daemonClientRegisterAlias(t, "environment-alias", source)
+	t.Setenv("SPINLOOP_ALIAS", "environment-alias")
+	capture := &daemonStartCapture{}
+	server := daemonStartServer(t, capture)
+	_, err := rootExec(t, "daemon-client", "start", "--daemon-url", server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, _ := capture.get()
+	if request.ModelID != "org/from-environment-alias" {
+		t.Fatalf("model = %q", request.ModelID)
+	}
+}
+
+func TestDaemonClientRejectsAmbiguousOrMissingTokenSources(t *testing.T) {
+	isolateConfig(t)
+	configDir := t.TempDir()
+	t.Setenv(config.DirEnvVar, configDir)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	mustWrite(t, tokenFile, "secret")
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+	}))
+	defer server.Close()
+	_, err := rootExec(t, "daemon-client", "list", "--daemon-url", server.URL, "--api-token-file", tokenFile, "--token-env", "TOKEN")
+	if err == nil || !strings.Contains(err.Error(), "ambiguous") || requests.Load() != 0 {
+		t.Fatalf("ambiguous sources: err=%v requests=%d", err, requests.Load())
+	}
+	_, err = rootExec(t, "daemon-client", "list", "--daemon-url", server.URL, "--token-env", "NOT-A-VARIABLE")
+	if err == nil || !strings.Contains(err.Error(), "invalid") || requests.Load() != 0 {
+		t.Fatalf("invalid variable: err=%v requests=%d", err, requests.Load())
+	}
+	_, err = rootExec(t, "daemon-client", "list", "--daemon-url", server.URL, "--api-token-file", filepath.Join(t.TempDir(), "missing"))
+	if err == nil || !strings.Contains(err.Error(), "could not read") || requests.Load() != 0 {
+		t.Fatalf("missing token file: err=%v requests=%d", err, requests.Load())
 	}
 }
 

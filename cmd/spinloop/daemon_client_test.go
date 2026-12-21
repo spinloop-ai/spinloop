@@ -198,6 +198,31 @@ func TestDaemonClientUnsupportedEngineCredentialFailsBeforePresetOrDaemon(t *tes
 	}
 }
 
+func TestDaemonClientInlineCredentialFailsBeforePresetFetch(t *testing.T) {
+	isolateConfig(t)
+	configDir := t.TempDir()
+	t.Setenv(config.DirEnvVar, configDir)
+	var presetRequests, daemonRequests atomic.Int32
+	presetServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		presetRequests.Add(1)
+	}))
+	defer presetServer.Close()
+	daemonServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		daemonRequests.Add(1)
+	}))
+	defer daemonServer.Close()
+	dir := t.TempDir()
+	source := daemonClientWriteSpinloop(t, dir, "PROVIDER vllm\nMODEL org/model\nPRESET "+presetServer.URL+"/preset.ini\nPARAM api-key = inline-secret\n")
+	daemonClientRegisterAlias(t, "inline-vllm", source)
+	_, err := rootExec(t, "daemon-client", "start", "inline-vllm", "--daemon-url", daemonServer.URL)
+	if err == nil || strings.Contains(err.Error(), "inline-secret") || !strings.Contains(err.Error(), "key-file") {
+		t.Fatalf("error = %v", err)
+	}
+	if presetRequests.Load() != 0 || daemonRequests.Load() != 0 {
+		t.Fatalf("inline credential made preset=%d daemon=%d requests", presetRequests.Load(), daemonRequests.Load())
+	}
+}
+
 func TestDaemonClientAuthAliasAndTokenFile(t *testing.T) {
 	isolateConfig(t)
 	configDir := t.TempDir()

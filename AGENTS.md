@@ -54,6 +54,7 @@ The binary lives under `cmd/`; domain logic is split into `internal/` packages s
 - `cmd/spinloop/commands.go` + `main.go` — the Cobra command tree and command bodies: `add`/`remove`/`apply`/`unapply`/`show`/`export`/`harness`/`alias`/`unalias`. (`harness-management`, `alias-registry`)
 - `cmd/spinloop/code.go` — the one launch path, shared by `harness open` and its one-word shortcut `code`: the custom argument split that decides what is spinloop's and what forwards to the agent, and the three ways a launch learns where the model is served (a Spinloop, `--env`, or a fleet's gateway). Nothing else reaches `launchAgent`. (`code-command`, `harness-management`, `fleet-routing`)
 - `cmd/spinloop/serve.go` — the `serve` command: engine dispatch (llama.cpp, oMLX) and the Spinloop/preset→flags mappings. (`local-serving`, `inference-runners`)
+- `cmd/spinloop/daemon_client.go` + `daemon_client_resolve.go` — the narrow `daemon-client` JSON boundary: explicit alias/environment resolution, credential preflight, internal daemon authentication, and instance-scoped start/list/metrics/stop operations. (`daemon-client`)
 - `cmd/spinloop/hf.go` — the `hf` command: one Hugging Face reference in, the Spinloop that serves it out — rendered to stdout or `-o`, narrated to stderr, optionally `--apply`ed. (`huggingface-spinloops`)
 - `cmd/spinloop/complete.go` — tab completion, built on Cobra's `__complete` engine. (`shell-completion`)
 - `internal/config` — spinloop's own config file (`${XDG_CONFIG_HOME:-~/.config}/spinloop/config.json`): default-harness preference and the alias registry. A leaf package — stdlib only, never imports `internal/spinloop`. (`config-location`, `alias-registry`)
@@ -76,6 +77,7 @@ The binary lives under `cmd/`; domain logic is split into `internal/` packages s
 - `examples/fleet-docker/` — a runnable multi-node fleet that doubles as the fleet integration test, run per PR by CI. (`fleet-docker-example`)
 - `cmd/spinloop/cloud.go` + `internal/cloud` — the `cloud` command group and the scale-to-zero cloud GPU control plane (SigV4-signed Lambda Function URL calls — the repo's only AWS/network dependency). The plane itself is the record of what is deployed — the node inventory read from its stats endpoint, resolved from credentials and region alone; nothing about nodes lives on disk. (`remote-environments`, `endpoint-lifecycle`, `endpoint-provisioning`, `remote-endpoint`, `remote-seed`, `weight-seeding`, `remote-keep`, `remote-start-probe`)
 - `internal/daemon` — the engine supervisor and the HTTP control API. `Routes()` in `api.go` is checked against `docs/openapi.yaml` by `openapi_test.go` — keep them in sync when adding an endpoint. Depends on no cloud package: what to serve comes from `internal/inference`. (`daemon-api`, `daemon-api-contract`, `engine-activity`, `engine-metrics`, `api-logging`, `serve-daemon`)
+- `internal/daemonclient` — the CLI's bounded HTTP client and allow-listed response DTOs for `daemon-client`; never use it to export deploy configs or credentials. (`daemon-client`)
 - `internal/inference` — `DeployConfig`, the runner-neutral description of what an engine should serve, shared by every node kind that runs one. A leaf: standard library only, so no node kind has to depend on how another is reached.
 - `internal/contextsize` — parses human-friendly sizes (`128k`, `1.5m`) for `CONTEXT`/`OUTPUT`.
 - `internal/preset` — parses llama.cpp-style preset `.ini` files, dialect-aware (LlamaCpp vs. OMLX). (`inference-runners`)
@@ -86,6 +88,8 @@ The binary lives under `cmd/`; domain logic is split into `internal/` packages s
 ## Invariants to keep
 
 opencode merges stay idempotent and never drop unrelated config or comments; Pi and lucinate merges preserve sibling entries and unknown fields; strands wrappers are generated per-provider, regenerated on each apply, and never carry a credential; no harness ever writes a resolved secret to disk; config files that may hold a key are written `0600`; the harness never appears in a Spinloop, and neither does an alias — both are machine-local; `SPINLOOP_FLEET` names the fleet file machine-local too, ranking below `--fleet` and above the working directory's `fleet.yaml` (every `--fleet` surface resolves through `resolvedFleetFile()` in `cmd/spinloop/fleet.go`, the Lambda gateway excepted — it serves `SPINLOOP_FLEET_PATH`'s file); spinloop's own `config.json` is only ever written read-modify-write; `__complete` never returns an error and never writes to stderr, whatever the state of the config or catalogue.
+
+For `daemon-client`, `SPINLOOP_API_TOKEN` is Authorization-only: never place it in deploy fields, URLs, arguments, JSON output, logs, or files, and never write a resolved environment or secret snapshot. Instance metrics and stop require an explicit instance ID; never infer one or default to `all:true`.
 
 ## Workflow
 

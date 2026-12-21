@@ -80,6 +80,11 @@ instruction's value carries an environment reference, the registration takes
 the resolved name — the entry lives on this machine, where this machine's
 environment is what the reference speaks for.
 
+`spinloop daemon-client start` uses the same registry and explicit
+`SPINLOOP_CONFIG_DIR`. Its `--auth-alias` is a separate, explicitly named way
+to supply the daemon token; the client never infers that alias from daemon
+instances. See [`spinloop daemon-client`](daemon-client.md).
+
 ## Notes
 
 - A real path always beats a registered name, so registering one cannot change

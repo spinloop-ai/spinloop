@@ -37,6 +37,20 @@ A non-loopback listen with no token **refuses to start**; a loopback one needs
 none. A literal in a systemd unit file or plist is a secret in a config file
 *and* in the process list, which is why the file form exists.
 
+## Drive it from another program
+
+`spinloop daemon-client` is the CLI-owned boundary for desktop and other
+machine-readable clients. It resolves a Spinloop alias and the daemon token
+inside the CLI, then returns only daemon JSON — never a deploy config,
+environment snapshot, or token. See [`spinloop daemon-client`](../commands/daemon-client.md)
+for the flags and examples.
+
+`list`, `metrics`, and `stop` use the instance-scoped API and require an
+explicit instance ID for the latter two. The CLI never guesses an instance from
+previous status and never sends `all:true`; the desktop UI owns stop
+confirmation. A singular daemon that lacks those routes is reported as
+unsupported rather than being driven through a risky fallback.
+
 ## What a node holds
 
 Nothing but the daemon. A node reads no `Spinloop`, no preset, and no

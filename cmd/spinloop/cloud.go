@@ -1223,7 +1223,10 @@ func deployConfigWithCredential(sel spinloop.Selection, spinloopPath string, tar
 		model, _ = paramModel(engine, paramLayer)
 	}
 	if model == "" {
-		model = presetValueWithDialect(engine.dialect, modelPresetKey(dc.Runner), global, params)
+		// Model-source aliases are semantic rather than a rendering dialect:
+		// vLLM accepts the same hf/hf-repo source spellings during derivation
+		// even though its final model argument is positional.
+		model = presetValue(modelPresetKey(dc.Runner), global, params)
 	}
 	if model == "" {
 		fix := fmt.Sprintf("set MODEL in %s, or %s in its preset", spinloopPath, modelPresetKey(dc.Runner))
