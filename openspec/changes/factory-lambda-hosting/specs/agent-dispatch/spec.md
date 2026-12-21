@@ -79,3 +79,28 @@ output to durable log storage, and stop through the ECS task lifecycle.
 
 - **WHEN** a Fargate supervisor task ends or is interrupted
 - **THEN** its harness output remains available from the durable log store
+
+Hosted workflow supervisors SHALL write each attempt to an attempt-specific
+`<item>/<step>/<attempt>.log` object and maintain the legacy
+`<item>/<step>.log` object as the latest-attempt view. The durable item-log
+reader SHALL assemble the canonical item log and every retained attempt object
+in workflow-step and attempt-creation order, including objects for steps that
+are pending after an abort or retry. Legacy fixed-key objects SHALL remain a
+fallback when no attempt index exists.
+
+#### Scenario: A workflow retry keeps the earlier attempt
+
+- **WHEN** a hosted workflow step is retried
+- **THEN** the item log contains the earlier and new attempt output in order,
+  while the legacy step object names only the latest attempt's view
+
+#### Scenario: An ECS stop request is not treated as termination
+
+- **WHEN** an abort or foreground stop requests an ECS task stop
+- **THEN** the lifecycle waits for a `DescribeTasks` observation of `STOPPED`
+  within its bounded stop wait, including when the stop response is lost or the
+  task was already stopped
+
+#### Scenario: An unconfirmed foreground stop remains fenced
+- **WHEN** ECS remains `RUNNING` past the stop-confirmation deadline
+- **THEN** the foreground abort returns an error, retains its admission fence and any abort marker, and does not admit a replacement; a later retry can complete after `STOPPED` is observed

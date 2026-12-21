@@ -223,6 +223,11 @@ func executeFargateSpec(ctx context.Context, spec fargateLaunchSpec) error {
 		if err := objects.put(shipCtx, spec.LogKey, string(data)); err != nil {
 			return fmt.Errorf("shipping the supervisor log: %v", err)
 		}
+		if spec.LatestLogKey != "" && spec.LatestLogKey != spec.LogKey {
+			if err := objects.put(shipCtx, spec.LatestLogKey, string(data)); err != nil {
+				return fmt.Errorf("shipping the latest step log: %v", err)
+			}
+		}
 		return nil
 	}
 
@@ -300,12 +305,16 @@ func executeFargateSpec(ctx context.Context, spec fargateLaunchSpec) error {
 		}
 		cmd.WaitDelay = 5 * time.Second
 		cmd.Dir = spec.WorkspaceDir
-		cmd.Env = mergeFargateEnvironment(os.Environ(), spec.Environment)
+		cmd.Env = fargateHarnessEnvironment(os.Environ(), spec.Environment)
 		cmd.Env = setFargateEnvironment(cmd.Env, "PWD", spec.WorkspaceDir)
 		cmd.Stdout, cmd.Stderr = stdout, stderr
 		runErr = cmd.Run()
-		if runCtx.Err() != nil && runErr == nil {
-			runErr = runCtx.Err()
+		if runCtx.Err() != nil {
+			// CommandContext can report the signal's exit status rather than
+			// the context error. Keep the cancellation visible so the hosted
+			// completion path treats this as an interruption, not a harness
+			// failure that clears the session and workflow progress.
+			runErr = errors.Join(runErr, runCtx.Err())
 		}
 	}
 	if runCtx.Err() != nil && runErr == nil {
@@ -339,7 +348,17 @@ func executeFargateSpec(ctx context.Context, spec fargateLaunchSpec) error {
 	}
 	closeErr := file.Close()
 	finalLogErr := shipLog()
+	interrupted := runCtx.Err()
+	if interrupted != nil {
+		// Keep a signal or caller cancellation visible even when the workspace
+		// commit succeeded. Hosted completion must leave the running record for
+		// interrupted-item recovery rather than writing a terminal result.
+		runErr = errors.Join(runErr, interrupted)
+	}
 	if workspaceCommitted {
+		if interrupted != nil {
+			return runErr
+		}
 		return nil
 	}
 	if finalLogErr != nil || closeErr != nil {
@@ -392,6 +411,36 @@ func setFargateEnvironment(env []string, key, value string) []string {
 	return mergeFargateEnvironment(env, []string{key + "=" + value})
 }
 
+// fargateHarnessEnvironment keeps the supervisor's AWS task role and its
+// metadata/secret references away from the harness process. The harness talks
+// to the gateway through its rendered provider config; it does not need the
+// supervisor's DynamoDB, S3, Secrets Manager or ECS permissions. Disable both
+// metadata credential paths as defence in depth, including SDK fallback to the
+// ECS task role when no explicit credential is present.
+func fargateHarnessEnvironment(base, overrides []string) []string {
+	env := mergeFargateEnvironment(base, overrides)
+	filtered := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		if key == "AWS_REGION" || key == "AWS_DEFAULT_REGION" {
+			filtered = append(filtered, entry)
+			continue
+		}
+		if strings.HasPrefix(key, "AWS_") || strings.HasPrefix(key, "ECS_CONTAINER_METADATA_URI") || strings.HasPrefix(key, "SPINLOOP_FACTORY_") || key == fargateLaunchEnv {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	filtered = setFargateEnvironment(filtered, "AWS_EC2_METADATA_DISABLED", "true")
+	// Do not add a replacement credential endpoint. With every metadata and
+	// credential variable removed and EC2 metadata disabled, an AWS SDK has no
+	// task-role credential source to fall back to.
+	return filtered
+}
+
 func validateFargateIntentIdentity(hc FactoryConfig, intent DispatchIntent) error {
 	if intent.ItemID == "" || intent.AttemptID == "" {
 		return &errInvalid{msg: "the fargate intent has no complete item/attempt identity"}
@@ -413,6 +462,28 @@ func validateFargateIntentIdentity(hc FactoryConfig, intent DispatchIntent) erro
 	return nil
 }
 
+// sameTagSet compares tags as the set they represent. DynamoDB string sets
+// have no stable order, while an intent document may preserve YAML order.
+func sameTagSet(got, want []string) bool {
+	gotValues := make(map[string]struct{}, len(got))
+	for _, tag := range got {
+		gotValues[tag] = struct{}{}
+	}
+	wantValues := make(map[string]struct{}, len(want))
+	for _, tag := range want {
+		wantValues[tag] = struct{}{}
+	}
+	if len(gotValues) != len(wantValues) {
+		return false
+	}
+	for tag := range gotValues {
+		if _, ok := wantValues[tag]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func sameDispatchLaunch(got, want DispatchItem) bool {
 	if got.ID != want.ID || got.Instructions != want.Instructions || got.Workflow != want.Workflow || got.Dir != want.Dir || got.Priority != want.Priority {
 		return false
@@ -423,15 +494,7 @@ func sameDispatchLaunch(got, want DispatchItem) bool {
 	if got.Model != want.Model && got.Model != "" {
 		return false
 	}
-	if len(got.Tags) != len(want.Tags) {
-		return false
-	}
-	for i := range got.Tags {
-		if got.Tags[i] != want.Tags[i] {
-			return false
-		}
-	}
-	return true
+	return sameTagSet(got.Tags, want.Tags)
 }
 
 // fargateSpecForIntent resolves a hosted intent into the same launch plan and
@@ -551,8 +614,10 @@ func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep,
 		logPrefix = value
 	}
 	logKey := item.ID + ".log"
+	latestLogKey := ""
 	if workflowStep != "" {
-		logKey = item.ID + "/" + workflowStep + ".log"
+		logKey = hostedFargateStepLogKey(item.ID, workflowStep, intent.AttemptID)
+		latestLogKey = item.ID + "/" + workflowStep + ".log"
 	}
 	spec := fargateLaunchSpec{
 		Version: 1, ItemID: item.ID, AttemptID: intent.AttemptID,
@@ -560,7 +625,7 @@ func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep,
 		Instructions: item.Instructions, Gateway: gateway, BaseURL: plan.sel.BaseURL,
 		ItemDir: plan.dir, WorkspaceDir: workspaceRoot,
 		ConfigDir: configRoot, ConfigFile: filepath.Join(configRoot, redirect.file),
-		Config: string(rendered), LogKey: logKey, LogBucket: logBucket, LogPrefix: logPrefix,
+		Config: string(rendered), LogKey: logKey, LatestLogKey: latestLogKey, LogBucket: logBucket, LogPrefix: logPrefix,
 		LogGroup:    os.Getenv("SPINLOOP_FACTORY_LOG_GROUP"),
 		Command:     append([]string{bin}, runArgs...),
 		Environment: append(append(cfg.providerEnv(plan), wrapEnv...), fargateRedirectEnv(h.Name(), configRoot)...),
@@ -732,13 +797,47 @@ func runHostedFargateIntent(ctx context.Context, intent DispatchIntent) error {
 	return completeHostedFargateAttempt(ctx, tx, run, runErr)
 }
 
+// hostedFargateInterrupted reports a cancellation of the harness context.
+// SIGTERM and a caller deadline are recovery boundaries, not ordinary agent
+// failures: the running record, session and workflow step must remain available
+// to the next opener's existing interrupted-item recovery.
+func hostedFargateInterrupted(ctx context.Context, runErr error) bool {
+	if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
+		return true
+	}
+	// A clean harness result followed by SIGTERM is still an interrupted
+	// attempt. An ordinary harness error, however, remains an ordinary failure
+	// and is completed with a fresh bookkeeping context below.
+	return runErr == nil && ctx.Err() != nil
+}
+
+// hostedFargateBookkeepingContext gives durable verification and cleanup a
+// fresh bounded lifetime. A cancelled delivery context must not strand a claim
+// whose transaction actually committed, or prevent its abort fence from being
+// released after ECS has answered.
+func hostedFargateBookkeepingContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), fargateAPITimeout)
+}
+
 // completeHostedFargateAttempt preserves both sides of a failed attempt: the
 // harness/workspace error and the durable completion error. Returning only the
 // former would hide a lost claim or a state transition conflict.
 func completeHostedFargateAttempt(ctx context.Context, tx dynamoTransactor, run *hostedFargateRun, runErr error) error {
+	if hostedFargateInterrupted(ctx, runErr) {
+		// Do not call finishHostedFargateRun here. Leaving the claim and record
+		// running is deliberate: recoverRecords will fail a plain item while
+		// naming its session, or return a workflow to its interrupted step with
+		// earlier progress intact. A terminal transition would make that
+		// recovery information impossible to apply.
+		if runErr != nil {
+			return runErr
+		}
+		return ctx.Err()
+	}
 	// The harness context may have been cancelled by SIGTERM or a caller
-	// deadline. Completion is durable bookkeeping, not harness work: give it a
-	// fresh bounded context so the attempt does not remain falsely running.
+	// deadline after the harness ended. Completion is durable bookkeeping, not
+	// harness work: give it a fresh bounded context so the attempt does not
+	// remain falsely running.
 	completionCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fargateAPITimeout)
 	defer cancel()
 	return errors.Join(runErr, finishHostedFargateRun(completionCtx, tx, run, runErr))
@@ -934,13 +1033,8 @@ func validateHostedItemIntent(ctx context.Context, tbl dynamoTable, ns string, i
 	if current.Model != "" && expected.Model != "" && current.Model != expected.Model {
 		return &errConflict{msg: fmt.Sprintf("item %q's model changed after attempt %s was written", intent.ItemID, intent.AttemptID)}
 	}
-	if len(current.Tags) != len(expected.Tags) {
+	if !sameTagSet(current.Tags, expected.Tags) {
 		return &errConflict{msg: fmt.Sprintf("item %q's tags changed after attempt %s was written", intent.ItemID, intent.AttemptID)}
-	}
-	for i := range current.Tags {
-		if current.Tags[i] != expected.Tags[i] {
-			return &errConflict{msg: fmt.Sprintf("item %q's tags changed after attempt %s was written", intent.ItemID, intent.AttemptID)}
-		}
 	}
 	return nil
 }
@@ -1027,8 +1121,13 @@ func beginHostedFargateRun(ctx context.Context, tx dynamoTransactor, tbl dynamoT
 		if intent.Launch != nil && !sameDispatchLaunch(*intent.Launch, launchItem) {
 			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s carries a stale workflow launch", intent.ItemID, intent.AttemptID)}
 		}
-		if spec.LogKey != "" && spec.LogKey != intent.ItemID+"/"+stepName+".log" {
+		legacyLogKey := intent.ItemID + "/" + stepName + ".log"
+		attemptLogKey := hostedFargateStepLogKey(intent.ItemID, stepName, intent.AttemptID)
+		if spec.LogKey != "" && spec.LogKey != legacyLogKey && spec.LogKey != attemptLogKey {
 			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s has a stale log identity for step %q", intent.ItemID, intent.AttemptID, stepName)}
+		}
+		if spec.LatestLogKey != "" && spec.LatestLogKey != legacyLogKey {
+			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s has a stale latest-step log identity for step %q", intent.ItemID, intent.AttemptID, stepName)}
 		}
 		if spec.Model != "" && launchItem.Model != "" && spec.Model != launchItem.Model {
 			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s has a stale model for step %q", intent.ItemID, intent.AttemptID, stepName)}
@@ -1102,9 +1201,11 @@ func beginHostedFargateRun(ctx context.Context, tx dynamoTransactor, tbl dynamoT
 		// A transaction can commit and still have its response lost. The
 		// per-claim token lets this invocation resume without mistaking another
 		// delivery's running row for its own and executing twice.
-		if row, found, getErr := tbl.get(ctx, ns, dynamoRowOutbox+intent.AttemptID); getErr == nil && found && attrStr(row, "status") == OutboxStatusRunning {
+		readCtx, cancelRead := hostedFargateBookkeepingContext(ctx)
+		defer cancelRead()
+		if row, found, getErr := tbl.get(readCtx, ns, dynamoRowOutbox+intent.AttemptID); getErr == nil && found && attrStr(row, "status") == OutboxStatusRunning {
 			if attrStr(row, "claimId") == claimID {
-				stateRow, stateFound, stateErr := tbl.get(ctx, ns, dynamoRowState+intent.ItemID)
+				stateRow, stateFound, stateErr := tbl.get(readCtx, ns, dynamoRowState+intent.ItemID)
 				if stateErr == nil && stateFound && attrStr(stateRow, "attemptId") == intent.AttemptID {
 					var current ItemState
 					if json.Unmarshal([]byte(attrStr(stateRow, "doc")), &current) == nil && current.State == StateRunning {
@@ -1132,7 +1233,7 @@ func beginHostedFargateRun(ctx context.Context, tx dynamoTransactor, tbl dynamoT
 
 func finishHostedFargateRun(ctx context.Context, tx dynamoTransactor, run *hostedFargateRun, runErr error) error {
 	now := hostedFargateClock().UTC().Format(time.RFC3339Nano)
-	st := run.state
+	st := cloneItemState(run.state)
 	status := OutboxStatusDone
 	if runErr != nil {
 		status = OutboxStatusFailed
@@ -1318,6 +1419,7 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 	}
 	var currentState *ItemState
 	currentAttempt := ""
+	missingWorkflowState := !hasState && intent.Item.Workflow != ""
 	if hasState {
 		var st ItemState
 		if err := json.Unmarshal([]byte(attrStr(stateRow, "doc")), &st); err != nil {
@@ -1331,36 +1433,47 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 			return validationError(&errConflict{msg: fmt.Sprintf("item %q now belongs to attempt %s, not abort target %s", intent.ItemID, currentAttempt, target.AttemptID)})
 		}
 		currentState = &st
-	} else if intent.Item.Workflow != "" {
-		return validationError(fmt.Errorf("the aborted workflow item %q has no backlog record", intent.ItemID))
 	}
 	ds := NewDynamoDurableState(tbl, hc.State.Namespace, nil, DurableStateOptions{Workflows: workflows})
-	active, err := ds.activeDispatchIntentForAttempt(ctx, intent.ItemID, currentAttempt)
+	live, err := ds.liveDispatchIntents(ctx, intent.ItemID)
 	if err != nil {
 		return err
 	}
-	if active.AttemptID != "" && active.AttemptID != target.AttemptID {
-		return validationError(&errConflict{msg: fmt.Sprintf("item %q's current running attempt is %s, not abort target %s", intent.ItemID, active.AttemptID, target.AttemptID)})
-	}
-	if targetStatus == OutboxStatusRunning && active.AttemptID == "" {
-		return validationError(&errConflict{msg: fmt.Sprintf("abort target dispatch %s is running but is not the current attempt", target.AttemptID)})
-	}
-	running, err := ds.runningDispatchIntents(ctx, intent.ItemID)
-	if err != nil {
-		return err
-	}
-	// A stale second running row must not cause a third execution through an
-	// automatic requeue. The current attempt can still be stopped and fenced;
-	// the deferred reconciler owns recovery of that stale row, not this abort.
-	otherRunning := 0
-	for _, candidate := range running {
+	// A stale second active row must not cause a third execution through an
+	// automatic requeue. Count it now, but refuse only after the target has
+	// been fenced: the API has already moved the record to backlog, so returning
+	// before this claim could let a late completion overwrite that transition.
+	otherActive := 0
+	for _, candidate := range live {
 		if candidate.AttemptID != target.AttemptID {
-			otherRunning++
+			otherActive++
 		}
 	}
-	allowRequeue := otherRunning == 0
-	if !allowRequeue && targetStatus == OutboxStatusPending {
-		return validationError(&errConflict{msg: fmt.Sprintf("item %q has multiple running dispatch rows; refusing to abort a pending target or requeue behind them", intent.ItemID)})
+	if missingWorkflowState && otherActive == 0 {
+		if targetStatus == OutboxStatusAborting {
+			// The first pass fenced this target but could not safely construct
+			// a workflow replacement without its record. Do not turn that
+			// retry into a terminal failure or consume its marker: the missing
+			// record must be restored or reconciled before this can finish.
+			return &errConflict{msg: fmt.Sprintf("item %q's workflow backlog record is missing; the target is already fenced, but the abort cannot be completed safely. Restore or reconcile the record before retrying", intent.ItemID)}
+		}
+		// Without a workflow record there is no safe step to resume. An
+		// unambiguous abort is therefore rejected before it can requeue work.
+		// An ambiguous legacy abort is handled below: fence its target and
+		// leave the control pending rather than consuming the marker.
+		return validationError(fmt.Errorf("the aborted workflow item %q has no backlog record", intent.ItemID))
+	}
+	if otherActive == 0 {
+		active, err := ds.activeDispatchIntentForAttempt(ctx, intent.ItemID, currentAttempt)
+		if err != nil {
+			return err
+		}
+		if active.AttemptID != "" && active.AttemptID != target.AttemptID {
+			return validationError(&errConflict{msg: fmt.Sprintf("item %q's current running attempt is %s, not abort target %s", intent.ItemID, active.AttemptID, target.AttemptID)})
+		}
+		if targetStatus == OutboxStatusRunning && active.AttemptID == "" {
+			return validationError(&errConflict{msg: fmt.Sprintf("abort target dispatch %s is running but is not the current attempt", target.AttemptID)})
+		}
 	}
 
 	abortRow, abortFound, err := tbl.get(ctx, hc.State.Namespace, dynamoRowAbort+intent.ItemID)
@@ -1372,8 +1485,8 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 	}
 
 	// Guard the state read in both transactions. The guard is a no-op put for
-	// an existing record and a conditional delete for the plain-item no-record
-	// case, so a concurrent new attempt prevents both claiming and requeueing.
+	// an existing record and a conditional delete for the no-record case, so a
+	// concurrent new attempt prevents both claiming and requeueing.
 	var stateGuard durableWrite
 	if hasState {
 		stateGuard = durablePutWrite(dynamoRowState+intent.ItemID, stateRow, stateRow, true)
@@ -1388,16 +1501,21 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 
 	// Build the replacement before signalling ECS. A workflow/configuration
 	// error must be found while the abort is still pending, not after the task
-	// has been stopped and the replacement identity has been consumed.
-	next, err := hostedNextDispatch(hc.State.Namespace, intent.Item.item(), currentState, workflows)
-	if err != nil {
-		if hostedFargateStaleError(err) {
-			return validationError(err)
+	// has been stopped and the replacement identity has been consumed. An
+	// ambiguous legacy workflow abort with no state row cannot build a safe
+	// replacement; it is fenced below without computing or writing one.
+	var next *DispatchIntent
+	if !missingWorkflowState {
+		next, err = hostedNextDispatch(hc.State.Namespace, intent.Item.item(), currentState, workflows)
+		if err != nil {
+			if hostedFargateStaleError(err) {
+				return validationError(err)
+			}
+			return err
 		}
-		return err
-	}
-	if next != nil && (next.AttemptID == "" || next.AttemptID == intent.AttemptID || next.AttemptID == target.AttemptID) {
-		return validationError(fmt.Errorf("the abort requeue did not receive a fresh attempt identity"))
+		if next != nil && (next.AttemptID == "" || next.AttemptID == intent.AttemptID || next.AttemptID == target.AttemptID) {
+			return validationError(fmt.Errorf("the abort requeue did not receive a fresh attempt identity"))
+		}
 	}
 
 	now := hostedFargateClock().UTC().Format(time.RFC3339Nano)
@@ -1440,7 +1558,9 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 		condition: targetCondition, names: targetNames, values: targetValues,
 	}
 	if err := tx.transact(ctx, hc.State.Namespace, []durableWrite{stateGuard, controlWrite, targetWrite}); err != nil {
-		latest, _, getErr := tbl.get(ctx, hc.State.Namespace, dynamoRowOutbox+intent.AttemptID)
+		readCtx, cancelRead := hostedFargateBookkeepingContext(ctx)
+		latest, _, getErr := tbl.get(readCtx, hc.State.Namespace, dynamoRowOutbox+intent.AttemptID)
+		cancelRead()
 		if getErr == nil && attrStr(latest, "status") == OutboxStatusClaiming && attrStr(latest, "claimId") == claimID {
 			// The claim committed but its response was lost; this is still the
 			// owner and may finish the stop exactly once.
@@ -1455,10 +1575,9 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 	}
 
 	// Once an abort has been claimed, finish the stop and durable transitions
-	// even if SIGTERM cancelled the delivery context. Each operation remains
-	// bounded, and the target fence prevents a late harness completion.
-	operationCtx, cancelOperation := context.WithTimeout(context.WithoutCancel(ctx), fargateAPITimeout)
-	defer cancelOperation()
+	// even if SIGTERM cancelled the delivery context. Each operation gets its
+	// own fresh bounded context: expiry of one must not strand the next fence,
+	// final write or claim release.
 	releaseClaim := func(cause error) error {
 		attrs, err := durableIntentRow(intent, OutboxStatusPending)
 		if err != nil {
@@ -1470,32 +1589,61 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 			condition: "#s = :claiming AND #claim = :claim", names: map[string]string{"#s": "status", "#claim": "claimId"},
 			values: map[string]types.AttributeValue{":claiming": sAttr(OutboxStatusClaiming), ":claim": sAttr(claimID)},
 		}
-		if err := tx.transact(operationCtx, hc.State.Namespace, []durableWrite{write}); err != nil {
+		releaseCtx, cancelRelease := hostedFargateBookkeepingContext(ctx)
+		defer cancelRelease()
+		if err := tx.transact(releaseCtx, hc.State.Namespace, []durableWrite{write}); err != nil {
 			return errors.Join(cause, durableConditionalConflict(err))
 		}
 		return cause
 	}
 
+	if otherActive > 0 {
+		// The target is now aborting, so a late harness completion cannot
+		// overwrite the API's backlog transition. Leave the control pending and
+		// the marker intact for an operator/reconciler to resolve the stale row;
+		// never stop one task and consume the request without a replacement.
+		return releaseClaim(&errConflict{msg: fmt.Sprintf("item %q has %d other active dispatch attempt(s); abort was fenced but not stopped or requeued. Resolve the other active rows before retrying", intent.ItemID, otherActive)})
+	}
+
 	// A pending target has not started a harness and needs no ECS call. A
-	// running target is fenced by aborting before StopTask, so a late completion
-	// cannot overwrite the API's backlog transition even if the stop fails.
+	// running target is fenced by aborting before StopTask. StopTask is only a
+	// request, so wait for an actual STOPPED description even when the call
+	// returns an error (already stopped or a lost response).
 	if targetStatus != OutboxStatusPending {
-		client, clientErr := newSupervisorECSClient(operationCtx, os.Getenv("SPINLOOP_FACTORY_REGION"))
+		clientCtx, cancelClient := hostedFargateBookkeepingContext(ctx)
+		client, clientErr := newSupervisorECSClient(clientCtx, os.Getenv("SPINLOOP_FACTORY_REGION"))
+		cancelClient()
 		cluster := os.Getenv("SPINLOOP_FACTORY_CLUSTER")
 		if clientErr == nil && cluster == "" {
 			clientErr = fmt.Errorf("the hosted fargate supervisor needs SPINLOOP_FACTORY_CLUSTER to stop an abort")
 		}
-		if clientErr == nil {
-			_, clientErr = client.StopTask(operationCtx, &ecs.StopTaskInput{
-				Cluster: aws.String(cluster), Task: aws.String(intent.TargetTaskARN),
-				Reason: aws.String("abort requested through the hosted factory API"),
-			})
+		if clientErr == nil && client == nil {
+			clientErr = fmt.Errorf("the hosted fargate supervisor returned no ECS client")
 		}
 		if clientErr != nil {
-			// Release only the control claim. The target stays aborting as a
-			// fence; a retry of this same control intent can finish the stop.
 			return releaseClaim(fmt.Errorf("stopping the fargate task for item %q: %w", intent.ItemID, clientErr))
 		}
+		stopCtx, cancelStop := hostedFargateBookkeepingContext(ctx)
+		_, stopErr := client.StopTask(stopCtx, &ecs.StopTaskInput{
+			Cluster: aws.String(cluster), Task: aws.String(intent.TargetTaskARN),
+			Reason: aws.String("abort requested through the hosted factory API"),
+		})
+		cancelStop()
+
+		waitCtx, cancelWait := context.WithTimeout(context.WithoutCancel(ctx), fargateStopWaitTimeout)
+		watcher := newFargateChild(client, cluster, intent.TargetTaskARN, intent.ItemID, target.AttemptID, "", "", "", fargatePollInterval)
+		watchErr := watcher.waitForTaskContext(waitCtx)
+		cancelWait()
+		watcher.mu.Lock()
+		stopped := watcher.taskStopped
+		watcher.mu.Unlock()
+		if !stopped {
+			// Keep the target aborting as the execution fence. A retry can issue
+			// StopTask again and wait for the same confirmed termination.
+			return releaseClaim(errors.Join(stopErr, watchErr, fmt.Errorf("fargate task %s did not reach STOPPED for item %q", intent.TargetTaskARN, intent.ItemID)))
+		}
+		// A confirmed STOPPED observation is authoritative, including when
+		// StopTask's response was lost or the task was already stopped.
 	}
 
 	controlAttrs, err = durableIntentRow(intent, OutboxStatusDone)
@@ -1522,7 +1670,7 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 	}
 	writes := []durableWrite{stateGuard, markerGuard, controlWrite, targetWrite}
 
-	if next != nil && allowRequeue {
+	if next != nil {
 		nextAttrs, err := durableIntentRow(*next, OutboxStatusPending)
 		if err != nil {
 			return releaseClaim(err)
@@ -1533,8 +1681,13 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 			condition: condition, names: names, values: values,
 		})
 	}
-	if err := tx.transact(operationCtx, hc.State.Namespace, writes); err != nil {
-		controlNow, _, getErr := tbl.get(operationCtx, hc.State.Namespace, dynamoRowOutbox+intent.AttemptID)
+	finalCtx, cancelFinal := hostedFargateBookkeepingContext(ctx)
+	err = tx.transact(finalCtx, hc.State.Namespace, writes)
+	cancelFinal()
+	if err != nil {
+		readCtx, cancelRead := hostedFargateBookkeepingContext(ctx)
+		controlNow, _, getErr := tbl.get(readCtx, hc.State.Namespace, dynamoRowOutbox+intent.AttemptID)
+		cancelRead()
 		if getErr == nil && attrStr(controlNow, "status") == OutboxStatusDone {
 			return nil
 		}

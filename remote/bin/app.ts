@@ -33,15 +33,16 @@ const factoryContextKeys = [
 const factoryDeployRequested = factoryContextKeys.some(
   (key) => factoryContext(key) !== undefined,
 );
+const factoryDestroyExplicitlyRequested = factoryContext('factoryDestroy') === 'true';
 const factoryDestroyRequested =
-  factoryContext('factoryDestroy') === 'true' ||
+  factoryDestroyExplicitlyRequested ||
   process.env.CDK_DEFAULT_STACK_NAME === 'cloud-vm-llm-factory';
 const factoryOnly = factoryDeployRequested || factoryDestroyRequested;
 
 // Factory-only synthesis must not read or emit unrelated control-plane or
 // gateway credentials. Normal cloud/gateway synthesis keeps the existing
 // behaviour and always includes those stacks.
-const config = loadConfig(app, undefined, !factoryOnly);
+const config = loadConfig(app, undefined, !factoryOnly, !factoryOnly);
 const env = { region: config.region };
 
 if (!factoryOnly) {
@@ -115,7 +116,9 @@ new FactoryStack(app, 'cloud-vm-llm-factory', {
   vpcId: factoryContext('factoryVpcId'),
   privateSubnetIds: factoryContext('factoryPrivateSubnetIds'),
   privateSubnetAZs: factoryContext('factoryPrivateSubnetAZs'),
-  destroyMode: !factoryDeployRequested,
+  // An explicit destroy wins over persisted deploy context. The stack-name
+  // hint alone must not turn a normal deploy:factory into an empty stack.
+  destroyMode: factoryDestroyExplicitlyRequested || !factoryDeployRequested,
   env,
   description: 'The spinloop hosted factory API and Fargate supervisors',
 });

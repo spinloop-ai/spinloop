@@ -16,6 +16,7 @@ import (
 // factory before its compute is destroyed.
 var (
 	factoryPipePollInterval       = time.Second
+	factoryPipeStopTimeout        = 30 * time.Second
 	factoryPipeStoppedGracePeriod = 2 * time.Minute
 )
 
@@ -54,8 +55,8 @@ func disableFactoryPipe(ctx context.Context, client factoryPipeClient, name stri
 	// before a stream source stops delivering records. Keep observing during
 	// that grace period so an in-flight record cannot start a task after the
 	// drain begins.
-	deadline := time.Now().Add(30*time.Second + factoryPipeStoppedGracePeriod)
-	var stoppedAt time.Time
+	stopDeadline := time.Now().Add(factoryPipeStopTimeout)
+	var graceDeadline time.Time
 	for {
 		out, err := client.DescribePipe(ctx, &pipes.DescribePipeInput{Name: aws.String(name)})
 		if err != nil {
@@ -69,14 +70,16 @@ func disableFactoryPipe(ctx context.Context, client factoryPipeClient, name stri
 		}
 		switch out.CurrentState {
 		case pipetypes.PipeStateStopped:
-			if stoppedAt.IsZero() {
-				stoppedAt = time.Now()
+			if graceDeadline.IsZero() {
+				// The propagation grace starts when STOPPED is first observed,
+				// not when StopPipe was first requested.
+				graceDeadline = time.Now().Add(factoryPipeStoppedGracePeriod)
 			}
-			if !time.Now().Before(stoppedAt.Add(factoryPipeStoppedGracePeriod)) {
+			if !time.Now().Before(graceDeadline) {
 				return nil
 			}
 		case pipetypes.PipeStateStopping:
-			stoppedAt = time.Time{}
+			graceDeadline = time.Time{}
 		case pipetypes.PipeStateStopFailed:
 			return fmt.Errorf("stopping the factory dispatch pipe %s failed: %s", name, aws.ToString(out.StateReason))
 		default:
@@ -85,7 +88,7 @@ func disableFactoryPipe(ctx context.Context, client factoryPipeClient, name stri
 			}
 			return fmt.Errorf("the factory dispatch pipe %s is %s, not stopping", name, out.CurrentState)
 		}
-		if time.Now().After(deadline) {
+		if (graceDeadline.IsZero() && time.Now().After(stopDeadline)) || (!graceDeadline.IsZero() && time.Now().After(graceDeadline)) {
 			return fmt.Errorf("timed out waiting for the factory dispatch pipe %s to stop", name)
 		}
 		select {
@@ -98,7 +101,7 @@ func disableFactoryPipe(ctx context.Context, client factoryPipeClient, name stri
 
 func factoryPipeMissing(err error) bool {
 	var apiErr smithy.APIError
-	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "ResourceNotFoundException"
+	return errors.As(err, &apiErr) && (apiErr.ErrorCode() == "ResourceNotFoundException" || apiErr.ErrorCode() == "NotFoundException")
 }
 
 func factoryPipeConflict(err error) bool {

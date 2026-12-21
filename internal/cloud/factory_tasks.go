@@ -8,6 +8,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
+	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 	"github.com/aws/smithy-go"
 )
 
@@ -29,22 +30,46 @@ func drainFactoryTasks(ctx context.Context, client factoryTasksClient, cluster s
 		return fmt.Errorf("the factory cluster name is empty")
 	}
 	var taskARNs []string
-	var nextToken *string
-	for {
-		out, err := client.ListTasks(ctx, &ecs.ListTasksInput{Cluster: aws.String(cluster), NextToken: nextToken})
-		if err != nil {
-			return fmt.Errorf("listing factory tasks: %w", err)
+	seen := map[string]bool{}
+	stopNeeded := map[string]bool{}
+	for _, desired := range []ecstypes.DesiredStatus{ecstypes.DesiredStatusRunning, ecstypes.DesiredStatusStopped} {
+		var nextToken *string
+		for {
+			out, err := client.ListTasks(ctx, &ecs.ListTasksInput{
+				Cluster: aws.String(cluster), NextToken: nextToken, DesiredStatus: desired,
+			})
+			if err != nil {
+				if factoryTaskClusterMissing(err) {
+					return nil
+				}
+				return fmt.Errorf("listing factory tasks: %w", err)
+			}
+			if out == nil {
+				return fmt.Errorf("listing factory tasks returned no response")
+			}
+			for _, arn := range out.TaskArns {
+				if !seen[arn] {
+					seen[arn] = true
+					taskARNs = append(taskARNs, arn)
+				}
+				if desired == ecstypes.DesiredStatusRunning {
+					stopNeeded[arn] = true
+				}
+			}
+			if out.NextToken == nil || aws.ToString(out.NextToken) == "" {
+				break
+			}
+			nextToken = out.NextToken
 		}
-		taskARNs = append(taskARNs, out.TaskArns...)
-		if out.NextToken == nil || aws.ToString(out.NextToken) == "" {
-			break
-		}
-		nextToken = out.NextToken
 	}
 	for _, arn := range taskARNs {
+		if !stopNeeded[arn] {
+			// Already requested to stop; DescribeTasks will wait for it.
+			continue
+		}
 		if _, err := client.StopTask(ctx, &ecs.StopTaskInput{
 			Cluster: aws.String(cluster), Task: aws.String(arn), Reason: aws.String("factory destroy requested"),
-		}); err != nil && !factoryTaskMissing(err) {
+		}); err != nil && !factoryTaskMissing(err) && !factoryTaskClusterMissing(err) {
 			return fmt.Errorf("stopping factory task %s: %w", arn, err)
 		}
 	}
@@ -72,7 +97,13 @@ func waitForFactoryTasks(ctx context.Context, client factoryTasksClient, cluster
 			Cluster: aws.String(cluster), Tasks: taskARNs,
 		})
 		if err != nil {
+			if factoryTaskClusterMissing(err) {
+				return nil
+			}
 			return fmt.Errorf("describing factory tasks while draining: %w", err)
+		}
+		if out == nil {
+			return fmt.Errorf("describing factory tasks returned no response")
 		}
 		stopped := make(map[string]bool, len(out.Failures))
 		for _, failure := range out.Failures {
@@ -117,6 +148,11 @@ func waitForFactoryTasks(ctx context.Context, client factoryTasksClient, cluster
 func factoryTaskMissing(err error) bool {
 	var apiErr smithy.APIError
 	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "TaskNotFoundException"
+}
+
+func factoryTaskClusterMissing(err error) bool {
+	var apiErr smithy.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "ClusterNotFoundException"
 }
 
 func factoryTaskMissingReason(reason string) bool {

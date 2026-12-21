@@ -73,9 +73,10 @@ flowchart LR
   passes only the attempt ID; the supervisor reads the durable row, so large
   intents never exceed ECS's override limit. A supervisor records its ECS task
   ARN before starting the harness; an abort carries the target attempt and task
-  ARN. A stream event starts the supervisor through EventBridge Pipe, but stream
-  retention is approximately 24 hours, so the stream is not the sole recovery
-  mechanism.
+  ARN. The API refuses ambiguous multi-attempt aborts before mutation, and an
+  abort finishes only after ECS reports `STOPPED`. A stream event starts the
+  supervisor through EventBridge Pipe, but stream retention is approximately
+  24 hours, so the stream is not the sole recovery mechanism.
 - **Recovery is a follow-up.** [GitHub #362](https://github.com/spinloop-ai/spinloop/issues/362)
   tracks the outbox reconciler: scan pending records, find missing or stale
   dispatches, and re-dispatch them with idempotent execution and per-item
@@ -84,6 +85,9 @@ flowchart LR
   launch, recovery, workspace and log semantics behind runtime adapters. It
   mirrors the S3 workspace before the harness and syncs it back only after a
   clean attempt; the host does not perform a second, ineffective scratch sync.
+  Hosted workflow attempts have distinct durable log objects, with a legacy
+  latest-step view and ordered assembly for the item log. SIGTERM preserves the
+  running record, session and workflow progress for interrupted-item recovery.
   The hosted backend is explicitly `dispatch: fargate`; AgentCore remains
   separate.
 - **Supervisors own execution.** A supervisor stays alive to collect harness
@@ -102,6 +106,9 @@ flowchart LR
   removes hosted compute and deploy-time secrets, and retains the DynamoDB
   table, S3 log bucket and workspace snapshots by default.
 - **Secrets and network boundaries are explicit.** The API and supervisors read
-  only their own Secrets Manager ARNs. DynamoDB item access is constrained by
-  the namespace's leading key, log/workspace object access is prefix-scoped,
-  and Fargate tasks use private subnets with public IP assignment disabled.
+  only their own Secrets Manager ARNs. Harness children do not inherit AWS
+  task-role credential/metadata or factory secret/entrypoint variables, and
+  EC2 metadata credential lookup is disabled. DynamoDB item access is
+  constrained by the namespace's leading key, log/workspace object access is
+  prefix-scoped, and Fargate tasks use private subnets with public IP assignment
+  disabled.

@@ -215,11 +215,12 @@ type fargateLaunchSpec struct {
 	ContainerLogPath string `json:"containerLogPath,omitempty"`
 	// StartNote is shared by the host and task so both sides of the log handoff
 	// carry the same launch identity.
-	StartNote string `json:"startNote,omitempty"`
-	LogKey    string `json:"logKey"`
-	LogBucket string `json:"logBucket,omitempty"`
-	LogPrefix string `json:"logPrefix,omitempty"`
-	LogGroup  string `json:"logGroup,omitempty"`
+	StartNote    string `json:"startNote,omitempty"`
+	LogKey       string `json:"logKey"`
+	LatestLogKey string `json:"latestLogKey,omitempty"`
+	LogBucket    string `json:"logBucket,omitempty"`
+	LogPrefix    string `json:"logPrefix,omitempty"`
+	LogGroup     string `json:"logGroup,omitempty"`
 
 	WorkspaceStore    string   `json:"workspaceStore,omitempty"`
 	WorkspaceBucket   string   `json:"workspaceBucket,omitempty"`
@@ -430,6 +431,10 @@ const (
 // variable so lifecycle tests can use a fake without sleeping.
 var fargatePollInterval = 2 * time.Second
 
+// fargateStopWaitTimeout bounds a wait for confirmed ECS termination.
+// It is variable so lifecycle tests can exercise a deadline without waiting.
+var fargateStopWaitTimeout = 2 * time.Minute
+
 // newFargateLogObjects is the host-side durable-log seam. Tests can provide
 // an in-memory store; production uses the same S3 object store as the state
 // mirror.
@@ -503,6 +508,13 @@ func fargateLogKey(itemID, logPath string) string {
 	return itemID + "/" + base
 }
 
+// hostedFargateStepLogKey gives each hosted workflow attempt its own durable
+// object. The attempt id is path-escaped so even a hand-edited intent cannot
+// escape the item/step prefix. Plain items retain their canonical <id>.log.
+func hostedFargateStepLogKey(itemID, step, attemptID string) string {
+	return itemID + "/" + step + "/" + url.PathEscape(attemptID) + ".log"
+}
+
 func (l *fargateLauncher) logDestination() (bucket, prefix string) {
 	bucket, prefix = l.config.LogBucket, l.config.LogPrefix
 	if l.factoryConfig.State != nil {
@@ -537,6 +549,10 @@ func fargateEnvironment(spec fargateLaunchSpec, launchJSON []byte, envLists ...[
 	// hosted intent/attempt path and execute a different durable identity.
 	env[FargateIntentEnvVar] = ""
 	env[FargateAttemptEnvVar] = ""
+	// The image entrypoint is selected by this marker. Write it after every
+	// override so a factory environment or a custom task definition cannot
+	// silently disable the one-shot supervisor entrypoint.
+	env[FargateSupervisorEnvVar] = "1"
 	env[fargateLaunchEnv] = string(launchJSON)
 	env["SPINLOOP_ITEM_ID"] = spec.ItemID
 	env["SPINLOOP_ATTEMPT_ID"] = spec.AttemptID
@@ -820,10 +836,49 @@ func (c *fargateChild) uploadFargateLog() error {
 }
 
 func (c *fargateChild) waitForTask() error {
+	// Ordinary Child.Wait retains its fail-fast behaviour after a failed stop
+	// request. WorkList uses WaitForStop to confirm remote termination before
+	// clearing an abort fence; hosted abort uses waitForTaskContext directly.
+	return c.waitForTaskContextMode(context.Background(), false)
+}
+
+// waitForTaskContext polls until ECS reports the task STOPPED. A StopTask
+// response is only a request: it does not prove termination, and an error can
+// be a lost response after ECS applied the request. A background context gets
+// a bounded grace period; hosted abort callers provide their own deadline.
+func (c *fargateChild) waitForTaskContext(ctx context.Context) error {
+	if ctx.Done() == nil {
+		bounded, cancel := context.WithTimeout(ctx, fargateStopWaitTimeout)
+		defer cancel()
+		ctx = bounded
+	}
+	return c.waitForTaskContextMode(ctx, true)
+}
+
+// WaitForStop confirms the remote task reached STOPPED. It returns nil only
+// for that observation, never merely because StopTask or Wait returned.
+func (c *fargateChild) WaitForStop() error {
+	err := c.waitForTaskContext(context.Background())
+	c.mu.Lock()
+	stopped := c.taskStopped
+	c.mu.Unlock()
+	if stopped {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return errors.New("the ECS task stop was not confirmed")
+}
+
+func (c *fargateChild) waitForTaskContextMode(ctx context.Context, confirmStop bool) error {
 	missing := 0
 	var describeErr error
 	for {
-		out, err := c.describe()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		out, err := c.describeContext(ctx)
 		if err != nil {
 			describeErr = err
 			missing++
@@ -863,30 +918,44 @@ func (c *fargateChild) waitForTask() error {
 					c.mu.Unlock()
 					return c.taskResult(*task)
 				}
-				// A failed stop request must not leave Wait polling forever
-				// while the task is still running. The stopped-task path above
-				// still joins the task outcome and the stop error.
-				c.mu.Lock()
-				stopErr := c.stopErr
-				c.mu.Unlock()
-				if stopErr != nil {
-					return stopErr
+				if !confirmStop {
+					// A failed stop request must not leave ordinary Wait
+					// polling forever while the task is still running. The
+					// stopped-task path above still joins the task outcome and
+					// the stop error. Hosted abort and WaitForStop confirm the
+					// actual STOPPED observation instead.
+					c.mu.Lock()
+					stopErr := c.stopErr
+					c.mu.Unlock()
+					if stopErr != nil {
+						return stopErr
+					}
 				}
 			}
 		}
 		if c.pollInterval > 0 {
-			time.Sleep(c.pollInterval)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(c.pollInterval):
+			}
+		} else if err := ctx.Err(); err != nil {
+			return err
 		}
 	}
 }
 
 func (c *fargateChild) describe() (*ecs.DescribeTasksOutput, error) {
+	return c.describeContext(context.Background())
+}
+
+func (c *fargateChild) describeContext(ctx context.Context) (*ecs.DescribeTasksOutput, error) {
 	if c.client == nil {
 		return nil, errors.New("no ECS client")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), fargateAPITimeout)
+	describeCtx, cancel := context.WithTimeout(ctx, fargateAPITimeout)
 	defer cancel()
-	return c.client.DescribeTasks(ctx, &ecs.DescribeTasksInput{
+	return c.client.DescribeTasks(describeCtx, &ecs.DescribeTasksInput{
 		Cluster: aws.String(c.cluster),
 		Tasks:   []string{c.taskARN},
 	})

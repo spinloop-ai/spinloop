@@ -91,6 +91,25 @@ describe('config', () => {
     expect(loadConfig(app, NO_DOTENV).availabilityZones).toEqual(['us-east-1b', 'us-east-1c']);
   });
 
+  it('skips control-plane AZ requirements without dropping explicit overrides', () => {
+    const app = new cdk.App({ context: { region: 'eu-west-2' } });
+    const config = loadConfig(app, NO_DOTENV, false, false);
+    expect(config.availabilityZones).toEqual([
+      'us-east-1b',
+      'us-east-1c',
+      'us-east-1d',
+      'us-east-1e',
+    ]);
+
+    const explicit = new cdk.App({
+      context: { region: 'eu-west-2', availabilityZones: 'eu-west-2a,eu-west-2b' },
+    });
+    expect(loadConfig(explicit, NO_DOTENV, false, false).availabilityZones).toEqual([
+      'eu-west-2a',
+      'eu-west-2b',
+    ]);
+  });
+
 });
 
 describe('environments (pure helpers)', () => {

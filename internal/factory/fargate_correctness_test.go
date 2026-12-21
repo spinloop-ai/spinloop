@@ -45,9 +45,49 @@ func (s *correctnessLogStore) snapshot() []string {
 func TestFargateEnvironmentCannotSelectAnotherIntent(t *testing.T) {
 	env := fargateEnvironment(fargateLaunchSpec{ItemID: "a", AttemptID: "att_a"}, []byte(`{}`), []string{
 		FargateIntentEnvVar + `={"operation":"abort"}`, FargateAttemptEnvVar + "=att_other",
+		FargateSupervisorEnvVar + "=0",
 	})
 	if env[FargateIntentEnvVar] != "" || env[FargateAttemptEnvVar] != "" {
 		t.Fatalf("factory environment can select a hosted intent: %+v", env)
+	}
+	if env[FargateSupervisorEnvVar] != "1" {
+		t.Fatalf("factory environment disabled the supervisor entrypoint: %+v", env)
+	}
+}
+
+func TestFargateHarnessEnvironmentDropsSupervisorCredentials(t *testing.T) {
+	env := fargateHarnessEnvironment([]string{
+		"PATH=/usr/bin", "AWS_REGION=us-east-1", "AWS_ACCESS_KEY_ID=task-key",
+		"AWS_SECRET_ACCESS_KEY=task-secret", "AWS_SESSION_TOKEN=task-token",
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/v2/credentials",
+		"ECS_CONTAINER_METADATA_URI_V4=http://169.254.170.2/v4",
+		"SPINLOOP_FACTORY_ENV_SECRET_ARN=arn:aws:secretsmanager:us-east-1:123456789012:secret:runtime",
+		"SPINLOOP_FACTORY_GATEWAY_TOKEN=gateway-secret", "SPINLOOP_FARGATE_LAUNCH={}",
+		FargateSupervisorEnvVar + "=1", "OPENAI_API_KEY=old-token",
+	}, []string{"OPENAI_API_KEY=gateway-token"})
+	values := map[string]string{}
+	for _, entry := range env {
+		key, value, _ := strings.Cut(entry, "=")
+		values[key] = value
+	}
+	for _, key := range []string{
+		"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "ECS_CONTAINER_METADATA_URI_V4",
+		"SPINLOOP_FACTORY_ENV_SECRET_ARN", "SPINLOOP_FACTORY_GATEWAY_TOKEN",
+		"SPINLOOP_FARGATE_LAUNCH", FargateSupervisorEnvVar,
+	} {
+		if _, present := values[key]; present {
+			t.Errorf("harness inherited supervisor variable %s", key)
+		}
+	}
+	if values["AWS_REGION"] != "us-east-1" || values["PATH"] != "/usr/bin" || values["OPENAI_API_KEY"] != "gateway-token" {
+		t.Fatalf("safe harness environment was lost: %+v", values)
+	}
+	if values["AWS_EC2_METADATA_DISABLED"] != "true" {
+		t.Fatalf("metadata credential fallback was not disabled: %+v", values)
+	}
+	if _, present := values["AWS_CONTAINER_CREDENTIALS_FULL_URI"]; present {
+		t.Fatalf("harness received a credential endpoint: %+v", values)
 	}
 }
 
@@ -65,6 +105,27 @@ func TestFargateWorkspaceBracketLeavesTransfersToSupervisor(t *testing.T) {
 	}
 	if store.mirrors != 0 || store.syncs != 0 || store.hasCalls != 0 {
 		t.Fatalf("host repeated the supervisor's workspace transfers: snapshots=%d mirrors=%d syncs=%d", store.hasCalls, store.mirrors, store.syncs)
+	}
+}
+
+func TestExecuteFargateSpecWritesAttemptAndLatestStepLogs(t *testing.T) {
+	objects := newMemObjects()
+	oldObjects := newLogObjects
+	newLogObjects = func(context.Context, string, string) (logObjectStore, error) { return objects, nil }
+	t.Cleanup(func() { newLogObjects = oldObjects })
+	dir := t.TempDir()
+	spec := fargateLaunchSpec{
+		ItemID: "wf", AttemptID: "att_new", Command: []string{"/bin/sh", "-c", "printf 'attempt output'"},
+		WorkspaceDir: filepath.Join(dir, "workspace"), LogPath: filepath.Join(dir, "step.log"),
+		LogBucket: "logs", LogKey: hostedFargateStepLogKey("wf", "design", "att_new"), LatestLogKey: "wf/design.log",
+	}
+	if err := executeFargateSpec(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{spec.LogKey, spec.LatestLogKey} {
+		if !strings.Contains(objects.objs[key], "attempt output") {
+			t.Errorf("log object %q = %q", key, objects.objs[key])
+		}
 	}
 }
 

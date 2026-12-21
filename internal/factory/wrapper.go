@@ -71,6 +71,8 @@ type exitCoder interface{ ExitCode() int }
 // finish — passes through unchanged.
 type sentinelChild struct{ Child }
 
+func (c sentinelChild) Unwrap() Child { return c.Child }
+
 func (c sentinelChild) Wait() error {
 	err := c.Child.Wait()
 	var ec exitCoder

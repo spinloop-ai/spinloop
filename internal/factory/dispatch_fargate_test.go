@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
@@ -327,6 +328,74 @@ func TestFargateChild_StopAndKillUseTheECSTaskLifecycle(t *testing.T) {
 		if aws.ToString(in.Cluster) != "cluster" || aws.ToString(in.Task) != fargateTestTaskARN || aws.ToString(in.Reason) != wantReason {
 			t.Errorf("StopTask[%d] = %+v, want reason %q", i, in, wantReason)
 		}
+	}
+}
+
+func TestFargateChildContextWaitsForActualStopAfterStopError(t *testing.T) {
+	t.Run("running then stopped", func(t *testing.T) {
+		fake := &fakeFargateECS{
+			stopErr: errors.New("lost StopTask response"),
+			describeOutputs: []*ecs.DescribeTasksOutput{
+				fargateTestDescribeOutput("RUNNING", nil),
+				fargateTestDescribeOutput("STOPPED", aws.Int32(0)),
+			},
+		}
+		child := newFargateChild(fake, "cluster", fargateTestTaskARN, "a", "att_test", "", "", "supervisor", 0)
+		child.Stop()
+		if err := child.waitForTaskContext(context.Background()); err == nil {
+			t.Fatal("a factory-stopped task reported a clean result")
+		}
+		if len(fake.describeInputs) != 2 {
+			t.Fatalf("DescribeTasks calls = %d, want running then stopped", len(fake.describeInputs))
+		}
+		child.mu.Lock()
+		stopped := child.taskStopped
+		child.mu.Unlock()
+		if !stopped {
+			t.Fatal("Wait returned before ECS reported STOPPED")
+		}
+	})
+
+	t.Run("already stopped", func(t *testing.T) {
+		fake := &fakeFargateECS{
+			stopErr:         errors.New("task was already stopped"),
+			describeOutputs: []*ecs.DescribeTasksOutput{fargateTestDescribeOutput("STOPPED", aws.Int32(0))},
+		}
+		child := newFargateChild(fake, "cluster", fargateTestTaskARN, "a", "att_test", "", "", "supervisor", 0)
+		child.Stop()
+		_ = child.waitForTaskContext(context.Background())
+		child.mu.Lock()
+		stopped := child.taskStopped
+		child.mu.Unlock()
+		if !stopped || len(fake.describeInputs) != 1 {
+			t.Fatalf("already-stopped task was not confirmed: stopped=%v describes=%d", stopped, len(fake.describeInputs))
+		}
+	})
+}
+
+func TestFargateChildWaitForStopDoesNotConfirmRunningTask(t *testing.T) {
+	oldTimeout := fargateStopWaitTimeout
+	fargateStopWaitTimeout = time.Millisecond
+	t.Cleanup(func() { fargateStopWaitTimeout = oldTimeout })
+	fake := &fakeFargateECS{
+		stopErr: errors.New("stop denied"),
+		describeOutputs: []*ecs.DescribeTasksOutput{
+			fargateTestDescribeOutput("RUNNING", nil),
+		},
+	}
+	child := newFargateChild(fake, "cluster", fargateTestTaskARN, "a", "att_test", "", "", "supervisor", time.Hour)
+	child.Stop()
+	if err := child.WaitForStop(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitForStop error = %v, want the confirmation deadline", err)
+	}
+	child.mu.Lock()
+	stopped := child.taskStopped
+	child.mu.Unlock()
+	if stopped {
+		t.Fatal("WaitForStop confirmed a task that was still running")
+	}
+	if len(fake.describeInputs) != 1 {
+		t.Fatalf("DescribeTasks calls = %d, want one running observation", len(fake.describeInputs))
 	}
 }
 

@@ -8,7 +8,7 @@ Hosts the factory API on AWS Lambda and dispatches items to ECS Fargate supervis
 
 ### Requirement: Deploying the factory to AWS
 
-`spinloop factory deploy` SHALL stage a custom-runtime API binary, its configuration, items and workflows, and deploy the factory stack through the existing version-matched deployment path. It SHALL print the API Function URL and shared-state address on success.
+`spinloop factory deploy` SHALL stage a custom-runtime API binary, its configuration, items and workflows, and deploy the factory stack through the existing version-matched deployment path. It SHALL print the API Function URL and shared-state address on success. The gateway URL SHALL NOT contain userinfo, a query string or a fragment, so credential-bearing parameters cannot enter plans, assets or templates.
 
 #### Scenario: A successful deploy yields a hosted factory
 - **WHEN** the operator runs `spinloop factory deploy` with a valid hosted configuration and confirms the plan
@@ -60,20 +60,27 @@ Fargate supervisors SHALL use private subnets with public IP assignment disabled
 
 ### Requirement: Hosted credentials use secret references
 
-The API token and supervisor environment SHALL be stored in namespace-scoped Secrets Manager objects. CDK SHALL receive only their ARNs, and the API and supervisor execution roles SHALL have `secretsmanager:GetSecretValue` grants on exactly those objects. Secret values SHALL NOT appear in the staged ZIP or synthesized template.
+The API token and supervisor environment SHALL use namespace-scoped Secrets Manager objects. CDK SHALL receive only their ARNs, with exact `secretsmanager:GetSecretValue` grants. Secret values SHALL NOT appear in the staged ZIP or synthesized template. Failures before CDK deploy is attempted SHALL roll back only newly created secret objects; once CDK deploy is attempted, secrets SHALL be retained for diagnosis and retry.
 
 #### Scenario: A token cannot enter the template
 - **WHEN** the factory is deployed with API, gateway and provider credentials
 - **THEN** the complete synthesized template contains only secret ARNs and no credential values
 
+#### Scenario: The harness cannot inherit supervisor credentials
+- **WHEN** a Fargate supervisor launches its harness with AWS task-role and factory secret environment present
+- **THEN** the child receives no AWS credential/metadata or factory secret/entrypoint variables and has EC2 metadata credential lookup disabled
+
+#### Scenario: A failed CDK deploy preserves secrets
+- **WHEN** CDK deploy is attempted but fails after new secret objects are created
+- **THEN** those secrets remain available for diagnosis and retry because a partial stack may reference them
+
 ### Requirement: Retained state is adopted
 
-Before deployment, the CLI SHALL describe an existing table and log bucket.
-Compatible resources SHALL be imported with their live stream and name; an
-incompatible key shape, inactive table or incompatible stream SHALL be refused
-without replacing it. A fresh deploy SHALL require `--adopt-existing` for
-unrelated pre-existing resources; a redeploy SHALL check identities against
-the existing stack's live outputs.
+Before deployment, the CLI SHALL describe existing state resources. Fresh
+explicit adoption SHALL import compatible resources with live identities and
+refuse incompatible shapes. Fresh deploys, including dry-runs, SHALL require
+`--adopt-existing` for unrelated resources. Ordinary redeploys SHALL check live
+outputs and update managed resources without import flags.
 
 #### Scenario: Retained resources are reused
 - **WHEN** a compatible table and log bucket remain after destroy
@@ -83,17 +90,30 @@ the existing stack's live outputs.
 - **WHEN** a fresh deploy finds compatible but unowned table or bucket resources
 - **THEN** deployment refuses them unless `--adopt-existing` is supplied
 
+#### Scenario: A fresh dry-run cannot bypass adoption
+- **WHEN** a fresh dry-run finds pre-existing state resources without `--adopt-existing`
+- **THEN** it refuses with the same adoption error and prints no import plan
+
+#### Scenario: An ordinary redeploy updates in place
+- **WHEN** the factory stack is already deployed and its table or bucket exists
+- **THEN** CDK receives no fresh-adoption import flags and the plan says the managed resources will be updated in place
+
 ### Requirement: Fresh adoption validates resource security
 
 Fresh explicit adoption SHALL refuse a log bucket with customer-managed KMS
 encryption or without S3-managed AES256 encryption, all four public-access
-block settings, or a bucket-policy Deny for `aws:SecureTransport=false`. A
-DynamoDB table using a customer-managed KMS key SHALL require the operator to
+block settings, or without a bucket-policy Deny for `aws:SecureTransport=false`
+that covers the S3 object actions and object ARNs used by the hosted log store.
+A DynamoDB table using a customer-managed KMS key SHALL require the operator to
 supply the corresponding hosted-role grants.
 
 #### Scenario: An insecure retained log bucket is refused
 - **WHEN** a fresh adoption finds a KMS-encrypted or publicly accessible log bucket without the required encryption and SSL-deny policy
 - **THEN** deployment fails with the security fix and does not import the bucket
+
+#### Scenario: An unrelated SSL-deny action is refused
+- **WHEN** fresh adoption finds a Deny for `aws:SecureTransport=false` with an unrelated S3 action or only the bucket ARN
+- **THEN** deployment refuses it because object reads and writes remain unprotected
 
 #### Scenario: A DynamoDB customer-managed key needs operator grants
 - **WHEN** fresh adoption finds a table encrypted by a customer-managed KMS key
@@ -147,9 +167,13 @@ DynamoDB outbox changes SHALL flow through DynamoDB Streams and an EventBridge P
 - **WHEN** a supervisor finishes a workflow step successfully
 - **THEN** the next step's dispatch intent is committed with the step completion and runs with that step's effective input
 
+#### Scenario: Hosted workflow logs retain every attempt
+- **WHEN** a workflow step is aborted or retried and its step is pending again
+- **THEN** the durable item log assembles the canonical log and all attempt-specific objects in step and attempt order, including the pending step's earlier output, with legacy fixed-key objects as fallback
+
 #### Scenario: An interrupted supervisor preserves recovery information
 - **WHEN** a supervisor is interrupted while an item is in flight
-- **THEN** the durable record retains its session id and the next opener applies the existing interrupted-item recovery rule
+- **THEN** the durable record and outbox claim remain running with their session id and workflow step progress intact, no terminal completion is written, and the next opener applies the existing interrupted-item recovery rule
 
 ### Requirement: Hosted supervisors fence attempts
 
@@ -165,8 +189,16 @@ completion cannot start or overwrite work twice.
 - **THEN** only the attempt that wins the conditional claim executes the harness
 
 #### Scenario: An abort fences the original attempt
-- **WHEN** an abort stops the target ECS task and marks its dispatch aborted
+- **WHEN** an abort stops the target ECS task and `DescribeTasks` observes `STOPPED` before its dispatch is marked aborted
 - **THEN** a late completion cannot overwrite the item's backlog state
+
+#### Scenario: An ambiguous abort is refused without losing recovery
+- **WHEN** another non-terminal dispatch exists for the item
+- **THEN** the API refuses a new abort before changing its record, marker or outbox, and the supervisor does not stop a task, consume the marker or create a replacement behind the other attempt
+
+#### Scenario: A legacy ambiguous abort remains retryable
+- **WHEN** an already-written abort finds another running dispatch
+- **THEN** the target is fenced and the control intent and marker remain pending for later recovery, without stopping or requeueing
 
 ### Requirement: The Function URL authenticates callers
 
@@ -186,8 +218,12 @@ The Function URL SHALL use no Function URL authorisation of its own and SHALL us
 
 ### Requirement: Destroying retains durable state
 
-`spinloop factory destroy` SHALL stop the dispatch pipe and wait for it to stop before draining active Fargate supervisors, remove the hosted function, Function URL and other compute resources, and remove deploy-time secrets only after a successful stack destroy. It SHALL retain the DynamoDB table, S3 log bucket and workspace snapshots by default. Its plan SHALL name the resources retained so teardown cannot silently erase the backlog, records, abort asks, workspaces or kept logs.
+`spinloop factory destroy` SHALL quiesce the dispatch pipe, drain active supervisors, remove hosted compute, and delete deploy-time secrets only after successful destroy or confirmed absent-stack cleanup. It SHALL retain the DynamoDB table, S3 log bucket and workspace snapshots by default, and name retained resources in its plan.
 
 #### Scenario: Destroy leaves the work behind
 - **WHEN** the operator destroys a deployed factory with a populated namespace and log bucket
 - **THEN** active tasks are drained, the hosted function and URL are removed, and the table, log bucket and workspace snapshots remain with their data intact
+
+#### Scenario: An absent stack still permits cleanup retry
+- **WHEN** a previous destroy left a pipe, tasks or deploy-time secrets behind and the stack is already absent
+- **THEN** a later destroy retries pipe quiescence, ECS draining and secret deletion without running CDK destroy again

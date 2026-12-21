@@ -240,6 +240,7 @@ export function loadConfig(
   app: App,
   dotEnvPath: string = path.join(__dirname, '..', '.env'),
   includeHFToken = true,
+  includeControlPlaneRequirements = true,
 ): LlmConfig {
   // Secrets live in the gitignored .env file; explicit -c context values
   // always win over it. Factory-only synthesis opts out so unrelated control
@@ -273,7 +274,12 @@ export function loadConfig(
     maxConcurrentSeeds: contextNumber(app, 'maxConcurrentSeeds', DEFAULTS.maxConcurrentSeeds),
     seedLogRetentionDays: contextNumber(app, 'seedLogRetentionDays', DEFAULTS.seedLogRetentionDays),
     enginePort: DEFAULTS.enginePort,
-    availabilityZones: availabilityZones(app, region),
+    // Factory-only synthesis does not deploy the control plane, so a
+    // non-default region must not require its AZ validation. Still honour an
+    // explicit override when one is supplied.
+    availabilityZones: includeControlPlaneRequirements
+      ? availabilityZones(app, region)
+      : contextList(app, 'availabilityZones', DEFAULTS.availabilityZones),
     builderInstanceType: contextString(app, 'builderInstanceType', DEFAULTS.builderInstanceType),
     imageVolumeGb: contextNumber(app, 'imageVolumeGb', DEFAULTS.imageVolumeGb),
     logRetentionDays: contextNumber(app, 'logRetentionDays', DEFAULTS.logRetentionDays),

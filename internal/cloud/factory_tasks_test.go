@@ -9,19 +9,31 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/aws/aws-sdk-go-v2/service/ecs/types"
+	"github.com/aws/smithy-go"
 )
 
 type fakeFactoryTasksClient struct {
 	tasks         []string
+	stoppingTasks []string
 	status        string
 	stopErr       error
 	describeErr   error
+	listErr       error
 	stopped       []string
 	describeBatch [][]string
+	listDesired   []types.DesiredStatus
 }
 
-func (f *fakeFactoryTasksClient) ListTasks(context.Context, *ecs.ListTasksInput, ...func(*ecs.Options)) (*ecs.ListTasksOutput, error) {
-	return &ecs.ListTasksOutput{TaskArns: f.tasks}, nil
+func (f *fakeFactoryTasksClient) ListTasks(_ context.Context, in *ecs.ListTasksInput, _ ...func(*ecs.Options)) (*ecs.ListTasksOutput, error) {
+	f.listDesired = append(f.listDesired, in.DesiredStatus)
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	tasks := f.tasks
+	if in.DesiredStatus == types.DesiredStatusStopped {
+		tasks = f.stoppingTasks
+	}
+	return &ecs.ListTasksOutput{TaskArns: tasks}, nil
 }
 
 func (f *fakeFactoryTasksClient) StopTask(_ context.Context, in *ecs.StopTaskInput, _ ...func(*ecs.Options)) (*ecs.StopTaskOutput, error) {
@@ -68,6 +80,29 @@ func TestDrainFactoryTasksDoesNotHideDescribeFailure(t *testing.T) {
 	client := &fakeFactoryTasksClient{tasks: []string{"task-a"}, status: "RUNNING", describeErr: errors.New("describe failed")}
 	if err := drainFactoryTasks(context.Background(), client, "factory"); err == nil {
 		t.Fatal("drain succeeded despite a describe failure")
+	}
+}
+
+func TestDrainFactoryTasksIncludesAlreadyStoppingTasks(t *testing.T) {
+	client := &fakeFactoryTasksClient{tasks: []string{"task-running"}, stoppingTasks: []string{"task-stopping"}, status: "STOPPED"}
+	if err := drainFactoryTasks(context.Background(), client, "factory"); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.stopped) != 1 || client.stopped[0] != "task-running" {
+		t.Fatalf("StopTask calls = %v, want only the running task", client.stopped)
+	}
+	if len(client.listDesired) != 2 || client.listDesired[0] != types.DesiredStatusRunning || client.listDesired[1] != types.DesiredStatusStopped {
+		t.Fatalf("ListTasks desired statuses = %v", client.listDesired)
+	}
+	if len(client.describeBatch) != 1 || len(client.describeBatch[0]) != 2 {
+		t.Fatalf("DescribeTasks did not wait for both tasks: %v", client.describeBatch)
+	}
+}
+
+func TestDrainFactoryTasksTreatsMissingClusterAsEmpty(t *testing.T) {
+	client := &fakeFactoryTasksClient{listErr: &smithy.GenericAPIError{Code: "ClusterNotFoundException"}}
+	if err := drainFactoryTasks(context.Background(), client, "factory"); err != nil {
+		t.Fatalf("a missing cluster blocked destroy: %v", err)
 	}
 }
 

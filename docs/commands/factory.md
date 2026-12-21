@@ -334,7 +334,16 @@ instead requires the operator to grant the hosted roles access to that key.
 Redeploying the same stack is checked against its live outputs. The API token
 and supervisor environment live in
 namespace-scoped Secrets Manager objects, and CDK receives only their ARNs.
-The API reads durable state on each request and idempotently seeds only missing
+Failures before CDK deploy is attempted roll back only newly created secrets;
+once CDK deploy is attempted, secrets are retained for diagnosis and retry.
+The harness child does not inherit AWS task-role credential or ECS metadata
+variables, factory secret ARN variables or supervisor entrypoint variables;
+EC2 metadata credential lookup is disabled, and the harness uses the rendered
+gateway provider configuration. A fresh deploy, including `--dry-run`, requires
+`--adopt-existing` for unrelated pre-existing state resources. An ordinary
+redeploy updates the stack's managed table and bucket in place rather than
+importing them. Gateway URLs must not contain userinfo, a query string or a
+fragment. The API reads durable state on each request and idempotently seeds only missing
 staged backlog/outbox rows after bearer authentication; it does not wrap the
 foreground in-memory `WorkList`, take the foreground lease or start a local run
 loop. Accepted dispatch mutations return `202 Accepted`, meaning the durable
@@ -343,12 +352,21 @@ change was committed, not that an agent has finished.
 DynamoDB Streams is the fast dispatch path. The pipe passes only the attempt ID;
 the supervisor reads the full outbox row from DynamoDB, avoiding ECS's container
 override size limit. Each supervisor mirrors the S3 workspace in, runs the
-harness, and syncs it back only after a clean attempt. The outbox remains the
+harness, and syncs it back only after a clean attempt. Hosted workflow attempts
+write distinct `<item>/<step>/<attempt>.log` objects and a legacy latest-step
+view; the log endpoint assembles canonical and attempt output in step and
+attempt order, including output from a step that is pending again after an
+abort or retry. SIGTERM leaves the running record, session and workflow progress
+for the existing interrupted-item recovery instead of recording a normal
+failure. An abort completes only after ECS reports the target `STOPPED`; a
+`StopTask` response alone is not proof of termination. The outbox remains the
 durable record because stream retention is limited; [GitHub #362](https://github.com/spinloop-ai/spinloop/issues/362)
 tracks reconciliation of missing or stale dispatches. Destroy stops the
 dispatch pipe and waits for it to stop before draining active supervisors,
 removes hosted compute and deploy-time secrets, and retains the
-DynamoDB table, S3 log bucket and workspace snapshots by default. See the
+DynamoDB table, S3 log bucket and workspace snapshots by default. Cleanup is
+retryable when the stack is already absent or secret deletion previously failed;
+it does not skip an empty namespace. See the
 [maintainer architecture note](../maintainer/factory-cloud-architecture.md)
 for the component and recovery diagram.
 
@@ -407,8 +425,11 @@ The mutations refuse rather than force:
   the abort that goes first — and a `404` where the file does not carry the id,
   naming it.
 - An **abort** is refused a `409` where the item is not running — naming the
-  item and its state — and a `404` where the file does not carry the id,
-  naming it.
+  item and its state — where multiple dispatch attempts are still active
+  (pending, running, claiming or aborting), or where the file does not carry
+  the id, naming it. A refused ambiguous abort
+  does not stop a task, consume its marker or start a replacement behind the
+  other attempt.
 - A **retry** is refused a `409` where the item is not failed — naming the
   item and its state — and a `404` where the file does not carry the id,
   naming it.

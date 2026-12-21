@@ -152,6 +152,7 @@ type fakeFargateWorkspace struct {
 	mirrorCalls int
 	syncCalls   int
 	synced      string
+	onSync      func()
 }
 
 func (f *fakeFargateWorkspace) HasSnapshot(context.Context, workspace.Scope) (bool, error) {
@@ -179,6 +180,9 @@ func (f *fakeFargateWorkspace) SyncBack(_ context.Context, _ workspace.Scope, sc
 		return 0, err
 	}
 	f.synced = string(data)
+	if f.onSync != nil {
+		f.onSync()
+	}
 	return int64(len(data)), nil
 }
 
@@ -268,6 +272,26 @@ func TestExecuteFargateSpec_MirrorsAndSyncsRemoteWorkspace(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "done") || !strings.Contains(string(data), "workspace: synced") {
 		t.Fatalf("supervisor log lacks lifecycle notes: %s", data)
+	}
+}
+
+func TestExecuteFargateSpecCancellationAfterWorkspaceCommitIsReturned(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	fake := &fakeFargateWorkspace{has: true, onSync: cancel}
+	oldWorkspace := newFargateWorkspace
+	newFargateWorkspace = func(fargateLaunchSpec) (workspace.Store, error) { return fake, nil }
+	t.Cleanup(func() { newFargateWorkspace = oldWorkspace })
+	spec := fargateLaunchSpec{
+		ItemID: "a", AttemptID: "att_cancel_commit", Command: []string{"/bin/sh", "-c", "printf synced > result.txt"},
+		WorkspaceDir: filepath.Join(dir, "workspace"), ItemDir: dir, LogPath: filepath.Join(dir, "item.log"),
+		WorkspaceStore: "s3", WorkspaceBucket: "workspace-bucket",
+	}
+	if err := executeFargateSpec(ctx, spec); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation after workspace commit was hidden: %v", err)
+	}
+	if fake.syncCalls != 1 {
+		t.Fatalf("workspace sync calls = %d, want one", fake.syncCalls)
 	}
 }
 

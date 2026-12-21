@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
@@ -20,6 +21,10 @@ const factorySecretPrefix = "cloud-vm-llm-factory"
 type FactorySecretArns struct {
 	APIToken           string
 	RuntimeEnvironment string
+	// Created flags let a failed fresh deploy roll back only objects it created;
+	// rotating an existing deployment must never delete its working secrets.
+	APITokenCreated           bool
+	RuntimeEnvironmentCreated bool
 }
 
 type factorySecretsClient interface {
@@ -39,32 +44,32 @@ func factorySecretMissing(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "ResourceNotFoundException"
 }
 
-func ensureFactorySecret(ctx context.Context, client factorySecretsClient, name, value string) (string, error) {
+func ensureFactorySecret(ctx context.Context, client factorySecretsClient, name, value string) (string, bool, error) {
 	described, err := client.DescribeSecret(ctx, &secretsmanager.DescribeSecretInput{SecretId: aws.String(name)})
 	if err != nil {
 		if !factorySecretMissing(err) {
-			return "", fmt.Errorf("describing factory secret %s: %w", name, err)
+			return "", false, fmt.Errorf("describing factory secret %s: %w", name, err)
 		}
 		created, createErr := client.CreateSecret(ctx, &secretsmanager.CreateSecretInput{
 			Name: aws.String(name), SecretString: aws.String(value),
 		})
 		if createErr != nil {
-			return "", fmt.Errorf("creating factory secret %s: %w", name, createErr)
+			return "", false, fmt.Errorf("creating factory secret %s: %w", name, createErr)
 		}
 		if aws.ToString(created.ARN) == "" {
-			return "", fmt.Errorf("creating factory secret %s returned no ARN", name)
+			return "", true, fmt.Errorf("creating factory secret %s returned no ARN", name)
 		}
-		return aws.ToString(created.ARN), nil
+		return aws.ToString(created.ARN), true, nil
 	}
 	if _, err := client.PutSecretValue(ctx, &secretsmanager.PutSecretValueInput{
 		SecretId: aws.String(name), SecretString: aws.String(value),
 	}); err != nil {
-		return "", fmt.Errorf("updating factory secret %s: %w", name, err)
+		return "", false, fmt.Errorf("updating factory secret %s: %w", name, err)
 	}
 	if aws.ToString(described.ARN) == "" {
-		return "", fmt.Errorf("factory secret %s has no ARN", name)
+		return "", false, fmt.Errorf("factory secret %s has no ARN", name)
 	}
-	return aws.ToString(described.ARN), nil
+	return aws.ToString(described.ARN), false, nil
 }
 
 // EnsureFactorySecrets creates or rotates the two deploy-time secret objects
@@ -86,15 +91,36 @@ func ensureFactorySecrets(ctx context.Context, client factorySecretsClient, name
 	if err != nil {
 		return FactorySecretArns{}, fmt.Errorf("encoding the hosted supervisor environment: %w", err)
 	}
-	apiARN, err := ensureFactorySecret(ctx, client, factorySecretName(namespace, "api-token"), apiToken)
-	if err != nil {
-		return FactorySecretArns{}, err
+	var created []string
+	cleanupCreated := func() error {
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancelCleanup()
+		var cleanupErr error
+		for _, kind := range created {
+			if err := deleteFactorySecret(cleanupCtx, client, factorySecretName(namespace, kind)); err != nil {
+				cleanupErr = errors.Join(cleanupErr, err)
+			}
+		}
+		return cleanupErr
 	}
-	runtimeARN, err := ensureFactorySecret(ctx, client, factorySecretName(namespace, "supervisor-environment"), string(document))
-	if err != nil {
-		return FactorySecretArns{}, err
+	apiARN, apiCreated, err := ensureFactorySecret(ctx, client, factorySecretName(namespace, "api-token"), apiToken)
+	if apiCreated {
+		created = append(created, "api-token")
 	}
-	return FactorySecretArns{APIToken: apiARN, RuntimeEnvironment: runtimeARN}, nil
+	if err != nil {
+		return FactorySecretArns{}, errors.Join(err, cleanupCreated())
+	}
+	runtimeARN, runtimeCreated, err := ensureFactorySecret(ctx, client, factorySecretName(namespace, "supervisor-environment"), string(document))
+	if runtimeCreated {
+		created = append(created, "supervisor-environment")
+	}
+	if err != nil {
+		return FactorySecretArns{}, errors.Join(err, cleanupCreated())
+	}
+	return FactorySecretArns{
+		APIToken: apiARN, RuntimeEnvironment: runtimeARN,
+		APITokenCreated: apiCreated, RuntimeEnvironmentCreated: runtimeCreated,
+	}, nil
 }
 
 // DeleteFactorySecrets removes only the two secrets owned by a factory
@@ -105,13 +131,39 @@ func DeleteFactorySecrets(ctx context.Context, cfg aws.Config, namespace string)
 	return deleteFactorySecrets(ctx, client, namespace)
 }
 
+// DeleteFactorySecretsCreated removes only objects a failed deploy created.
+// Existing objects rotated by a redeploy are deliberately left untouched.
+func DeleteFactorySecretsCreated(ctx context.Context, cfg aws.Config, namespace string, arns FactorySecretArns) error {
+	return deleteFactorySecretsCreated(ctx, secretsmanager.NewFromConfig(cfg), namespace, arns)
+}
+
+func deleteFactorySecretsCreated(ctx context.Context, client factorySecretsClient, namespace string, arns FactorySecretArns) error {
+	if arns.APITokenCreated {
+		if err := deleteFactorySecret(ctx, client, factorySecretName(namespace, "api-token")); err != nil {
+			return err
+		}
+	}
+	if arns.RuntimeEnvironmentCreated {
+		if err := deleteFactorySecret(ctx, client, factorySecretName(namespace, "supervisor-environment")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func deleteFactorySecret(ctx context.Context, client factorySecretsClient, name string) error {
+	if _, err := client.DeleteSecret(ctx, &secretsmanager.DeleteSecretInput{
+		SecretId: aws.String(name), ForceDeleteWithoutRecovery: aws.Bool(true),
+	}); err != nil && !factorySecretMissing(err) {
+		return fmt.Errorf("deleting factory secret %s: %w", name, err)
+	}
+	return nil
+}
+
 func deleteFactorySecrets(ctx context.Context, client factorySecretsClient, namespace string) error {
 	for _, kind := range []string{"api-token", "supervisor-environment"} {
-		name := factorySecretName(namespace, kind)
-		if _, err := client.DeleteSecret(ctx, &secretsmanager.DeleteSecretInput{
-			SecretId: aws.String(name), ForceDeleteWithoutRecovery: aws.Bool(true),
-		}); err != nil && !factorySecretMissing(err) {
-			return fmt.Errorf("deleting factory secret %s: %w", name, err)
+		if err := deleteFactorySecret(ctx, client, factorySecretName(namespace, kind)); err != nil {
+			return err
 		}
 	}
 	return nil

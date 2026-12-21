@@ -41,7 +41,7 @@ func validFactoryAdoptionBucket() *fakeFactoryAdoptionBucket {
 			BlockPublicAcls: aws.Bool(true), BlockPublicPolicy: aws.Bool(true),
 			IgnorePublicAcls: aws.Bool(true), RestrictPublicBuckets: aws.Bool(true),
 		}},
-		policy: &s3.GetBucketPolicyOutput{Policy: aws.String(`{"Statement":[{"Effect":"Deny","Resource":"arn:aws:s3:::factory-logs/*","Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}`)},
+		policy: &s3.GetBucketPolicyOutput{Policy: aws.String(`{"Statement":[{"Effect":"Deny","Action":"s3:*","Resource":"arn:aws:s3:::factory-logs/*","Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}`)},
 	}
 }
 
@@ -67,6 +67,25 @@ func TestFactoryBucketPolicyDoesNotMatchLookalikeBucket(t *testing.T) {
 	document := `{"Statement":[{"Effect":"Deny","Resource":"arn:aws:s3:::factory-logs-backup/*","Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}`
 	if factoryBucketPolicyDeniesInsecureTransport(document, "factory-logs") {
 		t.Fatal("a lookalike bucket ARN satisfied the SSL-deny check")
+	}
+}
+
+func TestFactoryBucketPolicyRequiresS3ObjectActions(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		document string
+		want     bool
+	}{
+		{"unrelated action", `{"Statement":[{"Effect":"Deny","Action":"s3:PutObject","Resource":"arn:aws:s3:::factory-logs","Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}`, false},
+		{"unrelated action on objects", `{"Statement":[{"Effect":"Deny","Action":"s3:PutObject","Resource":"arn:aws:s3:::factory-logs/*","Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}`, false},
+		{"explicit object actions", `{"Statement":[{"Effect":"Deny","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],"Resource":"arn:aws:s3:::factory-logs/*","Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}`, true},
+		{"wildcard action", `{"Statement":[{"Effect":"Deny","Action":"s3:*","Resource":["arn:aws:s3:::factory-logs","arn:aws:s3:::factory-logs/*"],"Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := factoryBucketPolicyDeniesInsecureTransport(tc.document, "factory-logs"); got != tc.want {
+				t.Fatalf("SSL-deny match = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

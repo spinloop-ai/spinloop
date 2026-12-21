@@ -134,7 +134,7 @@ func factoryBucketPolicyDeniesInsecureTransport(document, bucket string) bool {
 	}
 	for _, statement := range statements {
 		effect, _ := statement["Effect"].(string)
-		if !strings.EqualFold(effect, "Deny") || !factoryPolicyResourceApplies(statement["Resource"], bucket) {
+		if !strings.EqualFold(effect, "Deny") || !factoryPolicyResourceApplies(statement["Resource"], bucket) || !factoryPolicyDeniesS3Actions(statement, bucket) {
 			continue
 		}
 		condition, _ := statement["Condition"].(map[string]any)
@@ -147,6 +147,62 @@ func factoryBucketPolicyDeniesInsecureTransport(document, bucket string) bool {
 				if strings.EqualFold(key, "aws:SecureTransport") && factoryJSONFalse(expected) {
 					return true
 				}
+			}
+		}
+	}
+	return false
+}
+
+// factoryPolicyDeniesS3Actions requires the statement to deny the S3 object
+// operations used by the hosted log store on object ARNs. A statement for an
+// unrelated action, or for only the bucket ARN, does not protect GetObject or
+// the other object reads and writes.
+func factoryPolicyDeniesS3Actions(statement map[string]any, bucket string) bool {
+	var actions []string
+	switch value := statement["Action"].(type) {
+	case string:
+		actions = []string{value}
+	case []any:
+		for _, entry := range value {
+			if action, ok := entry.(string); ok {
+				actions = append(actions, action)
+			}
+		}
+	}
+	resource := statement["Resource"]
+	for _, action := range actions {
+		if (strings.EqualFold(action, "s3:*") || action == "*") &&
+			(factoryPolicyResourceExact(resource, bucket+"/*") || factoryPolicyResourceExact(resource, "*")) {
+			return true
+		}
+	}
+	for _, required := range []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject"} {
+		found := false
+		for _, action := range actions {
+			if strings.EqualFold(action, required) &&
+				(factoryPolicyResourceExact(resource, bucket+"/*") || factoryPolicyResourceExact(resource, "*")) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func factoryPolicyResourceExact(resource any, target string) bool {
+	if target != "*" && !strings.HasPrefix(target, "arn:") {
+		target = "arn:aws:s3:::" + target
+	}
+	switch value := resource.(type) {
+	case string:
+		return value == target
+	case []any:
+		for _, entry := range value {
+			if factoryPolicyResourceExact(entry, target) {
+				return true
 			}
 		}
 	}

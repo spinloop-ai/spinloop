@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
@@ -193,17 +195,18 @@ var (
 	factoryLoadCredsFn = func(ctx context.Context, region string) (aws.Config, error) {
 		return loadCreds(ctx, region)
 	}
-	factoryFunctionInfoFn     = readFactoryFunctionInfo
-	factoryInspectTableFn     = cloud.InspectFactoryTable
-	factoryInspectBucketFn    = cloud.InspectFactoryBucket
-	factoryValidateAdoptionFn = cloud.ValidateFactoryAdoption
-	factoryVerifyWorkspaceFn  = verifyWorkspaceStore
-	factoryVerifyLogBucketFn  = factory.VerifyHostedLogBucket
-	factoryCheckDockerFn      = factory.CheckDockerReachable
-	factoryEnsureSecretsFn    = cloud.EnsureFactorySecrets
-	factoryDeleteSecretsFn    = cloud.DeleteFactorySecrets
-	factoryDisablePipeFn      = cloud.DisableFactoryPipe
-	factoryDrainTasksFn       = cloud.DrainFactoryTasks
+	factoryFunctionInfoFn         = readFactoryFunctionInfo
+	factoryInspectTableFn         = cloud.InspectFactoryTable
+	factoryInspectBucketFn        = cloud.InspectFactoryBucket
+	factoryValidateAdoptionFn     = cloud.ValidateFactoryAdoption
+	factoryVerifyWorkspaceFn      = verifyWorkspaceStore
+	factoryVerifyLogBucketFn      = factory.VerifyHostedLogBucket
+	factoryCheckDockerFn          = factory.CheckDockerReachable
+	factoryEnsureSecretsFn        = cloud.EnsureFactorySecrets
+	factoryDeleteSecretsFn        = cloud.DeleteFactorySecrets
+	factoryDeleteSecretsCreatedFn = cloud.DeleteFactorySecretsCreated
+	factoryDisablePipeFn          = cloud.DisableFactoryPipe
+	factoryDrainTasksFn           = cloud.DrainFactoryTasks
 )
 
 // factoryDeployCmd deploys the hosted factory API and its Fargate runtime.
@@ -325,7 +328,7 @@ bucket (including kept logs) are retained for a later deploy.`,
 }
 
 // runFactoryDeploy is the body of `spinloop factory deploy`.
-func runFactoryDeploy(opts factoryDeployOptions) error {
+func runFactoryDeploy(opts factoryDeployOptions) (retErr error) {
 	in, err := loadFactoryDeployInput(opts)
 	if err != nil {
 		return err
@@ -425,7 +428,12 @@ func runFactoryDeploy(opts factoryDeployOptions) error {
 		if err != nil {
 			return err
 		}
-		if !deployed && opts.AdoptExisting && (tableInfo.Exists || bucketExists) {
+		if !deployed && (tableInfo.Exists || bucketExists) {
+			if !opts.AdoptExisting {
+				// Dry-run is a plan for the real operation, not a way around
+				// the explicit fresh-adoption gate.
+				return fmt.Errorf("compatible pre-existing state resources were found; pass --adopt-existing to adopt them explicitly, or choose different names")
+			}
 			adoptionTable, adoptionBucket := "", ""
 			if tableInfo.Exists {
 				adoptionTable = in.Config.State.Table
@@ -436,13 +444,12 @@ func runFactoryDeploy(opts factoryDeployOptions) error {
 			if err := factoryValidateAdoptionFn(ctx, cfgAWS, adoptionTable, adoptionBucket); err != nil {
 				return err
 			}
+			opts.Adoption = factoryResourceAdoption{
+				TableExisting: tableInfo.Exists, TableStreamARN: tableInfo.StreamARN, LogBucketExisting: bucketExists,
+			}
 		}
-		if !opts.DryRun && !deployed && !opts.AdoptExisting && (tableInfo.Exists || bucketExists) {
-			return fmt.Errorf("compatible pre-existing state resources were found; pass --adopt-existing to adopt them explicitly, or choose different names")
-		}
-		opts.Adoption = factoryResourceAdoption{
-			TableExisting: tableInfo.Exists, TableStreamARN: tableInfo.StreamARN, LogBucketExisting: bucketExists,
-		}
+		// A deployed stack already owns these resources. Import flags are only
+		// for a fresh explicit adoption, never for an ordinary redeploy.
 		opts.AdoptionKnown = true
 	}
 
@@ -523,6 +530,21 @@ func runFactoryDeploy(opts factoryDeployOptions) error {
 		return fmt.Errorf("provisioning hosted factory secrets: %w", err)
 	}
 	opts.Secrets = secrets
+	cdkDeployStarted := false
+	defer func() {
+		// Once CDK deploy is attempted, a partial stack may already reference
+		// the secrets. Leave them for diagnosis and retry instead of deleting
+		// credentials out from under that stack. Only pre-CDK failures roll back
+		// objects created by this invocation.
+		if cdkDeployStarted || (!secrets.APITokenCreated && !secrets.RuntimeEnvironmentCreated) {
+			return
+		}
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancelCleanup()
+		if cleanupErr := factoryDeleteSecretsCreatedFn(cleanupCtx, cfgAWS, in.Config.State.Namespace, secrets); cleanupErr != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("rolling back newly created hosted factory secrets: %w", cleanupErr))
+		}
+	}()
 	run := func(name string, argv ...string) error {
 		return factoryRunStepFn(ctx, name, argv, loc.dir, env)
 	}
@@ -542,6 +564,7 @@ func runFactoryDeploy(opts factoryDeployOptions) error {
 			deployArgs = append(deployArgs, "-c", context.key+"="+context.value)
 		}
 	}
+	cdkDeployStarted = true
 	if err := run("deploy:factory", deployArgs...); err != nil {
 		return err
 	}
@@ -700,17 +723,19 @@ func runFactoryDestroy(opts factoryDestroyOptions) error {
 		return fmt.Errorf("resolving AWS credentials: %w (configure env credentials, a profile or an SSO session)", credsErr)
 	}
 	var pm packageManager
-	if !opts.DryRun {
+	if !opts.DryRun && deployed {
 		selected, err := factoryPreflightFn(pmName, pmPinned)
 		if err != nil {
 			return err
 		}
 		pm = selected
-		if credsErr != nil {
-			return fmt.Errorf("resolving AWS credentials: %w (configure env credentials, a profile or an SSO session)", credsErr)
-		}
 	} else {
+		// An absent stack needs only the SDK cleanup calls, not a Node/CDK
+		// toolchain. Keep a manager name for the plan without probing PATH.
 		pm, _ = selectPackageManager(pmName)
+	}
+	if !opts.DryRun && credsErr != nil {
+		return fmt.Errorf("resolving AWS credentials: %w (configure env credentials, a profile or an SSO session)", credsErr)
 	}
 	details := factoryStateDetailsFor(hc, outputs)
 	renderFactoryDestroyPlan(account, resolvedRegion, loc, deployed, details, pm)
@@ -718,28 +743,31 @@ func runFactoryDestroy(opts factoryDestroyOptions) error {
 		return nil
 	}
 	if !deployed {
-		fmt.Fprintln(os.Stderr, "The hosted factory stack is not deployed; nothing to remove.")
-		return nil
+		fmt.Fprintln(os.Stderr, "The hosted factory stack is not deployed; cleaning up any remaining pipe, tasks and deploy-time secrets.")
 	}
 	if !opts.AssumeYes && !confirmProceed() {
 		fmt.Fprintln(os.Stderr, "Aborted; nothing was removed.")
 		return nil
 	}
-	if err := factoryDownloadFn(ctx, loc.ref, loc.dir); err != nil {
-		return err
-	}
-	fmt.Fprintf(os.Stderr, "\nUsing %s to run the CDK project.\n", pm.name)
-	run := func(name string, argv ...string) error {
-		return factoryRunStepFn(ctx, name, argv, loc.dir, regionEnv(resolvedRegion))
-	}
-	if !dirExists(filepath.Join(loc.dir, "node_modules")) {
-		if err := run("install", pm.install...); err != nil {
+	var run func(string, ...string) error
+	if deployed {
+		if err := factoryDownloadFn(ctx, loc.ref, loc.dir); err != nil {
 			return err
+		}
+		fmt.Fprintf(os.Stderr, "\nUsing %s to run the CDK project.\n", pm.name)
+		run = func(name string, argv ...string) error {
+			return factoryRunStepFn(ctx, name, argv, loc.dir, regionEnv(resolvedRegion))
+		}
+		if !dirExists(filepath.Join(loc.dir, "node_modules")) {
+			if err := run("install", pm.install...); err != nil {
+				return err
+			}
 		}
 	}
 	// Quiesce only after every local preflight step has succeeded. A download
 	// or install failure must not leave a deployed factory with its pipe
-	// stopped and its supervisors drained.
+	// stopped and its supervisors drained. An absent stack still gets these
+	// cleanup steps so a previous partial destroy can be retried.
 	pipeName := factoryOutput(outputs, "FactoryPipeName", "FactoryPipe")
 	if pipeName == "" {
 		pipeName = factoryDefaultPipeName
@@ -754,13 +782,16 @@ func runFactoryDestroy(opts factoryDestroyOptions) error {
 	if err := factoryDrainTasksFn(ctx, cfgAWS, cluster); err != nil {
 		return fmt.Errorf("draining factory supervisors before destroy: %w", err)
 	}
-	if err := run("destroy:factory", pm.script("destroy:factory", "-c", "region="+resolvedRegion, "-c", "factoryDestroy=true", "--force")...); err != nil {
-		return err
-	}
-	if details.Namespace != "" {
-		if err := factoryDeleteSecretsFn(ctx, cfgAWS, details.Namespace); err != nil {
-			return fmt.Errorf("removing hosted factory secrets after destroy: %w", err)
+	if deployed {
+		if err := run("destroy:factory", pm.script("destroy:factory", "-c", "region="+resolvedRegion, "-c", "factoryDestroy=true", "--force")...); err != nil {
+			return err
 		}
+	}
+	// Secret deletion is independent of stack existence and is deliberately
+	// last: a failed pipe drain or CDK destroy leaves the API credentials in
+	// place for diagnosis and retry. Missing secrets are already a no-op.
+	if err := factoryDeleteSecretsFn(ctx, cfgAWS, details.Namespace); err != nil {
+		return fmt.Errorf("removing hosted factory secrets after destroy: %w", err)
 	}
 	fmt.Println("\nThe hosted factory compute is removed. The DynamoDB table, S3 log bucket and S3 workspace snapshots were retained; backlog, records, abort asks and kept logs remain.")
 	if details.Table != "" {
@@ -771,6 +802,11 @@ func runFactoryDestroy(opts factoryDestroyOptions) error {
 	}
 	if details.WorkspaceBucket != "" {
 		fmt.Printf("Retained S3 workspace bucket: s3://%s/%s/\n", details.WorkspaceBucket, details.WorkspacePrefix)
+	}
+	if !deployed {
+		// No CDK sources were downloaded for an absent-stack cleanup. Do not
+		// prune the operator's ref-keyed source caches as a side effect.
+		return nil
 	}
 	return pruneSourceCaches(loc)
 }
@@ -986,11 +1022,12 @@ func validateFactoryGateway(gatewayURL, token string, requireCredentials bool) e
 	if parsed.User != nil {
 		return fmt.Errorf("the hosted factory gateway must not contain userinfo credentials")
 	}
-	for key := range parsed.Query() {
-		normalized := strings.ToLower(key)
-		if normalized == "token" || normalized == "key" || normalized == "secret" || normalized == "password" || strings.HasSuffix(normalized, "token") || strings.HasSuffix(normalized, "apikey") || strings.HasSuffix(normalized, "secret") || strings.HasSuffix(normalized, "password") {
-			return fmt.Errorf("the hosted factory gateway must not carry credentials in its query string")
-		}
+	// This interface has no query or fragment parameters. Reject the whole
+	// suffix rather than trying to recognise every credential spelling
+	// (api_key, api-key, X-Amz-Credential, and so on); the accepted URL is also
+	// printed, staged and embedded in runtime configuration.
+	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return fmt.Errorf("the hosted factory gateway must not contain a query string or fragment")
 	}
 	switch parsed.Hostname() {
 	case "localhost", "127.0.0.1", "::1":
@@ -1183,7 +1220,9 @@ func renderFactoryDeployPlan(opts factoryDeployOptions, in factoryHostingInput, 
 	fmt.Fprintln(w, "  • an ECS Fargate supervisor runtime and an EventBridge Pipe")
 	fmt.Fprintln(w, "  • scoped execution roles; no EC2 instance, environment or AMI bake")
 	fmt.Fprintf(w, "Shared state: DynamoDB table %s, namespace %s\n", details.Table, details.Namespace)
-	if !opts.AdoptionKnown {
+	if deployed {
+		fmt.Fprintln(w, "Adoption:     existing stack resources will be updated in place, not imported")
+	} else if !opts.AdoptionKnown {
 		fmt.Fprintln(w, "Adoption:     unknown in a dry-run without AWS credentials; existing resources will be checked before deployment")
 	} else if opts.Adoption.TableExisting || opts.Adoption.LogBucketExisting {
 		fmt.Fprintln(w, "Adoption:     compatible retained table/bucket resources will be imported, not replaced")
@@ -1251,6 +1290,10 @@ func renderFactoryDestroyPlan(account, region string, loc sourceLocation, deploy
 		fmt.Fprintln(w, "Note:         the factory stack is not deployed in this account and region.")
 	}
 	fmt.Fprintln(w)
+	if !deployed {
+		fmt.Fprintln(w, "Cleanup:       the dispatch pipe, ECS tasks and deploy-time secrets will be checked; no CDK destroy is needed")
+		return
+	}
 	fmt.Fprintf(w, "Commands (in %s, using %s):\n", loc.dir, pm.name)
 	if !dirExists(filepath.Join(loc.dir, "node_modules")) {
 		fmt.Fprintf(w, "  %s\n", strings.Join(pm.install, " "))

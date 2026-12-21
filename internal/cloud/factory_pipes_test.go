@@ -3,6 +3,7 @@ package cloud
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,9 +74,25 @@ func TestDisableFactoryPipeFailsClosed(t *testing.T) {
 }
 
 func TestDisableFactoryPipeIgnoresAlreadyMissingPipe(t *testing.T) {
-	client := &fakeFactoryPipeClient{stopErr: &smithy.GenericAPIError{Code: "ResourceNotFoundException"}}
-	if err := disableFactoryPipe(context.Background(), client, "factory-pipe"); err != nil {
-		t.Fatal(err)
+	for _, code := range []string{"ResourceNotFoundException", "NotFoundException"} {
+		client := &fakeFactoryPipeClient{stopErr: &smithy.GenericAPIError{Code: code}}
+		if err := disableFactoryPipe(context.Background(), client, "factory-pipe"); err != nil {
+			t.Fatalf("%s was not treated as missing: %v", code, err)
+		}
+	}
+}
+
+func TestDisableFactoryPipeBoundsTheStopBeforeGrace(t *testing.T) {
+	oldInterval, oldTimeout, oldGrace := factoryPipePollInterval, factoryPipeStopTimeout, factoryPipeStoppedGracePeriod
+	factoryPipePollInterval = 0
+	factoryPipeStopTimeout = -time.Second
+	factoryPipeStoppedGracePeriod = 0
+	t.Cleanup(func() {
+		factoryPipePollInterval, factoryPipeStopTimeout, factoryPipeStoppedGracePeriod = oldInterval, oldTimeout, oldGrace
+	})
+	client := &fakeFactoryPipeClient{states: []pipetypes.PipeState{pipetypes.PipeStateStopping, pipetypes.PipeStateStopped}}
+	if err := disableFactoryPipe(context.Background(), client, "factory-pipe"); err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("a stop that exceeded its own deadline was accepted: %v", err)
 	}
 }
 

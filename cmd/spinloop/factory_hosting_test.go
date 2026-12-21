@@ -41,6 +41,7 @@ func stubFactoryHostingSeams(t *testing.T) *[]recordedStep {
 	origCheckDocker := factoryCheckDockerFn
 	origEnsureSecrets := factoryEnsureSecretsFn
 	origDeleteSecrets := factoryDeleteSecretsFn
+	origDeleteSecretsCreated := factoryDeleteSecretsCreatedFn
 	origDisablePipe := factoryDisablePipeFn
 	origDrainTasks := factoryDrainTasksFn
 	origVersion := version
@@ -64,6 +65,7 @@ func stubFactoryHostingSeams(t *testing.T) *[]recordedStep {
 		factoryCheckDockerFn = origCheckDocker
 		factoryEnsureSecretsFn = origEnsureSecrets
 		factoryDeleteSecretsFn = origDeleteSecrets
+		factoryDeleteSecretsCreatedFn = origDeleteSecretsCreated
 		factoryDisablePipeFn = origDisablePipe
 		factoryDrainTasksFn = origDrainTasks
 		version = origVersion
@@ -130,6 +132,7 @@ func stubFactoryHostingSeams(t *testing.T) *[]recordedStep {
 		return cloud.FactorySecretArns{APIToken: "arn:aws:secretsmanager:us-east-1:123456789012:secret:factory-api", RuntimeEnvironment: "arn:aws:secretsmanager:us-east-1:123456789012:secret:factory-runtime"}, nil
 	}
 	factoryDeleteSecretsFn = func(context.Context, aws.Config, string) error { return nil }
+	factoryDeleteSecretsCreatedFn = func(context.Context, aws.Config, string, cloud.FactorySecretArns) error { return nil }
 	factoryDisablePipeFn = func(context.Context, aws.Config, string) error { return nil }
 	factoryDrainTasksFn = func(context.Context, aws.Config, string) error { return nil }
 	factoryFunctionInfoFn = func(context.Context, aws.Config) (factoryFunctionInfo, error) {
@@ -636,6 +639,117 @@ func TestFactoryDeployRequiresExplicitAdoptionForFreshExistingResources(t *testi
 	}
 }
 
+func TestFactoryDeployFreshDryRunRequiresExplicitAdoption(t *testing.T) {
+	isolateConfig(t)
+	steps := stubFactoryHostingSeams(t)
+	_, configPath, itemsPath, workflowsPath := writeHostedFactoryFiles(t)
+	factoryStackDeployedFn = func(context.Context, aws.Config, string) (bool, error) { return false, nil }
+	factoryInspectBucketFn = func(context.Context, aws.Config, string) (bool, error) { return true, nil }
+	err := execCmd(factoryDeployCmd(), factoryDeployArgs(configPath, itemsPath, workflowsPath, t.TempDir(), "--dry-run", "--gateway", "https://gateway.example/v1"))
+	if err == nil || !strings.Contains(err.Error(), "--adopt-existing") {
+		t.Fatalf("fresh dry-run bypassed adoption validation: %v", err)
+	}
+	if len(*steps) != 0 {
+		t.Fatalf("refused dry-run ran commands: %v", *steps)
+	}
+}
+
+func TestFactoryDeployRedeployDoesNotImportManagedResources(t *testing.T) {
+	isolateConfig(t)
+	steps := stubFactoryHostingSeams(t)
+	_, configPath, itemsPath, workflowsPath := writeHostedFactoryFiles(t)
+	t.Setenv("OPENAI_API_KEY", "gateway-token-secret")
+	factoryInspectTableFn = func(context.Context, aws.Config, string) (cloud.FactoryTableInfo, error) {
+		return cloud.FactoryTableInfo{Exists: true}, nil
+	}
+	factoryInspectBucketFn = func(context.Context, aws.Config, string) (bool, error) { return true, nil }
+	if err := execCmd(factoryDeployCmd(), factoryDeployArgs(configPath, itemsPath, workflowsPath, t.TempDir(), "--yes", "--gateway", "https://gateway.example/v1")); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range *steps {
+		joined := strings.Join(step.argv, " ")
+		if strings.Contains(joined, "factoryTableExisting=true") || strings.Contains(joined, "factoryLogBucketExisting=true") {
+			t.Fatalf("ordinary redeploy imported managed resources: %s", joined)
+		}
+	}
+}
+
+func TestFactoryDeploySecretRollbackOnlyBeforeCDK(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		failStep     string
+		wantRollback int
+	}{
+		{name: "pre-CDK install failure", failStep: "install", wantRollback: 1},
+		{name: "CDK deploy failure", failStep: "deploy:factory", wantRollback: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateConfig(t)
+			stubFactoryHostingSeams(t)
+			_, configPath, itemsPath, workflowsPath := writeHostedFactoryFiles(t)
+			t.Setenv("OPENAI_API_KEY", "gateway-token-secret")
+			factoryStackDeployedFn = func(context.Context, aws.Config, string) (bool, error) { return false, nil }
+			factoryEnsureSecretsFn = func(context.Context, aws.Config, string, string, map[string]string) (cloud.FactorySecretArns, error) {
+				return cloud.FactorySecretArns{APIToken: "api-arn", RuntimeEnvironment: "runtime-arn", APITokenCreated: true, RuntimeEnvironmentCreated: true}, nil
+			}
+			factoryRunStepFn = func(_ context.Context, name string, _ []string, _ string, _ []string) error {
+				if name == tc.failStep {
+					return errors.New("step failed")
+				}
+				return nil
+			}
+			rollbackCalls := 0
+			factoryDeleteSecretsCreatedFn = func(_ context.Context, _ aws.Config, namespace string, arns cloud.FactorySecretArns) error {
+				rollbackCalls++
+				if namespace != "nightly" || !arns.APITokenCreated || !arns.RuntimeEnvironmentCreated {
+					t.Fatalf("wrong rollback identity: namespace=%q arns=%+v", namespace, arns)
+				}
+				return nil
+			}
+			fullDeleteCalls := 0
+			factoryDeleteSecretsFn = func(context.Context, aws.Config, string) error {
+				fullDeleteCalls++
+				return nil
+			}
+			err := execCmd(factoryDeployCmd(), factoryDeployArgs(configPath, itemsPath, workflowsPath, t.TempDir(), "--yes", "--gateway", "https://gateway.example/v1"))
+			if err == nil || !strings.Contains(err.Error(), "step failed") {
+				t.Fatalf("deploy failure = %v", err)
+			}
+			if rollbackCalls != tc.wantRollback || fullDeleteCalls != 0 {
+				t.Fatalf("rollback calls=%d full deletes=%d, want rollback=%d", rollbackCalls, fullDeleteCalls, tc.wantRollback)
+			}
+		})
+	}
+}
+
+func TestFactoryDestroyAbsentStackRetriesCleanup(t *testing.T) {
+	isolateConfig(t)
+	steps := stubFactoryHostingSeams(t)
+	_, configPath, itemsPath, _ := writeHostedFactoryFiles(t)
+	factoryStackDeployedFn = func(context.Context, aws.Config, string) (bool, error) { return false, nil }
+	factoryPreflightFn = func(string, bool) (packageManager, error) {
+		t.Error("absent-stack destroy ran the CDK package-manager preflight")
+		return packageManager{}, errors.New("unexpected preflight")
+	}
+	pipeCalls, drainCalls, deleteCalls := 0, 0, 0
+	factoryDisablePipeFn = func(context.Context, aws.Config, string) error { pipeCalls++; return nil }
+	factoryDrainTasksFn = func(context.Context, aws.Config, string) error { drainCalls++; return nil }
+	factoryDeleteSecretsFn = func(context.Context, aws.Config, string) error { deleteCalls++; return nil }
+	factoryDownloadFn = func(context.Context, string, string) error {
+		t.Error("absent-stack cleanup downloaded CDK sources")
+		return nil
+	}
+	if err := execCmd(factoryDestroyCmd(), []string{"--factory-config", configPath, "--items", itemsPath, "--dir", t.TempDir(), "--region", "us-east-1", "--yes"}); err != nil {
+		t.Fatal(err)
+	}
+	if pipeCalls != 1 || drainCalls != 1 || deleteCalls != 1 {
+		t.Fatalf("absent-stack cleanup calls: pipe=%d drain=%d secrets=%d", pipeCalls, drainCalls, deleteCalls)
+	}
+	if len(*steps) != 0 {
+		t.Fatalf("absent stack ran CDK commands: %v", *steps)
+	}
+}
+
 func TestFactoryDestroyStopsWhenTaskDrainFails(t *testing.T) {
 	isolateConfig(t)
 	steps := stubFactoryHostingSeams(t)
@@ -711,6 +825,10 @@ func TestFactoryGatewayRejectsEmbeddedCredentialsWithoutPrintingThem(t *testing.
 	for _, raw := range []string{
 		"https://user:pass@gateway.example/v1",
 		"https://gateway.example/v1?token=secret",
+		"https://gateway.example/v1?api_key=secret",
+		"https://gateway.example/v1?api-key=secret",
+		"https://gateway.example/v1?X-Amz-Credential=secret",
+		"https://gateway.example/v1?download=1",
 	} {
 		err := validateFactoryGateway(raw, "token", true)
 		if err == nil {

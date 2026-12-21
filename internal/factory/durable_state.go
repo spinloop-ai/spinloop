@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -211,25 +212,8 @@ func (s *DynamoDurableState) Log(ctx context.Context, id string) (string, bool, 
 		return "", false, nil
 	}
 	state, recorded := snap.records[id]
-	if item.Workflow != "" && recorded && len(state.Steps) > 0 {
-		var assembled strings.Builder
-		foundStep := false
-		for _, step := range state.Steps {
-			if step.State != StepDone && step.State != StepFailed && step.State != StepRunning {
-				continue
-			}
-			data, stepOK, err := s.objects.fetch(ctx, id+"/"+step.Name+".log")
-			if err != nil {
-				return "", false, err
-			}
-			if stepOK {
-				assembled.WriteString(data)
-				foundStep = true
-			}
-		}
-		if foundStep {
-			return assembled.String(), true, nil
-		}
+	if item.Workflow != "" {
+		return s.workflowLog(ctx, id, item, state, recorded)
 	}
 	canonical, ok, err := s.objects.fetch(ctx, id+".log")
 	if err != nil {
@@ -253,6 +237,132 @@ func (s *DynamoDurableState) Log(ctx context.Context, id string) (string, bool, 
 		}
 	}
 	return canonical, ok, nil
+}
+
+// workflowDispatchIntents returns every hosted workflow dispatch for an item
+// in attempt creation order. The outbox is the index for attempt-aware log
+// objects; S3 does not need a list API or a read/modify/write append race.
+func (s *DynamoDurableState) workflowDispatchIntents(ctx context.Context, itemID string) ([]DispatchIntent, error) {
+	rows, err := s.tbl.queryPrefix(ctx, s.ns, dynamoRowOutbox)
+	if err != nil {
+		return nil, err
+	}
+	var intents []DispatchIntent
+	for _, row := range rows {
+		intent, err := durableIntentFromRow(row)
+		if err != nil {
+			return nil, err
+		}
+		if intent.ItemID != itemID || intent.Operation != OutboxOperationDispatch || intent.Step == "" {
+			continue
+		}
+		if err := validateDurableIntentNamespace(intent, s.ns); err != nil {
+			return nil, err
+		}
+		intents = append(intents, intent)
+	}
+	sort.SliceStable(intents, func(i, j int) bool {
+		left, leftErr := time.Parse(time.RFC3339Nano, intents[i].CreatedAt)
+		right, rightErr := time.Parse(time.RFC3339Nano, intents[j].CreatedAt)
+		if leftErr == nil && rightErr == nil && !left.Equal(right) {
+			return left.Before(right)
+		}
+		if intents[i].CreatedAt != intents[j].CreatedAt {
+			return intents[i].CreatedAt < intents[j].CreatedAt
+		}
+		return intents[i].AttemptID < intents[j].AttemptID
+	})
+	return intents, nil
+}
+
+// workflowLog assembles the canonical item log and every retained workflow
+// step/attempt object. Pending steps are included when an object exists: an
+// abort or retry deliberately moves that step back to pending. Legacy fixed
+// step keys remain readable, while new attempts use distinct keys.
+func (s *DynamoDurableState) workflowLog(ctx context.Context, id string, item Item, state ItemState, recorded bool) (string, bool, error) {
+	intents, err := s.workflowDispatchIntents(ctx, id)
+	if err != nil {
+		return "", false, err
+	}
+	byStep := make(map[string][]DispatchIntent)
+	for _, intent := range intents {
+		byStep[intent.Step] = append(byStep[intent.Step], intent)
+	}
+
+	stepNames := []string{}
+	seenSteps := map[string]bool{}
+	addStep := func(name string) {
+		if name == "" || seenSteps[name] {
+			return
+		}
+		seenSteps[name] = true
+		stepNames = append(stepNames, name)
+	}
+	if recorded {
+		for _, step := range state.Steps {
+			addStep(step.Name)
+		}
+	}
+	if defs, ok := s.workflows[item.Workflow]; ok {
+		for _, def := range defs {
+			addStep(def.Name)
+		}
+	}
+	for _, intent := range intents {
+		addStep(intent.Step)
+	}
+
+	canonical, canonicalOK, err := s.objects.fetch(ctx, id+".log")
+	if err != nil {
+		return "", false, err
+	}
+	var assembled strings.Builder
+	found := canonicalOK
+	if canonicalOK {
+		assembled.WriteString(canonical)
+	}
+	seenKeys := map[string]bool{}
+	appendObject := func(key string, legacy bool) error {
+		if seenKeys[key] {
+			return nil
+		}
+		seenKeys[key] = true
+		data, ok, err := s.objects.fetch(ctx, key)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return nil
+		}
+		found = true
+		// A legacy canonical log may already contain the fixed step object
+		// from the foreground assembler. Do not emit that object twice. New
+		// attempt objects are never deduplicated by their contents.
+		if legacy && canonicalOK && data != "" && strings.Contains(canonical, data) {
+			return nil
+		}
+		assembled.WriteString(data)
+		return nil
+	}
+	for _, stepName := range stepNames {
+		attempts := byStep[stepName]
+		if len(attempts) == 0 {
+			// With no attempt index, the fixed key is the only available
+			// history (including objects written by an older supervisor).
+			if err := appendObject(id+"/"+stepName+".log", true); err != nil {
+				return "", false, err
+			}
+		}
+		for _, intent := range attempts {
+			if err := appendObject(hostedFargateStepLogKey(id, stepName, intent.AttemptID), false); err != nil {
+				return "", false, err
+			}
+		}
+	}
+	if found {
+		return assembled.String(), true, nil
+	}
+	return "", false, nil
 }
 
 func (s *DynamoDurableState) commit(ctx context.Context, writes []durableWrite) error {
@@ -464,13 +574,33 @@ func (s *DynamoDurableState) activeDispatchIntent(ctx context.Context, itemID st
 }
 
 func (s *DynamoDurableState) runningDispatchIntents(ctx context.Context, itemID string) ([]DispatchIntent, error) {
+	return s.dispatchIntentsWithStatus(ctx, itemID, func(status string) bool {
+		return status == OutboxStatusRunning
+	})
+}
+
+// liveDispatchIntents includes every non-terminal dispatch row. A pending,
+// claiming or aborting row can become a harness before an abort replacement is
+// safe, so it must participate in the same ambiguity fence as a running row.
+func (s *DynamoDurableState) liveDispatchIntents(ctx context.Context, itemID string) ([]DispatchIntent, error) {
+	return s.dispatchIntentsWithStatus(ctx, itemID, func(status string) bool {
+		switch status {
+		case OutboxStatusPending, OutboxStatusRunning, OutboxStatusClaiming, OutboxStatusAborting:
+			return true
+		default:
+			return false
+		}
+	})
+}
+
+func (s *DynamoDurableState) dispatchIntentsWithStatus(ctx context.Context, itemID string, include func(string) bool) ([]DispatchIntent, error) {
 	rows, err := s.tbl.queryPrefix(ctx, s.ns, dynamoRowOutbox)
 	if err != nil {
 		return nil, err
 	}
 	var active []DispatchIntent
 	for _, row := range rows {
-		if attrStr(row, "status") != OutboxStatusRunning {
+		if !include(attrStr(row, "status")) {
 			continue
 		}
 		rowItem := attrStr(row, "itemId")
@@ -569,8 +699,7 @@ func statePointer(state ItemState, present bool) *ItemState {
 	if !present {
 		return nil
 	}
-	copy := state
-	copy.Steps = append([]StepState(nil), state.Steps...)
+	copy := cloneItemState(state)
 	return &copy
 }
 
@@ -800,7 +929,7 @@ func (s *DynamoDurableState) Retry(ctx context.Context, id string) error {
 	var step string
 	var stepIndex *int
 	if item.Workflow != "" && len(state.Steps) > 0 {
-		nextState = state
+		nextState = cloneItemState(state)
 		nextState.State = StateBacklog
 		nextState.Why = ""
 		nextState.EndedAt = ""
@@ -883,6 +1012,16 @@ func (s *DynamoDurableState) Abort(ctx context.Context, id string) error {
 	}
 	if !validECSTaskARN(active.TaskARN) {
 		return &errConflict{msg: fmt.Sprintf("item %q's active dispatch has an invalid ECS task ARN", id)}
+	}
+	// A running row is not proof that its ECS task is dead. Refuse an
+	// ambiguous abort before changing the record, marker or outbox: starting a
+	// replacement behind another potentially live harness could duplicate work.
+	live, err := s.liveDispatchIntents(ctx, id)
+	if err != nil {
+		return err
+	}
+	if len(live) > 1 {
+		return &errConflict{msg: fmt.Sprintf("item %q has %d active dispatch attempts; abort was refused before changing state", id, len(live))}
 	}
 	var nextState ItemState
 	var stateWrite durableWrite

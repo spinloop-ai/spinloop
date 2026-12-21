@@ -209,6 +209,61 @@ func TestDynamoDurableState_AddCommitsItemAndOutboxTogether(t *testing.T) {
 	}
 }
 
+func TestDynamoDurableStateWorkflowLogKeepsPendingAndAttemptHistory(t *testing.T) {
+	tbl := newHostedMemTable()
+	objects := newMemObjects()
+	state := hostedTestState(tbl, objects)
+	item := Item{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	seedHostedItem(tbl, item, 0)
+	seedHostedState(t, tbl, "wf", ItemState{State: StateBacklog, Steps: []StepState{
+		{Name: "design", State: StepPending}, {Name: "build", State: StepPending},
+	}})
+	index := 0
+	for _, attempt := range []struct {
+		id        string
+		createdAt string
+	}{
+		{"att_old", "2026-01-01T00:00:00Z"},
+		{"att_new", "2026-01-02T00:00:00Z"},
+	} {
+		intent := DispatchIntent{Namespace: "ns", ItemID: "wf", AttemptID: attempt.id, Operation: OutboxOperationDispatch, Dispatch: true,
+			Item: dispatchItemFromItem(item), Step: "design", StepIndex: &index, CreatedAt: attempt.createdAt}
+		row, err := durableIntentRow(intent, OutboxStatusAborted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tbl.put(context.Background(), "ns", dynamoRowOutbox+attempt.id, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	objects.objs["wf.log"] = "run notes\n"
+	objects.objs["wf/design.log"] = "latest design view\n"
+	objects.objs["wf/build.log"] = "legacy build\n"
+	objects.objs[hostedFargateStepLogKey("wf", "design", "att_old")] = "old attempt\n"
+	objects.objs[hostedFargateStepLogKey("wf", "design", "att_new")] = "new attempt\n"
+
+	log, ok, err := state.Log(context.Background(), "wf")
+	if err != nil || !ok {
+		t.Fatalf("workflow log = %q, %v, %v", log, ok, err)
+	}
+	want := "run notes\nold attempt\nnew attempt\nlegacy build\n"
+	if log != want {
+		t.Fatalf("workflow log = %q, want %q", log, want)
+	}
+
+	// A canonical log produced by the foreground assembler already contains
+	// the legacy step object; reading it again must not duplicate that output.
+	objects.objs["wf.log"] = "run notes\nlegacy build\n"
+	log, ok, err = state.Log(context.Background(), "wf")
+	if err != nil || !ok {
+		t.Fatalf("workflow log with canonical step output = %q, %v, %v", log, ok, err)
+	}
+	want = "run notes\nlegacy build\nold attempt\nnew attempt\n"
+	if log != want {
+		t.Fatalf("canonical step output was duplicated: %q, want %q", log, want)
+	}
+}
+
 func TestDynamoDurableState_EnsureBacklogSeedsMissingRowsOnlyOnce(t *testing.T) {
 	tbl := newHostedMemTable()
 	state := hostedTestState(tbl, newMemObjects())
