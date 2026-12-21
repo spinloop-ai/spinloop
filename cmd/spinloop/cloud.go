@@ -959,7 +959,7 @@ var cloudOwnedFlags = map[string]bool{
 	"model": true, "model-url": true,
 	"hf-repo": true, "hf-file": true, "hf-token": true,
 	"api-key": true, "api-key-file": true,
-	"ctx-size": true, "alias": true, "metrics": true,
+	"ctx-size": true, "max-model-len": true, "alias": true, "served-model-name": true, "metrics": true,
 	// MTPLX's own spellings of the settings the destination computes from the
 	// deploy config: the served name, the context window, and the slot count.
 	// Keyed by canonical name like the rest, so a preset's raw values do not
@@ -1048,8 +1048,12 @@ func contextPresetKey(runner string) string {
 	switch runner {
 	case "mtplx":
 		return "context-window"
-	case "llamacpp", "vllm":
+	case "vllm":
+		return "max-model-len"
+	case "llamacpp":
 		return "ctx-size"
+	case "unsloth":
+		return "context-length"
 	default:
 		return ""
 	}
@@ -1136,13 +1140,34 @@ type deployTarget struct {
 }
 
 func deployConfig(sel spinloop.Selection, spinloopPath string, target deployTarget) (inference.DeployConfig, error) {
-	var dc inference.DeployConfig
+	dc, _, err := deployConfigWithCredential(sel, spinloopPath, target, nil)
+	return dc, err
+}
 
+// deployCredential describes a credential found in the preset/PARAM layers.
+// Form is "literal" for a value that can be supplied as EngineAPIKey, "file"
+// for an unsupported file reference, and empty when no credential was found.
+// The value is never included in diagnostics or in ServeArgs.
+type deployCredential struct {
+	Key  string
+	Form string
+}
+
+// deployConfigWithCredential is the snapshot-aware form of deployConfig. A
+// non-nil pre-parsed preset is used instead of fetching it again, which lets
+// the daemon client derive from one source/preset snapshot. The optional
+// credential result is metadata for that client; existing deploy callers keep
+// the original two-result wrapper above.
+func deployConfigWithCredential(sel spinloop.Selection, spinloopPath string, target deployTarget, pre *preset.Preset) (dc inference.DeployConfig, credential deployCredential, err error) {
 	runner, err := target.runner(sel.Provider)
 	if err != nil {
-		return dc, err
+		return dc, credential, err
 	}
 	dc.Runner = runner
+	engine, err := engineFor(dc.Runner)
+	if err != nil {
+		return dc, credential, err
+	}
 
 	// The preset and the PARAMs supply the model and the runner flags when the
 	// Spinloop does not state them, so a single Spinloop can drive both serve
@@ -1152,21 +1177,24 @@ func deployConfig(sel spinloop.Selection, spinloopPath string, target deployTarg
 	// jinja) are not lost.
 	var global, params, paramLayer []preset.Param
 	if sel.Preset != "" {
-		presetPath, err := resolvePresetPath(sel.Preset, spinloopPath)
-		if err != nil {
-			return dc, err
-		}
-		data, err := spinloopsrc.Fetch(presetPath)
-		if err != nil {
-			return dc, fmt.Errorf("reading preset %s: %w", presetPath, err)
-		}
-		pre, err := preset.Parse(data)
-		if err != nil {
-			return dc, fmt.Errorf("%s: %w", presetPath, err)
+		if pre == nil {
+			presetPath, err := resolvePresetPath(sel.Preset, spinloopPath)
+			if err != nil {
+				return dc, credential, err
+			}
+			data, err := spinloopsrc.Fetch(presetPath)
+			if err != nil {
+				return dc, credential, fmt.Errorf("reading preset %s: %w", presetPath, err)
+			}
+			parsed, err := preset.Parse(data)
+			if err != nil {
+				return dc, credential, fmt.Errorf("%s: %w", presetPath, err)
+			}
+			pre = &parsed
 		}
 		sec, err := pre.Select(sel.Alias)
 		if err != nil {
-			return dc, fmt.Errorf("%s: %w", presetPath, err)
+			return dc, credential, fmt.Errorf("%s: %w", spinloopPath, err)
 		}
 		global, params = pre.Global, sec.Params
 	}
@@ -1180,8 +1208,9 @@ func deployConfig(sel spinloop.Selection, spinloopPath string, target deployTarg
 	// instance.
 	paramLayer, err = selectionParams(sel)
 	if err != nil {
-		return dc, err
+		return dc, credential, err
 	}
+	credential = credentialFromLayers(engine, global, params, paramLayer)
 
 	// The model falls back in the Spinloop's own order: MODEL, then a PARAM
 	// naming the model for a runner that takes it as a flag, then the preset's
@@ -1191,21 +1220,17 @@ func deployConfig(sel spinloop.Selection, spinloopPath string, target deployTarg
 	// preset's `m` is not a model key, for instance).
 	model := sel.Model
 	if model == "" {
-		engine, err := engineFor(dc.Runner)
-		if err != nil {
-			return dc, err
-		}
 		model, _ = paramModel(engine, paramLayer)
 	}
 	if model == "" {
-		model = presetValue(modelPresetKey(dc.Runner), global, params)
+		model = presetValueWithDialect(engine.dialect, modelPresetKey(dc.Runner), global, params)
 	}
 	if model == "" {
 		fix := fmt.Sprintf("set MODEL in %s, or %s in its preset", spinloopPath, modelPresetKey(dc.Runner))
 		if len(modelSourceFlags(dc.Runner)) > 0 {
 			fix += ", or a PARAM naming the model"
 		}
-		return dc, fmt.Errorf("nothing to deploy: %s", fix)
+		return dc, credential, fmt.Errorf("nothing to deploy: %s", fix)
 	}
 	// A local model path is refused only where the destination fetches the
 	// weights itself — the cloud, which cannot ship a file. A node has the file
@@ -1213,7 +1238,7 @@ func deployConfig(sel spinloop.Selection, spinloopPath string, target deployTarg
 	// load; today's unconditional check also blocked llamacpp and vllm node
 	// wakes with local weights, which moving it unblocks too.
 	if target.seedsWeights && isModelPath(model) {
-		return dc, fmt.Errorf(
+		return dc, credential, fmt.Errorf(
 			"cannot deploy the local model file %q: the cloud downloads weights from Hugging Face, so name a repo (org/model:QUANT)",
 			model)
 	}
@@ -1221,15 +1246,15 @@ func deployConfig(sel spinloop.Selection, spinloopPath string, target deployTarg
 
 	context := sel.Context
 	if context == "" {
-		context = presetValue(contextPresetKey(dc.Runner), global, params, paramLayer)
+		context = presetValueWithDialect(engine.dialect, contextPresetKey(dc.Runner), global, params, paramLayer)
 	}
 	if context == "" && target.requireContext {
-		return dc, fmt.Errorf("no context size: set CONTEXT in %s, or %s in its preset, or a PARAM naming it", spinloopPath, contextPresetKey(dc.Runner))
+		return dc, credential, fmt.Errorf("no context size: set CONTEXT in %s, or %s in its preset, or a PARAM naming it", spinloopPath, contextPresetKey(dc.Runner))
 	}
 	if context != "" {
 		n, err := contextsize.Parse(context)
 		if err != nil {
-			return dc, err
+			return dc, credential, err
 		}
 		dc.ContextSize = n
 	}
@@ -1243,12 +1268,12 @@ func deployConfig(sel spinloop.Selection, spinloopPath string, target deployTarg
 	// floor, since dropOwned removes it either way.
 	parallel := sel.Parallel
 	if key := parallelPresetKey(dc.Runner); parallel == "" && key != "" {
-		parallel = presetValue(key, global, params, paramLayer)
+		parallel = presetValueWithDialect(engine.dialect, key, global, params, paramLayer)
 	}
 	if parallel != "" {
 		n, err := parseParallel(parallel)
 		if err != nil {
-			return dc, err
+			return dc, credential, err
 		}
 		dc.Parallel = n
 	}
@@ -1282,15 +1307,54 @@ func deployConfig(sel spinloop.Selection, spinloopPath string, target deployTarg
 	if target.carriesBaseURL {
 		bind, err := bindAddressParams(sel)
 		if err != nil {
-			return dc, err
+			return dc, credential, err
 		}
 		layers = append(layers, bind)
 	}
-	dc.ServeArgs = preset.Flags(layers...)
+	dc.ServeArgs = engine.dialect.Flags(layers...)
 	if dc.ServeArgs == nil {
 		dc.ServeArgs = []string{}
 	}
-	return dc, nil
+	return dc, credential, nil
+}
+
+// credentialFromLayers returns the last credential in layer order. Credential
+// keys are compared in the selected engine's dialect, so llama.cpp's hft and
+// hf-token collapse to one credential and a later PARAM can replace a preset
+// value. File references are reported rather than silently treated as keys.
+func credentialFromLayers(engine serveEngine, layers ...[]preset.Param) deployCredential {
+	var credential deployCredential
+	for _, layer := range layers {
+		for _, p := range layer {
+			switch engine.dialect.CanonicalKey(p.Key) {
+			case "api-key", "hf-token":
+				if strings.TrimSpace(p.Value) == "" {
+					credential = deployCredential{Form: "file"}
+					continue
+				}
+				credential = deployCredential{Key: p.Value, Form: "literal"}
+			case "api-key-file":
+				credential = deployCredential{Form: "file"}
+			}
+		}
+	}
+	return credential
+}
+
+// presetValueWithDialect is presetValue with the selected runner's canonical
+// key rules. It is used for model, context, and parallelism fallback so a
+// runner never reads another runner's spelling.
+func presetValueWithDialect(dialect preset.Dialect, key string, layers ...[]preset.Param) string {
+	want := dialect.CanonicalKey(key)
+	value := ""
+	for _, layer := range layers {
+		for _, p := range layer {
+			if dialect.CanonicalKey(p.Key) == want {
+				value = p.Value
+			}
+		}
+	}
+	return value
 }
 
 // companionsFrom collects the companion weights a preset names, as role ->
