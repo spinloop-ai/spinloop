@@ -136,25 +136,10 @@ func (d *Daemon) Handler(token string) http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
-	// The summariser is outermost, so a 401 from the auth layer, a transport
-	// refusal, and a 404 from the mux are all recorded. Authentication stays
-	// outside the transport gate so an unauthenticated caller is refused first;
-	// loopback HTTP remains available to local clients and reverse proxies.
-	return summarize(d.Logger, authenticated(token, secureTransport(withRetiredRouteGuidance)))
-}
-
-// secureTransport applies the same transport policy to every control route,
-// not just aliases. A reverse proxy that terminates TLS and forwards to the
-// daemon over loopback HTTP is deliberately allowed: RemoteAddr, rather than
-// an untrusted forwarding header, identifies that proxy.
-func secureTransport(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !requestTransportSecure(r) {
-			writeTransportError(w)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+	// The summariser is outermost, so authentication failures and retired-route
+	// responses are recorded as well as ordinary requests. Alias authentication
+	// is scoped to alias paths; the other routes retain their base behaviour.
+	return summarize(d.Logger, authenticated(token, aliasAuthenticated(token, withRetiredRouteGuidance)))
 }
 
 func (d *Daemon) handleEngines(w http.ResponseWriter, _ *http.Request) {
@@ -357,18 +342,10 @@ type Error struct {
 }
 
 // authenticated gates every request behind the bearer token. An empty token
-// means no auth — allowed only on loopback, which Listen enforces. Keep the
-// check here as well as in Listen so a directly constructed Handler cannot
-// expose any remote control operation without configured bearer auth.
+// means no auth — allowed only on loopback, which Listen enforces.
 func authenticated(token string, next http.Handler) http.Handler {
 	if token == "" {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !requestLoopback(r) {
-				writeError(w, http.StatusUnauthorized, fmt.Errorf("missing or invalid bearer token"))
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
+		return next
 	}
 	want := []byte("Bearer " + token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
