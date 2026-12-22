@@ -130,6 +130,9 @@ func (c *Config) Preference(flag string) (Prefer, error) {
 type Choice struct {
 	// Node is the fleet-file entry chosen.
 	Node NodeConfig
+	// InstanceID is the daemon engine instance chosen on that node. It is empty
+	// for cloud-node adapters that still expose one implicit engine.
+	InstanceID string
 	// BaseURL is the engine's OpenAI-compatible address.
 	BaseURL string
 	// APIKey is the engine's key, empty when it needs none.
@@ -162,9 +165,10 @@ type Choice struct {
 // candidate pairs a node's file entry with what it answered, keeping the
 // fleet-file index so ties break the same way every time.
 type candidate struct {
-	entry  NodeConfig
-	index  int
-	result NodeResult
+	entry      NodeConfig
+	index      int
+	result     NodeResult
+	instanceID string
 }
 
 // candidates zips a fleet's nodes with a fan-out's results. The two are in the
@@ -180,6 +184,18 @@ func (c *Config) candidates(results []NodeResult) []candidate {
 	return out
 }
 
+func nodeHasRunning(result NodeResult) bool {
+	if result.InstancesKnown || len(result.Instances) > 0 {
+		for _, inst := range result.Instances {
+			if inst.State == string(daemon.StateRunning) {
+				return true
+			}
+		}
+		return false
+	}
+	return result.Status.State == string(daemon.StateRunning)
+}
+
 // running keeps the nodes that answered and are serving what is wanted. A node
 // that did not answer is skipped rather than fatal, exactly as it is a row
 // rather than a failure in `spinloop fleet status`.
@@ -191,10 +207,24 @@ func (c *Config) candidates(results []NodeResult) []candidate {
 func running(cands []candidate, w Want) []candidate {
 	var out []candidate
 	for _, c := range cands {
-		if !c.result.OK() || c.result.Status.State != string(daemon.StateRunning) {
+		if !c.result.OK() {
 			continue
 		}
-		if c.result.Status.Ready == daemon.ReadyNo {
+		if c.result.InstancesKnown || len(c.result.Instances) > 0 {
+			for _, inst := range c.result.Instances {
+				if inst.State != string(daemon.StateRunning) || inst.Ready == daemon.ReadyNo {
+					continue
+				}
+				if w.matches(servingNames(inst)...) {
+					selected := c
+					selected.result.Status = inst
+					selected.instanceID = inst.InstanceID
+					out = append(out, selected)
+				}
+			}
+			continue
+		}
+		if c.result.Status.State != string(daemon.StateRunning) || c.result.Status.Ready == daemon.ReadyNo {
 			continue
 		}
 		if w.matches(servingNames(c.result.Status)...) {
@@ -211,10 +241,24 @@ func running(cands []candidate, w Want) []candidate {
 func loading(cands []candidate, w Want) []candidate {
 	var out []candidate
 	for _, c := range cands {
-		if !c.result.OK() || c.result.Status.State != string(daemon.StateRunning) {
+		if !c.result.OK() {
 			continue
 		}
-		if c.result.Status.Ready != daemon.ReadyNo {
+		if c.result.InstancesKnown || len(c.result.Instances) > 0 {
+			for _, inst := range c.result.Instances {
+				if inst.State != string(daemon.StateRunning) || inst.Ready != daemon.ReadyNo {
+					continue
+				}
+				if w.matches(servingNames(inst)...) {
+					selected := c
+					selected.result.Status = inst
+					selected.instanceID = inst.InstanceID
+					out = append(out, selected)
+				}
+			}
+			continue
+		}
+		if c.result.Status.State != string(daemon.StateRunning) || c.result.Status.Ready != daemon.ReadyNo {
 			continue
 		}
 		if w.matches(servingNames(c.result.Status)...) {
@@ -263,6 +307,9 @@ func rank(cands []candidate, p Prefer) {
 			}
 			return li > lj
 		default:
+			if cands[i].index == cands[j].index && cands[i].instanceID != cands[j].instanceID {
+				return cands[i].instanceID < cands[j].instanceID
+			}
 			return cands[i].index < cands[j].index
 		}
 	})
@@ -382,8 +429,13 @@ func (c *Config) choiceFor(ctx context.Context, best candidate, w Want, woken bo
 			return nil, err
 		}
 	}
+	instanceID := best.instanceID
+	if instanceID == "" {
+		instanceID = best.result.Status.InstanceID
+	}
 	return &Choice{
 		Node:         best.entry,
+		InstanceID:   instanceID,
 		BaseURL:      baseURL,
 		APIKey:       key,
 		KeyFromPlane: fromPlane,

@@ -36,29 +36,46 @@ const openAPIPath = "../../docs/openapi.yaml"
 // coverage.
 func schemaFor() map[string]any {
 	return map[string]any{
-		"StatusResponse": StatusResponse{},
-		"StartRequest":   StartRequest{},
-		"EngineEndpoint": EngineEndpoint{},
-		"Message":        Message{},
-		"LogsResponse":   LogsResponse{},
-		"Error":          Error{},
-		"Stats":          metrics.Stats{},
-		"TokenStats":     metrics.TokenStats{},
-		"GpuStat":        metrics.GpuStat{},
-		"CpuStat":        metrics.CpuStat{},
-		"MemoryStat":     metrics.MemoryStat{},
-		"HistorySample":  metrics.HistorySample{},
-		"HistoryGPU":     metrics.HistoryGPU{},
-		"DeployConfig":   inference.DeployConfig{},
+		"StatusResponse":     StatusResponse{},
+		"EngineListResponse": EngineListResponse{},
+		"StopRequest":        StopRequest{},
+		"StopResponse":       StopResponse{},
+		"StartRequest":       StartRequest{},
+		"EngineEndpoint":     EngineEndpoint{},
+		"Message":            Message{},
+		"LogsResponse":       LogsResponse{},
+		"Error":              Error{},
+		"Stats":              metrics.Stats{},
+		"TokenStats":         metrics.TokenStats{},
+		"GpuStat":            metrics.GpuStat{},
+		"CpuStat":            metrics.CpuStat{},
+		"MemoryStat":         metrics.MemoryStat{},
+		"HistorySample":      metrics.HistorySample{},
+		"HistoryGPU":         metrics.HistoryGPU{},
+		"DeployConfig":       inference.DeployConfig{},
 	}
 }
 
 // openAPIDoc is the slice of the spec these tests read.
 type openAPIDoc struct {
-	Paths      map[string]map[string]yaml.Node `yaml:"paths"`
+	Paths      map[string]map[string]operationNode `yaml:"paths"`
 	Components struct {
 		Schemas map[string]schemaNode `yaml:"schemas"`
 	} `yaml:"components"`
+}
+
+type operationNode struct {
+	Responses map[string]responseNode `yaml:"responses"`
+}
+
+type responseNode struct {
+	Content map[string]mediaTypeNode `yaml:"content"`
+}
+
+type mediaTypeNode struct {
+	Schema struct {
+		Ref string `yaml:"$ref"`
+	} `yaml:"schema"`
 }
 
 // schemaNode is one schema, which may state its properties directly or compose
@@ -105,6 +122,28 @@ func (d openAPIDoc) flatProperties(name string) map[string]yaml.Node {
 	return out
 }
 
+// successResponseSchema returns the schema referenced by a route's JSON 200
+// response. An absent operation, response, media type, or reference returns an
+// empty string so the route contract test reports the disagreement.
+func (d openAPIDoc) successResponseSchema(pattern string) string {
+	method, path, _ := strings.Cut(pattern, " ")
+	for verb, operation := range d.Paths[path] {
+		if !strings.EqualFold(verb, method) {
+			continue
+		}
+		response, ok := operation.Responses["200"]
+		if !ok {
+			return ""
+		}
+		media, ok := response.Content["application/json"]
+		if !ok {
+			return ""
+		}
+		return strings.TrimPrefix(media.Schema.Ref, "#/components/schemas/")
+	}
+	return ""
+}
+
 func loadOpenAPI(t *testing.T) openAPIDoc {
 	t.Helper()
 	data, err := os.ReadFile(filepath.FromSlash(openAPIPath))
@@ -148,7 +187,8 @@ func TestOpenAPICoversEveryRoute(t *testing.T) {
 }
 
 // TestOpenAPIRouteResponseSchemasExist checks that every schema Routes() names
-// as a success reply is actually defined, so the table stays meaningful.
+// as a success reply is actually defined and referenced by that route's JSON
+// 200 response, so the table stays meaningful.
 func TestOpenAPIRouteResponseSchemasExist(t *testing.T) {
 	doc := loadOpenAPI(t)
 	for _, route := range Routes() {
@@ -159,6 +199,10 @@ func TestOpenAPIRouteResponseSchemasExist(t *testing.T) {
 		if _, ok := schemaFor()[route.ResponseSchema]; !ok {
 			t.Errorf("route %q names response schema %q, which has no Go type in schemaFor()",
 				route.Pattern, route.ResponseSchema)
+		}
+		if got := doc.successResponseSchema(route.Pattern); got != route.ResponseSchema {
+			t.Errorf("route %q documents success response schema %q, want %q",
+				route.Pattern, got, route.ResponseSchema)
 		}
 	}
 }

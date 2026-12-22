@@ -162,12 +162,12 @@ func (f *fakeNode) engineHandler() http.Handler {
 }
 
 func (f *fakeNode) daemonMux() *http.ServeMux {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/status", func(w http.ResponseWriter, _ *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		f.statusHits++
-		resp := daemon.StatusResponse{State: f.state, Model: f.model, ServedName: f.servedName, ContextSize: f.contextSize}
+	const instanceID = "engine-1"
+	status := func() daemon.StatusResponse {
+		resp := daemon.StatusResponse{
+			InstanceID: instanceID, State: f.state, Model: f.model,
+			ServedName: f.servedName, ContextSize: f.contextSize,
+		}
 		if f.state == string(daemon.StateRunning) {
 			resp.Engine = &daemon.EngineEndpoint{
 				Port:         f.enginePort,
@@ -176,7 +176,19 @@ func (f *fakeNode) daemonMux() *http.ServeMux {
 			}
 			resp.Ready = f.ready
 		}
-		json.NewEncoder(w).Encode(resp)
+		return resp
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/engines", func(w http.ResponseWriter, _ *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.statusHits++
+		json.NewEncoder(w).Encode(daemon.EngineListResponse{Instances: []daemon.StatusResponse{status()}})
+	})
+	mux.HandleFunc("GET /v1/engines/"+instanceID, func(w http.ResponseWriter, _ *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		json.NewEncoder(w).Encode(status())
 	})
 	mux.HandleFunc("/v1/start", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -212,7 +224,7 @@ func (f *fakeNode) daemonMux() *http.ServeMux {
 		delay := f.engineDelay
 		noEngine := f.noEngine
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(daemon.StatusResponse{State: f.state, Model: f.model})
+		json.NewEncoder(w).Encode(daemon.StatusResponse{InstanceID: instanceID, State: f.state, Model: f.model})
 		f.mu.Unlock()
 		if !noEngine {
 			go func() {
@@ -1334,11 +1346,13 @@ func cloudControlServer(t *testing.T, holds ...string) (url string, started func
 		// One URL answers both the status and the env read on this fake, so
 		// every reply carries the node's key the way the env endpoint does.
 		if engine == nil {
-			return `{"state":"stopped","api_key":"` + cloudPlaneKey + `"}`
+			return `{"state":"stopped","api_key":"` + cloudPlaneKey + `","engineInstances":[]}`
 		}
+		_, port, _ := net.SplitHostPort(engine.Addr().String())
 		return fmt.Sprintf(
-			`{"state":"running","runner":"llamacpp","modelId":"org/deployed","servedName":"deployed","base_url":"http://%s/v1","api_key":%q}`,
-			engine.Addr(), cloudPlaneKey)
+			`{"state":"running","runner":"llamacpp","modelId":"org/deployed","servedName":"deployed","base_url":"http://%s/v1","api_key":%q,`+
+				`"engineInstances":[{"instanceId":"engine-1","state":"running","runner":"llamacpp","model":"org/deployed","servedName":"deployed","ready":"ready","engine":{"port":%s}}]}`,
+			engine.Addr(), cloudPlaneKey, port)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {

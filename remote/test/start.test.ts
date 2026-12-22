@@ -114,14 +114,14 @@ describe('buildInferenceUserData', () => {
       // The unit sets SPINLOOP_CONFIG_DIR and the boot writes the deploy config
       // under it — the same location the daemon then reads.
       expect(data).toContain('Environment=SPINLOOP_CONFIG_DIR=/var/lib/spinloop');
-      expect(data).toContain('/var/lib/spinloop/daemon/deploy-config.json');
+      expect(data).toContain('/var/lib/spinloop/daemon/start-config.json');
       expect(data).not.toContain('/root/.config/spinloop');
     }
   });
 
   it('renders the daemon deploy config with cloud-owned settings resolved', () => {
     const data = buildInferenceUserData('prod', LLAMACPP);
-    expect(data).toContain('deploy-config.json');
+    expect(data).toContain('start-config.json');
     expect(data).toContain('"runner": "llamacpp"');
     // The synced local weights file is the model — path-shaped, so the daemon
     // builds --model rather than an HF download.

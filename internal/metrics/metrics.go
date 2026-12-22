@@ -14,9 +14,11 @@ package metrics
 // response field-for-field (minus the Lambda's transport fields), so the
 // existing `spinloop cloud metrics` formats render it unchanged.
 type Stats struct {
-	State   string `json:"state"`
-	Runner  string `json:"runner,omitempty"`
-	ModelID string `json:"modelId,omitempty"`
+	// InstanceID is the daemon engine instance, not an EC2 instance ID.
+	InstanceID string `json:"instanceId,omitempty"`
+	State      string `json:"state"`
+	Runner     string `json:"runner,omitempty"`
+	ModelID    string `json:"modelId,omitempty"`
 	// ServedName is the name the engine answers to beside the model id —
 	// mirroring daemon.StatusResponse.ServedName from the same record — so a
 	// caller resolving a stopped host's model from its metrics gets the same

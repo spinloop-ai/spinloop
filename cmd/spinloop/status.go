@@ -15,7 +15,7 @@ import (
 )
 
 func statusCmd() *cobra.Command {
-	var path, nodeName, spinloopPath string
+	var path, nodeName, spinloopPath, instanceID string
 	c := &cobra.Command{
 		Use:   "status",
 		Short: "report every engine's state",
@@ -44,7 +44,11 @@ applies to every node.`,
 			if err != nil {
 				return err
 			}
-			results := narrowedTarget(cfg, nodeName).FanOut(context.Background(), fleet.StatusCall)
+			call := fleet.StatusCall
+			if instanceID != "" {
+				call = fleet.StatusCallForInstance(instanceID)
+			}
+			results := narrowedTarget(cfg, nodeName).FanOut(context.Background(), call)
 			renderFleetStatus(os.Stdout, results)
 			return nil
 		},
@@ -52,6 +56,7 @@ applies to every node.`,
 	fs := c.Flags()
 	fs.StringVarP(&path, "fleet", "f", "", fleetFileUsage)
 	fs.StringVarP(&nodeName, "node", "n", "", nodeFlagTargetUsage)
+	fs.StringVar(&instanceID, "instance-id", "", "read one daemon engine instanceId (multiple instances otherwise require a selection)")
 	registerSpinloopEnvFlag(fs, &spinloopPath)
 	c.ValidArgsFunction = noPositionals
 	compRegister(c, "fleet", compFiles)

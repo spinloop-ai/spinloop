@@ -318,7 +318,7 @@ end, every time, with no Hugging Face dependency. The first request after a cold
 
 ```sh
 pnpm console                                 # SSM shell onto the running instance
-tail -f /var/lib/spinloop/daemon/engine.log    # engine logs (both runners)
+tail -f /var/lib/spinloop/daemon/instances/<instanceId>/engine.log    # engine logs (both runners)
 tail -f /var/log/cloud-init-output.log       # boot: s3 sync progress
 ```
 
@@ -361,7 +361,8 @@ curl "$OPENAI_BASE_URL/chat/completions" \
 
 The on-instance spinloop daemon reads its engine's request/token counters every
 15 seconds and keeps track of when the engine was last doing work, which it
-reports as `lastActiveAt` and `idleSeconds` on `/v1/status`. Every 5 minutes
+reports as `lastActiveAt` and `idleSeconds` on each instance's
+`/v1/engines/{instanceId}` status. Every 5 minutes
 the stop Lambda asks for that (via SSM) and **stops** the instance once
 `idleSeconds` passes `idleThresholdMinutes`. With defaults, expect that
 **15–20 minutes** after the last request.
@@ -421,7 +422,7 @@ coding a day lands around $90/month. Full breakdown in
 ## Operations
 
 - **Logs**: `pnpm console` (an SSM shell onto the running instance) then
-  `tail -f /var/lib/spinloop/daemon/engine.log` (the engine, both runners) or
+  `tail -f /var/lib/spinloop/daemon/instances/<instanceId>/engine.log` (one engine instance) or
   `tail -f /var/log/cloud-init-output.log` (boot / S3 sync). The engine log and
   the boot log are also shipped to CloudWatch — groups `/cloud-vm-llm/<engine>`
   and `/cloud-vm-llm/boot`, stream `<env>/<instance-id>` — so they survive the
@@ -481,12 +482,12 @@ prefix in place unused, or to re-seed it deliberately with
 
 | Want to know | Command |
 |---|---|
-| Engine state (idle/running/stopped/crashed) | `curl -s 127.0.0.1:4242/v1/status` |
-| Engine + host metrics | `curl -s 127.0.0.1:4242/v1/metrics` |
-| Follow the engine's logs | `tail -f /var/lib/spinloop/daemon/engine.log` |
-| Why it won't start | `tail -50 /var/lib/spinloop/daemon/engine.log` (or the boot log below for a pre-engine failure) |
+| Engine instances and state | `curl -s 127.0.0.1:4242/v1/engines` |
+| One instance's metrics | `curl -s 127.0.0.1:4242/v1/engines/<instanceId>/metrics` |
+| Follow an instance's logs | `tail -f /var/lib/spinloop/daemon/instances/<instanceId>/engine.log` |
+| Why it won't start | `tail -50 /var/lib/spinloop/daemon/instances/<instanceId>/engine.log` (or the boot log below for a pre-engine failure) |
 | Is it up? | `systemctl is-active spinloop-daemon` · `ss -ltn \| grep :8000` |
-| Is MTP actually working | `grep 'draft acceptance' /var/lib/spinloop/daemon/engine.log` |
+| Is MTP actually working | `grep 'draft acceptance' /var/lib/spinloop/daemon/instances/<instanceId>/engine.log` |
 | Boot / S3-sync progress | `tail -f /var/log/cloud-init-output.log` |
 | Weights pulled so far | `du -sh /opt/llm/model` |
 | GPU + driver | `nvidia-smi` |
@@ -582,7 +583,7 @@ deregister the AMIs, and delete their snapshots by hand to reclaim that storage.
   checksum mismatch.
 - **Quota errors on launch**: see the GPU quota warning above.
 - **`start` times out repeatedly**: `pnpm console` onto the instance and read
-  `tail -50 /var/lib/spinloop/daemon/engine.log` (or `/cloud-vm-llm/llamacpp` in
+  `tail -50 /var/lib/spinloop/daemon/instances/<instanceId>/engine.log` (or `/cloud-vm-llm/llamacpp` in
   CloudWatch if the instance is already gone). Known startup
   crashes, all handled for the defaults but reachable after a bump:
   - `libcudart.so.12: cannot open shared object` — the prebuilt llama.cpp

@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -116,9 +117,12 @@ type LogQuery struct {
 	Source string
 	// Since bounds how far back to read.
 	Since time.Duration
-	// Instance restricts the read to one instance id, for a node whose store
-	// holds the output of more than one.
+	// Instance restricts a cloud log-store query to one EC2 instance id.
 	Instance string
+	// EngineInstance restricts a daemon read to one daemon engine instanceId.
+	// It is deliberately separate from Instance: the two identifier spaces
+	// must never be substituted for one another.
+	EngineInstance string
 	// Limit caps the events returned, keeping the most recent.
 	Limit int
 }
@@ -207,6 +211,31 @@ type Node interface {
 	Logs(ctx context.Context, offset int64, limit int) (daemon.LogsResponse, error)
 }
 
+// InstanceNode is implemented by nodes whose daemon exposes multiple engine
+// instances. Cloud node adapters can implement it too; the EC2 identity remains
+// in InstanceReporter and is never used as a daemon instance ID.
+type InstanceNode interface {
+	Node
+	ListInstances(ctx context.Context) ([]daemon.StatusResponse, error)
+	StatusInstance(ctx context.Context, instanceID string) (daemon.StatusResponse, error)
+	MetricsInstance(ctx context.Context, instanceID string) (metrics.Stats, error)
+	LogsInstance(ctx context.Context, instanceID string, offset int64, limit int) (daemon.LogsResponse, error)
+	StopInstance(ctx context.Context, instanceID string) (daemon.StatusResponse, error)
+	StopAll(ctx context.Context) ([]daemon.StatusResponse, error)
+}
+
+// InstanceStatusReader is implemented by node adapters that can return a
+// status and its instance list from one control-plane reply. It avoids a second
+// legacy request on older cloud nodes.
+type InstanceStatusReader interface {
+	StatusWithInstances(ctx context.Context) (daemon.StatusResponse, []daemon.StatusResponse, bool, error)
+}
+
+// InstanceMetricsReader is the metrics counterpart of InstanceStatusReader.
+type InstanceMetricsReader interface {
+	MetricsWithInstances(ctx context.Context) (metrics.Stats, []daemon.StatusResponse, bool, error)
+}
+
 // daemonNode is a machine running `spinloop daemon`, reached over its control
 // API.
 type daemonNode struct {
@@ -220,8 +249,20 @@ func (n *daemonNode) Status(ctx context.Context) (daemon.StatusResponse, error) 
 	return n.client.Status(ctx)
 }
 
+func (n *daemonNode) ListInstances(ctx context.Context) ([]daemon.StatusResponse, error) {
+	return n.client.ListInstances(ctx)
+}
+
+func (n *daemonNode) StatusInstance(ctx context.Context, instanceID string) (daemon.StatusResponse, error) {
+	return n.client.StatusInstance(ctx, instanceID)
+}
+
 func (n *daemonNode) Metrics(ctx context.Context) (metrics.Stats, error) {
 	return n.client.Metrics(ctx)
+}
+
+func (n *daemonNode) MetricsInstance(ctx context.Context, instanceID string) (metrics.Stats, error) {
+	return n.client.MetricsInstance(ctx, instanceID)
 }
 
 func (n *daemonNode) Start(ctx context.Context) (daemon.StatusResponse, error) {
@@ -229,6 +270,15 @@ func (n *daemonNode) Start(ctx context.Context) (daemon.StatusResponse, error) {
 }
 
 func (n *daemonNode) StartWith(ctx context.Context, dc *inference.DeployConfig, engineKey string) (daemon.StatusResponse, error) {
+	instances, err := n.client.ListInstances(ctx)
+	if err != nil {
+		return daemon.StatusResponse{}, err
+	}
+	for _, inst := range instances {
+		if inst.State == string(daemon.StateRunning) {
+			return daemon.StatusResponse{}, conflictError(fmt.Sprintf("an engine is already running on node %q (%s); node-level start will not displace it", n.name, inst.InstanceID))
+		}
+	}
 	return n.client.StartWith(ctx, dc, engineKey)
 }
 
@@ -236,8 +286,20 @@ func (n *daemonNode) Stop(ctx context.Context) (daemon.StatusResponse, error) {
 	return n.client.Stop(ctx)
 }
 
+func (n *daemonNode) StopInstance(ctx context.Context, instanceID string) (daemon.StatusResponse, error) {
+	return n.client.StopInstance(ctx, instanceID)
+}
+
+func (n *daemonNode) StopAll(ctx context.Context) ([]daemon.StatusResponse, error) {
+	return n.client.StopAll(ctx)
+}
+
 func (n *daemonNode) Logs(ctx context.Context, offset int64, limit int) (daemon.LogsResponse, error) {
 	return n.client.Logs(ctx, offset, limit)
+}
+
+func (n *daemonNode) LogsInstance(ctx context.Context, instanceID string, offset int64, limit int) (daemon.LogsResponse, error) {
+	return n.client.LogsInstance(ctx, instanceID, offset, limit)
 }
 
 // NewNode builds the live Node for one fleet-file entry. A daemon node resolves
@@ -291,9 +353,14 @@ type NodeResult struct {
 	Err     error
 
 	// Status, Metrics and Logs hold the answer, whichever the call asked for.
-	Status  daemon.StatusResponse
-	Metrics metrics.Stats
-	Logs    daemon.LogsResponse
+	Status    daemon.StatusResponse
+	Instances []daemon.StatusResponse
+	// InstancesKnown distinguishes a successful empty instance list from a
+	// node that has no instance list at all. Gateway routing must not turn an
+	// empty list into one implicit engine.
+	InstancesKnown bool
+	Metrics        metrics.Stats
+	Logs           daemon.LogsResponse
 
 	// Cost is what this node has spent on its running session. Filled only by
 	// a call that asked for it, and only for a node that can be priced; see

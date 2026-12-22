@@ -55,26 +55,23 @@ func commandLogger(logLevel string) (*slog.Logger, error) {
 }
 
 // cmdDaemon is `spinloop daemon`: a long-lived foreground process that
-// supervises one engine and serves the control API — the API is the command's
-// whole purpose, so it is always on.
+// supervises multiple engine instances and serves the control API — the API is
+// the command's whole purpose, so it is always on.
 //
 // It is a worker: its inputs are its flags and its API, and nothing else. It
-// reads no Spinloop, no preset and no fleet file, so what a node runs is decided
-// by the client that asks rather than by whatever file the daemon happened to
-// be started next to. Nothing starts on boot either: the engine runs only when
-// a start request asks, from the config that request carries or the one stored
-// from a previous ask.
+// reads no client Spinloop, preset or fleet file. Every explicit start carries
+// its complete config. Nothing starts on boot either: each engine runs only
+// when a start request asks.
 func daemonCmd() *cobra.Command {
 	var apiAddr, apiToken, apiTokenFile, logLevel string
 	var loopback bool
 	c := &cobra.Command{
 		Use:   "daemon",
 		Short: "supervise an engine via the control API",
-		Long: `supervises an engine behind the control API (status, start, stop,
-metrics, logs): it runs at most one engine, started detached, and records
-its exit rather than restarting it. It reads no Spinloop and takes no Spinloop
-path — what an engine runs comes from a start request's deploy config or the
-stored one. spinloop serve --api runs the same API in the foreground.`,
+		Long: `supervises engine instances behind the control API (list, status,
+start, stop, metrics, logs): every start carries a complete deploy config and
+returns an instance ID. The daemon takes no Spinloop path. spinloop serve --api
+runs the same API around its one foreground engine.`,
 		Args:          cobra.ArbitraryArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -98,9 +95,8 @@ stored one. spinloop serve --api runs the same API in the foreground.`,
 func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel string, loopback bool, flags *pflag.FlagSet) error {
 	if len(args) > 0 {
 		return fmt.Errorf(
-			"spinloop daemon takes no Spinloop (got %q): it runs what a start request tells it to.\n"+
-				"Push a config with `spinloop fleet start <node>` from a machine holding the Spinloop, "+
-				"or launch through it with `spinloop harness`",
+			"spinloop daemon takes no Spinloop path (got %q): it runs what a start request tells it to.\n"+
+				"Send a complete deploy config with POST /v1/start.",
 			args[0])
 	}
 	// Whether --api-addr was typed at all, not whether it differs from the
@@ -116,9 +112,9 @@ func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel s
 	if err != nil {
 		return err
 	}
-	// The daemon reads no Spinloop, so there is no adjacent .env to consult: the
-	// level comes from the flag or the process environment, which is what a
-	// service manager sets anyway. A level that does not parse fails here —
+	// The daemon reads no Spinloop, so the level comes from the flag or process
+	// environment, which is what a service manager sets anyway. A level that does
+	// not parse fails here —
 	// before the listener opens, so nothing is served by a daemon whose logging
 	// was misconfigured.
 	logger, err := commandLogger(logLevel)
@@ -136,10 +132,9 @@ func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel s
 	if err != nil {
 		return err
 	}
-	sup := daemon.NewSupervisor(filepath.Join(stateDir, "engine.log"))
-	sup.Logger = logger
+	// The manager has no supervisor of its own: every API start creates an
+	// instance with its own supervisor and observation state.
 	d := &daemon.Daemon{
-		Sup:            sup,
 		Dir:            stateDir,
 		Collector:      &metrics.Collector{},
 		ValidateConfig: validateDeployConfig,
@@ -148,10 +143,7 @@ func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel s
 	}
 	d.BuildArgv = func(dc *inference.DeployConfig) ([]string, error) {
 		if dc == nil {
-			return nil, fmt.Errorf(
-				"nothing to serve: no deploy config has been pushed to this daemon.\n" +
-					"Send one with a start request — `spinloop harness` does it for you when its " +
-					"Spinloop names this fleet, and `spinloop fleet start <node>` reuses the last one")
+			return nil, fmt.Errorf("a deploy config is required for every engine start")
 		}
 		engine, err := engineFor(dc.Runner)
 		if err != nil {
@@ -161,10 +153,21 @@ func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel s
 		if err != nil {
 			return nil, err
 		}
-		argv = withMetricsArgs(argv, engine)
-		d.SetScrape(scrapeTargetFor(engine, "", argv))
-		d.SetEngineEndpoint(engineEndpointFor(engine, "", argv))
-		return argv, nil
+		return withMetricsArgs(argv, engine), nil
+	}
+	d.ScrapeFor = func(dc *inference.DeployConfig, argv []string) metrics.ScrapeTarget {
+		engine, err := engineFor(dc.Runner)
+		if err != nil {
+			return metrics.ScrapeTarget{}
+		}
+		return scrapeTargetFor(engine, "", argv)
+	}
+	d.EndpointFor = func(dc *inference.DeployConfig, argv []string) *daemon.EngineEndpoint {
+		engine, err := engineFor(dc.Runner)
+		if err != nil {
+			return nil
+		}
+		return engineEndpointFor(engine, "", argv)
 	}
 	d.EngineKeyArgs = engineKeyArgs
 	// Nothing starts on boot; the listener is the daemon's whole job, so a
@@ -178,16 +181,15 @@ func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel s
 	// terminal nobody is watching. (`spinloop serve`'s narration of the command
 	// it is about to run stays on stdout — that is read by a person.) The
 	// version rides the record rather than a line of its own: it is the same
-	// string /v1/status reports, so the log and the API name one build.
+	// string /v1/engines/{instanceId} reports, so the log and the API name one build.
 	logger.Info("daemon ready: nothing runs until a start request arrives",
 		slog.String("api", ln.Addr().String()),
-		slog.String("engineLog", sup.LogPath),
 		slog.String("version", d.Version))
 	go srv.Serve(ln)
 
 	// Activity sampling runs for as long as the daemon does, independently of
 	// anyone calling the API — that frequent, unprompted sampling is what
-	// makes the idle time in /v1/status trustworthy.
+	// makes the idle time in /v1/engines/{instanceId} trustworthy.
 	sampleCtx, stopSampling := context.WithCancel(context.Background())
 	go d.SampleActivity(sampleCtx)
 
@@ -196,7 +198,7 @@ func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel s
 	// launchd).
 	<-sigCh
 	stopSampling()
-	sup.Stop()
+	_, _ = d.StopAll()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	srv.Shutdown(shutdownCtx)
 	cancel()
@@ -230,9 +232,9 @@ func startSupervisedForeground(sel spinloop.Selection, spinloopPath string, engi
 	}
 	token := os.Getenv(daemon.TokenEnvVar)
 	// Resolved after the Spinloop's environment is in place, so unlike the
-	// daemon — which reads no Spinloop — SPINLOOP_LOG_LEVEL can be set in the .env
-	// beside it, exactly as the API token is. A level that does not parse fails
-	// before anything listens.
+	// daemon's startup configuration, SPINLOOP_LOG_LEVEL can be set in the .env
+	// beside the foreground Spinloop, exactly as the API token is. A level that
+	// does not parse fails before anything listens.
 	logger, err := commandLogger(logLevel)
 	if err != nil {
 		return nil, err
@@ -316,6 +318,9 @@ func startSupervisedForeground(sel spinloop.Selection, spinloopPath string, engi
 	// The engine started through the supervisor directly rather than through
 	// StartEngine, so the activity record is stamped here instead.
 	d.MarkActive()
+	// The foreground engine is the sole pre-existing instance exposed by
+	// serve --api. It cannot be created or replaced through the API.
+	d.RegisterForeground()
 	var srv *http.Server
 	if apiOn {
 		srv = &http.Server{Handler: d.Handler(token)}

@@ -47,7 +47,8 @@ export function daemonDeployConfig(
  * SPINLOOP_CONFIG_DIR to this fixed system path so the daemon's config location
  * does not depend on $HOME — a bare systemd service gets none, and the earlier
  * $HOME-based default made the daemon read a different directory than the boot
- * wrote to. The daemon's state (deploy-config.json, engine.log) lives here.
+ * wrote to. The daemon's per-instance state lives here; the boot's start config
+ * is input to an explicit start request, never a daemon fallback.
  */
 export const DAEMON_CONFIG_DIR = '/var/lib/spinloop';
 
@@ -69,8 +70,10 @@ function nudgeScript(): string {
 #!/bin/sh
 # Only a crashed engine is nudged; a deliberate stop stays stopped.
 TOKEN=$(cat ${DAEMON_TOKEN_FILE})
-curl -s --max-time 5 -H "Authorization: Bearer \$TOKEN" http://127.0.0.1:4242/v1/status | grep -q '"state":"crashed"' || exit 0
-curl -s --max-time 15 -X POST -H "Authorization: Bearer \$TOKEN" http://127.0.0.1:4242/v1/start
+STATUS=$(curl -s --max-time 5 -H "Authorization: Bearer \$TOKEN" http://127.0.0.1:4242/v1/engines) || exit 0
+printf '%s' "\$STATUS" | grep -q '"state":"crashed"' || exit 0
+printf '%s' "\$STATUS" | grep -q '"state":"running"' && exit 0
+curl -s --max-time 15 -X POST -H "Authorization: Bearer \$TOKEN" -H "Content-Type: application/json" --data-binary @${DAEMON_CONFIG_DIR}/daemon/start-config.json http://127.0.0.1:4242/v1/start
 NUDGE
 chmod 0755 /usr/local/bin/spinloop-nudge
 `;
@@ -93,10 +96,10 @@ chmod 0755 /usr/local/bin/spinloop-nudge
  */
 export function daemonBoot(deployConfigJson: string, unitExtra: string): string {
   return `mkdir -p ${DAEMON_CONFIG_DIR}/daemon
-cat >${DAEMON_CONFIG_DIR}/daemon/deploy-config.json <<'DEPLOYCONFIG'
+cat >${DAEMON_CONFIG_DIR}/daemon/start-config.json <<'DEPLOYCONFIG'
 ${deployConfigJson}
 DEPLOYCONFIG
-chmod 600 ${DAEMON_CONFIG_DIR}/daemon/deploy-config.json
+chmod 600 ${DAEMON_CONFIG_DIR}/daemon/start-config.json
 
 # The daemon's bearer token: the boot fetches it from the environment's
 # daemon-token secret (the secrets step above) and writes it root-only, so the

@@ -20,6 +20,7 @@ import (
 // from it, rather than each assembling the same facts by hand.
 type statusFact struct {
 	State         string
+	InstanceID    string
 	Model         string
 	Runner        string
 	Version       string
@@ -47,8 +48,15 @@ type statusFact struct {
 // its lines.
 func (f statusFact) servingText() string {
 	var serving string
+	if f.InstanceID != "" {
+		serving = f.InstanceID
+	}
 	if f.Model != "" {
-		serving = f.Model
+		if serving == "" {
+			serving = f.Model
+		} else {
+			serving += "  " + f.Model
+		}
 	}
 	if f.Runner != "" {
 		if serving == "" {

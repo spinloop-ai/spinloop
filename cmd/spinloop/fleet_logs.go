@@ -59,7 +59,7 @@ func runLogs(target fleetTarget, q fleet.LogQuery, follow bool, limit int, forma
 	}
 
 	if follow {
-		return followFleetLogs(cfg, limit, format)
+		return followFleetLogs(cfg, limit, format, q.EngineInstance)
 	}
 	return runFleetLogsOnce(context.Background(), cfg, q, limit, format, os.Stdout)
 }
@@ -184,17 +184,21 @@ func lastLines(s string, n int) string {
 // followFleetLogs prints each node's backlog, then whatever those nodes append.
 // Every node carries its own cursor: each log is its own file with its own
 // position, so there is no fleet-wide offset to hold.
-func followFleetLogs(cfg *fleet.Config, limit int, format string) error {
+func followFleetLogs(cfg *fleet.Config, limit int, format string, instanceID ...string) error {
 	return followUntilInterrupted(func(ctx context.Context) error {
-		return followFleetLogsLoop(ctx, cfg, limit, format, os.Stdout)
+		return followFleetLogsLoop(ctx, cfg, limit, format, os.Stdout, instanceID...)
 	})
 }
 
 // followFleetLogsLoop is the polling itself, with the interrupt wiring left to
 // its caller so it can be driven directly.
 func followFleetLogsLoop(ctx context.Context, cfg *fleet.Config, limit int,
-	format string, w io.Writer) error {
+	format string, w io.Writer, instanceID ...string) error {
 	offsets := map[string]int64{}
+	selected := ""
+	if len(instanceID) > 0 {
+		selected = instanceID[0]
+	}
 	// Labelling is decided across the session, not per poll: once two nodes
 	// have spoken the prefix stays, so a quiet poll does not silently drop it.
 	spoken := map[string]bool{}
@@ -203,7 +207,11 @@ func followFleetLogsLoop(ctx context.Context, cfg *fleet.Config, limit int,
 		if first {
 			budget = limit * bytesPerLineGuess
 		}
-		results := cfg.FanOut(ctx, fleet.LogsCall(offsets, budget))
+		call := fleet.LogsCall(offsets, budget)
+		if selected != "" {
+			call = fleet.LogsCallForInstance(selected, offsets, budget)
+		}
+		results := cfg.FanOut(ctx, call)
 		if ctx.Err() != nil {
 			return nil
 		}

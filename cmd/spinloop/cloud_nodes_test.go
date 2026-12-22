@@ -66,7 +66,7 @@ func stateServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"state":"running","healthy":true}`))
+		w.Write([]byte(legacyCloudFixture(t, `{"state":"running","healthy":true}`, true)))
 	}))
 }
 

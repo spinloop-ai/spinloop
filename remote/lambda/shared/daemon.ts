@@ -18,11 +18,12 @@ import type { CpuStat, GpuStat, HistorySample, MemoryStat, TokenStats } from './
 export const DAEMON_API_PORT = 4242;
 
 /**
- * The daemon's /v1/metrics reply — the same stats dialect the Go formatters
+ * One daemon engine's /v1/engines/{instanceId}/metrics reply — the same stats dialect the Go formatters
  * render (spinloop's internal/metrics.Stats), minus what only the control
  * plane knows (environment, instance id/type).
  */
 export interface DaemonMetrics {
+  instanceId?: string;
   state: string;
   runner?: string;
   modelId?: string;
@@ -64,7 +65,7 @@ export interface DaemonMetrics {
   promptEtaSeconds?: number;
   errors?: string[];
   /**
-   * The same activity pair `/v1/status` reports, from the same record on the
+   * The same activity pair the instance status route reports, from the same record on the
    * instance. Present whatever the engine's state — a stopped engine still
    * says when it last worked — and absent until an engine has run.
    * `idleSeconds` is absent at zero too, so gate on `lastActiveAt`.
@@ -74,7 +75,7 @@ export interface DaemonMetrics {
 }
 
 /**
- * The daemon's /v1/status reply (spinloop's internal/daemon.StatusResponse).
+ * One daemon engine's instance status reply (spinloop's internal/daemon.StatusResponse).
  * `lastActiveAt` and `idleSeconds` are the daemon's own answer to "has this
  * engine been working?", derived on the instance from counters it samples
  * every few seconds — which is why the idle check reads this rather than
@@ -82,6 +83,7 @@ export interface DaemonMetrics {
  * until an engine has run.
  */
 export interface DaemonStatus {
+  instanceId?: string;
   state: string;
   runner?: string;
   model?: string;
@@ -90,12 +92,35 @@ export interface DaemonStatus {
    * deploy named it. Absent when the deploy gave the engine no other name.
    */
   servedName?: string;
+  contextSize?: number;
   uptimeSeconds?: number;
   logPath?: string;
   lastActiveAt?: string;
   idleSeconds?: number;
   /** The spinloop binary's build-time version string, reported by the daemon. */
   version?: string;
+  /** The running engine's endpoint, never its credentials. */
+  engine?: {
+    host?: string;
+    port: number;
+    path?: string;
+    loopbackOnly?: boolean;
+    requiresKey?: boolean;
+  };
+}
+
+/** One instance's bounded log reply. */
+export interface DaemonLogs {
+  content?: string;
+  nextOffset?: number;
+  size?: number;
+  missing?: boolean;
+  staleOffset?: boolean;
+}
+
+/** A daemon engine status together with its own metrics, for cloud relays. */
+export interface DaemonEngineReading extends DaemonStatus {
+  metrics?: DaemonMetrics | null;
 }
 
 /**
@@ -155,36 +180,134 @@ export class DaemonClient {
     this.timeoutMs = options.timeoutMs ?? 10_000;
   }
 
-  /** Fetch the daemon's collected metrics. Null when it cannot be reached or answers unrecognisably. */
-  async metrics(): Promise<DaemonMetrics | null> {
+  /** List every daemon engine instance. Null when the API cannot be read. */
+  async engines(): Promise<DaemonStatus[] | null> {
     try {
-      const res = await this.fetch('/v1/metrics');
+      const res = await this.fetch('/v1/engines');
       if (!res.ok) {
         return null;
       }
-      return parseDaemonMetrics(await res.text());
+      const body = JSON.parse(await res.text()) as { instances?: DaemonStatus[] };
+      if (!Array.isArray(body.instances)) {
+        return null;
+      }
+      const ids = new Set<string>();
+      for (const engine of body.instances) {
+        if (!engine.instanceId?.trim() || ids.has(engine.instanceId)) {
+          return null;
+        }
+        ids.add(engine.instanceId);
+      }
+      return body.instances;
     } catch {
       return null;
     }
   }
 
-  /** Fetch the daemon's status — the idle check's source. Null on the same terms as metrics. */
-  async status(): Promise<DaemonStatus | null> {
+  /** Fetch metrics for one explicit instance, or the sole instance. Multiple instances are ambiguous. */
+  async metrics(instanceId?: string): Promise<DaemonMetrics | null> {
     try {
-      const res = await this.fetch('/v1/status');
+      if (instanceId === undefined) {
+        const instances = await this.engines();
+        if (instances?.length !== 1) {
+          return null;
+        }
+        instanceId = instances[0].instanceId;
+      }
+      if (!instanceId?.trim()) {
+        return null;
+      }
+      const path = `/v1/engines/${encodeURIComponent(instanceId)}/metrics`;
+      const res = await this.fetch(path);
       if (!res.ok) {
         return null;
       }
-      return parseDaemonStatus(await res.text());
+      const metrics = parseDaemonMetrics(await res.text());
+      if (!metrics || (metrics.instanceId !== undefined && metrics.instanceId !== instanceId)) {
+        return null;
+      }
+      return metrics;
     } catch {
       return null;
     }
   }
 
-  /** Ask the daemon to stop its engine. True when the daemon answered at all — a refused stop is still a delivered request. */
-  async stop(): Promise<boolean> {
+  /** Fetch one instance's status, or the sole instance. Multiple instances are ambiguous. */
+  async status(instanceId?: string): Promise<DaemonStatus | null> {
     try {
-      await this.fetch('/v1/stop', { method: 'POST' });
+      if (instanceId === undefined) {
+        const instances = await this.engines();
+        return instances?.length === 1 ? instances[0] : null;
+      }
+      if (!instanceId.trim()) {
+        return null;
+      }
+      const path = `/v1/engines/${encodeURIComponent(instanceId)}`;
+      const res = await this.fetch(path);
+      if (!res.ok) {
+        return null;
+      }
+      const status = parseDaemonStatus(await res.text());
+      if (!status || (status.instanceId !== undefined && status.instanceId !== instanceId)) {
+        return null;
+      }
+      return status;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Read one explicit instance's bounded log slice. */
+  async logs(instanceId: string, offset?: number, limit?: number): Promise<DaemonLogs | null> {
+    if (!instanceId.trim()) {
+      return null;
+    }
+    try {
+      const query = new URLSearchParams();
+      if (offset !== undefined) {
+        query.set('offset', String(offset));
+      }
+      if (limit !== undefined) {
+        query.set('limit', String(limit));
+      }
+      const suffix = query.size > 0 ? `?${query.toString()}` : '';
+      const path = `/v1/engines/${encodeURIComponent(instanceId)}/logs${suffix}`;
+      const res = await this.fetch(path);
+      if (!res.ok) {
+        return null;
+      }
+      const body = JSON.parse(await res.text()) as DaemonLogs;
+      return typeof body === 'object' && body !== null ? body : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Stop one explicit instance. An empty ID is rejected without a request. */
+  async stop(instanceId: string): Promise<boolean> {
+    if (!instanceId.trim()) {
+      return false;
+    }
+    try {
+      await this.fetch('/v1/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ instanceId }),
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Explicitly stop every instance on the node. */
+  async stopAll(): Promise<boolean> {
+    try {
+      await this.fetch('/v1/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ all: true }),
+      });
       return true;
     } catch {
       return false;

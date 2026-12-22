@@ -114,6 +114,30 @@ async function manualStop(event: LambdaFunctionURLEvent): Promise<LambdaFunction
     ]);
     return jsonResponse(200, { state: instance?.state ?? 'stopped', environment: env });
   }
+  // Fleet clients can stop daemon engines without stopping the EC2 host. This
+  // is a separate, explicit operation from the node's graceful EC2 shutdown;
+  // `engineInstanceId` is never populated with the EC2 instance ID.
+  const daemonStop = event.queryStringParameters?.daemonStop;
+  if (daemonStop === 'instance' || daemonStop === 'all') {
+    const daemonInstance = event.queryStringParameters?.daemonInstance;
+    if (daemonStop === 'instance' && !daemonInstance?.trim()) {
+      return jsonResponse(400, { error: 'daemonInstance is required for a targeted daemon stop' });
+    }
+    const host = await findManagedInstance(TAG_KEY, TAG_VALUE, [
+      { Name: `tag:${ENV_TAG_KEY}`, Values: [env] },
+    ]);
+    if (!host || host.state !== 'running') {
+      return jsonResponse(404, { error: 'the cloud host is not running' });
+    }
+    const client = await daemonClient(env, host);
+    const stopped = daemonStop === 'all'
+      ? await (client?.stopAll() ?? Promise.resolve(false))
+      : await (client?.stop(daemonInstance!) ?? Promise.resolve(false));
+    return jsonResponse(200, {
+      engineInstanceId: daemonStop === 'instance' ? daemonInstance : null,
+      stopped,
+    });
+  }
   const force = event.queryStringParameters?.force === 'true';
   if (event.queryStringParameters?.action === 'undeploy') {
     return undeployEnvironment(env, event.queryStringParameters?.dryRun === 'true');

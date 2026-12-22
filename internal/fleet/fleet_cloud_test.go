@@ -13,7 +13,7 @@ import (
 // observed through the regular fan-out, its endpoints resolved from the control
 // plane the caller's credentials reach.
 func TestFanOutLoadsARemoteNodeFromTheFile(t *testing.T) {
-	stubPlane(t, controlAnswers(`{"state":"running","healthy":true}`, http.StatusOK), "prod")
+	stubPlane(t, controlAnswers(`{"state":"running","healthy":true,"engineInstances":[{"instanceId":"engine-1","state":"running"}]}`, http.StatusOK), "prod")
 
 	path := writeFleet(t, "nodes:\n  - name: prod\n    kind: cloud\n", "")
 	cfg, err := Load(path)
@@ -59,7 +59,7 @@ func TestFanOutCloudsANUnregisteredEnvAsAConfigError(t *testing.T) {
 // so the same file drives a cloud node whoever deployed it: the plane's
 // record of another deployer's node builds the same node here.
 func TestFanOutDrivesAnotherDeployersCloudNode(t *testing.T) {
-	stubPlaneNodes(t, controlAnswers(`{"state":"running","healthy":true}`, http.StatusOK),
+	stubPlaneNodes(t, controlAnswers(`{"state":"running","healthy":true,"engineInstances":[{"instanceId":"engine-1","state":"running"}]}`, http.StatusOK),
 		[]cloud.Node{{Name: "prod", DeployedBy: "colleague", State: "running"}})
 
 	path := writeFleet(t, "nodes:\n  - name: prod\n    kind: cloud\n", "")
@@ -100,7 +100,7 @@ func TestFanOutReportsAnUnreadablePlaneAsOneRow(t *testing.T) {
 // A fleet file that mixes a local daemon node and a cloud node is
 // observed through the one fan-out, in file order, as the same kind of row.
 func TestFanOutOverAMixedFile(t *testing.T) {
-	stubPlane(t, controlAnswers(`{"state":"running","healthy":true}`, http.StatusOK), "prod")
+	stubPlane(t, controlAnswers(`{"state":"running","healthy":true,"engineInstances":[{"instanceId":"engine-1","state":"running"}]}`, http.StatusOK), "prod")
 
 	// A daemon node, built the way the daemon tests build it.
 	cfg := fleetFor(t, stubDaemon(t, "", "running"), "")

@@ -55,7 +55,7 @@ func TestCloudMetricsBarKeepsOnTheActiveLine(t *testing.T) {
 		"lastActiveAt": "2025-12-31T23:58:15Z",
 		"idleSeconds": 125,
 		"retainUntil": "`+deadline+`"
-	}`)
+	}`, true)
 
 	out := captureStdout(t, func() {
 		if err := cmdMetrics([]string{"--node", "default", "--format=bar"}); err != nil {
@@ -86,7 +86,7 @@ func TestCloudMetricsTableKeepsOnTheActiveRow(t *testing.T) {
 		"lastActiveAt": "2025-12-31T23:58:15Z",
 		"idleSeconds": 125,
 		"retainUntil": "`+deadline+`"
-	}`)
+	}`, true)
 
 	out := captureStdout(t, func() {
 		if err := cmdMetrics([]string{"--node", "default", "--format=table"}); err != nil {
@@ -121,7 +121,7 @@ func TestKeepDurationRendersRelatively(t *testing.T) {
 				"runner": "llamacpp",
 				"modelId": "unsloth/Qwen3.6-27B",
 				"retainUntil": "`+deadline+`"
-			}`)
+			}`, false)
 			out := captureStdout(t, func() {
 				if err := cmdMetrics([]string{"--node", "default", "--format=bar"}); err != nil {
 					t.Fatalf("cmdMetrics: %v", err)
@@ -147,7 +147,7 @@ func TestCloudMetricsStoppedKeptStillShowsKeep(t *testing.T) {
 				"runner": "llamacpp",
 				"modelId": "unsloth/Qwen3.6-27B",
 				"retainUntil": "`+deadline+`"
-			}`)
+			}`, false)
 			out := captureStdout(t, func() {
 				if err := cmdMetrics([]string{"--node", "default", "--format=" + format}); err != nil {
 					t.Fatalf("cmdMetrics: %v", err)
@@ -171,7 +171,7 @@ func TestCloudMetricsOmitsKeepWhenAbsent(t *testing.T) {
 				"cpu": {"utilization": 24},
 				"lastActiveAt": "2025-12-31T23:58:15Z",
 				"idleSeconds": 125
-			}`)
+			}`, true)
 			out := captureStdout(t, func() {
 				if err := cmdMetrics([]string{"--node", "default", "--format=" + format}); err != nil {
 					t.Fatalf("cmdMetrics: %v", err)

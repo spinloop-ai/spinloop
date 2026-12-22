@@ -76,7 +76,7 @@ func stubPlaneCounting(t *testing.T, nodes []cloud.Node, reads *int) string {
 			json.NewEncoder(w).Encode(map[string]any{"nodes": nodes})
 			return
 		}
-		w.Write([]byte(`{"state":"running","healthy":true}`))
+		w.Write([]byte(`{"state":"running","healthy":true,"engineInstances":[{"instanceId":"engine-1","state":"running"}]}`))
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)

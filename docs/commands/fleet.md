@@ -327,7 +327,7 @@ spinloop logs --limit 500  # more backlog per node
 ```
 
 Each node's daemon captures its engine's stdout and stderr to a file, and
-serves a slice of it over [`GET /v1/logs`](../http-api.md). Reading is safe, so
+serves a slice of it over [`GET /v1/engines/{instanceId}/logs`](../http-api.md). Reading is safe, so
 unlike `start` and `stop` this fans out across the whole fleet by default;
 naming a node narrows it to one.
 

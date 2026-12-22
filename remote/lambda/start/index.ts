@@ -358,10 +358,11 @@ async function status(env: string): Promise<LambdaFunctionURLResult> {
   // waiting for a box, and this branch should cost the slowest of these calls
   // rather than their sum. The model facts come from the deploy config — the
   // same source the stats reply reads — and the activity from the daemon.
-  const [healthy, activity, deploy] = await Promise.all([
+  const [healthy, activity, deploy, engines] = await Promise.all([
     checkHealth(instance),
     readDaemonActivity(client),
     readDeployFacts(env),
+    client?.engines() ?? Promise.resolve(null),
   ]);
   const result: Record<string, unknown> = {
     state: stopping ? 'stopping' : 'running',
@@ -372,6 +373,7 @@ async function status(env: string): Promise<LambdaFunctionURLResult> {
     ...lifecycle,
     ...deploy,
     ...activity,
+    ...(engines ? { engineInstances: engines } : {}),
   };
   if (instance.privateIp) {
     result.private_ip = instance.privateIp;
@@ -958,12 +960,40 @@ async function wakeLocked(
   }
 
   // The control plane owns the engine's start on every path — a fresh boot
-  // and a re-wake alike; the boot's own user data starts nothing. The start
-  // carries the deploy config as its body, so it always names the exact
-  // config the daemon runs. The daemon's /v1/start is idempotent (it refuses
-  // with 409 when one already runs), so this is harmless wherever an engine
-  // is already up.
-  if (!(await startEngineDaemon(client, startBody(deployConfig)))) {
+  // and a re-wake alike; the boot's own user data starts nothing. Check a
+  // new-style instance list before asking for another engine: a running
+  // different model is a conflict, never something to displace implicitly.
+  const engines = client ? await client.engines() : null;
+  if (!engines) {
+    return jsonResponse(502, {
+      state: 'daemon-unavailable',
+      environment: env,
+      instance_id: instanceId,
+      message: 'the daemon instance list could not be read; refusing to start blindly because an existing engine might be displaced',
+    });
+  }
+  const running = engines.filter((engine) => engine.state === 'running');
+  const desired = JSON.parse(startBody(deployConfig)) as {
+    runner: string;
+    modelId: string;
+    servedModelName?: string;
+    contextSize?: number;
+  };
+  const matchingRunning = running.length === 1 &&
+    running[0].runner === desired.runner &&
+    running[0].model === desired.modelId &&
+    (running[0].servedName ?? '') === (desired.servedModelName ?? '') &&
+    (running[0].contextSize ?? 0) === (desired.contextSize ?? 0);
+  if (running.length > 0 && !matchingRunning) {
+    return jsonResponse(409, {
+      state: 'conflict',
+      environment: env,
+      instance_id: instanceId,
+      engineInstanceIds: running.map((engine) => engine.instanceId),
+      message: 'a running daemon engine is already serving another config; stop it or choose another node — it will not be displaced',
+    });
+  }
+  if (running.length === 0 && !(await startEngineDaemon(client, startBody(deployConfig)))) {
     console.log(
       JSON.stringify({ phase: 'engine-start', environment: env, instanceId, warning: 'daemon did not answer a start request' }),
     );
@@ -1304,7 +1334,7 @@ async function daemonAnswers(client: DaemonClient | null): Promise<boolean> {
     return false;
   }
   try {
-    return (await client.status()) !== null;
+    return (await client.engines()) !== null;
   } catch {
     return false;
   }

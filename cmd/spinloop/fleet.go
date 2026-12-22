@@ -79,6 +79,13 @@ func fleetRow(r fleet.NodeResult) (state, serving string) {
 	if !r.OK() {
 		return string(r.Outcome), r.Detail()
 	}
+	if r.Status.State == "ambiguous" && len(r.Instances) > 0 {
+		ids := make([]string, 0, len(r.Instances))
+		for _, inst := range r.Instances {
+			ids = append(ids, inst.InstanceID)
+		}
+		return "ambiguous", "choose instanceId: " + strings.Join(ids, ", ")
+	}
 	// The shared facts come from the same source the cloud status view reads,
 	// so the two cannot word or compute them differently.
 	// A node that runs on an instance reports its release outside the status
@@ -90,6 +97,7 @@ func fleetRow(r fleet.NodeResult) (state, serving string) {
 	}
 	f := statusFact{
 		State:         r.Status.State,
+		InstanceID:    r.Status.InstanceID,
 		Model:         r.Status.Model,
 		Runner:        r.Status.Runner,
 		Version:       version,
@@ -222,6 +230,7 @@ func renderMetricsHeader(w io.Writer, r fleet.NodeResult, format string) {
 		fmt.Fprintf(w, "node:         %s\n", r.Name)
 		fmt.Fprintf(w, "state:        %s\n", stats.State)
 		for _, line := range []struct{ label, value string }{
+			{"engineInstance", stats.InstanceID},
 			{"instance", r.Instance.ID},
 			{"instanceType", r.Instance.Type},
 			{"runner", stats.Runner},
@@ -239,7 +248,7 @@ func renderMetricsHeader(w io.Writer, r fleet.NodeResult, format string) {
 		return
 	}
 	fmt.Fprintf(w, "%s  %s", r.Name, stats.State)
-	for _, v := range []string{r.Instance.Type, stats.ModelID, r.Instance.Version} {
+	for _, v := range []string{stats.InstanceID, r.Instance.Type, stats.ModelID, r.Instance.Version} {
 		if v != "" {
 			fmt.Fprintf(w, "  %s", v)
 		}
@@ -361,9 +370,10 @@ func fleetStartCmd() *cobra.Command {
 // its target selection is shared with start.
 func fleetStopCmd() *cobra.Command {
 	var (
-		path     string
-		nodeName string
-		all      bool
+		path       string
+		nodeName   string
+		all        bool
+		instanceID string
 	)
 	c := &cobra.Command{
 		Use:           "stop",
@@ -373,11 +383,22 @@ func fleetStopCmd() *cobra.Command {
 		SilenceUsage:  true,
 		RunE: func(c *cobra.Command, args []string) error {
 			resolve(c)
+			if instanceID != "" && (all || len(args) > 1 || (nodeName == "" && len(args) == 0)) {
+				return fmt.Errorf("--instance-id requires exactly one node; use --node or one node name, not --all")
+			}
 			cfg, err := resolveFleetTarget(c.Context(), fleetTarget{nodeName: nodeName, fleetPath: resolvedFleetFile()})
 			if err != nil {
 				return err
 			}
 			call := func(ctx context.Context, n fleet.Node) fleet.NodeResult {
+				if instanceID != "" {
+					in, ok := n.(fleet.InstanceNode)
+					if !ok {
+						return fleet.Result(n.Name(), fmt.Errorf("node %q does not expose daemon engine instances", n.Name()), daemon.StatusResponse{})
+					}
+					status, err := in.StopInstance(ctx, instanceID)
+					return fleet.Result(n.Name(), err, status)
+				}
 				status, err := n.Stop(ctx)
 				return fleet.Result(n.Name(), err, status)
 			}
@@ -388,6 +409,7 @@ func fleetStopCmd() *cobra.Command {
 	fs.StringVarP(&path, "fleet", "f", "", fleetFileUsage)
 	fs.StringVarP(&nodeName, "node", "n", "", nodeFlagTargetUsage)
 	fs.BoolVar(&all, "all", false, "stop every node in the fleet")
+	fs.StringVar(&instanceID, "instance-id", "", "stop one daemon engine instanceId instead of the whole node")
 	c.ValidArgsFunction = noPositionals
 	compRegister(c, "fleet", compFiles)
 	compRegister(c, "node", compNodes)

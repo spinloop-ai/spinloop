@@ -295,12 +295,15 @@ describe('idle sweep (stop running instance)', () => {
     // The daemon reports 20 minutes idle.
     fetchMock.mockImplementation(async (url: string | URL) => {
       const u = String(url);
-      if (u.endsWith('/v1/status')) {
+      if (u.endsWith('/v1/engines')) {
         return new Response(
           JSON.stringify({
-            state: 'running',
-            lastActiveAt: new Date(Date.now() - 20 * 60 * 1000).toISOString(),
-            idleSeconds: 1200,
+            instances: [{
+              instanceId: 'engine-1',
+              state: 'running',
+              lastActiveAt: new Date(Date.now() - 20 * 60 * 1000).toISOString(),
+              idleSeconds: 1200,
+            }],
           }),
           { status: 200 },
         );

@@ -169,10 +169,10 @@ describe('a boot that died is reported, not waited out', () => {
     let daemonLooks = 0;
     fetchMock.mockImplementation(async (url: string | URL) => {
       const u = String(url);
-      if (u.endsWith('/v1/status')) {
+      if (u.endsWith('/v1/engines')) {
         daemonLooks += 1;
         if (daemonLooks > 1) {
-          return new Response(JSON.stringify({ state: 'running' }), { status: 200 });
+          return new Response(JSON.stringify({ instances: [] }), { status: 200 });
         }
         throw new Error('connection refused');
       }
@@ -202,10 +202,10 @@ describe('a boot that died is reported, not waited out', () => {
     let daemonLooks = 0;
     fetchMock.mockImplementation(async (url: string | URL) => {
       const u = String(url);
-      if (u.endsWith('/v1/status')) {
+      if (u.endsWith('/v1/engines')) {
         daemonLooks += 1;
         if (daemonLooks > 1) {
-          return new Response(JSON.stringify({ state: 'running' }), { status: 200 });
+          return new Response(JSON.stringify({ instances: [] }), { status: 200 });
         }
         throw new Error('connection refused');
       }

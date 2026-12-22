@@ -10,8 +10,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-
-	"github.com/spinloop-ai/spinloop/internal/inference"
 )
 
 // TokenEnvVar names the environment variable carrying the control API's
@@ -71,126 +69,203 @@ func loopbackAddr(addr string) bool {
 // Route names one endpoint of the control API: the ServeMux pattern it is
 // registered under, and the OpenAPI schema its success reply carries.
 type Route struct {
-	// Pattern is the Go 1.22 method pattern, e.g. "GET /v1/status".
-	Pattern string
-	// ResponseSchema names this route's success reply in docs/openapi.yaml.
+	Pattern        string
 	ResponseSchema string
 }
 
 // Routes is the control API's surface, in one list. Handler registers from it
-// and the OpenAPI drift test checks docs/openapi.yaml against it, so the mux,
-// the spec and this list cannot disagree — a ServeMux cannot enumerate its own
-// patterns, which is why the list exists at all. Adding an endpoint means
-// adding a line here, a handler in Handler, and a path in the spec; leaving any
-// of the three out fails the test.
+// and the OpenAPI drift test checks docs/openapi.yaml against it.
 func Routes() []Route {
 	return []Route{
-		{"GET /v1/status", "StatusResponse"},
+		{"GET /v1/engines", "EngineListResponse"},
+		{"GET /v1/engines/{instanceId}", "StatusResponse"},
+		{"GET /v1/engines/{instanceId}/metrics", "Stats"},
+		{"GET /v1/engines/{instanceId}/logs", "LogsResponse"},
 		{"POST /v1/start", "StatusResponse"},
-		{"POST /v1/stop", "StatusResponse"},
-		{"GET /v1/metrics", "Stats"},
-		{"GET /v1/logs", "LogsResponse"},
-		{"PUT /v1/deploy-config", "Message"},
+		{"POST /v1/stop", "StopResponse"},
 	}
 }
 
-// Handler builds the control API: status, start, stop, metrics, logs, and
-// deploy config, all JSON, all behind the bearer token (when one is set), and
-// all summarised to the daemon's logger. This is the one place both API hosts
-// — `spinloop daemon` and `spinloop serve --api` — build their handler, so what is
-// wrapped here covers both with no per-command wiring.
+// Handler builds the instance-scoped control API. The old singular and global
+// routes are deliberately not registered; a small JSON 404 explains their
+// replacement without keeping global deploy-config semantics alive.
 func (d *Daemon) Handler(token string) http.Handler {
 	handlers := map[string]http.HandlerFunc{
-		"GET /v1/status":        d.handleStatus,
-		"POST /v1/start":        d.handleStart,
-		"POST /v1/stop":         d.handleStop,
-		"GET /v1/metrics":       d.handleMetrics,
-		"GET /v1/logs":          d.handleLogs,
-		"PUT /v1/deploy-config": d.handleDeployConfig,
+		"GET /v1/engines":                      d.handleEngines,
+		"GET /v1/engines/{instanceId}":         d.handleInstanceStatus,
+		"GET /v1/engines/{instanceId}/metrics": d.handleInstanceMetrics,
+		"GET /v1/engines/{instanceId}/logs":    d.handleInstanceLogs,
+		"POST /v1/start":                       d.handleStart,
+		"POST /v1/stop":                        d.handleStop,
 	}
 	mux := http.NewServeMux()
 	for _, route := range Routes() {
 		handler, ok := handlers[route.Pattern]
 		if !ok {
-			// Routes() and the table above are edited together; a mismatch is
-			// a programming error, not a runtime condition.
 			panic("daemon: no handler for route " + route.Pattern)
 		}
 		mux.HandleFunc(route.Pattern, handler)
 	}
-	// The summariser is outermost, so a 401 from the auth layer and a 404 from
-	// the mux are both recorded.
-	return summarize(d.Logger, authenticated(token, mux))
+	withRetiredRouteGuidance := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/status", "/v1/metrics", "/v1/logs", "/v1/deploy-config":
+			writeError(w, http.StatusNotFound, fmt.Errorf("this route was retired in the multi-engine API; use GET /v1/engines and /v1/engines/{instanceId}"))
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+	// The summariser is outermost, so authentication failures and retired-route
+	// responses are recorded as well as ordinary requests.
+	return summarize(d.Logger, authenticated(token, withRetiredRouteGuidance))
 }
 
-func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, d.Status())
+func (d *Daemon) handleEngines(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, d.ListInstances())
+}
+
+func (d *Daemon) handleInstanceStatus(w http.ResponseWriter, r *http.Request) {
+	status, err := d.StatusFor(r.PathValue("instanceId"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+const maxAPIRequestBytes = 1 << 20
+
+// readAPIRequestBody reads a complete bounded body. LimitReader alone would
+// silently truncate at the limit: a valid JSON value at the truncation point
+// could then hide another target beyond it. The extra byte makes overflow
+// observable before any JSON decoding or instance operation.
+func readAPIRequestBody(r *http.Request) ([]byte, error) {
+	if r.Body == nil {
+		return nil, nil
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxAPIRequestBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxAPIRequestBytes {
+		return nil, fmt.Errorf("request body exceeds the %d-byte limit", maxAPIRequestBytes)
+	}
+	return body, nil
+}
+
+// decodeAPIJSON accepts exactly one JSON value. Decoding a second value also
+// rejects trailing garbage, rather than relying on a caller to remember to
+// check for EOF after the first Decode.
+func decodeAPIJSON(body []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("request body must contain exactly one JSON value")
+		}
+		return fmt.Errorf("invalid trailing data: %w", err)
+	}
+	return nil
 }
 
 func (d *Daemon) handleStart(w http.ResponseWriter, r *http.Request) {
-	// A start may carry its own deploy config: push-then-start in one
-	// call. The already-running check comes first so a 409 stores
-	// nothing.
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	body, err := readAPIRequestBody(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if len(bytes.TrimSpace(body)) > 0 {
-		if state, engine, _ := d.Sup.Status(); state == StateRunning {
-			writeError(w, http.StatusConflict,
-				fmt.Errorf("an engine is already running (%s); stop it first", engine))
-			return
-		}
-		var req StartRequest
-		if err := json.Unmarshal(body, &req); err != nil {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("decoding deploy config: %w", err))
-			return
-		}
-		if err := d.Push(req.DeployConfig); err != nil {
-			// The key is deliberately not stored here: a refused start
-			// changes nothing, config or credential.
-			writeError(w, http.StatusBadRequest, err)
-			return
-		}
-		// The key travels with the config it arrived with, so a config
-		// carrying none opens the engine rather than silently inheriting
-		// the last key.
-		if err := d.SetEngineKey(req.EngineAPIKey); err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-	}
-	if err := d.StartEngine(); err != nil {
-		status := http.StatusBadRequest
-		if state, _, _ := d.Sup.Status(); state == StateRunning {
-			status = http.StatusConflict
-		}
-		writeError(w, status, err)
+	if len(bytes.TrimSpace(body)) == 0 {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("request body must contain a deploy config (runner and modelId); no stored config fallback is available"))
 		return
 	}
-	writeJSON(w, http.StatusOK, d.Status())
+	var req StartRequest
+	if err := decodeAPIJSON(body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("decoding deploy config: %w", err))
+		return
+	}
+	status, err := d.StartInstance(req)
+	if err != nil {
+		statusCode := http.StatusBadRequest
+		message := err.Error()
+		if d.isForeground() || strings.Contains(strings.ToLower(message), "already running") || strings.Contains(strings.ToLower(message), "foreground engine") {
+			statusCode = http.StatusConflict
+		}
+		writeError(w, statusCode, fmt.Errorf("%s", message))
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
 }
 
 func (d *Daemon) handleStop(w http.ResponseWriter, r *http.Request) {
-	if err := d.Sup.Stop(); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+	body, err := readAPIRequestBody(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, d.Status())
+	if len(bytes.TrimSpace(body)) == 0 {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("stop requires exactly one of instanceId or {\"all\":true}; refusing to stop by default"))
+		return
+	}
+	var req StopRequest
+	if err := decodeAPIJSON(body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("decoding stop request: %w", err))
+		return
+	}
+	req.InstanceID = strings.TrimSpace(req.InstanceID)
+	if req.InstanceID != "" && req.All {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("stop accepts exactly one of instanceId or {\"all\":true}, not both"))
+		return
+	}
+	if req.InstanceID == "" && !req.All {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("stop requires a non-empty instanceId or {\"all\":true}"))
+		return
+	}
+	if req.All {
+		instances, err := d.StopAll()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		response := StopResponse{All: true, Instances: instances}
+		if len(instances) > 0 {
+			response.StatusResponse = instances[0]
+		} else {
+			// StopResponse embeds StatusResponse, so even an empty stop-all
+			// needs a real state rather than the zero value "", which is not in
+			// the published state enum. There is no instance to identify.
+			response.StatusResponse = StatusResponse{State: string(StateStopped), Version: d.Version}
+		}
+		writeJSON(w, http.StatusOK, response)
+		return
+	}
+	// StopInstance takes the lifecycle lock before looking up the ID. Do not
+	// pre-check the map here: an instance may be allocated while this request
+	// is waiting for an in-flight start.
+	status, err := d.StopInstance(req.InstanceID)
+	if err != nil {
+		if _, ok := d.instance(req.InstanceID); !ok {
+			writeError(w, http.StatusNotFound, fmt.Errorf("unknown engine instance %q; list instances with GET /v1/engines", req.InstanceID))
+		} else {
+			writeError(w, http.StatusInternalServerError, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, StopResponse{StatusResponse: status})
 }
 
-func (d *Daemon) handleMetrics(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, d.Metrics(r.Context()))
+func (d *Daemon) handleInstanceMetrics(w http.ResponseWriter, r *http.Request) {
+	stats, err := d.MetricsFor(r.Context(), r.PathValue("instanceId"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, stats)
 }
 
-// handleLogs serves a bounded slice of the engine's captured output. It is
-// read-only: it never touches the engine, so it answers whether the engine is
-// running, stopped or crashed — the last of which is when it matters most.
-//
-// offset is where to read from; omitting it reads the end of the log. limit
-// bounds the read and is capped by the daemon regardless of what was asked.
-func (d *Daemon) handleLogs(w http.ResponseWriter, r *http.Request) {
+// handleInstanceLogs serves a bounded slice of one engine's captured output.
+func (d *Daemon) handleInstanceLogs(w http.ResponseWriter, r *http.Request) {
 	offset, err := int64Param(r, "offset", TailLog)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -205,7 +280,13 @@ func (d *Daemon) handleLogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("offset cannot be negative"))
 		return
 	}
-	out, err := ReadLog(d.Sup.LogPath, offset, int(limit))
+	id := r.PathValue("instanceId")
+	inst, ok := d.instance(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, fmt.Errorf("unknown engine instance %q; list instances with GET /v1/engines", id))
+		return
+	}
+	out, err := ReadLog(inst.daemon.Sup.LogPath, offset, int(limit))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -214,8 +295,7 @@ func (d *Daemon) handleLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 // int64Param reads an optional integer query parameter, reporting a
-// non-numeric value rather than silently treating it as the default — a
-// mistyped cursor should not quietly re-read the whole tail.
+// non-numeric value rather than silently treating it as the default.
 func int64Param(r *http.Request, name string, missing int64) (int64, error) {
 	raw := r.URL.Query().Get(name)
 	if raw == "" {
@@ -228,25 +308,7 @@ func int64Param(r *http.Request, name string, missing int64) (int64, error) {
 	return v, nil
 }
 
-func (d *Daemon) handleDeployConfig(w http.ResponseWriter, r *http.Request) {
-	var dc inference.DeployConfig
-	if err := json.NewDecoder(r.Body).Decode(&dc); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("decoding deploy config: %w", err))
-		return
-	}
-	if err := d.Push(dc); err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	msg := "stored"
-	if state, _, _ := d.Sup.Status(); state == StateRunning {
-		msg = "stored; the running engine is untouched — it takes effect on next start"
-	}
-	writeJSON(w, http.StatusOK, Message{Message: msg})
-}
-
-// Message is the control API's plain acknowledgement reply, used where there
-// is nothing to report but that the request was accepted.
+// Message is retained for API consumers that use a plain acknowledgement.
 type Message struct {
 	Message string `json:"message"`
 }
@@ -271,6 +333,30 @@ func authenticated(token string, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// MarshalJSON keeps the stop wire contract true even for an empty stop-all.
+// The struct's omitempty tag is useful to Go callers, but on the wire an
+// all:true reply must carry instances: [] rather than silently dropping the
+// array. A single-stop reply retains its flattened status and omits instances.
+func (s StopResponse) MarshalJSON() ([]byte, error) {
+	if s.All && s.State == "" {
+		s.State = string(StateStopped)
+	}
+	type wireStopResponse struct {
+		All bool `json:"all,omitempty"`
+		StatusResponse
+		Instances *[]StatusResponse `json:"instances,omitempty"`
+	}
+	out := wireStopResponse{All: s.All, StatusResponse: s.StatusResponse}
+	if s.All || len(s.Instances) > 0 {
+		instances := s.Instances
+		if instances == nil {
+			instances = make([]StatusResponse, 0)
+		}
+		out.Instances = &instances
+	}
+	return json.Marshal(out)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

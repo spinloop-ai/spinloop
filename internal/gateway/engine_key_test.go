@@ -3,6 +3,7 @@ package gateway
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -68,9 +69,11 @@ func newKeyedCloudFleet(t *testing.T, names ...string) *keyedCloudFleet {
 	}
 
 	status := func(name string) string {
+		_, port, _ := net.SplitHostPort(strings.TrimPrefix(f.engines[name].URL, "http://"))
 		return fmt.Sprintf(
-			`{"state":"running","healthy":true,"runner":"llamacpp","modelId":%q,"servedName":%q,"base_url":"%s/v1"}`,
-			name, name, f.engines[name].URL)
+			`{"state":"running","healthy":true,"runner":"llamacpp","modelId":%q,"servedName":%q,"base_url":"%s/v1",`+
+				`"engineInstances":[{"instanceId":"engine-1","state":"running","runner":"llamacpp","model":%q,"servedName":%q,"ready":"ready","engine":{"port":%s}}]}`,
+			name, name, f.engines[name].URL, name, name, port)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {

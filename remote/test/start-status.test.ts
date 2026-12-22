@@ -91,15 +91,23 @@ function bodyOf(result: LambdaFunctionURLResult): Record<string, unknown> {
 /** A healthy engine: the health curl answers 200. */
 const healthy = () => new Response('', { status: 200 });
 
-/** Route the two probes — the daemon's status and the engine's health. */
+/** Route the daemon instance list and the engine's health probe. */
 function route(daemon: Response | Promise<Response> | Error, health: Response = healthy()) {
   return async (url: string | URL) => {
     const u = String(url);
-    if (u.endsWith('/v1/status')) {
+    if (u.endsWith('/v1/engines')) {
       if (daemon instanceof Error) {
         throw daemon;
       }
-      return await daemon;
+      const response = await daemon;
+      if (!response.ok) {
+        return response;
+      }
+      const status = JSON.parse(await response.clone().text()) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({ instances: [{ instanceId: 'engine-1', ...status }] }),
+        { status: response.status },
+      );
     }
     if (u.endsWith('/health')) {
       return health;
@@ -258,7 +266,8 @@ describe('remote status activity reporting', () => {
     });
 
     await handler(statusEvent, {} as Context);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // The status reply also relays the instance list for fleet consumers.
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(seenTogether).toBe(true);
   });
 
