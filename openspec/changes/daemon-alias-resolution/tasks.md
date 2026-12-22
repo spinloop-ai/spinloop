@@ -26,7 +26,7 @@
 
 ## 4. Delivery
 
-- [ ] 4.1 Create a feature branch and conventional commits containing only this change's files; verify the diff preserves the existing `daemon-multi-engine` work and opens a draft PR with before/after API evidence and passing CI checks
+- [x] 4.1 Create a feature branch and conventional commits containing only this change's files; verify the diff preserves the existing `daemon-multi-engine` work and opens a draft PR with before/after API evidence and passing CI checks
 
 ## Workflow follow-up
 
