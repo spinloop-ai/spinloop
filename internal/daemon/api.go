@@ -77,6 +77,8 @@ type Route struct {
 // and the OpenAPI drift test checks docs/openapi.yaml against it.
 func Routes() []Route {
 	return []Route{
+		{"GET /v1/aliases/{alias}", "AliasMetadataResponse"},
+		{"POST /v1/aliases/{alias}/start", "AliasStartResponse"},
 		{"GET /v1/engines", "EngineListResponse"},
 		{"GET /v1/engines/{instanceId}", "StatusResponse"},
 		{"GET /v1/engines/{instanceId}/metrics", "Stats"},
@@ -91,6 +93,8 @@ func Routes() []Route {
 // replacement without keeping global deploy-config semantics alive.
 func (d *Daemon) Handler(token string) http.Handler {
 	handlers := map[string]http.HandlerFunc{
+		"GET /v1/aliases/{alias}":              d.handleAliasMetadata,
+		"POST /v1/aliases/{alias}/start":       d.handleAliasStart,
 		"GET /v1/engines":                      d.handleEngines,
 		"GET /v1/engines/{instanceId}":         d.handleInstanceStatus,
 		"GET /v1/engines/{instanceId}/metrics": d.handleInstanceMetrics,
@@ -106,7 +110,25 @@ func (d *Daemon) Handler(token string) http.Handler {
 		}
 		mux.HandleFunc(route.Pattern, handler)
 	}
+	// A path-shaped or URL-shaped alias can contain additional slashes and thus
+	// miss the single-segment route. Refuse that shape here rather than turning
+	// it into a generic mux 404 or attempting a registry lookup.
+	mux.HandleFunc("/v1/aliases/", func(w http.ResponseWriter, r *http.Request) {
+		if !aliasTransportSecure(r) {
+			writeAliasTransportError(w)
+			return
+		}
+		writeInvalidAliasError(w)
+	})
 	withRetiredRouteGuidance := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if aliasPathHasDotSegment(r) {
+			if !aliasTransportSecure(r) {
+				writeAliasTransportError(w)
+				return
+			}
+			writeInvalidAliasError(w)
+			return
+		}
 		switch r.URL.Path {
 		case "/v1/status", "/v1/metrics", "/v1/logs", "/v1/deploy-config":
 			writeError(w, http.StatusNotFound, fmt.Errorf("this route was retired in the multi-engine API; use GET /v1/engines and /v1/engines/{instanceId}"))
@@ -114,9 +136,25 @@ func (d *Daemon) Handler(token string) http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
-	// The summariser is outermost, so authentication failures and retired-route
-	// responses are recorded as well as ordinary requests.
-	return summarize(d.Logger, authenticated(token, withRetiredRouteGuidance))
+	// The summariser is outermost, so a 401 from the auth layer, a transport
+	// refusal, and a 404 from the mux are all recorded. Authentication stays
+	// outside the transport gate so an unauthenticated caller is refused first;
+	// loopback HTTP remains available to local clients and reverse proxies.
+	return summarize(d.Logger, authenticated(token, secureTransport(withRetiredRouteGuidance)))
+}
+
+// secureTransport applies the same transport policy to every control route,
+// not just aliases. A reverse proxy that terminates TLS and forwards to the
+// daemon over loopback HTTP is deliberately allowed: RemoteAddr, rather than
+// an untrusted forwarding header, identifies that proxy.
+func secureTransport(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !requestTransportSecure(r) {
+			writeTransportError(w)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (d *Daemon) handleEngines(w http.ResponseWriter, _ *http.Request) {
@@ -319,10 +357,18 @@ type Error struct {
 }
 
 // authenticated gates every request behind the bearer token. An empty token
-// means no auth — allowed only on loopback, which Listen enforces.
+// means no auth — allowed only on loopback, which Listen enforces. Keep the
+// check here as well as in Listen so a directly constructed Handler cannot
+// expose any remote control operation without configured bearer auth.
 func authenticated(token string, next http.Handler) http.Handler {
 	if token == "" {
-		return next
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !requestLoopback(r) {
+				writeError(w, http.StatusUnauthorized, fmt.Errorf("missing or invalid bearer token"))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
 	}
 	want := []byte("Bearer " + token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

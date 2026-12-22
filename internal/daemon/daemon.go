@@ -13,6 +13,7 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/config"
 	"github.com/spinloop-ai/spinloop/internal/inference"
 	"github.com/spinloop-ai/spinloop/internal/metrics"
+	"github.com/spinloop-ai/spinloop/internal/resolver"
 )
 
 // StateDir is where a daemon's own state lives: per-instance logs, keys, and
@@ -52,6 +53,10 @@ type Daemon struct {
 	EngineKeyArgs func(dc *inference.DeployConfig, keyPath string) ([]string, error)
 	// ValidateConfig rejects a pushed deploy config this host cannot serve.
 	ValidateConfig func(inference.DeployConfig) error
+	// ResolveAlias resolves one daemon-local alias into a single deployment
+	// snapshot. Nil uses the production resolver; tests can inject a snapshot or
+	// failure without touching the daemon's registry or network.
+	ResolveAlias func(string) (resolver.Snapshot, error)
 	// Collector gathers system stats; nil skips them.
 	Collector *metrics.Collector
 	// SampleInterval is how often SampleActivity reads the engine's
@@ -203,8 +208,9 @@ func (d *Daemon) Push(dc inference.DeployConfig) error {
 // daemon that reads it cannot drift.
 type StartRequest struct {
 	inference.DeployConfig
-	// EngineAPIKey gates this one start. It is supplied by the caller with this
-	// start only; a later start never inherits it, and a start carrying a config
+	// EngineAPIKey gates this one start. Explicit API callers supply it; alias
+	// starts may supply the credential resolved from their daemon-local
+	// Spinloop. A later start never inherits it, and a start carrying a config
 	// and no key opens an ungated instance.
 	EngineAPIKey string `json:"engineApiKey,omitempty"`
 }
@@ -431,8 +437,8 @@ func (d *Daemon) Status() StatusResponse {
 	resp := StatusResponse{
 		State:         string(state),
 		Runner:        runner,
-		Model:         model,
-		ServedName:    servedName,
+		Model:         sanitiseDeploymentValue(model),
+		ServedName:    sanitiseDeploymentValue(servedName),
 		ContextSize:   contextSize,
 		UptimeSeconds: uptime,
 		LogPath:       d.Sup.LogPath,
@@ -521,8 +527,8 @@ func (d *Daemon) Metrics(ctx context.Context) metrics.Stats {
 	stats := metrics.Stats{
 		State:         string(state),
 		Runner:        runner,
-		ModelID:       model,
-		ServedName:    servedName,
+		ModelID:       sanitiseDeploymentValue(model),
+		ServedName:    sanitiseDeploymentValue(servedName),
 		ContextSize:   contextSize,
 		UptimeSeconds: uptime,
 	}

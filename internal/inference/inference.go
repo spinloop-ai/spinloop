@@ -17,10 +17,15 @@ type DeployConfig struct {
 	ModelID     string `json:"modelId"`
 	Quant       string `json:"quant"`
 	ContextSize int    `json:"contextSize"`
+	// ContextFromPreset records that a llama.cpp ContextSize came from a preset
+	// or PARAM rather than an explicit Spinloop CONTEXT, so PARALLEL must not
+	// scale it. It is internal derivation metadata, not part of the API schema.
+	ContextFromPreset bool `json:"-"`
 	// Parallel is the number of concurrent request slots the engine should
 	// run with, translated into the runner's own flag the same way a local
-	// `spinloop serve` would — including scaling ContextSize for a llamacpp
-	// runner, since llama.cpp divides its ctx-size budget across slots. Zero
+	// `spinloop serve` would — including scaling an explicit Spinloop CONTEXT
+	// for a llamacpp runner, since llama.cpp divides its ctx-size budget across
+	// slots. Preset/PARAM context remains unscaled via ContextFromPreset. Zero
 	// means unset: no parallelism flag, ContextSize unscaled.
 	Parallel        int      `json:"parallel,omitempty"`
 	ServedModelName string   `json:"servedModelName"`

@@ -34,6 +34,17 @@ import (
 // Expand resolves every reference in value against the process environment.
 // A value with no references is returned unchanged.
 func Expand(value string) (string, error) {
+	return ExpandWithLookup(value, os.LookupEnv)
+}
+
+// ExpandWithLookup resolves every reference in value against lookup. It is the
+// concurrency-safe form for callers with a scoped environment: the lookup is
+// called only for references in value, and the process environment is never
+// mutated. A nil lookup retains Expand's process-environment behaviour.
+func ExpandWithLookup(value string, lookup func(string) (string, bool)) (string, error) {
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
 	if !strings.Contains(value, "$") {
 		return value, nil
 	}
@@ -59,7 +70,7 @@ func Expand(value string) (string, error) {
 				return "", fmt.Errorf("unterminated environment reference %q: a `${` reference must end with `}` (write $$ for a literal `$`)",
 					value[i:])
 			}
-			text, err := braced(value[i : i+end+1])
+			text, err := braced(value[i:i+end+1], lookup)
 			if err != nil {
 				return "", err
 			}
@@ -74,7 +85,9 @@ func Expand(value string) (string, error) {
 			for j < len(value) && isNameChar(value[j]) {
 				j++
 			}
-			b.WriteString(os.Getenv(value[i+1 : j]))
+			name := value[i+1 : j]
+			text, _ := lookup(name)
+			b.WriteString(text)
 			i = j
 			continue
 		}
@@ -86,7 +99,7 @@ func Expand(value string) (string, error) {
 
 // braced resolves one complete `${...}` reference, spelled exactly as it
 // appears in the value so the error can quote it.
-func braced(ref string) (string, error) {
+func braced(ref string, lookup func(string) (string, bool)) (string, error) {
 	inner := ref[2 : len(ref)-1]
 	name, def := inner, ""
 	if colon := strings.IndexByte(inner, ':'); colon >= 0 {
@@ -100,7 +113,7 @@ func braced(ref string) (string, error) {
 	if !validName(name) {
 		return "", fmt.Errorf("invalid environment reference %q: a variable name starts with a letter or `_` and holds letters, digits or `_` (write $$ for a literal `$`)", ref)
 	}
-	if v, ok := os.LookupEnv(name); ok && v != "" {
+	if v, ok := lookup(name); ok && v != "" {
 		return v, nil
 	}
 	return def, nil

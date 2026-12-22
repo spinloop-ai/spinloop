@@ -45,8 +45,14 @@ node does not read a client's working-directory `Spinloop`, preset, or
 `fleet.yaml`; passing a Spinloop path to the daemon itself is an error rather
 than being quietly ignored.
 
+Daemon-local aliases are the deliberate exception. The alias routes resolve
+aliases registered in the daemon's own `Spinloop` configuration, including its
+environment, presets, and any engine credential needed to start that alias.
+They never read a client's working-directory `Spinloop` or a fleet file, and an
+alias-start request cannot supply a deploy config or credential.
+
 That is why a node and a client want different files. A client's Spinloop names
-a model and a fleet; a node holds its own instance state.
+a model and a fleet; a node holds its own alias registry and instance state.
 See [`examples/fleet-local/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-local)
 for the whole shape on one machine.
 
@@ -54,6 +60,8 @@ for the whole shape on one machine.
 
 | Endpoint | Meaning |
 | -------- | ------- |
+| `GET /v1/aliases/{alias}` | Resolve safe metadata for a daemon-local alias |
+| `POST /v1/aliases/{alias}/start` | Start the alias's daemon-local deployment |
 | `GET /v1/engines` | List every engine instance |
 | `GET /v1/engines/{instanceId}` | One instance's state and activity |
 | `POST /v1/start` | Start from a required deploy-config body and return the new `instanceId` |
@@ -69,10 +77,11 @@ The [full contract is `openapi.yaml`](../openapi.yaml); the
 An engine can require its own key, separately from the token above — one
 authorises driving the node, the other authorises using its engine. For an
 explicit `POST /v1/start`, the **caller** supplies the key in the start request.
-The daemon writes it to a private per-instance file and points the engine at
-that path, so the key never appears in the node's process list or another
-instance's files. The instance status route reports only *that* a key is
-required, never what it is.
+For an alias start, the key comes from the daemon-local resolved alias snapshot,
+not from the request body. The daemon writes either key to a private per-instance
+file and points the engine at that path, so the key never appears in the node's
+process list or another instance's files. The instance status route reports only
+*that* a key is required, never what it is.
 
 ## Logging
 
