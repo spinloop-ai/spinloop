@@ -468,12 +468,22 @@ const (
 
 // readinessField renders the shared readiness record as the string
 // /v1/status and /v1/metrics both report: ReadyYes, ReadyNo, or "" when
-// no reading has landed — before the first check, or for a runner with no
-// known health-check convention. Callers gate this on the engine running;
-// it does not check that itself, since both callers already have.
+// readiness does not apply. A known runner with a health target is not-ready
+// until its first check lands: that pending state must not look unknown and
+// let a router accept a TCP listener while the engine is still loading. With
+// no target or no known health-check convention, the field stays unknown so
+// older daemons and unchecked runners retain their existing fallback.
+// Callers gate this on the engine running; it does not check that itself,
+// since both callers already have.
 func (d *Daemon) readinessField() string {
 	ready, have := d.ready.read()
 	if !have {
+		d.mu.Lock()
+		runner, baseURL := d.runner, d.scrape.BaseURL
+		d.mu.Unlock()
+		if baseURL != "" && readinessCheckedRunners[runner] {
+			return ReadyNo
+		}
 		return ""
 	}
 	if ready {
