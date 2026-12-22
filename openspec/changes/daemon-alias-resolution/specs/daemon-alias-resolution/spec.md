@@ -50,8 +50,8 @@ The daemon and CLI SHALL use the same Go Spinloop parsing, source/preset resolut
 - **WHEN** a Spinloop uses an existing instruction or environment-reference form
 - **THEN** the shared parser and resolver handle it with the established CLI behaviour
 
-### Requirement: Remote daemon access is preflighted and bounded
-Remote daemon access SHALL require TLS and authentication. Before any network I/O, the daemon SHALL validate the alias, source references, and request shape; source and preset fetches SHALL have fixed timeouts and response-size limits. Diagnostics SHALL be sanitised and SHALL NOT include credentials, credential-bearing URLs, request bodies, or response bodies.
+### Requirement: Remote alias access is preflighted and bounded
+Remote alias metadata/start access SHALL require TLS and authentication; other control API routes retain the `daemon-multi-engine` behaviour, with global TLS enforcement handled separately. Before network I/O, the daemon SHALL validate the alias, source references, and request shape; fetches SHALL have fixed timeouts and response-size limits. Diagnostics SHALL be sanitised and SHALL NOT include credentials, credential-bearing URLs, request bodies, or response bodies.
 
 #### Scenario: Unsafe remote request is refused before I/O
 - **WHEN** a remote alias request is malformed, unauthenticated, or names an unsafe source

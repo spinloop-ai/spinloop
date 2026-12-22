@@ -37,7 +37,7 @@ Explicit deploy-config starts retain client-supplied credentials and never inher
 
 ### Security before I/O
 
-Remote alias operations require TLS and bearer authentication before alias resolution. Deployment must terminate TLS at a reverse proxy or provide a TLS listener; the daemon's plain HTTP listener must not be exposed directly to remote clients. Validate source and preset references, including scheme-relative and encoded URL forms, before fetching. Reject credential-bearing outbound URLs and references, bound fetch timeouts and response sizes, and do not follow redirects that could forward credentials. Errors and logs use sanitised diagnostics without request bodies, response bodies, credentials, or credential-bearing URLs.
+Remote alias metadata/start operations require TLS and bearer authentication before alias resolution, source fetching, or engine allocation. Other control API routes retain the `daemon-multi-engine` transport and authentication behaviour; global TLS enforcement is outside this change. Deployment must terminate TLS at a reverse proxy or provide a TLS listener; the daemon's plain HTTP listener must not be exposed directly to remote alias clients. Validate source and preset references, including scheme-relative and encoded URL forms, before fetching. Reject credential-bearing outbound URLs and references, bound fetch timeouts and response sizes, and do not follow redirects that could forward credentials. Errors and logs use sanitised diagnostics without request bodies, response bodies, credentials, or credential-bearing URLs. The separate desktop client preflights every daemon operation and every redirect target before token resolution or transport.
 
 ### Lifecycle boundaries remain narrow
 

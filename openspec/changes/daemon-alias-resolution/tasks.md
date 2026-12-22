@@ -20,7 +20,7 @@
 
 - [x] 3.4 Make resolver environment handling concurrency-safe, recognise all valid preset model forms, preserve explicit-vs-preset context scaling, bound local reads, and sanitise shared resolver diagnostics; verify focused race, parity, and canary tests
 - [x] 3.5 Fix daemon start/stop synchronisation, fresh instance-scoped state, owner-only key permissions, credential-safe argv logging, and gated metrics scraping; verify deterministic lifecycle and permission tests
-- [x] 3.6 Enforce the documented remote TLS policy, sanitise request logs, reject oversized/trailing API bodies, align empty stop-all, runner schemas, and colon-containing alias names, and correct daemon documentation; verify API contract and redaction tests
+- [x] 3.6 Enforce the documented alias-route remote TLS policy while preserving non-alias fleet/gateway behaviour, sanitise request logs, reject oversized/trailing API bodies, align empty stop-all, runner schemas, and colon-containing alias names, and correct daemon documentation; verify API contract and redaction tests
 - [x] 3.7 Reconcile remote stats-relay and daemon-wrapper tests and rerun the complete Go and remote TypeScript verification without resource exhaustion
 - [x] 3.8 Redact credential-bearing model and served-name values from alias, status, and metrics responses; verify canary tests for alias-derived and explicit-start values
 
@@ -32,4 +32,4 @@
 
 - Archive `daemon-alias-resolution` after review and verification, before merging.
 - Reconcile the instance API and alias API without editing the `daemon-multi-engine` artifacts.
-- Handle the desktop app's daemon-API integration as a separate follow-up change.
+- Handle the desktop app's daemon-API integration as a separate follow-up change; its shared client must preflight every daemon operation and every redirect target before token resolution or transport, rejecting non-loopback plain HTTP without following it.
