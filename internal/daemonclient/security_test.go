@@ -39,6 +39,39 @@ func TestStartRejectsEscapedEngineKeyDuplication(t *testing.T) {
 	}
 }
 
+func TestStartRejectsSchemeRelativeServeArgsBeforeRequest(t *testing.T) {
+	for _, value := range []string{
+		"//user:password@example.com/projector",
+		"%2F%2Fuser%3Apassword%40example.com%2Fprojector",
+		"http%3A%2F%2Fuser%3Apassword%40example.com%2Fprojector",
+		"user:password@example.com/projector",
+	} {
+		t.Run(value, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+			}))
+			defer server.Close()
+			client, err := New(server.URL, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Start(context.Background(), daemon.StartRequest{
+				DeployConfig: inference.DeployConfig{
+					Runner: "llamacpp", ModelID: "org/model",
+					ServeArgs: []string{"--mmproj-url", value},
+				},
+			})
+			if err == nil || strings.Contains(err.Error(), "password") || strings.Contains(err.Error(), value) {
+				t.Fatalf("error = %v", err)
+			}
+			if requests.Load() != 0 {
+				t.Fatalf("unsafe ServeArgs made %d requests", requests.Load())
+			}
+		})
+	}
+}
+
 func TestStartRejectsEngineKeyInDeployFieldsAndDerivedArgs(t *testing.T) {
 	const engineKey = "engine-secret"
 	tests := []struct {
@@ -211,7 +244,7 @@ func TestInvalidInstanceIDsAndSecretPathsFailBeforeRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"", " ", "..", "engine/..", "null", "engine%2e%2e", "engine?token=secret", token} {
+	for _, id := range []string{"", " ", "..", "engine/..", "null", "engine%2e%2e", "engine?token=secret", "//user:password@example.com/projector", "%2F%2Fuser%3Apassword%40example.com%2Fprojector", token} {
 		if _, err := client.Metrics(context.Background(), id); err == nil {
 			t.Errorf("metrics accepted instance ID %q", id)
 		}

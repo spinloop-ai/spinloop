@@ -187,7 +187,7 @@ func TestInvalidTargetsAndURLsFailBeforeRequest(t *testing.T) {
 	if requests != 0 {
 		t.Fatalf("invalid targets made %d requests", requests)
 	}
-	for _, raw := range []string{"http://user:password@example.com:4242", "ftp://example.com", "http://example.com/?token=secret"} {
+	for _, raw := range []string{"http://user:password@example.com:4242", "ftp://example.com", "http://example.com/?token=secret", "//user:password@example.com/projector", "%2F%2Fuser%3Apassword%40example.com%2Fprojector"} {
 		if _, err := New(raw, ""); err == nil {
 			t.Errorf("New(%q) accepted an unsafe URL", raw)
 		}

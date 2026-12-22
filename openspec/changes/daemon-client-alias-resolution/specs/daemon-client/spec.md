@@ -47,7 +47,7 @@ Deployment-independent credential and URL validation SHALL happen before source,
 - **THEN** the command fails before preset or daemon network I/O and does not print the key
 
 ### Requirement: Remote source references are fail-closed
-Remote `PRESET` URLs SHALL be literal. Request-bound Spinloop `PARAM` and preset text SHALL NOT contain environment references. Safe expansion SHALL be allowed only for a local preset path whose resolved value remains local.
+Remote `PRESET` URLs SHALL be literal. Request-bound Spinloop `PARAM` and preset text SHALL NOT contain environment references. Safe expansion SHALL be allowed only for a local preset path whose resolved value remains local. Outbound source and daemon URLs SHALL be absolute HTTP(S).
 
 #### Scenario: A file credential is refused for every runner
 - **WHEN** any selected layer contains `api-key-file`, including a dashed spelling or a layer later overridden by a literal
@@ -60,6 +60,21 @@ Remote `PRESET` URLs SHALL be literal. Request-bound Spinloop `PARAM` and preset
 #### Scenario: Remote PRESET expansion is refused
 - **WHEN** a remote Spinloop names a `PRESET` through an environment reference that resolves to a remote URL
 - **THEN** the preset and daemon requests are not made, even when the variable has a custom name
+
+### Requirement: URL-valued parameters are validated
+URL-valued `PARAM`, preset, and retained `ServeArgs` values SHALL be checked for userinfo and credential-bearing components in absolute, scheme-relative, bare, and encoded forms. Inline values and URL-capable `MODEL`/`BASEURL`/`PRESET` fields SHALL be checked before preset fetch; parsed preset values SHALL be checked before derivation, and retained `ServeArgs` SHALL be checked again at transport. Ordinary non-URL values SHALL NOT be rejected.
+
+#### Scenario: Scheme-relative userinfo is refused before preset I/O
+- **WHEN** `PARAM mmproj-url = //user:password@example.com/projector`
+- **THEN** no preset or daemon request is made and no secret-bearing persistence occurs
+
+#### Scenario: Encoded and bare URL forms are refused
+- **WHEN** retained `ServeArgs` contains an encoded scheme-relative URL, encoded userinfo, or bare userinfo
+- **THEN** the request is refused before transport and the diagnostic contains no credential
+
+#### Scenario: Ordinary non-URL values remain valid
+- **WHEN** parameters contain `org/model`, local paths, ordinary scalar values, or an email address
+- **THEN** they are not rejected merely because they contain URL punctuation
 
 ### Requirement: Runner dialects and credential canonicalisation
 Deployment derivation SHALL read context and final model fallback from the selected runner's own canonical vocabulary, including vLLM `max-model-len`/`hf-repo` and MTPLX `context-window`/`model`, and SHALL canonicalise credential flags before choosing or scrubbing them.

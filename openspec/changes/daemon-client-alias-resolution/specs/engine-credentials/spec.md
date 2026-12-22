@@ -30,3 +30,7 @@ Before transport, the daemon client SHALL recursively compare decoded request an
 #### Scenario: Escaped JSON cannot bypass containment
 - **WHEN** a request or response contains an engine credential using JSON escapes
 - **THEN** structured recursive comparison rejects it rather than relying on raw encoded-text containment
+
+#### Scenario: Retained ServeArgs cannot hide URL credentials
+- **WHEN** a retained argument contains `mmproj-url = //user:password@example.com/projector` or an encoded equivalent
+- **THEN** URL-valued parameter validation rejects it before daemon persistence or transport

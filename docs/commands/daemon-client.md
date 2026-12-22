@@ -26,10 +26,21 @@ adjacent `.env`, and the Spinloop's `ENV` instructions override both. An
 explicit `SPINLOOP_CONFIG_DIR` remains in force throughout resolution.
 
 The daemon URL defaults to `http://127.0.0.1:4242`. Use `--daemon-url` for
-another control endpoint. HTTP(S) URLs with userinfo, a query, or a fragment
-are rejected. Credential references and credential values are also rejected in
-the host, path, and every other URL component, including encoded forms.
-Malformed `BASEURL` and URL values fail before preset or daemon network I/O.
+another control endpoint. Outbound source and daemon URLs must be absolute
+HTTP(S); scheme-relative references are not treated as local paths. HTTP(S)
+URLs with userinfo, a query, or a fragment are rejected. Credential references
+and credential values are also rejected in the host, path, and every other URL
+component, including encoded forms. Malformed `BASEURL` and URL values fail
+before preset or daemon network I/O.
+
+URL-valued `PARAM`, preset, and retained `ServeArgs` values are checked in
+absolute, scheme-relative, bare, and percent-encoded forms. In particular,
+`PARAM mmproj-url = //user:password@example.com/projector` and encoded
+equivalents are refused before preset or daemon I/O; parsed preset values are
+refused before derivation. Ordinary non-URL values such as `org/model`, local
+paths, scalar values, and email addresses are not rejected merely because they
+contain URL punctuation.
+
 A remote `PRESET` URL must be literal: an environment reference that expands to
 a remote URL is refused before the preset fetch. Safe expansion is retained
 only for a local preset path. Environment references in request-bound

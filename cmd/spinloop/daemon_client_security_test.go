@@ -3,6 +3,8 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -46,7 +48,7 @@ func TestDaemonClientRejectsRepeatedAndUnsafeInstanceFlags(t *testing.T) {
 				t.Fatalf("error = %v", err)
 			}
 		})
-		for _, id := range []string{"", "..", "null", "read-secret", "engine/other"} {
+		for _, id := range []string{"", "..", "null", "read-secret", "engine/other", "//user:password@example.com/projector", "%2F%2Fuser%3Apassword%40example.com%2Fprojector"} {
 			t.Run(operation+" "+id, func(t *testing.T) {
 				_, err := rootExec(t, "daemon-client", operation, "--daemon-url", server.URL,
 					"--token-env", "READ_TOKEN", "--instance-id", id)
@@ -156,6 +158,8 @@ func TestDaemonClientRemotePresetCredentialURLsFailBeforePreset(t *testing.T) {
 		{name: "daemon value", preset: func(base string) string { return base + "/" + daemonSecret }},
 		{name: "query value", preset: func(base string) string { return base + "?token=" + daemonSecret }},
 		{name: "userinfo", preset: func(string) string { return "http://user:password@127.0.0.1/preset.ini" }},
+		{name: "scheme relative", preset: func(string) string { return "//user:password@example.com/preset.ini" }},
+		{name: "bare host query", preset: func(string) string { return "example.com/preset.ini?token=secret" }},
 		{name: "malformed", preset: func(string) string { return "http://[::1" }},
 	}
 	for _, test := range tests {
@@ -223,6 +227,40 @@ func TestDaemonClientMalformedBaseURLFailsBeforePreset(t *testing.T) {
 			}
 			if presetRequests.Load() != 0 || daemonRequests.Load() != 0 {
 				t.Fatalf("unsafe BASEURL made preset=%d daemon=%d requests", presetRequests.Load(), daemonRequests.Load())
+			}
+		})
+	}
+}
+
+func TestDaemonClientRejectsCredentialURLScalarsBeforePreset(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		body string
+	}{
+		{name: "model", body: "PROVIDER llamacpp\nMODEL //user:password@example.com/projector\n"},
+		{name: "base URL", body: "PROVIDER llamacpp\nMODEL org/model\nBASEURL //user:password@example.com/projector\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			isolateConfig(t)
+			configDir := t.TempDir()
+			t.Setenv(config.DirEnvVar, configDir)
+			var presetRequests, daemonRequests atomic.Int32
+			presetServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				presetRequests.Add(1)
+			}))
+			defer presetServer.Close()
+			daemonServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				daemonRequests.Add(1)
+			}))
+			defer daemonServer.Close()
+			source := daemonClientWriteSpinloop(t, t.TempDir(), test.body+"PRESET "+presetServer.URL+"/preset.ini\n")
+			daemonClientRegisterAlias(t, "credential-url-scalar", source)
+			_, err := rootExec(t, "daemon-client", "start", "credential-url-scalar", "--daemon-url", daemonServer.URL)
+			if err == nil || strings.Contains(err.Error(), "password") {
+				t.Fatalf("error = %v", err)
+			}
+			if presetRequests.Load() != 0 || daemonRequests.Load() != 0 {
+				t.Fatalf("unsafe scalar made preset=%d daemon=%d requests", presetRequests.Load(), daemonRequests.Load())
 			}
 		})
 	}
@@ -415,6 +453,130 @@ func TestDaemonClientAllowsSafePresetEnvironmentExpansion(t *testing.T) {
 	request, _ := capture.get()
 	if request.ModelID != "org/from-safe-reference" {
 		t.Fatalf("model = %q", request.ModelID)
+	}
+}
+
+func TestDaemonClientRejectsSchemeRelativeCredentialParameter(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		value string
+	}{
+		{name: "exact mmproj-url example", value: "//user:password@example.com/projector"},
+		{name: "encoded userinfo", value: "//user%3Apassword%40example.com/projector"},
+		{name: "encoded scheme relative", value: "%2F%2Fuser%3Apassword%40example.com%2Fprojector"},
+		{name: "encoded absolute", value: "http%3A%2F%2Fuser%3Apassword%40example.com%2Fprojector"},
+		{name: "encoded delimiter", value: "http:%2f%2fuser:password@example.com/projector"},
+		{name: "bare userinfo", value: "user:password@example.com/projector"},
+		{name: "username only userinfo", value: "user@example.com/projector"},
+		{name: "bare host query", value: "example.com/projector?token=secret"},
+		{name: "absolute encoded userinfo", value: "http://user%3Apassword@example.com/projector"},
+		{name: "backslash scheme", value: "http:\\user:password@example.com\\projector"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			isolateConfig(t)
+			configDir := t.TempDir()
+			t.Setenv(config.DirEnvVar, configDir)
+			persistence := filepath.Join(t.TempDir(), "daemon-persisted")
+			var requests, presetRequests atomic.Int32
+			presetServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				presetRequests.Add(1)
+			}))
+			defer presetServer.Close()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if err := os.WriteFile(persistence, []byte("secret-bearing config"), 0o600); err != nil {
+					t.Errorf("write persistence canary: %v", err)
+				}
+			}))
+			defer server.Close()
+			source := daemonClientWriteSpinloop(t, t.TempDir(), "PROVIDER llamacpp\nMODEL org/model\nPRESET "+presetServer.URL+"/preset.ini\nPARAM mmproj-url = "+test.value+"\n")
+			daemonClientRegisterAlias(t, "scheme-relative-credential", source)
+			_, err := rootExec(t, "daemon-client", "start", "scheme-relative-credential", "--daemon-url", server.URL)
+			if err == nil || strings.Contains(err.Error(), test.value) || strings.Contains(err.Error(), "password") {
+				t.Fatalf("error = %v", err)
+			}
+			if requests.Load() != 0 || presetRequests.Load() != 0 {
+				t.Fatalf("credential parameter made daemon=%d preset=%d requests", requests.Load(), presetRequests.Load())
+			}
+			if _, statErr := os.Stat(persistence); !os.IsNotExist(statErr) {
+				t.Fatalf("daemon persistence canary exists or stat failed: %v", statErr)
+			}
+		})
+	}
+}
+
+func TestDaemonClientRejectsPresetSchemeRelativeCredentialBeforeDaemon(t *testing.T) {
+	isolateConfig(t)
+	configDir := t.TempDir()
+	t.Setenv(config.DirEnvVar, configDir)
+	var presetRequests, daemonRequests atomic.Int32
+	presetServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		presetRequests.Add(1)
+		_, _ = w.Write([]byte("[model]\nmmproj-url = //user:password@example.com/projector\n"))
+	}))
+	defer presetServer.Close()
+	daemonServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		daemonRequests.Add(1)
+	}))
+	defer daemonServer.Close()
+	source := daemonClientWriteSpinloop(t, t.TempDir(), "PROVIDER llamacpp\nMODEL org/model\nPRESET "+presetServer.URL+"/preset.ini\n")
+	daemonClientRegisterAlias(t, "preset-scheme-relative-credential", source)
+	_, err := rootExec(t, "daemon-client", "start", "preset-scheme-relative-credential", "--daemon-url", daemonServer.URL)
+	if err == nil || strings.Contains(err.Error(), "password") {
+		t.Fatalf("error = %v", err)
+	}
+	if presetRequests.Load() != 1 || daemonRequests.Load() != 0 {
+		t.Fatalf("preset=%d daemon=%d requests", presetRequests.Load(), daemonRequests.Load())
+	}
+}
+
+func TestDaemonClientAllowsOrdinaryAndSafeSchemeRelativeParameters(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		param string
+		want  string
+	}{
+		{name: "ordinary values", param: "PARAM temp = 0.7\nPARAM mmproj = ./models/projector.gguf\nPARAM note = user@example.com\n", want: "--temp"},
+		{name: "safe scheme relative", param: "PARAM mmproj-url = //cdn.example.com/projector\n", want: "--mmproj-url"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			isolateConfig(t)
+			configDir := t.TempDir()
+			t.Setenv(config.DirEnvVar, configDir)
+			source := daemonClientWriteSpinloop(t, t.TempDir(), "PROVIDER llamacpp\nMODEL org/model\n"+test.param)
+			daemonClientRegisterAlias(t, "ordinary-parameters", source)
+			capture := &daemonStartCapture{}
+			server := daemonStartServer(t, capture)
+			if _, err := rootExec(t, "daemon-client", "start", "ordinary-parameters", "--daemon-url", server.URL); err != nil {
+				t.Fatal(err)
+			}
+			request, _ := capture.get()
+			if !strings.Contains(strings.Join(request.ServeArgs, " "), test.want) {
+				t.Fatalf("serveArgs = %v, want %q", request.ServeArgs, test.want)
+			}
+		})
+	}
+}
+
+func TestDaemonClientRejectsSchemeRelativeDaemonURLBeforeSource(t *testing.T) {
+	for _, daemonURL := range []string{"//user:password@example.com/projector", "%2F%2Fuser%3Apassword%40example.com%2Fprojector"} {
+		t.Run(daemonURL, func(t *testing.T) {
+			isolateConfig(t)
+			configDir := t.TempDir()
+			t.Setenv(config.DirEnvVar, configDir)
+			var sourceRequests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sourceRequests.Add(1)
+			}))
+			defer server.Close()
+			_, err := rootExec(t, "daemon-client", "start", server.URL+"/Spinloop", "--daemon-url", daemonURL)
+			if err == nil || strings.Contains(err.Error(), "password") {
+				t.Fatalf("error = %v", err)
+			}
+			if sourceRequests.Load() != 0 {
+				t.Fatalf("unsafe daemon URL caused %d source requests", sourceRequests.Load())
+			}
+		})
 	}
 }
 

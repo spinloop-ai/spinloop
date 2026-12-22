@@ -400,7 +400,7 @@ func appendDaemonEnvironmentSecrets(secrets []string, opts daemonClientOptions) 
 	return secrets
 }
 
-func validateDaemonRawSelection(selection spinloop.Selection, _ []string) error {
+func validateDaemonRawSelection(selection spinloop.Selection, secrets []string) error {
 	for _, value := range []string{
 		selection.Provider, selection.Model, selection.Alias, selection.Context,
 		selection.Output, selection.Parallel, selection.BaseURL,
@@ -409,9 +409,26 @@ func validateDaemonRawSelection(selection spinloop.Selection, _ []string) error 
 			return errors.New("daemon client credential reference must not enter deploy fields or URLs")
 		}
 	}
+	for _, field := range []struct {
+		key   string
+		value string
+	}{{"model", selection.Model}, {"base-url", selection.BaseURL}} {
+		if err := daemonclient.ValidateURLReference(field.value, secrets); err != nil {
+			return errors.New("daemon client Spinloop URL contains an unsafe component")
+		}
+		if err := daemonclient.ValidateURLParameter(field.key, field.value, secrets); err != nil {
+			return errors.New("daemon client Spinloop URL contains an unsafe component")
+		}
+	}
+	if err := daemonclient.ValidateURLReference(selection.Preset, secrets); err != nil {
+		return errors.New("daemon client Spinloop URL contains an unsafe component")
+	}
 	for _, param := range selection.Params {
 		if daemonclient.ContainsCredentialReference(param.Value) {
 			return errors.New("daemon client PARAM environment references are not allowed")
+		}
+		if err := daemonclient.ValidateURLParameter(param.Key, param.Value, secrets); err != nil {
+			return errors.New("daemon client PARAM contains an unsafe URL")
 		}
 	}
 	return nil
@@ -484,6 +501,9 @@ func validateDaemonDeployConfig(dc inference.DeployConfig, secrets []string) err
 	if contains, err := daemonclient.JSONContainsReference(data); err != nil || contains {
 		return errors.New("daemon client credential reference must not enter deploy fields")
 	}
+	if err := daemonclient.ValidateServeArgs(dc.ServeArgs, secrets); err != nil {
+		return errors.New("daemon client deploy config contains an unsafe URL")
+	}
 	engine, err := engineFor(dc.Runner)
 	if err != nil {
 		return errors.New("daemon client provider cannot be served")
@@ -502,14 +522,12 @@ func validateDaemonDeployConfig(dc inference.DeployConfig, secrets []string) err
 	if contains, err := daemonclient.JSONContainsReference(argvData); err != nil || contains {
 		return errors.New("daemon client credential reference must not enter derived engine arguments")
 	}
+	if err := daemonclient.ValidateServeArgs(argv, secrets); err != nil {
+		return errors.New("daemon client derived engine argument contains an unsafe URL")
+	}
 	for _, arg := range argv {
 		if daemonCredentialArgument(arg) {
 			return errors.New("daemon client credential flag must not enter derived engine arguments")
-		}
-		if strings.Contains(arg, "://") {
-			if err := daemonclient.ValidateURL(arg, secrets); err != nil {
-				return errors.New("daemon client derived engine argument contains an unsafe URL")
-			}
 		}
 	}
 	return nil
@@ -571,6 +589,9 @@ func lookupDaemonAlias(name string) (string, error) {
 }
 
 func readDaemonSource(target, alias string, secrets ...string) (daemonSourceSnapshot, error) {
+	if err := daemonclient.ValidateURLReference(target, secrets); err != nil {
+		return daemonSourceSnapshot{}, errors.New("daemon client Spinloop source must not contain credential-bearing or malformed URL components")
+	}
 	if strings.Contains(target, "://") && !spinloopsrc.IsURL(target) {
 		return daemonSourceSnapshot{}, errors.New("daemon client Spinloop source must use HTTP(S)")
 	}
@@ -604,6 +625,9 @@ func validateDaemonSourceURLField(value, field string, secrets ...string) error 
 	}
 	if daemonclient.ContainsCredentialReference(value) {
 		return fmt.Errorf("daemon client %s must not contain credential references", field)
+	}
+	if err := daemonclient.ValidateURLReference(value, secrets); err != nil {
+		return fmt.Errorf("daemon client %s must not contain credential-bearing or malformed URL components", field)
 	}
 	raw := value
 	if field == "Spinloop BASEURL" && !strings.Contains(raw, "://") {
@@ -644,6 +668,18 @@ func readDaemonPreset(selection spinloop.Selection, source string, secrets ...st
 	parsed, err := preset.Parse(data)
 	if err != nil {
 		return nil, errors.New("daemon client could not parse the preset source")
+	}
+	for _, param := range parsed.Global {
+		if err := daemonclient.ValidateURLParameter(param.Key, param.Value, secrets); err != nil {
+			return nil, errors.New("daemon client preset contains an unsafe URL")
+		}
+	}
+	for _, section := range parsed.Sections {
+		for _, param := range section.Params {
+			if err := daemonclient.ValidateURLParameter(param.Key, param.Value, secrets); err != nil {
+				return nil, errors.New("daemon client preset contains an unsafe URL")
+			}
+		}
 	}
 	return &parsed, nil
 }

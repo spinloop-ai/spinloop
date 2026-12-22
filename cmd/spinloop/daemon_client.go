@@ -238,7 +238,7 @@ func runDaemonClientStop(c *cobra.Command, opts daemonClientOptions) error {
 }
 
 func requireDaemonClientInstanceID(id, operation string) error {
-	if !daemonclient.ValidInstanceID(id) {
+	if !daemonclient.ValidInstanceID(id) || daemonclient.ValidateURLReference(id, nil) != nil {
 		return fmt.Errorf("daemon client %s requires one explicit instance ID", operation)
 	}
 	return nil

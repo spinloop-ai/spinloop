@@ -208,36 +208,7 @@ func daemonNameChar(char byte) bool {
 // component is checked for environment references and supplied credentials,
 // including percent-encoded forms. The error never includes the URL.
 func ValidateURL(raw string, secrets []string) error {
-	if raw == "" {
-		return fmt.Errorf("empty URL")
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.Hostname() == "" || u.Opaque != "" ||
-		(u.Scheme != "http" && u.Scheme != "https") || u.User != nil ||
-		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" ||
-		strings.Contains(raw, "#") {
-		return fmt.Errorf("URL must be HTTP(S) without userinfo, query, or fragment")
-	}
-	if strings.Contains(u.Path, "..") {
-		return fmt.Errorf("URL path contains an ambiguous segment")
-	}
-	components := []string{u.Scheme, u.Host, u.Path, u.RawPath}
-	for index, component := range components {
-		if strings.Contains(component, "$") || ValueContainsSecret(component, secrets) {
-			return fmt.Errorf("URL contains a credential reference or value")
-		}
-		decoded, err := url.PathUnescape(component)
-		if err != nil {
-			return fmt.Errorf("URL contains an invalid escape")
-		}
-		if index >= 2 && strings.Contains(decoded, "..") {
-			return fmt.Errorf("URL path contains an ambiguous segment")
-		}
-		if decoded != component && (strings.Contains(decoded, "$") || ValueContainsSecret(decoded, secrets)) {
-			return fmt.Errorf("URL contains a credential reference or value")
-		}
-	}
-	return nil
+	return validateURLCandidates(raw, secrets, urlValidationPolicy{})
 }
 
 // ValidInstanceID admits one unambiguous, non-secret path segment. In

@@ -191,7 +191,10 @@ func (c *Client) Stop(ctx context.Context, instanceID string) (StopResponse, err
 }
 
 func (c *Client) validInstanceID(id string) bool {
-	return ValidInstanceID(id) && !ValueContainsSecret(id, c.Secrets)
+	if !ValidInstanceID(id) || ValueContainsSecret(id, c.Secrets) {
+		return false
+	}
+	return ValidateURLReference(id, c.Secrets) == nil
 }
 
 func (c *Client) requestURL(path string, secrets []string) (string, error) {
@@ -300,6 +303,25 @@ func validateRequestBody(operation string, data []byte, body any, secrets []stri
 	if err != nil {
 		return fmt.Errorf("daemon client %s could not encode the request", operation)
 	}
+	if object, ok := raw.(map[string]any); ok {
+		if rawArgs, exists := object["serveArgs"]; exists && rawArgs != nil {
+			items, ok := rawArgs.([]any)
+			if !ok {
+				return fmt.Errorf("daemon client %s request contains an invalid serveArgs value", operation)
+			}
+			args := make([]string, len(items))
+			for index, item := range items {
+				arg, ok := item.(string)
+				if !ok {
+					return fmt.Errorf("daemon client %s request contains an invalid serveArgs value", operation)
+				}
+				args[index] = arg
+			}
+			if err := ValidateServeArgs(args, secrets); err != nil {
+				return fmt.Errorf("daemon client %s request contains credentials or an unsafe URL", operation)
+			}
+		}
+	}
 	if operation != "start" {
 		if ValueContainsSecret(raw, secrets) || sensitiveRequestValue(raw, false) {
 			return fmt.Errorf("daemon client %s request contains credentials", operation)
@@ -383,22 +405,26 @@ func sensitiveKey(key string) bool {
 }
 
 func validateRequestStrings(value any, allowEngineKey bool, secrets []string) error {
+	return validateRequestStringsWithKey(value, allowEngineKey, secrets, "")
+}
+
+func validateRequestStringsWithKey(value any, allowEngineKey bool, secrets []string, key string) error {
 	switch typed := value.(type) {
 	case map[string]any:
-		for key, child := range typed {
-			if allowEngineKey && key == "engineApiKey" {
+		for childKey, child := range typed {
+			if allowEngineKey && childKey == "engineApiKey" {
 				continue
 			}
-			if ContainsCredentialReference(key) {
+			if ContainsCredentialReference(childKey) {
 				return fmt.Errorf("credential reference")
 			}
-			if err := validateRequestStrings(child, false, secrets); err != nil {
+			if err := validateRequestStringsWithKey(child, false, secrets, childKey); err != nil {
 				return err
 			}
 		}
 	case []any:
 		for _, child := range typed {
-			if err := validateRequestStrings(child, false, secrets); err != nil {
+			if err := validateRequestStringsWithKey(child, false, secrets, ""); err != nil {
 				return err
 			}
 		}
@@ -406,10 +432,8 @@ func validateRequestStrings(value any, allowEngineKey bool, secrets []string) er
 		if ContainsCredentialReference(typed) || credentialArgument(typed) {
 			return fmt.Errorf("credential reference")
 		}
-		if strings.Contains(typed, "://") {
-			if err := ValidateURL(typed, secrets); err != nil {
-				return err
-			}
+		if err := ValidateURLParameter(key, typed, secrets); err != nil {
+			return err
 		}
 	}
 	return nil
