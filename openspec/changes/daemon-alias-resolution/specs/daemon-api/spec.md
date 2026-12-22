@@ -28,16 +28,16 @@ The daemon SHALL expose `GET /v1/aliases/{alias}` for safe alias metadata and `P
 - **WHEN** a caller sends an empty body to `POST /v1/start`
 - **THEN** the daemon returns 400 naming the required deploy-config body and starts nothing
 
-### Requirement: Remote alias API requires transport security
-Remote daemon access to alias metadata or start SHALL require TLS and the configured bearer authentication. A request that fails authentication or transport validation SHALL be rejected before alias resolution, source fetching, or engine allocation.
+### Requirement: Remote control API requires transport security and authentication
+Remote daemon access to every control API route SHALL require TLS and the configured bearer authentication. A request that fails authentication or transport validation SHALL be rejected before alias resolution, source fetching, engine allocation, or any other daemon operation. Loopback HTTP remains available for local clients and TLS-terminating reverse proxies that forward over loopback.
 
-#### Scenario: Plain remote HTTP is refused
-- **WHEN** a remote caller uses plaintext HTTP for an alias route
-- **THEN** the daemon refuses the connection without resolving the alias or starting an engine
+#### Scenario: Plain remote HTTP is refused on every route
+- **WHEN** a remote caller uses plaintext HTTP for any control API route
+- **THEN** the daemon refuses the request without resolving an alias, starting an engine, or performing another daemon operation
 
 #### Scenario: Missing authentication has no side effects
-- **WHEN** an alias request lacks the configured bearer token
-- **THEN** the daemon returns 401 and performs no source fetch or engine allocation
+- **WHEN** a remote request lacks the configured bearer token
+- **THEN** the daemon returns 401 and performs no source fetch, engine allocation, or other daemon operation
 
 ### Requirement: Alias request preflight is sanitised
 Before network I/O, the daemon SHALL validate the alias name, request body, and source-reference policy. Errors and request summaries SHALL contain only sanitised diagnostics and SHALL NOT contain credentials, credential-bearing URLs, or request or response bodies.

@@ -109,6 +109,27 @@ func TestAliasMetadataRouteAuthenticatesAndAllowListsResponse(t *testing.T) {
 	}
 }
 
+func TestAliasRoutesAcceptRegistryColonNames(t *testing.T) {
+	d := multiEngineTestDaemon(t)
+	var resolved []string
+	d.ResolveAlias = func(name string) (resolver.Snapshot, error) {
+		resolved = append(resolved, name)
+		return aliasSnapshot(name), nil
+	}
+	srv := httptest.NewServer(d.Handler("sekrit"))
+	defer srv.Close()
+
+	for _, name := range []string{"foo:bar", "mailto:user@example.com"} {
+		code, body, raw := aliasRouteRequest(t, srv, http.MethodGet, "/v1/aliases/"+name, "sekrit", "")
+		if code != http.StatusOK || body["alias"] != name {
+			t.Errorf("alias %q = %d %s, want 200 with the registered name", name, code, raw)
+		}
+	}
+	if len(resolved) != 2 || resolved[0] != "foo:bar" || resolved[1] != "mailto:user@example.com" {
+		t.Fatalf("resolved aliases = %v, want both colon-containing names", resolved)
+	}
+}
+
 func TestAliasRoutesRejectUnknownMalformedAndFailedResolutionWithoutAllocation(t *testing.T) {
 	d := multiEngineTestDaemon(t)
 	calls := 0

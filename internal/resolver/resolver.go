@@ -192,13 +192,14 @@ func sanitiseAliasError(err error) error {
 
 // ValidateAlias checks an alias API value before any registry or source access.
 // It is deliberately stricter than registry registration: an API path is never
-// a request to look up a file, and a URI is never an alias.
+// a request to look up a file, and HTTP(S)-shaped or :// values are never aliases.
 func ValidateAlias(name string) error {
 	return validAPIAlias(name)
 }
 
 // validAPIAlias is deliberately stricter than registry registration: an API
-// path is never a request to look up a file, and a URI is never an alias.
+// path is never a request to look up a file, and HTTP(S)-shaped or :// values
+// are never aliases. Other colon-containing registry names remain valid.
 func validAPIAlias(name string) error {
 	if err := config.ValidAliasName(name); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidAlias, err)

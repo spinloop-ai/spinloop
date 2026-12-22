@@ -159,32 +159,16 @@ func validAliasStartRequest(r *http.Request) bool {
 }
 
 // requestTransportSecure permits loopback HTTP for local clients and requires
-// TLS for every non-loopback alias request. Other control routes retain the
-// multi-engine base's transport behaviour.
+// TLS for every non-loopback request. Authentication remains outside the
+// transport gate in Handler, so an unauthenticated request is refused first.
 func requestTransportSecure(r *http.Request) bool {
 	return r.TLS != nil || requestLoopback(r)
 }
 
-// aliasTransportSecure is retained for the alias handlers' defence in depth.
+// aliasTransportSecure is retained for the alias handlers' defence in depth;
+// secureTransport applies the same policy to the whole control API.
 func aliasTransportSecure(r *http.Request) bool {
 	return requestTransportSecure(r)
-}
-
-// aliasAuthenticated closes the tokenless remote-alias path without changing
-// authentication for any other control route. A configured token is already
-// enforced by authenticated in Handler; this middleware only covers the
-// tokenless case and only for alias paths.
-func aliasAuthenticated(token string, next http.Handler) http.Handler {
-	if token != "" {
-		return next
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/v1/aliases/") && !requestLoopback(r) {
-			writeError(w, http.StatusUnauthorized, fmt.Errorf("missing or invalid bearer token"))
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 func requestLoopback(r *http.Request) bool {

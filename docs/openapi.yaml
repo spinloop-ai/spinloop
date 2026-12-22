@@ -23,12 +23,12 @@ info:
      It listens on `:4242` by default (`--api-addr` overrides; on the daemon,
      `--loopback` binds `127.0.0.1:4242`). A non-loopback
      listen with no bearer token configured refuses to start, since the API can
-     start and stop processes; a loopback listen may go tokenless. Remote alias
-     routes require HTTPS and bearer authentication. Loopback HTTP remains
-     available for local clients and for a reverse proxy that terminates TLS and
-     forwards to the daemon. TLS must be terminated at a reverse proxy or provided
-     by a TLS listener; the daemon's plain HTTP listener must not be exposed
-     directly to remote alias clients.
+     start and stop processes; a loopback listen may go tokenless. Remote control
+     API access requires HTTPS and bearer authentication on every route. Loopback
+     HTTP remains available for local clients and for a reverse proxy that
+     terminates TLS and forwards to the daemon. TLS must be terminated at a
+     reverse proxy or provided by a TLS listener; the daemon's plain HTTP
+     listener must not be exposed directly to remote clients.
 
     Under `spinloop daemon` nothing runs until a start request asks, and stopping
     the engine never ends the daemon — the API keeps answering. Under
@@ -372,10 +372,11 @@ components:
         `--api-token-file`, or `SPINLOOP_API_TOKEN`; under `serve --api`, it comes
         from the environment, including the Spinloop's adjacent `.env`. A
         non-loopback listen without a token is refused, while loopback may be
-        tokenless. Remote alias routes require bearer authentication and HTTPS,
-        with TLS terminated at a reverse proxy or TLS listener. Loopback HTTP is
-        allowed for local clients and reverse proxies; a tokenless loopback daemon
-        requires the proxy to enforce authentication for remote alias access.
+        tokenless. Remote control API access requires bearer authentication and
+        HTTPS on every route, with TLS terminated at a reverse proxy or TLS
+        listener. Loopback HTTP is allowed for local clients and reverse proxies;
+        a tokenless loopback daemon requires the proxy to enforce authentication
+        for remote access.
 
   responses:
     Unauthorized:
