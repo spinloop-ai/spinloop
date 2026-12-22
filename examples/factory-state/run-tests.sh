@@ -12,8 +12,8 @@
 # from the mirror and appends continue the durable copy after words it
 # never held; and a fresh attempt then writes its words onto that mirror,
 # over the failed attempt's output the way `work retry` has always done.
-# A hosted scene then checks bearer-authenticated 202 adds and a polling
-# outbox/Fargate-stub dispatch without taking a lease. This is both the CI
+# A hosted scene then checks bearer-authenticated 202 adds/removes, 404/409
+# refusals and a polling outbox/Fargate-stub dispatch without taking a lease. This is both the CI
 # integration test
 # and something a maintainer can run locally — there is no CI-only path
 # that can drift from what you run by hand.
@@ -698,8 +698,9 @@ test_clean_end_returns_the_lease() {
 
 #######################################
 # The hosted scene: a complete hosted configuration, bearer-authenticated
-# health and add (202), then the polling outbox stand-in invokes the real
-# Fargate supervisor locally. There are no streams, pipe or ECS tasks here.
+# health, add/remove (202), removal refusals, then the polling outbox stand-in
+# invokes the real Fargate supervisor locally. There are no streams, pipe or
+# ECS tasks here.
 # Globals:
 #   SANDBOX, TABLE, BUCKET, WORKSPACE_BUCKET, HOSTED_NAMESPACE, HOSTED_TOKEN
 #######################################
@@ -794,6 +795,66 @@ EOF
   assert_contains "the hosted S3 log carries the agent output" \
     "${mirrored}" "stub agent output"
   assert_contains "and the hosted done note" "${mirrored}" "done"
+
+  # A second item proves the real CLI remove path, while the first item is
+  # removed with a raw request so the 202 response itself is observable.
+  hosted_work add --id cli-item --instructions "hosted CLI removal" \
+    --dir "${dir}/work/hosted" --model durable-model >/dev/null
+  if ! hosted_wait_state cli-item done 90; then
+    fail "the second hosted item reaches done before CLI removal" \
+      "done" "$(hosted_item_state cli-item)"
+    return
+  fi
+
+  code="$(curl -sS -o "${dir}/remove-response.json" -w '%{http_code}' \
+    -X DELETE -H "Authorization: Bearer ${HOSTED_TOKEN}" \
+    "${HOSTED_URL}/v1/items/hosted" 2>/dev/null || true)"
+  assert_equals "the hosted remove returns 202 Accepted" "${code}" "202"
+  assert_contains "the hosted remove response names the item" \
+    "$(cat "${dir}/remove-response.json")" '"id":"hosted"'
+  assert_equals "the hosted list forgets the removed item" \
+    "$(hosted_item_state hosted)" ""
+  rows="$(provision rows "${HOSTED_NAMESPACE}")"
+  assert_not_contains "hosted removal takes the item row" "${rows}" "item#hosted"
+  assert_not_contains "hosted removal takes the record row" "${rows}" "state#hosted"
+  assert_contains "hosted removal commits its durable fence" "${rows}" "removal#hosted"
+  objects="$(provision objects)"
+  assert_not_contains "hosted removal takes the S3 log" "${objects}" "hosted-logs/hosted.log"
+
+  local cli_out cli_rc=0
+  cli_out="$(hosted_work remove cli-item 2>&1)" || cli_rc=$?
+  assert_equals "spinloop work remove accepts the hosted 202" "${cli_rc}" "0"
+  assert_contains "spinloop work remove reports the hosted item" "${cli_out}" 'item "cli-item" removed'
+  rows="$(provision rows "${HOSTED_NAMESPACE}")"
+  assert_not_contains "CLI removal takes the durable item" "${rows}" "item#cli-item"
+  assert_not_contains "CLI removal takes the durable record" "${rows}" "state#cli-item"
+  assert_contains "CLI removal commits its durable fence" "${rows}" "removal#cli-item"
+  objects="$(provision objects)"
+  assert_not_contains "CLI removal takes the S3 log" "${objects}" "hosted-logs/cli-item.log"
+
+  code="$(curl -sS -o "${dir}/missing-response.json" -w '%{http_code}' \
+    -X DELETE -H "Authorization: Bearer ${HOSTED_TOKEN}" \
+    "${HOSTED_URL}/v1/items/missing-item" 2>/dev/null || true)"
+  assert_equals "a missing hosted removal returns 404" "${code}" "404"
+  assert_contains "the missing hosted refusal names the id" \
+    "$(cat "${dir}/missing-response.json")" "missing-item"
+
+  # Plant a running record rather than starting another agent. Removal must
+  # refuse it before changing the item, record or fence.
+  provision add-item "${HOSTED_NAMESPACE}" running-item "${dir}/work/hosted" \
+    durable-model "-" "running removal fixture" >/dev/null
+  provision put-state "${HOSTED_NAMESPACE}" running-item \
+    '{"state":"running","startedAt":"2026-12-20T00:00:00Z"}' >/dev/null
+  code="$(curl -sS -o "${dir}/running-response.json" -w '%{http_code}' \
+    -X DELETE -H "Authorization: Bearer ${HOSTED_TOKEN}" \
+    "${HOSTED_URL}/v1/items/running-item" 2>/dev/null || true)"
+  assert_equals "a running hosted removal returns 409" "${code}" "409"
+  assert_contains "the running hosted refusal names the abort" \
+    "$(cat "${dir}/running-response.json")" "abort it first"
+  rows="$(provision rows "${HOSTED_NAMESPACE}")"
+  assert_contains "the running item row remains" "${rows}" "item#running-item"
+  assert_contains "the running record remains" "${rows}" "state#running-item"
+  assert_not_contains "the running removal writes no fence" "${rows}" "removal#running-item"
 }
 
 #######################################

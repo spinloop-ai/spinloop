@@ -19,7 +19,7 @@ flowchart LR
   end
 
   subgraph State["Durable state"]
-    DB[("DynamoDB<br/>backlog, records, aborts,<br/>leases and outbox")]
+    DB[("DynamoDB<br/>backlog, records, aborts,<br/>leases, outbox and removal fences")]
     Logs[("S3<br/>item logs")]
   end
 
@@ -40,9 +40,9 @@ flowchart LR
   Recon["Outbox reconciler<br/>follow-up #362"]
 
   Caller -->|HTTP + bearer token| Handler
-  Handler -->|item/state + outbox transaction| DB
+  Handler -->|item/state + outbox/removal transaction| DB
   Handler -->|202 Accepted| Caller
-  Handler -->|list, log, abort, retry, priority| DB
+  Handler -->|list, log and control operations| DB
   Handler -->|read item log| Logs
   Handler -. "API token secret ARN" .-> Secrets
 
@@ -66,6 +66,14 @@ flowchart LR
 - **The API is durable-state-backed.** The current foreground handler reads a
   `WorkList` in memory; the hosted API must instead read DynamoDB and S3 on each
   request. It must not be wrapped unchanged.
+- **Hosted removal is durable and fenced.** A running item is refused `409`
+  with the abort-first instruction, and a missing id is refused `404`. An
+  accepted backlog, done or failed removal returns `202 Accepted` after the
+  item/record deletes, pending outbox fencing and removal tombstone commit in
+  one DynamoDB transaction. S3 output is removed afterwards without touching
+  machine-local files. Supervisors check the tombstone and include its absence
+  in the claim transaction, so a late stream or pipe delivery cannot start a
+  harness or revive the item.
 - **The outbox is the durable record; the stream is the fast path.** The API
   writes the item and its outbox record in one DynamoDB transaction. Outbox rows
   use the table's string `ns`/`k` keys with an `outbox#` sort-key prefix and

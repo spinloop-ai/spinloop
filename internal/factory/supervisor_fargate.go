@@ -441,6 +441,11 @@ func fargateHarnessEnvironment(base, overrides []string) []string {
 	return filtered
 }
 
+func hostedRemovalFenceExists(ctx context.Context, tbl dynamoTable, ns, itemID string) (bool, error) {
+	_, found, err := tbl.get(ctx, ns, dynamoRowRemoval+itemID)
+	return found, err
+}
+
 func validateFargateIntentIdentity(hc FactoryConfig, intent DispatchIntent) error {
 	if intent.ItemID == "" || intent.AttemptID == "" {
 		return &errInvalid{msg: "the fargate intent has no complete item/attempt identity"}
@@ -721,6 +726,14 @@ func runHostedFargateIntent(ctx context.Context, intent DispatchIntent) error {
 	if err := validateDurableIntentNamespace(intent, hc.State.Namespace); err != nil {
 		return err
 	}
+	if fenced, err := hostedRemovalFenceExists(ctx, tbl, hc.State.Namespace, intent.ItemID); err != nil {
+		return err
+	} else if fenced {
+		// The tombstone is authoritative even when the stream event is old or
+		// the outbox row is still pending. Acknowledge the delivery without
+		// rendering a launch, claiming the attempt or starting a harness.
+		return nil
+	}
 	switch intent.Operation {
 	case OutboxOperationPriority:
 		// Priority is durable audit intent, not work for a supervisor.
@@ -770,6 +783,13 @@ func runHostedFargateIntent(ctx context.Context, intent DispatchIntent) error {
 	intent.TaskARN = taskARN
 	run, err := beginHostedFargateRun(ctx, tx, tbl, hc.State.Namespace, intent, spec, workflows)
 	if err != nil {
+		if fenced, fenceErr := hostedRemovalFenceExists(ctx, tbl, hc.State.Namespace, intent.ItemID); fenceErr != nil {
+			return errors.Join(err, fenceErr)
+		} else if fenced {
+			// Removal won the race with the claim. It is an acknowledgement,
+			// not a stale-attempt failure to write over the tombstone.
+			return nil
+		}
 		if errors.Is(err, errHostedFargateSuperseded) {
 			if markErr := markHostedFargateIntentRunning(ctx, tx, tbl, hc.State.Namespace, intent); markErr != nil {
 				return errors.Join(err, markErr)
@@ -856,7 +876,7 @@ func (e *hostedFargateTableError) Unwrap() error { return e.err }
 func hostedFargateAcknowledgedStatus(status string) bool {
 	switch status {
 	case OutboxStatusRunning, OutboxStatusClaiming, OutboxStatusAborting,
-		OutboxStatusDone, OutboxStatusFailed, OutboxStatusAborted:
+		OutboxStatusDone, OutboxStatusFailed, OutboxStatusAborted, OutboxStatusRemoved:
 		return true
 	default:
 		return false
@@ -1197,7 +1217,7 @@ func beginHostedFargateRun(ctx context.Context, tx dynamoTransactor, tbl dynamoT
 		condition: "#s = :pending", names: map[string]string{"#s": "status"},
 		values: map[string]types.AttributeValue{":pending": sAttr(OutboxStatusPending)},
 	}
-	if err := tx.transact(ctx, ns, []durableWrite{stateWrite, outboxWrite}); err != nil {
+	if err := tx.transact(ctx, ns, []durableWrite{stateWrite, outboxWrite, durableRemovalGuard(intent.ItemID)}); err != nil {
 		// A transaction can commit and still have its response lost. The
 		// per-claim token lets this invocation resume without mistaking another
 		// delivery's running row for its own and executing twice.
@@ -1286,7 +1306,7 @@ func finishHostedFargateRun(ctx context.Context, tx dynamoTransactor, run *hoste
 		outboxWrite.names["#claim"] = "claimId"
 		outboxWrite.values[":claim"] = sAttr(run.claimID)
 	}
-	writes := []durableWrite{stateWrite, outboxWrite}
+	writes := []durableWrite{stateWrite, outboxWrite, durableRemovalGuard(run.intent.ItemID)}
 	if runErr == nil && run.intent.Item.Workflow != "" {
 		next, err := hostedNextDispatch(run.intent.Namespace, run.intent.Item.item(), statePointer(st, true), run.workflows)
 		if err != nil {
@@ -1369,6 +1389,11 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 	}
 	if err := validateDurableIntentNamespace(intent, hc.State.Namespace); err != nil {
 		return validationError(err)
+	}
+	if fenced, err := hostedRemovalFenceExists(ctx, tbl, hc.State.Namespace, intent.ItemID); err != nil {
+		return err
+	} else if fenced {
+		return nil
 	}
 	if intent.Operation != OutboxOperationAbort || !intent.Dispatch || intent.ItemID == "" || intent.TargetAttemptID == "" {
 		return validationError(fmt.Errorf("the outbox row %s is not a complete abort intent", intent.AttemptID))
@@ -1557,7 +1582,12 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 		kind: dynamoRowOutbox + target.AttemptID, attrs: targetAttrs,
 		condition: targetCondition, names: targetNames, values: targetValues,
 	}
-	if err := tx.transact(ctx, hc.State.Namespace, []durableWrite{stateGuard, controlWrite, targetWrite}); err != nil {
+	if err := tx.transact(ctx, hc.State.Namespace, []durableWrite{stateGuard, controlWrite, targetWrite, durableRemovalGuard(intent.ItemID)}); err != nil {
+		if fenced, fenceErr := hostedRemovalFenceExists(ctx, tbl, hc.State.Namespace, intent.ItemID); fenceErr != nil {
+			return errors.Join(err, fenceErr)
+		} else if fenced {
+			return nil
+		}
 		readCtx, cancelRead := hostedFargateBookkeepingContext(ctx)
 		latest, _, getErr := tbl.get(readCtx, hc.State.Namespace, dynamoRowOutbox+intent.AttemptID)
 		cancelRead()
@@ -1668,7 +1698,7 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 	targetWrite.values = map[string]types.AttributeValue{
 		":aborting": sAttr(OutboxStatusAborting), ":abort": sAttr(intent.AttemptID), ":claim": sAttr(claimID),
 	}
-	writes := []durableWrite{stateGuard, markerGuard, controlWrite, targetWrite}
+	writes := []durableWrite{stateGuard, markerGuard, controlWrite, targetWrite, durableRemovalGuard(intent.ItemID)}
 
 	if next != nil {
 		nextAttrs, err := durableIntentRow(*next, OutboxStatusPending)

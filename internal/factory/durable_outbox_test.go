@@ -67,3 +67,38 @@ func TestAwsTableTransactWritesItemAndOutboxInOneRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestAwsTableTransactSerializesRemovalConditionCheck(t *testing.T) {
+	var request map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("transaction request is not JSON: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+	tbl := &awsTable{table: "factory-state", client: dynamodb.NewFromConfig(aws.Config{
+		Region:      "us-east-1",
+		Credentials: credentials.StaticCredentialsProvider{Value: aws.Credentials{AccessKeyID: "test", SecretAccessKey: "test"}},
+	}, func(options *dynamodb.Options) { options.BaseEndpoint = aws.String(srv.URL) })}
+
+	if err := tbl.transact(context.Background(), "ns", []durableWrite{durableRemovalGuard("a")}); err != nil {
+		t.Fatal(err)
+	}
+	items, ok := request["TransactItems"].([]any)
+	if !ok || len(items) != 1 {
+		t.Fatalf("transaction did not contain one condition check: %+v", request)
+	}
+	check, ok := items[0].(map[string]any)["ConditionCheck"].(map[string]any)
+	if !ok {
+		t.Fatalf("transaction did not serialize a ConditionCheck: %+v", items[0])
+	}
+	if check["TableName"] != "factory-state" || check["ConditionExpression"] != "attribute_not_exists(#k)" {
+		t.Fatalf("condition check has the wrong shape: %+v", check)
+	}
+	key := check["Key"].(map[string]any)
+	if key["k"].(map[string]any)["S"] != dynamoRowRemoval+"a" {
+		t.Fatalf("condition check names the wrong row: %+v", key)
+	}
+}

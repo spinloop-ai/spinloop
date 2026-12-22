@@ -90,6 +90,7 @@ const FACTORY_API_TABLE_ACTIONS = [
   'dynamodb:PutItem',
   'dynamodb:DeleteItem',
   'dynamodb:ConditionCheckItem',
+  'dynamodb:TransactWriteItems',
 ];
 const FACTORY_SUPERVISOR_TABLE_ACTIONS = [
   'dynamodb:GetItem',
@@ -97,6 +98,7 @@ const FACTORY_SUPERVISOR_TABLE_ACTIONS = [
   'dynamodb:PutItem',
   'dynamodb:DeleteItem',
   'dynamodb:ConditionCheckItem',
+  'dynamodb:TransactWriteItems',
 ];
 
 function grantFactoryTable(

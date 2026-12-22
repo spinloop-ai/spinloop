@@ -511,12 +511,17 @@ describe('factory stack', () => {
     expect(serialized).toContain('ForAllValues:StringEquals');
     expect(serialized).not.toContain('dynamodb:Scan');
     expect(serialized).not.toContain('dynamodb:BatchGetItem');
-    expect(serialized).not.toContain('dynamodb:TransactWriteItems');
+    expect(serialized).toContain('dynamodb:TransactWriteItems');
     expect(serialized).toContain('factory-api');
     expect(serialized).toContain('factory-runtime');
     const statements = policyStatements(template);
     expect(
       statements.filter((statement) => actionsOf(statement).includes('dynamodb:Query')),
+    ).toHaveLength(2);
+    expect(
+      statements.filter((statement) =>
+        actionsOf(statement).includes('dynamodb:TransactWriteItems'),
+      ),
     ).toHaveLength(2);
     const secretReads = statements.filter((statement) =>
       actionsOf(statement).includes('secretsmanager:GetSecretValue'),

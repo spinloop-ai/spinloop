@@ -12,10 +12,11 @@ import (
 )
 
 type hostedStateFake struct {
-	views []ItemView
-	log   string
-	ok    bool
-	calls []string
+	views     []ItemView
+	log       string
+	ok        bool
+	calls     []string
+	removeErr error
 }
 
 func (f *hostedStateFake) List(context.Context) ([]ItemView, error) {
@@ -29,6 +30,10 @@ func (f *hostedStateFake) Log(_ context.Context, id string) (string, bool, error
 func (f *hostedStateFake) Add(_ context.Context, item Item) error {
 	f.calls = append(f.calls, "add:"+item.ID)
 	return nil
+}
+func (f *hostedStateFake) Remove(_ context.Context, id string) error {
+	f.calls = append(f.calls, "remove:"+id)
+	return f.removeErr
 }
 func (f *hostedStateFake) Abort(_ context.Context, id string) error {
 	f.calls = append(f.calls, "abort:"+id)
@@ -92,6 +97,7 @@ func TestHostedHandler_AuthenticationAndApprovedSurface(t *testing.T) {
 		{http.MethodPost, "/v1/items/a/abort", ""},
 		{http.MethodPost, "/v1/items/a/retry", ""},
 		{http.MethodPost, "/v1/items/a/priority", `{"priority":4}`},
+		{http.MethodDelete, "/v1/items/a", ""},
 	} {
 		rec = hostedRequest(t, handler, "secret", tc.method, tc.path, tc.body)
 		if rec.Code != http.StatusAccepted {
@@ -99,18 +105,41 @@ func TestHostedHandler_AuthenticationAndApprovedSurface(t *testing.T) {
 		}
 	}
 
-	// Removal is foreground-only. It must not become an undocumented hosted
-	// operation, even though the foreground Handler still supports it.
-	before := len(state.calls)
-	rec = hostedRequest(t, handler, "secret", http.MethodDelete, "/v1/items/a", "")
+	// An unserved method still names the complete hosted surface.
+	rec = hostedRequest(t, handler, "secret", http.MethodDelete, "/v1/items/a/log", "")
 	if rec.Code != http.StatusNotFound {
-		t.Fatalf("hosted DELETE returned %d, want 404", rec.Code)
+		t.Fatalf("hosted DELETE log returned %d, want 404", rec.Code)
 	}
-	if len(state.calls) != before {
-		t.Fatal("hosted DELETE reached durable state")
-	}
-	if strings.Contains(rec.Body.String(), "DELETE") == false || !strings.Contains(rec.Body.String(), "/v1/items") {
+	if !strings.Contains(rec.Body.String(), "DELETE") || !strings.Contains(rec.Body.String(), "/v1/items/{id}") {
 		t.Fatalf("hosted 404 does not name the surface: %s", rec.Body.String())
+	}
+}
+
+func TestHostedHandler_RemoveRefusalsKeepTheAPIStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+		text string
+	}{
+		{name: "missing", err: &errMissing{msg: `the durable backlog carries no item with id "missing"`}, want: http.StatusNotFound, text: "missing"},
+		{name: "running", err: &errConflict{msg: `item "busy" is running: abort it first, then remove it`}, want: http.StatusConflict, text: "abort it first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &hostedStateFake{removeErr: tc.err}
+			handler := NewHostedHandler(state, "secret", nil)
+			id := "missing"
+			if tc.name == "running" {
+				id = "busy"
+			}
+			rec := hostedRequest(t, handler, "secret", http.MethodDelete, "/v1/items/"+id, "")
+			if rec.Code != tc.want || !strings.Contains(rec.Body.String(), tc.text) {
+				t.Fatalf("hosted DELETE = %d %s, want %d naming %q", rec.Code, rec.Body.String(), tc.want, tc.text)
+			}
+			if len(state.calls) != 1 || state.calls[0] != "remove:"+id {
+				t.Fatalf("remove calls = %+v", state.calls)
+			}
+		})
 	}
 }
 

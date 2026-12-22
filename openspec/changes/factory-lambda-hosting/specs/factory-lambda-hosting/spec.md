@@ -133,11 +133,27 @@ Hosted deployment SHALL require `state.store: dynamodb`, `workspace.store: s3`, 
 
 ### Requirement: The API uses durable state
 
-The hosted API SHALL authenticate the factory bearer token and serve work-list list, log, add, abort, retry and priority operations from DynamoDB and S3. It SHALL write each item or state change and its outbox record in one transaction, and SHALL return `202 Accepted` for an accepted dispatch without implying agent completion.
+The hosted API SHALL authenticate the factory bearer token and serve work-list list, log, add, remove, abort, retry and priority operations from DynamoDB and S3. It SHALL write each item or state change and its outbox record or removal fence in one transaction, and SHALL return `202 Accepted` for an accepted mutation without implying agent completion.
 
 #### Scenario: An accepted add is durable before it is acknowledged
 - **WHEN** a caller adds an item through the hosted API
 - **THEN** the item and outbox record are committed together and the caller receives `202 Accepted`
+
+#### Scenario: A hosted removal is durable and fenced
+- **WHEN** a caller removes a backlog, done or failed item through the hosted API
+- **THEN** the item leaves the durable work list, its record and kept output follow the foreground removal contract, a durable removal fence is committed, and the caller receives `202 Accepted`
+
+#### Scenario: A running item cannot be removed
+- **WHEN** a caller removes an item whose hosted attempt is running
+- **THEN** the API refuses `409` naming the abort that goes first and changes no state
+
+#### Scenario: A missing hosted item cannot be removed
+- **WHEN** a caller removes an id absent from the durable work list
+- **THEN** the API refuses `404` naming the id and changes no state
+
+#### Scenario: A late dispatch cannot revive a removed item
+- **WHEN** a stream or pipe event for an attempt is delivered after its item was removed
+- **THEN** the supervisor does not start a harness and the removal fence remains authoritative
 
 #### Scenario: A fresh namespace imports the staged backlog once
 - **WHEN** the hosted API starts over a table with no staged item rows

@@ -46,6 +46,9 @@ func (t *hostedMemTable) transact(_ context.Context, ns string, writes []durable
 	}
 	for _, write := range writes {
 		key := tkey(ns, write.kind)
+		if write.check {
+			continue
+		}
 		if write.delete {
 			delete(t.rows, key)
 			continue
@@ -164,8 +167,11 @@ func TestDynamoDurableState_AddCommitsItemAndOutboxTogether(t *testing.T) {
 	if err := state.Add(context.Background(), Item{ID: "a", Instructions: "do a", Dir: "./a"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(tbl.transactions) != 1 || len(tbl.transactions[0]) != 2 {
-		t.Fatalf("add did not make one two-write transaction: %+v", tbl.transactions)
+	if len(tbl.transactions) != 1 || len(tbl.transactions[0]) != 3 {
+		t.Fatalf("add did not make one item/outbox/fence-guard transaction: %+v", tbl.transactions)
+	}
+	if got := tbl.transactions[0][2].kind; got != dynamoRowRemoval+"a" || !tbl.transactions[0][2].delete {
+		t.Fatalf("add did not guard the removal fence: %+v", tbl.transactions[0][2])
 	}
 	if _, ok := tbl.rows[tkey("ns", dynamoRowItem+"a")]; !ok {
 		t.Fatal("the item row was not committed")
@@ -351,8 +357,8 @@ func TestDynamoDurableState_RetryCarriesWorkflowLaunchAndStepIdentity(t *testing
 	if err := state.Retry(context.Background(), "wf"); err != nil {
 		t.Fatal(err)
 	}
-	if len(tbl.transactions) != 1 || len(tbl.transactions[0]) != 2 {
-		t.Fatalf("retry did not commit state and outbox together: %+v", tbl.transactions)
+	if len(tbl.transactions) != 1 || len(tbl.transactions[0]) != 3 {
+		t.Fatalf("retry did not commit state, outbox and removal guard together: %+v", tbl.transactions)
 	}
 	var outbox durableWrite
 	for _, write := range tbl.transactions[0] {
@@ -406,8 +412,8 @@ func TestDynamoDurableState_AbortTargetsTheLatestAttempt(t *testing.T) {
 	if err := state.Abort(context.Background(), "a"); err != nil {
 		t.Fatal(err)
 	}
-	if len(tbl.transactions) != 1 || len(tbl.transactions[0]) != 3 {
-		t.Fatalf("abort did not commit state, abort ask and outbox together: %+v", tbl.transactions)
+	if len(tbl.transactions) != 1 || len(tbl.transactions[0]) != 4 {
+		t.Fatalf("abort did not commit state, abort ask, outbox and removal guard together: %+v", tbl.transactions)
 	}
 	var abort durableWrite
 	for _, write := range tbl.transactions[0] {
@@ -424,5 +430,133 @@ func TestDynamoDurableState_AbortTargetsTheLatestAttempt(t *testing.T) {
 	}
 	if _, ok := tbl.rows[tkey("ns", dynamoRowAbort+"a")]; !ok {
 		t.Fatal("abort ask was not committed")
+	}
+}
+
+func TestDynamoDurableState_RemoveCommitsFenceAndDeletesDurableOutput(t *testing.T) {
+	tbl := newHostedMemTable()
+	objects := newMemObjects()
+	state := hostedTestState(tbl, objects)
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	seedHostedItem(tbl, item, 0)
+	seedHostedState(t, tbl, "a", ItemState{State: StateDone})
+	intent := DispatchIntent{
+		Version: 1, Namespace: "ns", ItemID: "a", AttemptID: "att_old",
+		Operation: OutboxOperationDispatch, Dispatch: true,
+		Item: dispatchItemFromItem(item), CreatedAt: "2026-01-01T00:00:00Z",
+	}
+	attrs, err := durableIntentRow(intent, OutboxStatusPending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tbl.put(context.Background(), "ns", dynamoRowOutbox+intent.AttemptID, attrs); err != nil {
+		t.Fatal(err)
+	}
+	objects.objs["a.log"] = "canonical"
+	objects.objs["a/step.log"] = "step"
+	objects.objs["other.log"] = "keep"
+
+	if err := state.Remove(context.Background(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := tbl.rows[tkey("ns", dynamoRowItem+"a")]; found {
+		t.Fatal("the removed item row remains")
+	}
+	if _, found := tbl.rows[tkey("ns", dynamoRowState+"a")]; found {
+		t.Fatal("the removed item record remains")
+	}
+	fence, found := tbl.rows[tkey("ns", dynamoRowRemoval+"a")]
+	if !found || attrStr(fence, "id") != "a" || attrStr(fence, "removedAt") == "" {
+		t.Fatalf("removal fence = %+v, found=%v", fence, found)
+	}
+	outbox, found := tbl.rows[tkey("ns", dynamoRowOutbox+"att_old")]
+	if !found || attrStr(outbox, "status") != OutboxStatusRemoved {
+		t.Fatalf("pending dispatch was not fenced: %+v", outbox)
+	}
+	if len(objects.objs) != 1 || objects.objs["other.log"] != "keep" {
+		t.Fatalf("durable logs after removal = %+v", objects.objs)
+	}
+	views, err := state.List(context.Background())
+	if err != nil || len(views) != 0 {
+		t.Fatalf("removed item remains in the durable list: %+v, %v", views, err)
+	}
+
+	// An explicit add is a new item generation. It clears the fence in the
+	// same transaction, while the old attempt stays removed.
+	if err := state.Add(context.Background(), item); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := tbl.rows[tkey("ns", dynamoRowRemoval+"a")]; found {
+		t.Fatal("an explicit re-add did not clear the old removal fence")
+	}
+	if _, found := tbl.rows[tkey("ns", dynamoRowItem+"a")]; !found {
+		t.Fatal("the explicit re-add did not restore the item row")
+	}
+	if got := attrStr(tbl.rows[tkey("ns", dynamoRowOutbox+"att_old")], "status"); got != OutboxStatusRemoved {
+		t.Fatalf("the old attempt became eligible again: %q", got)
+	}
+}
+
+func TestDynamoDurableState_RemoveRefusesRunningAndMissingItemsWithoutWrites(t *testing.T) {
+	tbl := newHostedMemTable()
+	objects := newMemObjects()
+	state := hostedTestState(tbl, objects)
+	item := Item{ID: "busy", Instructions: "do", Dir: "./busy", Model: "org/m"}
+	seedHostedItem(tbl, item, 0)
+	seedHostedState(t, tbl, "busy", ItemState{State: StateRunning})
+	intent := DispatchIntent{
+		Version: 1, Namespace: "ns", ItemID: "busy", AttemptID: "att_running",
+		Operation: OutboxOperationDispatch, Dispatch: true,
+		Item: dispatchItemFromItem(item), CreatedAt: "2026-01-01T00:00:00Z",
+	}
+	attrs, err := durableIntentRow(intent, OutboxStatusRunning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tbl.put(context.Background(), "ns", dynamoRowOutbox+intent.AttemptID, attrs); err != nil {
+		t.Fatal(err)
+	}
+	objects.objs["busy.log"] = "keep"
+	if err := state.Remove(context.Background(), "busy"); err == nil || !strings.Contains(err.Error(), "abort it first") {
+		t.Fatalf("running removal error = %v", err)
+	} else if _, ok := err.(*errConflict); !ok {
+		t.Fatalf("running removal error type = %T", err)
+	}
+	if len(tbl.transactions) != 0 {
+		t.Fatal("a running removal wrote durable state")
+	}
+	if _, found := tbl.rows[tkey("ns", dynamoRowRemoval+"busy")]; found {
+		t.Fatal("a running removal wrote a fence")
+	}
+	if objects.objs["busy.log"] != "keep" {
+		t.Fatal("a running removal deleted kept output")
+	}
+	if err := state.Remove(context.Background(), "missing"); err == nil {
+		t.Fatal("a missing removal was accepted")
+	} else if _, ok := err.(*errMissing); !ok {
+		t.Fatalf("missing removal error type = %T", err)
+	}
+	if len(tbl.transactions) != 0 {
+		t.Fatal("a missing removal wrote durable state")
+	}
+}
+
+func TestDynamoDurableState_EnsureBacklogDoesNotResurrectRemovedItems(t *testing.T) {
+	tbl := newHostedMemTable()
+	state := hostedTestState(tbl, newMemObjects())
+	if err := tbl.put(context.Background(), "ns", dynamoRowRemoval+"a", map[string]types.AttributeValue{
+		"id": sAttr("a"), "removedAt": sAttr("2026-01-01T00:00:00Z"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	if err := state.EnsureBacklog(context.Background(), []Item{item}); err != nil {
+		t.Fatal(err)
+	}
+	if len(tbl.transactions) != 0 {
+		t.Fatal("staged backlog seeding rewrote a removed item")
+	}
+	if _, found := tbl.rows[tkey("ns", dynamoRowItem+"a")]; found {
+		t.Fatal("staged backlog seeding resurrected the item")
 	}
 }

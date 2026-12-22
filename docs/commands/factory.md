@@ -346,8 +346,9 @@ importing them. Gateway URLs must not contain userinfo, a query string or a
 fragment. The API reads durable state on each request and idempotently seeds only missing
 staged backlog/outbox rows after bearer authentication; it does not wrap the
 foreground in-memory `WorkList`, take the foreground lease or start a local run
-loop. Accepted dispatch mutations return `202 Accepted`, meaning the durable
-change was committed, not that an agent has finished.
+loop. Accepted mutations return `202 Accepted`, meaning the durable change was
+committed, not that an agent has finished. A removal also commits its durable
+removal fence, so a late dispatch cannot start a harness for the removed item.
 
 DynamoDB Streams is the fast dispatch path. The pipe passes only the attempt ID;
 the supervisor reads the full outbox row from DynamoDB, avoiding ECS's container
@@ -403,18 +404,19 @@ shows in that state, not `backlog`.
 | `GET /v1/items` | The work list: every item the file carries, in the file's order, each with its record — the item's fields, its `backlog`/`running`/`done`/`failed` state, the model it runs against, when it started and ended, and the reason a failed one failed. A workflow item's view also carries its `workflow`, the `step` it is on, and its `steps` — each one's name, state and times. An item with no record is `backlog`. |
 | `GET /v1/items/{id}/log` | The item's kept output, as it was kept — the agent's own, plus the run's `spinloop: `-prefixed state notes. An item that wrote none is answered as having none (`"log": null`), not as a fault. |
 | `POST /v1/items` | Add an item to the file and the backlog: the file's validation on its fields, and the file stays a valid items file after the write. An add naming a workflow is refused a `400`: workflow items enter through the items file — the add path carries plain items. |
-| `DELETE /v1/items/{id}` | Take an item out of the work list: the items file, its record, and its kept output, all of it. |
+| `DELETE /v1/items/{id}` | Take an item out of the work list. Foreground removal takes the items file, its record and its kept output; hosted removal takes the durable item/record and S3 output and commits a removal fence. |
 | `POST /v1/items/{id}/abort` | Stop a running item's agent the way a clean interrupt stops it — the polite signal, the grace, then the hard end — and put the item back in the backlog, where the run admits it again on a later pass. |
 | `POST /v1/items/{id}/retry` | Put a failed item back in the backlog: its record is removed, so the run admits it again on a later pass. A workflow item's record stands instead, its failed step pending again and the steps before it standing done — the retry resumes at the failed step. The items file is unchanged and the failed attempt's output stays until the new attempt writes over it. |
 | `POST /v1/items/{id}/priority` | Set the item's priority: the number the request carries, re-written into the items file with the run's view of every other item unchanged, and carried by the view too, so the loop's next admission pass reads the item at the rank the request set. |
 | Any other path or method | A `404` naming the paths the API serves. |
 
-The hosted Function URL serves the read and control operations above, but not
-the foreground `DELETE /v1/items/{id}` route. Its accepted add, abort, retry
-and priority mutations return `202 Accepted` after the durable item/state and
-outbox transaction commits; the response does not mean an agent has started or
-finished. The foreground listener keeps its existing `201`/`200` responses and
-`DELETE` behaviour.
+The hosted Function URL serves the same operations above, including
+`DELETE /v1/items/{id}`. Its accepted add, remove, abort, retry and priority
+mutations return `202 Accepted` after the durable item/state change and its
+outbox record or removal fence commit; the response does not mean an agent has
+started or finished. Hosted removal changes DynamoDB and S3 durable state and
+does not delete machine-local files. The foreground listener keeps its existing
+`201`/`200` responses and `DELETE` behaviour.
 
 The mutations refuse rather than force:
 
@@ -422,8 +424,8 @@ The mutations refuse rather than force:
   validation; a `409` where the file already carries the id — naming it — or
   the state records it ended, `done` or `failed` — naming the record.
 - A **remove** is refused a `409` where the item is running — naming it and
-  the abort that goes first — and a `404` where the file does not carry the id,
-  naming it.
+  the abort that goes first — and a `404` where the items file or durable
+  backlog does not carry the id, naming it.
 - An **abort** is refused a `409` where the item is not running — naming the
   item and its state — where multiple dispatch attempts are still active
   (pending, running, claiming or aborting), or where the file does not carry

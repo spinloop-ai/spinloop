@@ -206,6 +206,20 @@ func TestWorkRemove_CallsTheRemovePathAndReports(t *testing.T) {
 	}
 }
 
+func TestWorkRemove_AcceptsTheHostedAcceptedResponse(t *testing.T) {
+	base, got := workAPIStub(t, http.StatusAccepted, map[string]any{"ok": true, "id": "a"})
+	out, err := runWork(t, "remove", "a", "--url", base)
+	if err != nil {
+		t.Fatalf("the hosted remove: %v (out %s)", err, out)
+	}
+	if !strings.Contains(out, `item "a" removed`) {
+		t.Errorf("the hosted remove reports the item: %s", out)
+	}
+	if got.method != "DELETE" || got.path != "/v1/items/a" {
+		t.Errorf("the hosted remove calls the API's remove path for the id: %s %s", got.method, got.path)
+	}
+}
+
 func TestWorkRemove_TheRefusalsReadTheWayTheAPIStatesThem(t *testing.T) {
 	base, _ := workAPIStub(t, http.StatusConflict,
 		workAPIErrorReply(`item "a" is running: abort it first, then remove it`))

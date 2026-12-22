@@ -21,6 +21,7 @@ type DurableState interface {
 	List(ctx context.Context) ([]ItemView, error)
 	Log(ctx context.Context, id string) (string, bool, error)
 	Add(ctx context.Context, item Item) error
+	Remove(ctx context.Context, id string) error
 	Abort(ctx context.Context, id string) error
 	Retry(ctx context.Context, id string) error
 	SetPriority(ctx context.Context, id string, priority int) error
@@ -721,6 +722,10 @@ func (s *DynamoDurableState) Add(ctx context.Context, item Item) error {
 	if err != nil {
 		return err
 	}
+	removalRow, removalFound, err := s.tbl.get(ctx, s.ns, dynamoRowRemoval+item.ID)
+	if err != nil {
+		return err
+	}
 	if _, exists := s.item(snap, item.ID); exists {
 		return &errConflict{msg: fmt.Sprintf("the durable backlog already carries an item with id %q", item.ID)}
 	}
@@ -747,7 +752,119 @@ func (s *DynamoDurableState) Add(ctx context.Context, item Item) error {
 	}
 	condition, names, values := durablePutIfAbsent()
 	itemWrite.condition, itemWrite.names, itemWrite.values = condition, names, values
-	return s.commit(ctx, []durableWrite{itemWrite, outbox})
+	// Re-adding an explicitly removed id is allowed, but the transaction must
+	// also prove that no newer removal tombstone appeared after our read. Old
+	// outbox rows were marked removed by Remove, so they cannot run against the
+	// new item when this fence is cleared.
+	fenceWrite := durableRemovalAbsentDelete(item.ID)
+	if removalFound {
+		fenceWrite = durableDeleteWrite(dynamoRowRemoval+item.ID, removalRow, true)
+	}
+	return s.commit(ctx, []durableWrite{itemWrite, outbox, fenceWrite})
+}
+
+// Remove takes an item out of the hosted durable work list. The item and
+// record deletes, the removal tombstone and every pending dispatch/control
+// row are committed in one transaction. A tombstone is also the claim fence:
+// supervisors include a ConditionCheck for its absence, so a late delivery
+// cannot slip between the read and the harness claim. No machine-local path
+// is touched; the S3 mirror is cleaned after the durable commit, as in the
+// foreground removal contract.
+func (s *DynamoDurableState) Remove(ctx context.Context, id string) error {
+	snap, err := s.snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	_, ok := s.item(snap, id)
+	if !ok {
+		return missingItem(id)
+	}
+	state, recorded := snap.records[id]
+	if recorded && state.State == StateRunning {
+		return &errConflict{msg: fmt.Sprintf("item %q is running: abort it first, then remove it", id)}
+	}
+
+	// Pending work can be removed safely because Remove fences its rows. A
+	// running, claiming or aborting attempt cannot: the caller must abort it
+	// first, otherwise a harness or a replacement could outlive the removal.
+	rows, err := s.tbl.queryPrefix(ctx, s.ns, dynamoRowOutbox)
+	if err != nil {
+		return err
+	}
+	now := s.timestamp()
+	writes := make([]durableWrite, 0, len(rows)+3)
+	for _, row := range rows {
+		intent, err := durableIntentFromRow(row)
+		if err != nil {
+			return err
+		}
+		if intent.ItemID != id {
+			continue
+		}
+		if err := validateDurableIntentNamespace(intent, s.ns); err != nil {
+			return err
+		}
+		status := attrStr(row, "status")
+		switch status {
+		case OutboxStatusRunning, OutboxStatusClaiming, OutboxStatusAborting:
+			if intent.Operation == OutboxOperationDispatch || intent.Operation == OutboxOperationAbort {
+				return &errConflict{msg: fmt.Sprintf("item %q has an active hosted attempt: abort it first, then remove it", id)}
+			}
+		case OutboxStatusPending:
+			if intent.Operation != OutboxOperationDispatch && intent.Operation != OutboxOperationAbort {
+				continue
+			}
+			attrs, err := durableIntentRow(intent, OutboxStatusRemoved)
+			if err != nil {
+				return err
+			}
+			attrs["updatedAt"] = sAttr(now)
+			writes = append(writes, durableWrite{
+				kind: dynamoRowOutbox + intent.AttemptID, attrs: attrs,
+				condition: "#s = :pending", names: map[string]string{"#s": "status"},
+				values: map[string]types.AttributeValue{":pending": sAttr(OutboxStatusPending)},
+			})
+		}
+	}
+
+	itemWrite := durableDeleteWrite(dynamoRowItem+id, snap.itemRows[id], true)
+	stateWrite := durableDeleteWrite(dynamoRowState+id, snap.stateRows[id], recorded)
+	if !recorded {
+		// A delete with no condition would also succeed if a concurrent claim
+		// created the record after our snapshot. Refuse that race instead.
+		stateWrite.condition = "attribute_not_exists(#k)"
+		stateWrite.names = map[string]string{"#k": "k"}
+		stateWrite.values = nil
+	} else {
+		durableAttemptCondition(&stateWrite, attrStr(snap.stateRows[id], "attemptId"))
+	}
+	condition, names, values := durablePutIfAbsent()
+	fenceWrite := durableWrite{
+		kind: dynamoRowRemoval + id,
+		attrs: map[string]types.AttributeValue{
+			"id": sAttr(id), "removedAt": sAttr(now), "updatedAt": sAttr(now),
+			"itemUpdatedAt": sAttr(attrStr(snap.itemRows[id], "updatedAt")),
+		},
+		condition: condition, names: names, values: values,
+	}
+	writes = append([]durableWrite{itemWrite, stateWrite, fenceWrite}, writes...)
+	if err := s.commit(ctx, writes); err != nil {
+		return err
+	}
+
+	if s.objects != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		for _, prefix := range []string{id + ".log", id + "/"} {
+			if err := s.objects.deletePrefix(cleanupCtx, prefix); err != nil {
+				// The foreground store treats log cleanup as best-effort after
+				// the item has left the work list. Keep that contract rather
+				// than returning a second, misleading removal refusal.
+				s.log.Error("removing the kept output", slog.String("item", id), slog.String("error", err.Error()))
+			}
+		}
+	}
+	return nil
 }
 
 // EnsureBacklog seeds the staged items into a newly provisioned namespace.
@@ -793,10 +910,14 @@ func (s *DynamoDurableState) EnsureBacklog(ctx context.Context, items []Item) er
 		}
 		record, recorded := snap.records[authored.ID]
 		_, itemExists := s.item(snap, authored.ID)
+		_, removalFound, err := s.tbl.get(ctx, s.ns, dynamoRowRemoval+authored.ID)
+		if err != nil {
+			return err
+		}
 		// A staged file is an initial/backfill source, not a reason to
-		// resurrect an ended item or duplicate an attempt already represented
-		// by an outbox row.
-		if hasDispatch[authored.ID] || (recorded && record.State != StateBacklog) {
+		// resurrect an ended, removed or already-dispatched item. An explicit
+		// API add is the only operation that clears a removal fence.
+		if removalFound || hasDispatch[authored.ID] || (recorded && record.State != StateBacklog) {
 			continue
 		}
 
@@ -823,7 +944,7 @@ func (s *DynamoDurableState) EnsureBacklog(ctx context.Context, items []Item) er
 		if err != nil {
 			return err
 		}
-		writes := []durableWrite{outbox}
+		writes := []durableWrite{outbox, durableRemovalAbsentDelete(authored.ID)}
 		if !itemExists {
 			itemWrite := durableWrite{
 				kind:  dynamoRowItem + authored.ID,
@@ -838,6 +959,13 @@ func (s *DynamoDurableState) EnsureBacklog(ctx context.Context, items []Item) er
 			// seed. Treat that as success only when the rows it wrote are
 			// actually visible; all other failures remain startup faults.
 			if _, conflict := err.(*errConflict); conflict {
+				_, removalNow, removalErr := s.tbl.get(ctx, s.ns, dynamoRowRemoval+authored.ID)
+				if removalErr != nil {
+					return removalErr
+				}
+				if removalNow {
+					continue
+				}
 				if itemExists {
 					if _, found, getErr := s.tbl.get(ctx, s.ns, dynamoRowOutbox+intent.AttemptID); getErr != nil {
 						return getErr
@@ -896,7 +1024,7 @@ func (s *DynamoDurableState) SetPriority(ctx context.Context, id string, priorit
 	attrs["priority"] = nAttr(int64(priority))
 	attrs["updatedAt"] = sAttr(intent.CreatedAt)
 	itemWrite := durablePutWrite(dynamoRowItem+id, attrs, row, true)
-	return s.commit(ctx, []durableWrite{itemWrite, outbox})
+	return s.commit(ctx, []durableWrite{itemWrite, outbox, durableRemovalGuard(id)})
 }
 
 // Retry returns a failed item to the backlog and writes a fresh dispatch
@@ -974,7 +1102,7 @@ func (s *DynamoDurableState) Retry(ctx context.Context, id string) error {
 		}
 		stateWrite.attrs = attrs
 	}
-	return s.commit(ctx, []durableWrite{stateWrite, outbox})
+	return s.commit(ctx, []durableWrite{stateWrite, outbox, durableRemovalGuard(id)})
 }
 
 // Abort records the backlog transition, an abort ask, and an abort intent in
@@ -1063,5 +1191,5 @@ func (s *DynamoDurableState) Abort(ctx context.Context, id string) error {
 		},
 		condition: condition, names: names, values: values,
 	}
-	return s.commit(ctx, []durableWrite{stateWrite, abortWrite, outbox})
+	return s.commit(ctx, []durableWrite{stateWrite, abortWrite, outbox, durableRemovalGuard(id)})
 }

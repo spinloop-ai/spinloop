@@ -13,11 +13,10 @@ import (
 	"time"
 )
 
-// hostedPathsServed is deliberately narrower than the foreground surface.
-// Hosted removal is not part of the factory-lambda-hosting contract; DELETE
-// therefore falls through to the same 404 as any other unserved route.
+// hostedPathsServed is the complete authenticated hosted surface. It mirrors
+// the foreground work-list operations, but all mutations use durable state.
 var hostedPathsServed = []string{
-	"/v1/items", "/v1/items/{id}/log", "/v1/items/{id}/abort", "/v1/items/{id}/retry", "/v1/items/{id}/priority", "/health",
+	"/v1/items", "/v1/items/{id}", "/v1/items/{id}/log", "/v1/items/{id}/abort", "/v1/items/{id}/retry", "/v1/items/{id}/priority", "/health",
 }
 
 // HostedHandler is the stateless factory API. It has no WorkList, run loop,
@@ -97,9 +96,9 @@ func (h *HostedHandler) withState(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// ServeHTTP serves only health and the hosted list, log, add, abort, retry and
-// priority operations. Every route, including an unknown route, is behind the
-// bearer check. Accepted mutations return 202: the durable transaction has
+// ServeHTTP serves health and the hosted list, log, add, remove, abort, retry
+// and priority operations. Every route, including an unknown route, is behind
+// the bearer check. Accepted mutations return 202: the durable transaction has
 // committed, but no agent has been started or finished by this handler.
 func (h *HostedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var handler http.HandlerFunc
@@ -114,6 +113,8 @@ func (h *HostedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		id, action, ok := itemPath(r.URL.Path)
 		switch {
+		case ok && action == "" && r.Method == http.MethodDelete:
+			handler, needsState = h.handleRemove(id), true
 		case ok && action == "log" && r.Method == http.MethodGet:
 			handler, needsState = h.handleLog(id), true
 		case ok && action == "abort" && r.Method == http.MethodPost:
@@ -215,6 +216,16 @@ func (h *HostedHandler) handleAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"object": "item", "id": item.ID})
+}
+
+func (h *HostedHandler) handleRemove(id string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := h.state.Remove(r.Context(), id); err != nil {
+			writeError(w, apiStatus(err), err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "id": id})
+	}
 }
 
 func (h *HostedHandler) handleLog(id string) http.HandlerFunc {

@@ -45,9 +45,15 @@ complete before the API returns `202 Accepted`.
 
 #### Scenario: An accepted mutation commits its dispatch intent
 
-- **WHEN** the hosted API accepts an add, retry, abort or priority change
-- **THEN** the item or state change and its outbox row commit together and the
-  caller receives `202 Accepted`
+- **WHEN** the hosted API accepts an add, remove, retry, abort or priority change
+- **THEN** the item or state change and its outbox row or removal fence commit
+  together and the caller receives `202 Accepted`
+
+#### Scenario: A late dispatch cannot start after removal
+
+- **WHEN** a dispatch event for a removed item is delivered after the removal
+  transaction
+- **THEN** the durable removal fence prevents a harness from starting
 
 ### Requirement: The outbox stream is a fast path
 

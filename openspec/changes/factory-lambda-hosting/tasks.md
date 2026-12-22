@@ -9,6 +9,8 @@
 
 - [x] 2.1 Implement the durable-state API handler with bearer authentication, transactional item/outbox writes and `202 Accepted` responses; verify tests cover add, list, log and control operations without an in-memory run view
 - [x] 2.2 Wire DynamoDB Streams and EventBridge Pipe to ECS `RunTask` and the Fargate supervisor lifecycle; verify tests cover dispatch, fencing refusal, interruption and session-preserving recovery
+- [x] 2.3 Implement durable hosted removal and the DELETE route, including running-item and missing-id refusals and `202 Accepted` responses; verify unit tests
+- [x] 2.4 Add removal fencing for pending and late outbox deliveries; verify no harness starts after removal
 
 ## 3. CLI deployment and staging
 
@@ -26,11 +28,13 @@
 
 - [x] 5.1 Update the factory documentation with hosted configuration, deploy/status/destroy, durable API and dispatch behaviour, state retention and the unchanged foreground work-list API; link the cloud factory architecture note and verify the documented commands and examples
 - [x] 5.2 Extend the integration example with an API/outbox/pipe/Fargate-stub dispatch path; verify the example script's assertions pass locally
+- [x] 5.3 Update hosted API documentation and the integration example for `spinloop work remove` against the hosted handler; verify the documented request and response behaviour
 
 ## 6. Integration verification
 
 - [x] 6.1 Run the full Go suite with race detection and coverage, and the `remote/` package tests; verify all tests pass and total coverage remains at least 80%
 - [x] 6.2 Run strict OpenSpec validation and the spec-purpose check; verify zero failures and all Purpose sections are filled
+- [x] 6.3 Run the full Go race/coverage suite and strict OpenSpec validation after hosted removal is implemented; verify total coverage remains at least 80%
 
 ## Workflow follow-up
 

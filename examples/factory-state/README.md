@@ -57,7 +57,11 @@ and asserts the contract in eight scenes:
   Health requires the bearer token, an authenticated add returns `202`, and
   the polling stand-in runs the item to done. The item, record and outbox
   rows remain durable with no lease, and the S3 log carries the stub agent's
-  output. The staged `work.yaml` is intentionally empty: startup's
+  output. A raw hosted `DELETE` returns `202`, removes the item, record and
+  S3 log while leaving its `removal#` fence; `spinloop work remove` proves the
+  same path through the CLI. Missing ids return `404`, and a planted running
+  record returns `409` with the abort-first instruction without changing
+  state. The staged `work.yaml` is intentionally empty: startup's
   `EnsureBacklog` seeds staged items, so this scene keeps that path distinct
   from the API add. The hosted process and binary are cleaned up even with
   `--keep`.

@@ -26,6 +26,11 @@ import (
 // several attempts and an abort can name the attempt it targets.
 const dynamoRowOutbox = "outbox#"
 
+// dynamoRowRemoval is the durable tombstone for an item removed through the
+// hosted API. It deliberately outlives the item and outbox rows: a late stream
+// delivery must not mistake an old attempt for a new backlog item.
+const dynamoRowRemoval = "removal#"
+
 const (
 	// OutboxOperationDispatch asks a supervisor to run the item or its
 	// current workflow step.
@@ -47,6 +52,10 @@ const (
 	OutboxStatusDone     = "done"
 	OutboxStatusFailed   = "failed"
 	OutboxStatusAborted  = "aborted"
+	// OutboxStatusRemoved is a pending dispatch or control row fenced by a
+	// durable item removal. It remains available for inspection and recovery,
+	// but is no longer eligible for a supervisor.
+	OutboxStatusRemoved = "removed"
 )
 
 // DispatchItem is the JSON form of an item carried by an outbox intent. Item
@@ -121,6 +130,9 @@ type OutboxRecord struct {
 // adapter adds them. condition, names and values are attached only to the
 // corresponding Put or Delete, avoiding unused expression entries.
 type durableWrite struct {
+	// check is a ConditionCheck rather than a Put or Delete. It lets a claim
+	// prove that a removal tombstone is still absent in the same transaction.
+	check     bool
 	delete    bool
 	kind      string
 	attrs     map[string]types.AttributeValue
@@ -147,6 +159,16 @@ func (t *awsTable) transact(ctx context.Context, ns string, writes []durableWrit
 	items := make([]types.TransactWriteItem, 0, len(writes))
 	for _, write := range writes {
 		key := t.key(ns, write.kind)
+		if write.check {
+			check := &types.ConditionCheck{TableName: aws.String(t.table), Key: key}
+			if write.condition != "" {
+				check.ConditionExpression = aws.String(write.condition)
+				check.ExpressionAttributeNames = write.names
+				check.ExpressionAttributeValues = write.values
+			}
+			items = append(items, types.TransactWriteItem{ConditionCheck: check})
+			continue
+		}
 		if write.delete {
 			del := &types.Delete{TableName: aws.String(t.table), Key: key}
 			if write.condition != "" {
@@ -304,6 +326,22 @@ func validateDurableIntentNamespace(intent DispatchIntent, namespace string) err
 // durablePutIfAbsent is the condition used for a new item or outbox row.
 func durablePutIfAbsent() (string, map[string]string, map[string]types.AttributeValue) {
 	return "attribute_not_exists(#k)", map[string]string{"#k": "k"}, nil
+}
+
+// durableRemovalGuard is a transaction ConditionCheck on the item's removal
+// tombstone. A removal and a supervisor claim therefore cannot both commit:
+// whichever commits second observes the other's row and fails its condition.
+func durableRemovalGuard(id string) durableWrite {
+	condition, names, _ := durablePutIfAbsent()
+	return durableWrite{check: true, kind: dynamoRowRemoval + id, condition: condition, names: names}
+}
+
+// durableRemovalAbsentDelete guards an explicit re-add against a concurrent
+// removal. The delete is a no-op when no tombstone exists, but still proves
+// that none appeared between the read and the transaction.
+func durableRemovalAbsentDelete(id string) durableWrite {
+	condition, names, _ := durablePutIfAbsent()
+	return durableWrite{delete: true, kind: dynamoRowRemoval + id, condition: condition, names: names}
 }
 
 // durableUpdatedAtCondition makes a read-modify-write fail rather than
