@@ -36,7 +36,6 @@ client — rather than each consumer re-deriving the shapes from prose.
 
 ### Requirement: The description is verified against the implementation
 
-
 The OpenAPI description SHALL be checked against the running code by the test
 suite, not maintained by hand alone. The check SHALL fail when the description
 and the implementation disagree about which routes exist, or about the fields
@@ -44,7 +43,6 @@ of the JSON the API returns.
 
 A failing check SHALL name what disagrees, so the fix is obvious without
 reading both documents side by side.
-
 
 #### Scenario: A new endpoint without a description fails the build
 
@@ -65,13 +63,33 @@ reading both documents side by side.
 
 ### Requirement: The description ships with each release
 
-
 The OpenAPI description SHALL be attached to each published release as an
 asset, so a consumer can fetch the contract for the exact version it targets
 rather than reading whatever currently sits on the default branch.
-
 
 #### Scenario: A release carries the contract
 
 - **WHEN** a release is published
 - **THEN** the OpenAPI description is among its downloadable assets
+
+### Requirement: Alias routes are in the published contract
+The OpenAPI description SHALL cover `GET /v1/aliases/{alias}` and `POST /v1/aliases/{alias}/start`, including authentication, request bodies where applicable, successful responses, error responses, and the start response's `instanceId`.
+
+#### Scenario: Alias routes are described
+- **WHEN** a consumer reads the daemon OpenAPI description
+- **THEN** both alias routes and their authentication and response schemas are present
+
+#### Scenario: Alias route drift fails verification
+- **WHEN** an alias route is added without its OpenAPI description or response schema
+- **THEN** the contract test fails and names the route or field that disagrees
+
+### Requirement: Alias contract schemas exclude credentials
+The alias metadata and start schemas SHALL describe only non-secret deployment and instance fields, SHALL NOT define credential values or credential-bearing source URLs as returned fields, and SHALL use sanitised error responses. Remote alias operations SHALL document TLS and bearer authentication requirements. Other control API routes retain the `daemon-multi-engine` transport and authentication behaviour; optional daemon TLS is tracked in spinloop#368.
+
+#### Scenario: Metadata schema is safe
+- **WHEN** a client generates or validates alias metadata from the contract
+- **THEN** no credential value or credential-bearing URL field is part of the response schema
+
+#### Scenario: Remote security is documented
+- **WHEN** a remote client reads the alias route contract
+- **THEN** TLS and bearer authentication are required and documented before use
