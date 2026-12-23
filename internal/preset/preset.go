@@ -22,6 +22,7 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 
@@ -60,6 +61,16 @@ type Preset struct {
 // not. Since parsing resolves, callers parse only when they consume — which
 // is exactly the rule the local-serving capability sets for remote presets.
 func Parse(data []byte) (Preset, error) {
+	return ParseWithLookup(data, os.LookupEnv)
+}
+
+// ParseWithLookup reads an INI preset using lookup for environment expansion.
+// It is the scoped equivalent of Parse; a nil lookup retains process-environment
+// behaviour. Parse remains the process-environment wrapper for existing callers.
+func ParseWithLookup(data []byte, lookup func(string) (string, bool)) (Preset, error) {
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
 	var p Preset
 	cur := -1 // index into p.Sections; -1 means the global section
 
@@ -96,7 +107,7 @@ func Parse(data []byte) (Preset, error) {
 		// as the preset is read; keys are flag names and stay literal. A
 		// malformed reference fails here, naming the line, rather than
 		// reaching the engine as raw text.
-		value, err := envref.Expand(value)
+		value, err := envref.ExpandWithLookup(value, lookup)
 		if err != nil {
 			return Preset{}, fmt.Errorf("line %d: %w", line, err)
 		}

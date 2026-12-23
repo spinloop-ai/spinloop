@@ -4,9 +4,61 @@ When running `spinloop daemon` (always) or `spinloop serve --api` (opt-in), a co
 
 > **The machine-readable contract is [`openapi.yaml`](openapi.yaml)**. Use it for routes, authentication, request bodies, and response schemas. `internal/daemon/openapi_test.go` checks that contract against the handler and Go JSON types.
 
-All requests must include `Authorization: Bearer $SPINLOOP_API_TOKEN` when a token is configured. Under `spinloop daemon`, the token comes from `--api-token`, `--api-token-file`, or `SPINLOOP_API_TOKEN`; obtaining that token does not read a Spinloop or adjacent `.env`. Under `serve --api`, the token comes from the environment, including the `.env` beside the Spinloop. A non-loopback listen without a token is refused; loopback may be tokenless.
+All requests must include `Authorization: Bearer $SPINLOOP_API_TOKEN` when a token is configured. Under `spinloop daemon`, the token comes from `--api-token`, `--api-token-file`, or `SPINLOOP_API_TOKEN`; obtaining that token does not read a Spinloop or adjacent `.env`. Alias resolution separately uses the daemon-local Spinloop configuration described below. Under `serve --api`, the token comes from the environment, including the `.env` beside the Spinloop. A non-loopback listen without a token is refused; loopback may be tokenless. Remote alias routes additionally require bearer authentication.
+
+Remote access to the alias routes requires HTTPS. TLS must be terminated at a reverse proxy or provided by a TLS listener; the daemon's plain HTTP listener must not be exposed directly to remote alias clients. Loopback HTTP remains available for local clients and for a reverse proxy that forwards to the daemon over loopback. For remote alias access, the proxy must terminate TLS and either forward the bearer token or, with a tokenless loopback daemon, enforce authentication itself. Other control API routes retain the `daemon-multi-engine` transport and authentication behaviour; optional daemon TLS is tracked in [spinloop#368](https://github.com/spinloop-ai/spinloop/issues/368).
 
 Under `spinloop daemon`, nothing runs until a start request asks. Stopping an engine never ends the daemon. Under `serve --api`, the one foreground engine is exposed as the stable instance ID `foreground`; API start is rejected because serve owns that engine, and stopping it ends serve.
+
+## Daemon-local aliases
+
+Alias routes resolve only aliases registered in the daemon's own Spinloop configuration. They do not read a client's working-directory Spinloop or a fleet file. Metadata is read-only and allow-listed: responses omit source URLs, raw `.env`/`ENV`/preset contents, serve arguments, and engine credentials. The examples assume `SPINLOOP_API_TOKEN` is set; omit the authorization header for a tokenless loopback daemon.
+
+### GET `/v1/aliases/{alias}`
+
+Resolves a registered alias and returns its safe deployment metadata: `alias`, `sourceKind` (`local` or `remote`), `provider`, `model`, and optional `servedName` and `contextSize`. An unknown alias returns `404` with a `spinloop alias` repair hint; invalid names, query parameters, and resolution failures return sanitised `400` responses.
+
+```sh
+curl -fsS http://127.0.0.1:4242/v1/aliases/friendly \
+  -H "Authorization: Bearer $SPINLOOP_API_TOKEN"
+```
+
+A successful response has this shape (optional fields are omitted when unknown):
+
+```json
+{
+  "alias": "friendly",
+  "sourceKind": "local",
+  "provider": "llamacpp",
+  "model": "org/model",
+  "servedName": "friendly",
+  "contextSize": 32768
+}
+```
+
+### POST `/v1/aliases/{alias}/start`
+
+Resolves the alias, its daemon-local Spinloop, environment, and preset in one snapshot, then starts a new instance through the same instance manager as explicit start. The body is optional; when present it must be an empty JSON object. Deploy configs, credentials, unknown fields, arrays, `null`, and trailing JSON values return `400` before alias resolution or allocation. A successful response contains the new `instanceId`, initial `state`, and optional `runner`, `model`, `servedName`, and `contextSize` fields. Alias start uses that resolved daemon-local snapshot, including any resolved engine credential; it does not use the legacy stored deploy-config/key fallback. Use `POST /v1/start` for a complete explicit deploy config. Under `serve --api`, alias start returns `409` because the foreground engine is owned by serve.
+
+```sh
+curl -fsS -X POST http://127.0.0.1:4242/v1/aliases/friendly/start \
+  -H "Authorization: Bearer $SPINLOOP_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+A successful response has this shape:
+
+```json
+{
+  "instanceId": "engine-1",
+  "state": "running",
+  "runner": "llamacpp",
+  "model": "org/model",
+  "servedName": "friendly",
+  "contextSize": 32768
+}
+```
 
 ## Engine instances
 
@@ -90,8 +142,8 @@ Every request is summarised in one line on the host's **stderr**, whether served
 
 ```
 time=2026-08-12T10:04:11.412+01:00 level=INFO msg="api request" method=GET \
-  path=/v1/engines/foreground/logs?offset=4096&limit=8192 status=200 duration=412µs bytes=1180 \
+  path=/v1/engines/{instanceId}/logs status=200 duration=412µs bytes=1180 \
   remote=10.0.0.7:52104
 ```
 
-The path includes the query string, which carries the cursor and bound. **No header and no body is logged**, ever: that keeps the bearer token out of the log, including the wrong one an unauthorised caller offered, and keeps deploy configs, serve args, and engine output out of it too. Severity follows status: 2xx/3xx `debug`, 4xx `warn`, 5xx `error`. Use `--log-level warn` (or `SPINLOOP_LOG_LEVEL=warn`) to silence routine polling while keeping rejections and failures visible.
+The path is a registered route template such as `/v1/engines/{instanceId}/logs`; query strings, concrete path values, credential-bearing paths, and unmatched raw URIs are never logged (unmatched requests use `/unmatched`). **No header and no body is logged**, including bearer tokens, deploy configs, serve args, and engine output. Severity follows status: 2xx/3xx `debug`, 4xx `warn`, 5xx `error`. Use `--log-level warn` (or `SPINLOOP_LOG_LEVEL=warn`) to silence routine polling while keeping rejections and failures visible.

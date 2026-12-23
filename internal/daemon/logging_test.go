@@ -5,6 +5,7 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/spinloop-ai/spinloop/internal/inference"
+	"github.com/spinloop-ai/spinloop/internal/resolver"
 )
 
 func TestParseLevel(t *testing.T) {
@@ -275,9 +277,9 @@ func TestRequestSummaryFields(t *testing.T) {
 	if got := rec.fields["method"]; got != "GET" {
 		t.Errorf("method = %q", got)
 	}
-	// The summary retains the request URI, including its cursor and bound.
-	if got := rec.fields["path"]; got != "/v1/engines/foreground/logs?offset=0&limit=10" {
-		t.Errorf("path = %q, want the request URI with its query", got)
+	// The summary uses the route template, never the raw URI or its query.
+	if got := rec.fields["path"]; got != "/v1/engines/{instanceId}/logs" {
+		t.Errorf("path = %q, want the route template without its query", got)
 	}
 	if got := rec.fields["status"]; got != "200" {
 		t.Errorf("status = %q", got)
@@ -367,6 +369,96 @@ func TestRequestSummaryNeverCarriesTheToken(t *testing.T) {
 	}
 }
 
+func TestAliasRequestSummaryRedactsCredentialURLs(t *testing.T) {
+	var buf syncBuffer
+	d := loggingDaemon(t, &buf, slog.LevelDebug)
+	calls := 0
+	d.ResolveAlias = func(string) (resolver.Snapshot, error) {
+		calls++
+		return resolver.Snapshot{}, fmt.Errorf("must not resolve")
+	}
+	srv := httptest.NewServer(d.Handler("sekrit"))
+	defer srv.Close()
+
+	for _, path := range []string{
+		"/v1/aliases/https://user:canary-alias@example.com/Spinloop",
+		"/v1/aliases/friendly?token=canary-query",
+	} {
+		req, err := http.NewRequest("GET", srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer sekrit")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	out := buf.String()
+	for _, secret := range []string{"canary-alias", "canary-query"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("alias summary disclosed %q: %s", secret, out)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("resolver calls = %d, want zero for invalid alias and query requests", calls)
+	}
+}
+
+func TestRequestSummaryUsesTemplatesAndNeverLogsRawURIs(t *testing.T) {
+	var buf syncBuffer
+	d := loggingDaemon(t, &buf, slog.LevelDebug)
+	srv := httptest.NewServer(d.Handler("sekrit"))
+	defer srv.Close()
+
+	paths := []string{
+		"/v1/engines/foreground/logs?offset=0&token=canary-query",
+		"/v1/engines/user:canary-path@example.com",
+		"/v1/start?engineApiKey=canary-start-query",
+		"/v1/not-a-route/https://user:canary-unmatched@example.com/Spinloop?token=canary-unmatched-query",
+	}
+	for _, path := range paths {
+		method := http.MethodGet
+		if strings.HasPrefix(path, "/v1/start") {
+			method = http.MethodPost
+		}
+		req, err := http.NewRequest(method, srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer sekrit")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+
+	out := buf.String()
+	for _, secret := range []string{
+		"canary-query", "canary-path", "canary-start-query",
+		"canary-unmatched", "canary-unmatched-query",
+	} {
+		if strings.Contains(out, secret) {
+			t.Errorf("request summary disclosed %q: %s", secret, out)
+		}
+	}
+	recs := requestRecords(parseRecords(t, out))
+	wantPaths := map[string]bool{
+		"/v1/engines/{instanceId}/logs": true,
+		"/v1/engines/{instanceId}":      true,
+		"/v1/start":                     true,
+		unmatchedRequestPath:            true,
+	}
+	for _, rec := range recs {
+		delete(wantPaths, rec.fields["path"])
+	}
+	for path := range wantPaths {
+		t.Errorf("no summary used sanitised path %q: %s", path, out)
+	}
+}
+
 func TestRequestSummaryNeverCarriesABody(t *testing.T) {
 	var buf syncBuffer
 	d := loggingDaemon(t, &buf, slog.LevelDebug)
@@ -412,7 +504,10 @@ func TestEveryRouteIsSummarised(t *testing.T) {
 		if !ok {
 			t.Fatalf("route pattern %q is not \"METHOD /path\"", route.Pattern)
 		}
-		requestPath := strings.ReplaceAll(path, "{instanceId}", ForegroundInstanceID)
+		requestPath := strings.NewReplacer(
+			"{instanceId}", ForegroundInstanceID,
+			"{alias}", "friendly",
+		).Replace(path)
 		req, err := http.NewRequest(method, srv.URL+requestPath, strings.NewReader(""))
 		if err != nil {
 			t.Fatal(err)
@@ -430,9 +525,8 @@ func TestEveryRouteIsSummarised(t *testing.T) {
 		seen[r.fields["method"]+" "+r.fields["path"]] = true
 	}
 	for _, route := range Routes() {
-		method, requestPath, _ := strings.Cut(route.Pattern, " ")
-		requestPath = strings.ReplaceAll(requestPath, "{instanceId}", ForegroundInstanceID)
-		if !seen[method+" "+requestPath] {
+		// Summaries identify the route, not the caller's concrete path values.
+		if !seen[route.Pattern] {
 			t.Errorf("no summary for %s; got %v", route.Pattern, seen)
 		}
 	}

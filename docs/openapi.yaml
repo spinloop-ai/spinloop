@@ -17,12 +17,20 @@ info:
   description: |
     The control API drives multiple supervised inference engine instances:
     list them, start one from an explicit config, stop one or all explicitly,
-    and read each instance's status, metrics, and logs.
+    and read each instance's status, metrics, and logs. Daemon-local aliases can
+    also be inspected and started without sending a deploy config or credential.
 
      It listens on `:4242` by default (`--api-addr` overrides; on the daemon,
      `--loopback` binds `127.0.0.1:4242`). A non-loopback
      listen with no bearer token configured refuses to start, since the API can
-     start and stop processes; a loopback listen may go tokenless.
+     start and stop processes; a loopback listen may go tokenless. Remote alias
+     routes require HTTPS and bearer authentication. Loopback HTTP remains
+     available for local clients and for a reverse proxy that terminates TLS and
+     forwards to the daemon. TLS must be terminated at a reverse proxy or provided
+     by a TLS listener; the daemon's plain HTTP listener must not be exposed
+     directly to remote alias clients. Other control API routes retain the
+     `daemon-multi-engine` transport and authentication behaviour; optional
+     daemon TLS is tracked in [spinloop#368](https://github.com/spinloop-ai/spinloop/issues/368).
 
     Under `spinloop daemon` nothing runs until a start request asks, and stopping
     the engine never ends the daemon — the API keeps answering. Under
@@ -41,12 +49,121 @@ security:
   - bearerAuth: []
 
 tags:
+  - name: alias
+    description: Resolving daemon-local Spinloop aliases without exposing credentials.
   - name: engine
     description: Driving and observing the supervised engine.
   - name: config
     description: What the engine serves.
 
 paths:
+  /v1/aliases/{alias}:
+    get:
+      tags: [alias]
+      operationId: getAliasMetadata
+      summary: Resolve a daemon-local alias and return safe deployment metadata.
+      description: |
+        Looks up the alias in the daemon machine's own registry; it does not read
+        a client's working-directory Spinloop or a fleet file. The response is
+        allow-listed and omits source URLs, raw environment or preset contents,
+        serve arguments, and credentials. Remote access requires HTTPS and
+        bearer authentication, with TLS terminated at a reverse proxy or TLS
+        listener rather than by exposing plain HTTP directly to remote clients.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          description: A registered alias name, not a path or URL.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: Safe metadata for the resolved alias.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AliasMetadataResponse"
+        "400":
+          description: The alias, query, resolution, or derived deployment is invalid; diagnostics are sanitised.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: The alias is not registered; register it with `spinloop alias`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/aliases/{alias}/start:
+    post:
+      tags: [alias]
+      operationId: startAlias
+      summary: Resolve a daemon-local alias and start its derived deployment.
+      description: |
+        Resolves the alias and its daemon-local Spinloop, environment, and preset
+        in one snapshot before allocating an instance. The body may be omitted or
+        must be an empty JSON object; deploy configs and credentials are not
+        accepted. The response contains only the new instance identity and
+        allow-listed deployment fields. Remote access requires HTTPS and bearer
+        authentication, with TLS terminated at a reverse proxy or TLS listener
+        rather than by exposing plain HTTP directly to remote clients.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          description: A registered alias name, not a path or URL.
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Omit the body or send an empty JSON object.
+              additionalProperties: false
+              maxProperties: 0
+            examples:
+              empty:
+                value: {}
+      responses:
+        "200":
+          description: The derived deployment started; the reply carries instanceId and initial status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AliasStartResponse"
+        "400":
+          description: The alias, request body, resolution, derived deployment, or remote transport is invalid; diagnostics are sanitised.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: The alias is not registered; register it with `spinloop alias`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: A foreground serve owns the engine and rejects alias start.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /v1/engines:
     get:
       tags: [engine]
@@ -253,10 +370,14 @@ components:
       type: http
       scheme: bearer
       description: |
-        The token comes from the `SPINLOOP_API_TOKEN` environment variable —
-        reachable through the Spinloop's adjacent `.env` — never from a flag, so
-        the secret stays out of the process table. When no token is configured
-        the API is unauthenticated, which `Listen` permits only on loopback.
+        Under `spinloop daemon`, the token comes from `--api-token`,
+        `--api-token-file`, or `SPINLOOP_API_TOKEN`; under `serve --api`, it comes
+        from the environment, including the Spinloop's adjacent `.env`. A
+        non-loopback listen without a token is refused, while loopback may be
+        tokenless. Remote alias routes require bearer authentication and HTTPS,
+        with TLS terminated at a reverse proxy or TLS listener. Loopback HTTP is
+        allowed for local clients and reverse proxies; a tokenless loopback daemon
+        requires the proxy to enforce authentication for remote alias access.
 
   responses:
     Unauthorized:
@@ -267,6 +388,64 @@ components:
             $ref: "#/components/schemas/Error"
 
   schemas:
+    AliasMetadataResponse:
+      type: object
+      description: |
+        Allow-listed, non-secret metadata for a resolved daemon-local alias.
+        Source references, raw configuration, environment values, serve arguments,
+        and credentials are deliberately not response fields.
+      additionalProperties: false
+      required: [alias, sourceKind, provider, model]
+      properties:
+        alias:
+          type: string
+          description: The registered alias name.
+        sourceKind:
+          type: string
+          enum: [local, remote]
+          description: Whether the resolved Spinloop source is local or remote.
+        provider:
+          type: string
+          description: The resolved provider, or the runner when no provider is named.
+        model:
+          type: string
+          description: The resolved model identifier.
+        servedName:
+          type: string
+          description: The optional name the resolved deployment serves.
+        contextSize:
+          type: integer
+          description: The optional resolved context window.
+
+    AliasStartResponse:
+      type: object
+      description: |
+        Allow-listed initial status after an alias-derived start. It contains no
+        derived deploy config, source reference, environment, log path, serve
+        arguments, or engine credential.
+      additionalProperties: false
+      required: [instanceId, state]
+      properties:
+        instanceId:
+          type: string
+          description: The new daemon engine instance ID.
+        state:
+          type: string
+          enum: [idle, running, stopped, crashed]
+          description: The new instance's initial state.
+        runner:
+          type: string
+          description: The derived engine runner, when known.
+        model:
+          type: string
+          description: The derived model identifier, when known.
+        servedName:
+          type: string
+          description: The derived served name, when known.
+        contextSize:
+          type: integer
+          description: The derived context window, when known.
+
     EngineListResponse:
       type: object
       required: [instances]
@@ -699,16 +878,19 @@ components:
       type: object
       description: |
         What to serve, in the same shape `spinloop cloud deploy` derives from an
-        Spinloop. Mirrors Go's remote.DeployConfig. There is no default runner: an
-        unset or invalid one fails loudly rather than guessing.
+        Spinloop. Mirrors Go's remote.DeployConfig. The runner enum lists the
+        local serve/daemon engines; cloud deploy and wake paths may accept a
+        subset. There is no default runner: an unset or invalid one fails loudly
+        rather than guessing.
       required: [runner]
       properties:
         runner:
           type: string
           # The engines a deploy config can name. mtplx appears because a fleet
           # node can be woken with it; it is not a cloud runner (no machine
-          # image). omlx is not a wakeable runner yet.
-          enum: [llamacpp, vllm, mtplx]
+          # image). omlx and unsloth are supported local serve runners, not
+          # cloud wake targets.
+          enum: [llamacpp, omlx, vllm, mtplx, unsloth]
         modelId:
           type: string
           description: The weights to serve — a Hugging Face repo, or a local path on the instance.

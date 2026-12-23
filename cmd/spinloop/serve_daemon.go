@@ -59,9 +59,9 @@ func commandLogger(logLevel string) (*slog.Logger, error) {
 // the command's whole purpose, so it is always on.
 //
 // It is a worker: its inputs are its flags and its API, and nothing else. It
-// reads no client Spinloop, preset or fleet file. Every explicit start carries
-// its complete config. Nothing starts on boot either: each engine runs only
-// when a start request asks.
+// reads no client Spinloop, preset or fleet file. Alias routes resolve only the
+// daemon's own registry; explicit starts carry their complete config. Nothing
+// starts on boot either: each engine runs only when a start request asks.
 func daemonCmd() *cobra.Command {
 	var apiAddr, apiToken, apiTokenFile, logLevel string
 	var loopback bool
@@ -69,9 +69,10 @@ func daemonCmd() *cobra.Command {
 		Use:   "daemon",
 		Short: "supervise an engine via the control API",
 		Long: `supervises engine instances behind the control API (list, status,
-start, stop, metrics, logs): every start carries a complete deploy config and
-returns an instance ID. The daemon takes no Spinloop path. spinloop serve --api
-runs the same API around its one foreground engine.`,
+start, stop, metrics, logs): explicit starts carry a deploy config, while alias
+starts resolve the daemon's own registry and return an instance ID. The daemon
+takes no Spinloop path. spinloop serve --api runs the same API around its one
+foreground engine.`,
 		Args:          cobra.ArbitraryArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -95,8 +96,9 @@ runs the same API around its one foreground engine.`,
 func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel string, loopback bool, flags *pflag.FlagSet) error {
 	if len(args) > 0 {
 		return fmt.Errorf(
-			"spinloop daemon takes no Spinloop path (got %q): it runs what a start request tells it to.\n"+
-				"Send a complete deploy config with POST /v1/start.",
+			"spinloop daemon takes no Spinloop path (got %q): use POST /v1/aliases/{alias}/start "+
+				"or an explicit start request.\n"+
+				"Alias starts resolve the daemon's own registry; explicit starts carry a deploy config.",
 			args[0])
 	}
 	// Whether --api-addr was typed at all, not whether it differs from the
@@ -112,9 +114,8 @@ func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel s
 	if err != nil {
 		return err
 	}
-	// The daemon reads no Spinloop, so the level comes from the flag or process
-	// environment, which is what a service manager sets anyway. A level that does
-	// not parse fails here —
+	// The daemon's logging level comes from the flag or process environment,
+	// not from an alias's adjacent .env. A level that does not parse fails here —
 	// before the listener opens, so nothing is served by a daemon whose logging
 	// was misconfigured.
 	logger, err := commandLogger(logLevel)
@@ -463,6 +464,16 @@ func argvFromDeployConfig(engine serveEngine, dc inference.DeployConfig) ([]stri
 	params, err := engine.params(sel)
 	if err != nil {
 		return nil, err
+	}
+	// llamacppServeParams scales a reconstructed CONTEXT by PARALLEL. A
+	// preset/PARAM-supplied context was already unscaled in the stored config;
+	// restore that value without changing the normal explicit-CONTEXT path.
+	if dc.ContextFromPreset && dc.ContextSize > 0 {
+		for i := range params {
+			if engine.dialect.CanonicalKey(params[i].Key) == "ctx-size" {
+				params[i].Value = strconv.Itoa(dc.ContextSize)
+			}
+		}
 	}
 	// No printf here: this runs inside a start request, and the daemon records
 	// the same fact — source, runner and model — as a log record with a
