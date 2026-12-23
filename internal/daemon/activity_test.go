@@ -326,12 +326,13 @@ func TestStatusAPIReportsActivity(t *testing.T) {
 while true; do sleep 0.05; done`)
 	now := baseTime
 	d.Now = func() time.Time { return now }
+	d.RegisterForeground()
 	srv := httptest.NewServer(d.Handler(""))
 	defer srv.Close()
 
 	status := func() map[string]any {
 		t.Helper()
-		resp, err := srv.Client().Get(srv.URL + "/v1/status")
+		resp, err := srv.Client().Get(srv.URL + "/v1/engines/" + ForegroundInstanceID)
 		if err != nil {
 			t.Fatal(err)
 		}

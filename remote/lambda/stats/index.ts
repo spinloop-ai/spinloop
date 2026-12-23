@@ -99,11 +99,11 @@ function lifecycleFields(record: {
 
 /**
  * The stats Lambda called by `spinloop cloud metrics`. The control plane
- * contributes what only it knows — environment, instance id/type, uptime
+ * contributes what only it knows — environment, EC2 instance id/type, uptime
  * since launch — and everything measured (engine token counters, GPU, CPU,
- * RAM) comes from the on-instance spinloop daemon's /v1/metrics, fetched
- * directly over the VPC network; the daemon's version rides along from
- * /v1/status in a parallel second. Collection itself lives in spinloop's
+ * RAM) comes from each on-instance daemon engine's instance metrics route,
+ * fetched directly over the VPC network. The daemon's version rides along
+ * from the same instance status. Collection itself lives in spinloop's
  * internal/metrics.
  *
  * Without an `env` query parameter the same URL answers the plane's
@@ -120,6 +120,33 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
     env = environmentFrom(event.queryStringParameters);
   } catch (err) {
     return jsonResponse(400, { error: (err as Error).message });
+  }
+
+  // A cloud-node log read for one daemon engine is relayed through the same
+  // authenticated VPC client. `engineInstanceId` is deliberately a different
+  // field from the EC2 `instanceId` used everywhere else in this response.
+  const daemonLog = event.queryStringParameters?.daemonLog;
+  if (daemonLog !== undefined) {
+    if (!daemonLog.trim()) {
+      return jsonResponse(400, { error: 'daemonLog must name a daemon engine instance' });
+    }
+    const offsetRaw = event.queryStringParameters?.offset;
+    const limitRaw = event.queryStringParameters?.limit;
+    const offset = offsetRaw === undefined ? undefined : Number(offsetRaw);
+    const limit = limitRaw === undefined ? undefined : Number(limitRaw);
+    if ((offset !== undefined && !Number.isInteger(offset)) || (limit !== undefined && !Number.isInteger(limit))) {
+      return jsonResponse(400, { error: 'daemon log offset and limit must be whole numbers' });
+    }
+    const logInstance = await findManagedInstance(TAG_KEY, TAG_VALUE, envFilter(env));
+    if (!logInstance || logInstance.state !== 'running') {
+      return jsonResponse(404, { error: 'the cloud host is not running' });
+    }
+    const client = await daemonClient(env, logInstance);
+    const logs = client ? await client.logs(daemonLog, offset, limit) : null;
+    if (!logs) {
+      return jsonResponse(502, { error: 'the daemon engine log could not be read' });
+    }
+    return jsonResponse(200, { engineInstanceId: daemonLog, logs });
   }
 
   // Read deploy config for runner and model info.
@@ -186,43 +213,46 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
   const errors: string[] = [];
   try {
     const client = await daemonClient(env, instance);
-    // Both scrapes go over the VPC network, so they run side by side — the
-    // same composition the start Lambda uses for its daemon probe — keeping
-    // the handler within its existing latency budget.
-    const [metrics, version] = await Promise.all([
-      client?.metrics() ?? Promise.resolve(null),
-      readDaemonVersion(client),
-    ]);
-    if (metrics) {
-      result.tokens = metrics.tokens;
-      result.gpus = metrics.gpus;
-      result.cpu = metrics.cpu;
-      result.memory = metrics.memory;
-      // Relayed verbatim, like the activity pair below: the daemon decides
-      // what counts — the window, the cadence, the retention — and the relay
-      // does not reshape the readings.
-      result.history = metrics.history;
-      // Relayed verbatim, like the history above: the daemon decides what
-      // counts as a figure, and an absent speed means "not reported" rather
-      // than a rate of zero.
-      result.speed = metrics.speed;
-      // Relayed verbatim, like the speed above: the daemon decides what
-      // counts as a figure, and an absent progress means "not reported"
-      // rather than a prompt at zero.
-      result.promptProgress = metrics.promptProgress;
-      result.promptEtaSeconds = metrics.promptEtaSeconds;
-      // Relayed verbatim: the daemon decides what counts as activity, and an
-      // absent pair means "nothing to report" rather than "idle since boot".
-      result.lastActiveAt = metrics.lastActiveAt;
-      result.idleSeconds = metrics.idleSeconds;
-      if (metrics.errors?.length) {
-        errors.push(...metrics.errors);
-      }
+    const engines = client ? await client.engines() : null;
+    if (!engines) {
+      errors.push('daemon: unreachable or unrecognisable instance list');
     } else {
-      errors.push('daemon: unreachable or unrecognisable metrics reply');
-    }
-    if (version) {
-      result.version = version;
+      // Discover once, then read each engine explicitly. The top-level fields
+      // are populated only for one engine, from that engine's own reading;
+      // multiple engines remain separate and are never aggregated.
+      const readings = await Promise.all(
+        engines.map(async (status) => ({
+          ...status,
+          metrics: status.instanceId && client ? await client.metrics(status.instanceId) : null,
+        })),
+      );
+      result.engineInstances = readings;
+      if (readings.length > 1) {
+        errors.push('daemon: multiple engine instances; instanceId required for metrics');
+      } else if (readings.length === 1) {
+        const reading = readings[0];
+        const metrics = reading.metrics;
+        if (!metrics) {
+          errors.push('daemon: unreachable or unrecognisable metrics reply');
+        } else {
+          result.tokens = metrics.tokens;
+          result.gpus = metrics.gpus;
+          result.cpu = metrics.cpu;
+          result.memory = metrics.memory;
+          result.history = metrics.history;
+          result.speed = metrics.speed;
+          result.promptProgress = metrics.promptProgress;
+          result.promptEtaSeconds = metrics.promptEtaSeconds;
+          result.lastActiveAt = metrics.lastActiveAt;
+          result.idleSeconds = metrics.idleSeconds;
+          if (metrics.errors?.length) {
+            errors.push(...metrics.errors);
+          }
+        }
+        if (reading.version) {
+          result.version = reading.version;
+        }
+      }
     }
   } catch (err) {
     errors.push(`daemon: ${errorName(err)}`);
@@ -232,25 +262,6 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
   }
 
   return jsonResponse(200, result);
-}
-
-/**
- * Ask the instance's daemon which spinloop build it runs, for the report's
- * version line. Every failure — an unreachable daemon, an older daemon
- * without the field — yields undefined, so a working metrics reply never
- * degrades because the version is an add-on, not a health signal.
- */
-async function readDaemonVersion(client: DaemonClient | null): Promise<string | undefined> {
-  if (!client) {
-    return undefined;
-  }
-  try {
-    const daemon = await client.status();
-    return daemon?.version || undefined;
-  } catch (err) {
-    console.log(JSON.stringify({ phase: 'daemon-version', error: errorName(err) }));
-    return undefined;
-  }
 }
 
 /**

@@ -87,7 +87,7 @@ func runDaemon(t *testing.T, args ...string) (string, func() string, func()) {
 	for {
 		// Authenticated, so the readiness probe is an ordinary served request
 		// rather than a rejection the level tests would then have to discount.
-		req, err := http.NewRequest("GET", base+"/v1/status", nil)
+		req, err := http.NewRequest("GET", base+"/v1/engines", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -120,7 +120,7 @@ func TestCmdDaemon_SummarisesRejectionsByDefaultNotSuccesses(t *testing.T) {
 	base, read, stop := runDaemon(t)
 	defer stop()
 
-	if code, _ := apiDo(t, "GET", base+"/v1/status", "sekrit", ""); code != 200 {
+	if code, _ := apiDo(t, "GET", base+"/v1/engines", "sekrit", ""); code != 200 {
 		t.Fatalf("status = %d", code)
 	}
 	// Successful request is debug, so it is silent at the default info level.
@@ -129,14 +129,14 @@ func TestCmdDaemon_SummarisesRejectionsByDefaultNotSuccesses(t *testing.T) {
 	}
 
 	// Rejection is warn, so it is visible at the default level.
-	if code, _ := apiDo(t, "GET", base+"/v1/status", "wrong", ""); code != http.StatusUnauthorized {
+	if code, _ := apiDo(t, "GET", base+"/v1/engines", "wrong", ""); code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", code)
 	}
 	out := waitForLog(t, read, "status=401")
 	if !strings.Contains(out, "level=WARN") {
 		t.Errorf("rejection was not recorded at warn:\n%s", out)
 	}
-	if !strings.Contains(out, "path=/v1/status") {
+	if !strings.Contains(out, "path=/v1/engines") {
 		t.Errorf("summary missing path:\n%s", out)
 	}
 }
@@ -147,7 +147,7 @@ func TestCmdDaemon_LogLevelSilencesSuccessesNotRejections(t *testing.T) {
 
 	// A poll a fleet client would make, repeatedly: silent at warn.
 	for range 3 {
-		if code, _ := apiDo(t, "GET", base+"/v1/status", "sekrit", ""); code != 200 {
+		if code, _ := apiDo(t, "GET", base+"/v1/engines", "sekrit", ""); code != 200 {
 			t.Fatalf("status = %d", code)
 		}
 	}
@@ -155,7 +155,7 @@ func TestCmdDaemon_LogLevelSilencesSuccessesNotRejections(t *testing.T) {
 		t.Errorf("successful polls were logged at warn:\n%s", out)
 	}
 	// The rejection is not silenced with them.
-	if code, _ := apiDo(t, "GET", base+"/v1/status", "wrong", ""); code != http.StatusUnauthorized {
+	if code, _ := apiDo(t, "GET", base+"/v1/engines", "wrong", ""); code != http.StatusUnauthorized {
 		t.Fatal("expected a 401")
 	}
 	out := waitForLog(t, read, "status=401")
@@ -173,7 +173,7 @@ func TestCmdDaemon_LogLevelFlagBeatsEnvironment(t *testing.T) {
 	base, read, stop := runDaemon(t, "--log-level", "debug")
 	defer stop()
 
-	if code, _ := apiDo(t, "GET", base+"/v1/status", "sekrit", ""); code != 200 {
+	if code, _ := apiDo(t, "GET", base+"/v1/engines", "sekrit", ""); code != 200 {
 		t.Fatalf("status = %d", code)
 	}
 	waitForLog(t, read, "status=200")
@@ -184,7 +184,7 @@ func TestCmdDaemon_EnvironmentSetsTheLevel(t *testing.T) {
 	base, read, stop := runDaemon(t)
 	defer stop()
 
-	if code, _ := apiDo(t, "GET", base+"/v1/status", "sekrit", ""); code != 200 {
+	if code, _ := apiDo(t, "GET", base+"/v1/engines", "sekrit", ""); code != 200 {
 		t.Fatalf("status = %d", code)
 	}
 	// Nothing at error severity happened, so nothing is logged.
@@ -298,7 +298,7 @@ func TestCmdServe_ForegroundAPIRecordsTheEngineLifecycle(t *testing.T) {
 
 	waitForLog(t, read, "engine started")
 	base := "http://" + addr
-	if code, _ := apiDo(t, "POST", base+"/v1/stop", "tok", ""); code != 200 {
+	if code, _ := apiDo(t, "POST", base+"/v1/stop", "tok", `{"all":true}`); code != 200 {
 		t.Fatalf("stop = %d", code)
 	}
 	select {

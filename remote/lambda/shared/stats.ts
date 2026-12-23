@@ -7,6 +7,8 @@
  * unchanged.
  */
 
+import type { DaemonEngineReading } from './daemon';
+
 export interface GpuStat {
   index: number;
   name: string;
@@ -77,8 +79,13 @@ export interface StatsResult {
   environment: string;
   /** Instance state (running, stopped, undeployed). */
   state: string;
-  /** Instance id, if running. */
+  /** EC2 instance id, if running. Never a daemon engine instance ID. */
   instanceId?: string;
+  /**
+   * Every daemon engine on the host, with each engine's own metrics. This is
+   * separate from the EC2 `instanceId` above and is never aggregated.
+   */
+  engineInstances?: DaemonEngineReading[];
   /** Instance type (e.g. g6e.xlarge). */
   instanceType?: string;
   /** Runner name from deploy config. */

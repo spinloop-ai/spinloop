@@ -28,6 +28,8 @@ describe('stopEngineDaemon', () => {
     const client = new DaemonClient('10.0.0.5', 'token-test');
 
     expect(await stopEngineDaemon(client)).toBe(true);
+    const [, init] = fetchMock.mock.calls[0];
+    expect(JSON.parse(init.body)).toEqual({ all: true });
   });
 
   it('returns false when the request is not delivered', async () => {

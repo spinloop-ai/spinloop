@@ -283,8 +283,8 @@ func TestCmdDaemon_LoopbackBindsLoopback(t *testing.T) {
 		t.Fatalf("daemon --loopback bound %s, want %s", addr, daemon.LoopbackAPIAddr)
 	}
 	// No token was configured anywhere: an unauthenticated status answers.
-	if code, body := apiDo(t, "GET", "http://"+addr+"/v1/status", "", ""); code != 200 || body["state"] != "idle" {
-		t.Fatalf("unauthenticated status = %d %v, want 200 idle", code, body)
+	if code, body := apiDo(t, "GET", "http://"+addr+"/v1/engines", "", ""); code != 200 || len(body["instances"].([]any)) != 0 {
+		t.Fatalf("unauthenticated engine list = %d %v, want 200 empty", code, body)
 	}
 
 	interruptSelf(t)
@@ -367,13 +367,11 @@ func TestCmdDaemon_LifecycleFromItsAPI(t *testing.T) {
 	argsFile := filepath.Join(t.TempDir(), "args")
 	stubEngineDaemon(t, argsFile)
 
-	// A Spinloop sits right here and must be ignored entirely.
 	dir := t.TempDir()
 	mustWrite(t, filepath.Join(dir, "Spinloop"), "PROVIDER llamacpp\nMODEL org/model:Q4_K_M\n")
 	t.Chdir(dir)
-
 	tokenFile := filepath.Join(t.TempDir(), "token")
-	mustWrite(t, tokenFile, "sekrit\n") // trailing newline must not be part of it
+	mustWrite(t, tokenFile, "sekrit\n")
 
 	waitAddr := apiAddrFromStderr(t)
 	done := make(chan error, 1)
@@ -382,52 +380,44 @@ func TestCmdDaemon_LifecycleFromItsAPI(t *testing.T) {
 	}()
 	base := "http://" + waitAddr()
 
-	// The file's token gates the API, whitespace trimmed.
-	if code, _ := apiDo(t, "GET", base+"/v1/status", "", ""); code != http.StatusUnauthorized {
-		t.Fatalf("tokenless status = %d, want 401", code)
+	if code, _ := apiDo(t, "GET", base+"/v1/engines", "", ""); code != http.StatusUnauthorized {
+		t.Fatalf("tokenless list = %d, want 401", code)
 	}
-	code, body := apiDo(t, "GET", base+"/v1/status", "sekrit", "")
-	if code != 200 || body["state"] != "idle" {
-		t.Fatalf("boot status = %d %v, want idle", code, body)
+	code, body := apiDo(t, "GET", base+"/v1/engines", "sekrit", "")
+	if code != 200 || len(body["instances"].([]any)) != 0 {
+		t.Fatalf("boot list = %d %v, want empty", code, body)
 	}
-
-	// The adjacent Spinloop is not a source: a bare start has nothing to serve.
 	if code, body := apiDo(t, "POST", base+"/v1/start", "sekrit", ""); code != http.StatusBadRequest ||
-		!strings.Contains(body["error"].(string), "nothing to serve") {
+		!strings.Contains(body["error"].(string), "deploy config") {
 		t.Fatalf("bare start beside a Spinloop = %d %v, want a refusal", code, body)
 	}
 
-	// What it runs arrives over the API.
 	cfg := `{"runner":"llamacpp","modelId":"org/model","quant":"Q4_K_M","contextSize":4096}`
-	if code, body := apiDo(t, "POST", base+"/v1/start", "sekrit", cfg); code != 200 ||
-		body["state"] != "running" || body["runner"] != "llamacpp" {
+	code, body = apiDo(t, "POST", base+"/v1/start", "sekrit", cfg)
+	if code != 200 || body["state"] != "running" || body["runner"] != "llamacpp" || body["instanceId"] == "" {
 		t.Fatalf("start with a config = %d %v", code, body)
 	}
-	if _, body := apiDo(t, "GET", base+"/v1/status", "sekrit", ""); body["logPath"] == nil {
-		t.Fatal("status has no logPath")
+	id := body["instanceId"].(string)
+	if _, body := apiDo(t, "GET", base+"/v1/engines/"+id, "sekrit", ""); body["logPath"] == nil {
+		t.Fatal("instance status has no logPath")
 	}
-
-	// The engine was started with its metrics endpoint on.
 	if args := waitForFileContaining(t, argsFile, "--metrics"); !strings.Contains(args, "--metrics") {
 		t.Errorf("engine argv missing --metrics:\n%s", args)
 	}
 
-	// Start while running: 409.
-	if code, body := apiDo(t, "POST", base+"/v1/start", "sekrit", ""); code != http.StatusConflict ||
-		!strings.Contains(body["error"].(string), "already running") {
-		t.Fatalf("start while running = %d %v", code, body)
+	other := `{"runner":"llamacpp","modelId":"org/other","serveArgs":[]}`
+	code, otherBody := apiDo(t, "POST", base+"/v1/start", "sekrit", other)
+	if code != 200 || otherBody["instanceId"] == id {
+		t.Fatalf("independent second start = %d %v", code, otherBody)
 	}
-
-	// Stop over the API, idempotently; the daemon itself keeps answering, and
-	// a bare restart serves the config it was given.
-	if code, body := apiDo(t, "POST", base+"/v1/stop", "sekrit", ""); code != 200 || body["state"] != "stopped" {
+	if code, body := apiDo(t, "POST", base+"/v1/stop", "sekrit", `{"instanceId":"`+id+`"}`); code != 200 || body["state"] != "stopped" {
 		t.Fatalf("stop = %d %v", code, body)
 	}
-	if code, body := apiDo(t, "POST", base+"/v1/stop", "sekrit", ""); code != 200 || body["state"] != "stopped" {
+	if code, body := apiDo(t, "POST", base+"/v1/stop", "sekrit", `{"instanceId":"`+id+`"}`); code != 200 || body["state"] != "stopped" {
 		t.Fatalf("second stop = %d %v", code, body)
 	}
-	if code, body := apiDo(t, "POST", base+"/v1/start", "sekrit", ""); code != 200 || body["state"] != "running" {
-		t.Fatalf("restart = %d %v", code, body)
+	if code, body := apiDo(t, "POST", base+"/v1/start", "sekrit", cfg); code != 200 || body["state"] != "running" {
+		t.Fatalf("restart with a config = %d %v", code, body)
 	}
 
 	interruptSelf(t)
@@ -447,37 +437,31 @@ func TestCmdDaemon_StartCarriesDeployConfig(t *testing.T) {
 	t.Setenv(daemon.TokenEnvVar, "tok")
 	argsFile := filepath.Join(t.TempDir(), "args")
 	stubEngineDaemon(t, argsFile)
-	t.Chdir(t.TempDir()) // no Spinloop anywhere
+	t.Chdir(t.TempDir())
 
 	waitAddr := apiAddrFromStderr(t)
 	done := make(chan error, 1)
 	go func() { done <- cmdDaemon([]string{"--api-addr", "127.0.0.1:0"}) }()
 	base := "http://" + waitAddr()
 
-	// No Spinloop, nothing pushed: idle, and a bare start says why it cannot.
-	if code, body := apiDo(t, "GET", base+"/v1/status", "tok", ""); code != 200 || body["state"] != "idle" {
+	if code, body := apiDo(t, "GET", base+"/v1/engines", "tok", ""); code != 200 || len(body["instances"].([]any)) != 0 {
 		t.Fatalf("status = %d %v", code, body)
 	}
 	if code, body := apiDo(t, "POST", base+"/v1/start", "tok", ""); code != http.StatusBadRequest ||
-		!strings.Contains(body["error"].(string), "nothing to serve") {
+		!strings.Contains(body["error"].(string), "deploy config") {
 		t.Fatalf("idle start = %d %v", code, body)
 	}
-
-	// An unservable runner is rejected, on push and on a start body alike.
-	if code, body := apiDo(t, "PUT", base+"/v1/deploy-config", "tok",
-		`{"runner":"ollama","modelId":"org/model"}`); code != http.StatusBadRequest ||
+	if code, body := apiDo(t, "POST", base+"/v1/start", "tok", `{"runner":"ollama","modelId":"org/model"}`); code != http.StatusBadRequest ||
 		!strings.Contains(body["error"].(string), "ollama") {
-		t.Fatalf("ollama push = %d %v", code, body)
+		t.Fatalf("ollama start body = %d %v", code, body)
 	}
-	if code, _ := apiDo(t, "POST", base+"/v1/start", "tok",
-		`{"runner":"ollama","modelId":"org/model"}`); code != http.StatusBadRequest {
-		t.Fatalf("ollama start body = %d, want 400", code)
+	if code, _ := apiDo(t, "PUT", base+"/v1/deploy-config", "tok", `{"runner":"llamacpp","modelId":"org/model"}`); code != http.StatusNotFound {
+		t.Fatalf("global deploy-config route = %d, want 404", code)
 	}
 
-	// A start carrying its config pushes and starts in one call.
 	dc := `{"runner":"llamacpp","modelId":"org/model","quant":"Q4_K_M","contextSize":16384,"servedModelName":"friendly","serveArgs":["--ngl","99"]}`
-	if code, body := apiDo(t, "POST", base+"/v1/start", "tok", dc); code != 200 || body["state"] != "running" ||
-		body["model"] != "org/model" {
+	code, body := apiDo(t, "POST", base+"/v1/start", "tok", dc)
+	if code != 200 || body["state"] != "running" || body["model"] != "org/model" || body["instanceId"] == "" {
 		t.Fatalf("start with body = %d %v", code, body)
 	}
 	wantArgs := []string{"org/model:Q4_K_M", "friendly", "16384", "--ngl", "--metrics"}
@@ -487,19 +471,13 @@ func TestCmdDaemon_StartCarriesDeployConfig(t *testing.T) {
 			t.Errorf("engine argv missing %q:\n%s", want, args)
 		}
 	}
-
-	// A start body while running is a 409 that stores nothing.
 	other := `{"runner":"llamacpp","modelId":"org/other","serveArgs":[]}`
-	if code, body := apiDo(t, "POST", base+"/v1/start", "tok", other); code != http.StatusConflict ||
-		!strings.Contains(body["error"].(string), "already running") {
-		t.Fatalf("start body while running = %d %v", code, body)
+	code, otherBody := apiDo(t, "POST", base+"/v1/start", "tok", other)
+	if code != 200 || otherBody["instanceId"] == body["instanceId"] {
+		t.Fatalf("independent start = %d %v", code, otherBody)
 	}
-	stored, err := os.ReadFile(filepath.Join(configHome, "spinloop", "daemon", "deploy-config.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(stored), "org/other") || !strings.Contains(string(stored), "org/model") {
-		t.Errorf("409 start body was stored:\n%s", stored)
+	if _, err := os.Stat(filepath.Join(configHome, "spinloop", "daemon", "deploy-config.json")); !os.IsNotExist(err) {
+		t.Errorf("API start persisted a global deploy config: %v", err)
 	}
 
 	interruptSelf(t)
@@ -885,7 +863,7 @@ func TestCmdServe_ViewRunAPILogServesTheCapture(t *testing.T) {
 	var code int
 	var body map[string]any
 	for {
-		code, body = apiDo(t, "GET", base+"/v1/logs", "tok", "")
+		code, body = apiDo(t, "GET", base+"/v1/engines/foreground/logs", "tok", "")
 		content, _ := body["content"].(string)
 		if code == 200 && strings.Contains(content, "boot line") {
 			break
@@ -897,7 +875,7 @@ func TestCmdServe_ViewRunAPILogServesTheCapture(t *testing.T) {
 	}
 
 	// Stop over the API; the stop on request exits serve as success.
-	if code, body := apiDo(t, "POST", base+"/v1/stop", "tok", ""); code != 200 || body["state"] != "stopped" {
+	if code, body := apiDo(t, "POST", base+"/v1/stop", "tok", `{"all":true}`); code != 200 || body["state"] != "stopped" {
 		t.Fatalf("stop = %d %v", code, body)
 	}
 	select {
@@ -951,16 +929,16 @@ func TestCmdServe_ForegroundAPIStopExitsServe(t *testing.T) {
 	go func() { done <- cmdServe([]string{"-a", "--api-addr", "127.0.0.1:0", spinloopPath}) }()
 	base := "http://" + waitAddr()
 
-	code, body := apiDo(t, "GET", base+"/v1/status", "tok", "")
+	code, body := apiDo(t, "GET", base+"/v1/engines/foreground", "tok", "")
 	if code != 200 || body["state"] != "running" {
 		t.Fatalf("status = %d %v", code, body)
 	}
 	// The engine is foreground-managed: start cannot replace it.
-	if code, _ := apiDo(t, "POST", base+"/v1/start", "tok", ""); code != http.StatusConflict {
+	if code, _ := apiDo(t, "POST", base+"/v1/start", "tok", `{"runner":"llamacpp","modelId":"org/model"}`); code != http.StatusConflict {
 		t.Fatalf("start over foreground = %d, want 409", code)
 	}
 	// Stop terminates the engine and serve exits cleanly.
-	if code, body := apiDo(t, "POST", base+"/v1/stop", "tok", ""); code != 200 || body["state"] != "stopped" {
+	if code, body := apiDo(t, "POST", base+"/v1/stop", "tok", `{"all":true}`); code != 200 || body["state"] != "stopped" {
 		t.Fatalf("stop = %d %v", code, body)
 	}
 	select {
@@ -1161,7 +1139,7 @@ func TestCmdServe_ForegroundWithoutAPIListensNowhere(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if _, err := http.Get("http://" + probe + "/v1/status"); err == nil {
+	if _, err := http.Get("http://" + probe + "/v1/engines"); err == nil {
 		t.Fatal("plain serve left a control API listening")
 	}
 }

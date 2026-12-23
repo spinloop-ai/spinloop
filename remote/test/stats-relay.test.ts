@@ -49,14 +49,15 @@ function bodyOf(result: LambdaFunctionURLResult): Record<string, unknown> {
   return JSON.parse(structured(result).body);
 }
 
-/** Answer the metrics and status paths separately, the way the relay calls them. */
+/** Answer the instance list and one engine's metrics path, the way the relay calls them. */
 function stubDaemon(metrics: string, status = JSON.stringify({ state: 'running' })) {
   fetchMock.mockImplementation(async (url: string | URL) => {
     const u = String(url);
-    if (u.endsWith('/v1/status')) {
-      return new Response(status, { status: 200 });
+    if (u.endsWith('/v1/engines')) {
+      const engine = { ...JSON.parse(status), instanceId: 'engine-a' };
+      return new Response(JSON.stringify({ instances: [engine] }), { status: 200 });
     }
-    if (u.endsWith('/v1/metrics')) {
+    if (u.endsWith('/v1/engines/engine-a/metrics')) {
       return new Response(metrics, { status: 200 });
     }
     return new Response('', { status: 404 });
@@ -109,7 +110,7 @@ describe('stats relays the daemon’s activity record', () => {
     expect(structured(result).statusCode).toBe(200);
     const body = bodyOf(result);
     expect(body).not.toHaveProperty('lastActiveAt');
-    expect(body.errors).toContain('daemon: unreachable or unrecognisable metrics reply');
+    expect(body.errors).toContain('daemon: unreachable or unrecognisable instance list');
   });
 
   it('reports nothing measured for a stopped instance', async () => {
@@ -126,17 +127,23 @@ describe('stats relays the daemon’s activity record', () => {
   it('reports the unreachable message when the metrics scrape fails', async () => {
     fetchMock.mockImplementation(async (url: string | URL) => {
       const u = String(url);
-      if (u.endsWith('/v1/status')) {
-        return new Response(JSON.stringify({ state: 'idle' }), { status: 200 });
+      if (u.endsWith('/v1/engines')) {
+        return new Response(
+          JSON.stringify({ instances: [{ instanceId: 'engine-a', state: 'idle' }] }),
+          { status: 200 },
+        );
       }
-      throw new Error('ssm: access denied');
+      if (u.endsWith('/v1/engines/engine-a/metrics')) {
+        throw new Error('ssm: access denied');
+      }
+      return new Response('', { status: 404 });
     });
 
     const result = await handler(statsEvent);
     expect(structured(result).statusCode).toBe(200);
     const body = bodyOf(result);
-    // A fetch failure is the same "nothing observed" gate the unreachable
-    // case takes — the reply names the daemon as the failure.
+    // A metrics fetch failure is the same "nothing observed" gate the
+    // unreachable case takes — the reply names the daemon as the failure.
     expect(body.errors).toContain('daemon: unreachable or unrecognisable metrics reply');
     expect(body).not.toHaveProperty('version');
   });
@@ -168,7 +175,7 @@ describe('stats relays the daemon’s retained history', () => {
 
     const body = bodyOf(await handler(statsEvent));
     expect(body).not.toHaveProperty('history');
-    expect(body.errors).toContain('daemon: unreachable or unrecognisable metrics reply');
+    expect(body.errors).toContain('daemon: unreachable or unrecognisable instance list');
   });
 });
 
@@ -206,7 +213,7 @@ describe('stats relays the daemon’s generation speed', () => {
 
     const body = bodyOf(await handler(statsEvent));
     expect(body).not.toHaveProperty('speed');
-    expect(body.errors).toContain('daemon: unreachable or unrecognisable metrics reply');
+    expect(body.errors).toContain('daemon: unreachable or unrecognisable instance list');
   });
 
   it('leaves it absent for a stopped instance', async () => {
@@ -257,7 +264,7 @@ describe('stats relays the daemon’s prompt progress', () => {
 
     const body = bodyOf(await handler(statsEvent));
     expect(body).not.toHaveProperty('promptProgress');
-    expect(body.errors).toContain('daemon: unreachable or unrecognisable metrics reply');
+    expect(body.errors).toContain('daemon: unreachable or unrecognisable instance list');
   });
 
   it('leaves it absent for a stopped instance', async () => {
@@ -290,14 +297,8 @@ describe('stats relays the daemon’s version', () => {
     expect(body.cpu).toBeDefined();
   });
 
-  it('leaves it absent without an error when only the status scrape fails', async () => {
-    fetchMock.mockImplementation(async (url: string | URL) => {
-      const u = String(url);
-      if (u.endsWith('/v1/status')) {
-        throw new Error('connection refused');
-      }
-      return new Response(JSON.stringify({ state: 'running', cpu: { utilization: 5 } }), { status: 200 });
-    });
+  it('leaves it absent without an error when the instance status has no version', async () => {
+    stubDaemon(JSON.stringify({ state: 'running', cpu: { utilization: 5 } }));
 
     const result = await handler(statsEvent);
     expect(structured(result).statusCode).toBe(200);
@@ -314,14 +315,15 @@ describe('stats relays the daemon’s version', () => {
 
     const body = bodyOf(await handler(statsEvent));
     expect(body).not.toHaveProperty('version');
-    // Both scrapes failing is already covered by the metrics error entry.
-    expect(body.errors).toContain('daemon: unreachable or unrecognisable metrics reply');
+    // The instance list is the discovery gate, so its failure is the error
+    // entry for the whole daemon read.
+    expect(body.errors).toContain('daemon: unreachable or unrecognisable instance list');
   });
 
-  it('leaves it absent when the status scrape ends in failure', async () => {
+  it('leaves it absent when the instance list returns a failure', async () => {
     fetchMock.mockImplementation(async (url: string | URL) => {
       const u = String(url);
-      if (u.endsWith('/v1/status')) {
+      if (u.endsWith('/v1/engines')) {
         return new Response('', { status: 500 });
       }
       return new Response(JSON.stringify({ state: 'running', cpu: { utilization: 5 } }), { status: 200 });
@@ -331,15 +333,15 @@ describe('stats relays the daemon’s version', () => {
     expect(structured(result).statusCode).toBe(200);
     const body = bodyOf(result);
     expect(body).not.toHaveProperty('version');
-    expect(body.cpu).toBeDefined();
-    expect(body.errors).toBeUndefined();
+    expect(body.errors).toContain('daemon: unreachable or unrecognisable instance list');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('leaves it absent without an error when the status scrape throws', async () => {
+  it('leaves it absent when the instance list is unrecognisable', async () => {
     fetchMock.mockImplementation(async (url: string | URL) => {
       const u = String(url);
-      if (u.endsWith('/v1/status')) {
-        throw new Error('connection refused');
+      if (u.endsWith('/v1/engines')) {
+        return new Response('not json', { status: 200 });
       }
       return new Response(JSON.stringify({ state: 'running', cpu: { utilization: 5 } }), { status: 200 });
     });
@@ -348,8 +350,8 @@ describe('stats relays the daemon’s version', () => {
     expect(structured(result).statusCode).toBe(200);
     const body = bodyOf(result);
     expect(body).not.toHaveProperty('version');
-    expect(body.cpu).toBeDefined();
-    expect(body.errors).toBeUndefined();
+    expect(body.errors).toContain('daemon: unreachable or unrecognisable instance list');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('leaves it absent when the daemon reports an empty version', async () => {
@@ -361,5 +363,51 @@ describe('stats relays the daemon’s version', () => {
     const body = bodyOf(await handler(statsEvent));
     expect(body).not.toHaveProperty('version');
     expect(body.cpu).toBeDefined();
+  });
+
+  it('relays every daemon engine separately without aggregating metrics', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const u = String(url);
+      if (u.endsWith('/v1/engines')) {
+        return new Response(JSON.stringify({ instances: [
+          { instanceId: 'engine-b', state: 'running', model: 'org/b' },
+          { instanceId: 'engine-a', state: 'running', model: 'org/a' },
+        ] }), { status: 200 });
+      }
+      if (u.includes('/v1/engines/engine-a/metrics')) {
+        return new Response(JSON.stringify({ instanceId: 'engine-a', state: 'running', tokens: { running: 1 } }), { status: 200 });
+      }
+      if (u.includes('/v1/engines/engine-b/metrics')) {
+        return new Response(JSON.stringify({ instanceId: 'engine-b', state: 'running', tokens: { running: 2 } }), { status: 200 });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const body = bodyOf(await handler(statsEvent));
+    const readings = body.engineInstances as Array<{ metrics: { tokens: { running: number } } }>;
+    expect(readings).toHaveLength(2);
+    expect(readings[0].metrics.tokens.running).toBe(2);
+    expect(readings[1].metrics.tokens.running).toBe(1);
+    expect(body).not.toHaveProperty('tokens');
+    expect(body.errors).toContain('daemon: multiple engine instances; instanceId required for metrics');
+  });
+
+  it('relays one daemon engine log with a daemon ID, not the EC2 ID', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const u = String(url);
+      if (u.includes('/v1/engines/engine-a/logs')) {
+        expect(u).toContain('offset=5');
+        expect(u).toContain('limit=100');
+        return new Response(JSON.stringify({ content: 'engine-a output\\n', nextOffset: 17 }), { status: 200 });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const body = bodyOf(await handler({
+      queryStringParameters: { env: 'dev', daemonLog: 'engine-a', offset: '5', limit: '100' },
+    } as unknown as LambdaFunctionURLEvent));
+    expect(body.engineInstanceId).toBe('engine-a');
+    expect((body.logs as { content: string }).content).toBe('engine-a output\\n');
+    expect(body.instanceId).toBeUndefined();
   });
 });

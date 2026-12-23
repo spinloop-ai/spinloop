@@ -152,46 +152,6 @@ accept a deploy config.
 - **WHEN** a status request is made on a daemon that has never started an engine
 - **THEN** the response carries no last-active timestamp and no idle duration
 
-### Requirement: Start SHALL accept an optional deploy config
-
-Start SHALL accept an optional deploy config in its request body — validated
-and persisted exactly as a config push, then started — so a client can say
-what to run and run it in one call; without a body, start uses the stored
-config or the Spinloop. Start SHALL fail when an engine is already running,
-changing nothing — a body sent with a rejected start SHALL NOT be stored.
-
-#### Scenario: Status reports version from build time
-
-- **WHEN** a status request is made
-- **THEN** the response includes the `version` field set to the binary's build-time version string
-
-#### Scenario: Status reports the context size
-
-- **WHEN** a status request is made while an engine is running and was started from a config that declares a context size
-- **THEN** the response carries that context size
-
-#### Scenario: Status omits the context size when it is not known
-
-- **WHEN** a status request is made while an engine is running and was not started from a config that declares a context size
-- **THEN** the response carries no context size
-
-### Requirement: Stop SHALL succeed when nothing is running
-
-Stop SHALL succeed when nothing is running (idempotent), and stopping the
-engine SHALL never terminate `spinloop daemon` — the API keeps answering.
-Errors SHALL be returned as JSON with a message and a meaningful HTTP
-status.
-
-#### Scenario: Start and stop drive the engine
-
-- **WHEN** a start request is made while the engine is `idle`, `stopped`, or `crashed`
-- **THEN** the daemon starts the engine and the response reports the new state
-
-#### Scenario: Start carries its own deploy config
-
-- **WHEN** a start request carries a deploy config naming a servable runner and model, and no engine is running
-- **THEN** the config is validated, persisted, and the engine starts serving it
-
 ### Requirement: Status SHALL report the engine's last-active time
 
 Status SHALL report the engine's last-active time as an RFC 3339 timestamp
@@ -230,34 +190,6 @@ omitted on.
 
 - **WHEN** a metrics request is made
 - **THEN** the response is the in-process collected metrics in the rendering-compatible stats shape
-
-### Requirement: Deploy config push
-
-
-The API SHALL accept a deploy config in the same shape `spinloop cloud deploy`
-derives from a Spinloop and its preset (runner, model, context, alias, serve
-args — the preset already resolved by the pusher). The daemon SHALL validate
-that the runner names an engine it can serve, persist the config, and use it
-for subsequent starts. Pushing a config SHALL NOT itself restart a running
-engine.
-
-
-#### Scenario: Pushed config is used on next start
-
-- **WHEN** a deploy config is pushed and a start is then requested
-- **THEN** the engine starts with the pushed config's model and serve args
-
-#### Scenario: Push does not disturb a running engine
-
-- **WHEN** a deploy config is pushed while an engine is running
-- **THEN** the running engine is untouched and the response says the config
-  takes effect on next start
-
-#### Scenario: Unservable runner is rejected
-
-- **WHEN** a pushed deploy config names a runner the daemon cannot serve
-  locally
-- **THEN** the push is rejected with an error naming the runner
 
 ### Requirement: Metrics reports engine activity
 
@@ -310,14 +242,12 @@ survives a stop precisely so it can answer after one.
 
 ### Requirement: Engine log endpoint
 
-
 The API SHALL provide a read-only JSON endpoint returning the supervised
 engine's captured output — the same output whose path status reports — so a
 caller can read what the engine said without shell access to the machine.
 Reading logs SHALL NOT change the engine's state, and SHALL be reachable
 whether the engine is running, stopped or crashed: the output of a crash is
 wanted precisely when the engine is no longer there to ask.
-
 
 #### Scenario: Reading a running engine's output
 
@@ -445,37 +375,6 @@ engine's credential.
 - **WHEN** a status request is made while the engine is idle, stopped, or
   crashed
 - **THEN** the response carries no engine endpoint
-
-### Requirement: Start carries the engine's key
-
-
-The start endpoint SHALL accept an engine API key alongside the optional deploy
-config it already takes, so a caller says what to run and how it is gated in the
-one request that runs it. The key SHALL be validated and stored exactly as the
-config is: a start that is refused SHALL store neither.
-
-The key SHALL NOT appear in any reply, any log line, or any error message the
-API returns. It is the one field of a start request that must not come back out.
-
-
-#### Scenario: A start carries a config and a key together
-
-- **WHEN** a start request carries a deploy config and an engine key, and no
-  engine is running
-- **THEN** the config is stored, the engine starts gated with that key, and the
-  reply reports the new state
-
-#### Scenario: A refused start stores neither
-
-- **WHEN** a start request carrying a config and a key arrives while an engine
-  is running
-- **THEN** the request fails as already-running, and neither the config nor the
-  key is stored
-
-#### Scenario: The key does not come back
-
-- **WHEN** a start request carrying a key succeeds or fails
-- **THEN** no part of the reply, and no error it produces, contains the key
 
 ### Requirement: Status and metrics report engine readiness
 
@@ -766,3 +665,43 @@ and cleared by the next engine's start.
 - **THEN** the response carries no progress field and no history entry
   carries a progress point, and every other figure is reported as
   before
+
+### Requirement: Engine instances are explicitly addressable
+The daemon SHALL list every engine instance and expose status, metrics, and logs for one instance at a time under `/v1/engines/{instanceId}`. Each successful start SHALL return its new `instanceId`.
+
+#### Scenario: List and inspect instances
+- **WHEN** two starts have created engine instances
+- **THEN** `GET /v1/engines` lists both IDs and `GET /v1/engines/{instanceId}` returns the requested instance's status
+
+#### Scenario: Metrics and logs stay with their instance
+- **WHEN** metrics or logs are requested for one instance
+- **THEN** the response contains only that instance's metrics or captured output
+
+### Requirement: Start requires a deploy config
+`POST /v1/start` SHALL require a non-empty deploy-config JSON body and SHALL validate it before allocating an instance. It SHALL NOT use a stored config or stored key as a fallback.
+
+#### Scenario: Empty start is actionable
+- **WHEN** a start body is empty or whitespace
+- **THEN** the response is 400 and names the required deploy-config body
+
+#### Scenario: Invalid start allocates nothing
+- **WHEN** a start body fails validation
+- **THEN** no engine instance is created and no config or key is persisted
+
+### Requirement: Stop requires exactly one explicit target
+`POST /v1/stop` SHALL accept exactly one non-empty `instanceId` or `{ "all": true }`. It SHALL NOT stop all instances by default and SHALL reject empty, ambiguous, or unknown targets.
+
+#### Scenario: Stop all is explicit
+- **WHEN** a stop request carries `{ "all": true }`
+- **THEN** every engine instance on that node is stopped
+
+#### Scenario: Empty stop is refused
+- **WHEN** a stop request has neither an instance ID nor `all: true`
+- **THEN** the response is 400 and no engine is stopped
+
+### Requirement: Singular control routes are retired
+The `/v1/status`, `/v1/metrics`, `/v1/logs`, and global `/v1/deploy-config` routes SHALL NOT be served by this alpha API revision.
+
+#### Scenario: Old route is absent
+- **WHEN** a caller uses a retired singular or global deploy-config route
+- **THEN** the daemon returns 404 and directs the caller to the instance routes

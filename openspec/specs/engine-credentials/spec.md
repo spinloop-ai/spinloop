@@ -4,7 +4,9 @@
 Where the API key that gates an inference engine comes from, how it reaches the
 engine without being exposed to everyone on the machine, and what a node will
 and will not tell a caller about it.
+
 ## Requirements
+
 ### Requirement: The caller supplies the engine's key
 
 The client that asks a node to start an engine SHALL supply the API key that
@@ -40,35 +42,6 @@ correct for a node reached only over loopback.
 - **THEN** the engine starts accepting unauthenticated requests, and reports
   that it requires no key
 
-### Requirement: The key is never passed on a command line
-
-A supplied key SHALL reach the engine through a file the daemon writes, passed
-as the engine's key-file argument — never as a literal argument. A process's
-command line is readable by every local user, so a key passed that way is
-disclosed to anyone with a shell on that machine, including whoever else the
-node is shared with.
-
-The file SHALL be readable only by the user the daemon runs as, and SHALL be
-replaced rather than accumulated when a new engine is started with a new key.
-
-#### Scenario: The key does not appear in the process list
-
-- **WHEN** an engine is started with a supplied key
-- **THEN** the engine's command line carries a path, not the key, and the key
-  cannot be read from the process list
-
-#### Scenario: The key file is private
-
-- **WHEN** the daemon writes a supplied key
-- **THEN** the file it writes is readable only by the user the daemon runs as
-
-#### Scenario: A new key replaces the old one
-
-- **WHEN** an engine is started with a key, stopped, and started again with a
-  different key
-- **THEN** the second engine is gated with the second key and the first is no
-  longer on disk
-
 ### Requirement: A node reports that a key is needed, never the key
 
 A node SHALL report whether its engine requires a key and SHALL NOT return the
@@ -86,26 +59,13 @@ already has it.
 - **WHEN** any control endpoint is called on a node whose engine is gated
 - **THEN** no reply carries the engine's key
 
-### Requirement: A stored key gates a later start
+### Requirement: Keys are scoped to one start and one instance
+An engine key SHALL be validated and used only by the start request that carries it. A later start SHALL NOT inherit it, and one instance's key SHALL NOT replace another running instance's key. The key file SHALL be private, per instance, and passed as a path rather than a literal command-line value.
 
-A key supplied with a start SHALL be persisted with the deploy config it
-accompanied, so a start request that carries neither — a restart of what the
-node was already running — gates the engine the same way rather than silently
-opening it.
+#### Scenario: A keyless later start stays ungated
+- **WHEN** one instance starts with a key and a later start omits one
+- **THEN** the later instance starts ungated and the first instance retains its own key
 
-Persisting a secret on the node is deliberate and bounded: it is stored with the
-same protection as the deploy config, which already carries whatever the serve
-arguments contain, and it is replaced whenever a new key arrives.
-
-#### Scenario: A bare start reuses the stored key
-
-- **WHEN** a start request carrying a key is followed later by a start request
-  carrying neither a config nor a key
-- **THEN** the engine starts gated with the stored key
-
-#### Scenario: A new key supersedes the stored one
-
-- **WHEN** a start request carries a key different from the stored one
-- **THEN** the engine is gated with the new key and the new key is what a later
-  bare start uses
-
+#### Scenario: The key is never disclosed
+- **WHEN** a start succeeds or fails with an engine key
+- **THEN** no response, error, or log contains the key value

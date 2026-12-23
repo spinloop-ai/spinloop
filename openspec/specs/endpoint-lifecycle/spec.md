@@ -258,13 +258,11 @@ is stopped rather than left running indefinitely.
 
 ### Requirement: Bounds on a running instance
 
-
 The following SHALL take precedence over one another in this order, so that
 the stronger guarantee always wins: 1. A **retention override** — an
 instance marked to be retained until a stated    time SHALL NOT be
 terminated automatically before it, for any reason. The idle sweep reads
 this tag and defers automatic termination    until the deadline passes.
-
 
 #### Scenario: Retention beats the maximum runtime
 
@@ -274,14 +272,12 @@ this tag and defers automatic termination    until the deadline passes.
 
 ### Requirement: The retention tag is set from the CLI
 
-
 The CLI SHALL set the retention tag as described.
 
 The    tag is set from the CLI via `spinloop cloud keep DURATION` or
 `spinloop cloud start --keep DURATION`, which compute an absolute deadline
 from the provided duration and apply it as the `Retain-Until` EC2 tag on the
 instance.
-
 
 #### Scenario: Setting retention from the CLI
 
@@ -291,11 +287,9 @@ instance.
 
 ### Requirement: A maximum runtime backstop
 
-
 2. A **maximum runtime** — an instance SHALL be terminated once it has run
 longer than the configured maximum, **even while requests are in flight**,
 as a backstop against a session nobody is watching.
-
 
 #### Scenario: The maximum runtime beats activity
 
@@ -305,11 +299,9 @@ as a backstop against a session nobody is watching.
 
 ### Requirement: A grace period after launch
 
-
 3. A **grace period** — an instance SHALL NOT be terminated for idleness
 within    the configured period after launch, which covers loading the
 model.
-
 
 #### Scenario: Loading the model is not idleness
 
@@ -318,9 +310,7 @@ model.
 
 ### Requirement: A manual stop takes effect immediately
 
-
 A manual stop SHALL take effect immediately regardless of all three.
-
 
 #### Scenario: A manual stop is not delayed
 
@@ -329,9 +319,7 @@ A manual stop SHALL take effect immediately regardless of all three.
 
 ### Requirement: Explicit pause
 
-
 A user-initiated pause SHALL stop the instance without terminating it, preserving boot disk and weights for fast re-wake. The instance SHALL remain stoppable and re-wakable via start, and retain-until overrides SHALL still apply.
-
 
 #### Scenario: Pause stops without terminating
 
@@ -342,25 +330,6 @@ A user-initiated pause SHALL stop the instance without terminating it, preservin
 
 - **WHEN** user runs `spinloop cloud stop`
 - **THEN** the instance is terminated immediately
-
-### Requirement: Engine is stopped before the EC2 instance
-
-When the stop Lambda stops a running instance (idle sweep, manual pause, or
-manual terminate), it SHALL first send a stop request to the on-instance
-daemon's control API (`POST /v1/stop`) to shut down the engine before
-calling EC2 `StopInstances`. The daemon's existing signal handler terminates
-the engine process group, ensuring the instance exits the `stopping` state
-promptly regardless of which engine it runs.
-
-#### Scenario: Normal graceful stop
-
-- **WHEN** the stop Lambda needs to stop a running instance
-- **THEN** it first sends `POST /v1/stop` to the daemon, and only then calls EC2 `StopInstances`
-
-#### Scenario: Daemon is unreachable
-
-- **WHEN** the stop request to the daemon fails or times out
-- **THEN** the Lambda still calls EC2 `StopInstances` and does not treat it as an error
 
 ### Requirement: The API call SHALL be best-effort: if
 
@@ -737,11 +706,20 @@ releasing the lock.
 
 ### Requirement: A start does not proceed without its lock
 
-
 When the control plane cannot tell whether the lock is held, because the lock could not be read or written, the start SHALL NOT proceed to launch or re-wake. It SHALL reply with a retryable state and SHALL log the cause.
-
 
 #### Scenario: The lock cannot be written
 
 - **WHEN** a start cannot create the lock for a reason other than the lock already existing
 - **THEN** nothing is launched, and the reply is retryable
+
+### Requirement: Every daemon engine stops before EC2 shutdown
+For a graceful stop, pause, restart, or idle-sweep shutdown, the stop Lambda SHALL call the on-instance daemon with `POST /v1/stop` and `{ "all": true }` before calling EC2 `StopInstances`, explicitly stopping every daemon engine instance. The daemon engine IDs SHALL NOT be confused with the EC2 instance ID. If the daemon is unreachable, the EC2 stop SHALL still proceed as a best-effort operation.
+
+#### Scenario: Graceful shutdown targets all engines
+- **WHEN** the stop Lambda gracefully stops a running EC2 instance
+- **THEN** it sends the explicit daemon `all: true` stop first and only then stops EC2
+
+#### Scenario: One unreachable daemon does not strand engines silently
+- **WHEN** the daemon stop call fails or times out
+- **THEN** the Lambda records or logs the best-effort failure and still proceeds with the EC2 stop

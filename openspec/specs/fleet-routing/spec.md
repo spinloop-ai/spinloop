@@ -216,26 +216,6 @@ endpoint answers.
 - **THEN** that node is woken with a config that runs the wanted model under
   `mtplx serve`, and the agent launches against it once its engine answers
 
-### Requirement: A node whose stored config already matches the
-
-A node whose stored config already matches the wanted model SHALL be
-preferred, since it has the weights. The pushed config is the node-side
-counterpart of what `spinloop serve` would run for that Spinloop, translated
-per engine.
-
-#### Scenario: A local model path wakes the node that has it
-
-- **WHEN** the Spinloop's `MODEL` names a file on the woken node's disk
-- **THEN** the wake carries that path as the model to load, rather than
-  refusing it as a local file
-
-#### Scenario: A Spinloop that pins a bind wakes a node bound to it
-
-- **WHEN** the Spinloop names a `BASEURL` and a node is woken for it
-- **THEN** the engine the node starts binds to the address the `BASEURL` names,
-  exactly as `spinloop serve` would bind it, and the node reports that engine
-  as reachable rather than on the engine's own default
-
 ### Requirement: The behaviour described here SHALL apply. A node
 
 The behaviour described here SHALL apply. A node may be woken for an engine
@@ -268,22 +248,6 @@ may wake the same node at once.
 
 - **WHEN** every idle node rejects the config
 - **THEN** the command fails, naming each node and the reason it refused
-
-### Requirement: A start refused because an engine is
-
-A start refused because an engine is already running SHALL NOT fail the
-launch: the node's state SHALL be re-read, and a node now serving what was
-wanted SHALL be used — and the launch SHALL wait for that node's engine to
-answer before launching the agent, exactly as it waits for a node it woken
-itself: the node that won the race may still be loading weights, and the
-wait is bounded by the same timeout.
-
-#### Scenario: Losing the race to another client
-
-- **WHEN** a start is refused because another client woke the same node first,
-  and that node is now serving the wanted model
-- **THEN** the launch uses that node rather than failing, waiting for its
-  engine to answer first if it is still loading
 
 ### Requirement: Losing that race
 
@@ -357,13 +321,11 @@ the agent an address that cannot connect.
 
 ### Requirement: Routing failures are loud and early
 
-
 A fleet-routed launch that cannot resolve an endpoint SHALL fail before the
 harness config is written and before the agent is launched, so a failed route
 never leaves a half-applied config or an agent pointed at nothing. Every failure
 SHALL name the fleet file it read, and — where the fleet was reached — the state
 of each node it considered.
-
 
 #### Scenario: A failed route leaves the config untouched
 
@@ -554,12 +516,10 @@ pinned address wins, as it wins over an endpoint.
 
 ### Requirement: fleet route answers a fleet file naming a gateway
 
-
 `spinloop fleet route` on a Spinloop whose fleet file declares a `gateway`
 section SHALL report that the gateway has already chosen: it SHALL name the
 address the launch will be given, SHALL NOT query any node, and SHALL NOT wake
 one.
-
 
 #### Scenario: A route against a file naming a gateway names it
 
@@ -851,3 +811,28 @@ so at the time rather than at the first request.
 - **WHEN** a fleet-routed launch selects a node
 - **THEN** the node's name, the resolved endpoint, and why it was chosen are
   written to stderr before the harness is launched
+
+### Requirement: Routing selects one explicit instance per node
+Routing SHALL consider every engine instance reported on each candidate node, match model or served name per instance, and carry the selected `instanceId` into endpoint resolution. It SHALL select exactly one instance per node and request, using the fleet activity preference and then deterministic `instanceId` order; it SHALL NOT aggregate instances or pick an arbitrary one.
+
+#### Scenario: Instances on one node are ranked individually
+- **WHEN** two instances on one node match the wanted model
+- **THEN** the activity preference chooses one and equal activity falls back to the lexicographically smaller instance ID
+
+#### Scenario: The chosen endpoint belongs to the chosen instance
+- **WHEN** a route is resolved
+- **THEN** the endpoint and engine key come from the selected instance, never another instance on the node
+
+### Requirement: Equivalent wakes are coalesced
+Concurrent wakes SHALL be coalesced by node plus model and deploy config, or the daemon SHALL make the equivalent start idempotent, so a race creates at most one equivalent engine instance. A wake SHALL use the returned instance ID and wait for that instance to become ready.
+
+#### Scenario: Concurrent equivalent wakes share one instance
+- **WHEN** two requests wake the same node for the same model and config
+- **THEN** one instance is created and both callers wait on that same instance
+
+### Requirement: Node wake never displaces a running engine
+A node-level wake SHALL start only when no engine is already running on that node. If any instance is running, the start SHALL conflict and routing SHALL NOT stop it or create a replacement implicitly; only an explicitly matching existing instance may be used.
+
+#### Scenario: A running different-model instance blocks wake
+- **WHEN** a node has a running instance serving another model and the requested model is absent
+- **THEN** no new engine is started and the running instance is untouched

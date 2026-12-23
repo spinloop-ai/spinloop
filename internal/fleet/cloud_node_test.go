@@ -293,7 +293,7 @@ func TestCloudNodeStartWithBootsADeployedNode(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"state":"stopped"}`))
+		w.Write([]byte(`{"state":"stopped","engineInstances":[]}`))
 	})
 	mux.HandleFunc("POST /", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -327,7 +327,7 @@ func TestCloudNodeStartWithDoesNotItselfCheckDeployment(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"state":"undeployed"}`))
+		w.Write([]byte(`{"state":"undeployed","engineInstances":[]}`))
 	})
 	mux.HandleFunc("POST /", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -348,7 +348,9 @@ func TestCloudNodeStatusOverTheControlPlane(t *testing.T) {
 	stubAWSCreds(t)
 	srv := cloudControlServer(t,
 		`{"state":"running","healthy":true,"runner":"llamacpp","modelId":"org/m","servedName":"m",`+
-			`"base_url":"http://1.2.3.4:8000/v1","lastActiveAt":"2026-01-02T00:00:00Z","idleSeconds":30}`, http.StatusOK)
+			`"base_url":"http://1.2.3.4:8000/v1","lastActiveAt":"2026-01-02T00:00:00Z","idleSeconds":30,`+
+			`"engineInstances":[{"instanceId":"engine-1","state":"running","runner":"llamacpp","model":"org/m","servedName":"m",`+
+			`"lastActiveAt":"2026-01-02T00:00:00Z","idleSeconds":30,"ready":"ready","engine":{"port":8000}}]}`, http.StatusOK)
 	node, err := NewCloudNode("env", cloud.Config{StartURL: srv.URL, StopURL: srv.URL, Region: "us-east-1"})
 	if err != nil {
 		t.Fatal(err)
@@ -375,7 +377,7 @@ func TestCloudNodeStatusOverTheControlPlane(t *testing.T) {
 func TestCloudNodeLifecycleCarriesTheRecordTime(t *testing.T) {
 	stubAWSCreds(t)
 	srv := cloudControlServer(t,
-		`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_at":"2026-09-03T11:59:00.000Z","lifecycle_retry_after_seconds":120}`, http.StatusOK)
+		`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_at":"2026-09-03T11:59:00.000Z","lifecycle_retry_after_seconds":120,"engineInstances":[]}`, http.StatusOK)
 	node, err := NewCloudNode("env", cloud.Config{StartURL: srv.URL, StopURL: srv.URL, Region: "us-east-1"})
 	if err != nil {
 		t.Fatal(err)
@@ -409,7 +411,7 @@ func TestParseLifecycleAt(t *testing.T) {
 func TestCloudNodeLifecycleCarriesTheRecordTimeViaMetrics(t *testing.T) {
 	stubAWSCreds(t)
 	srv := cloudControlServer(t,
-		`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_at":"2026-09-03T11:59:00.000Z","lifecycle_retry_after_seconds":120}`, http.StatusOK)
+		`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_at":"2026-09-03T11:59:00.000Z","lifecycle_retry_after_seconds":120,"engineInstances":[]}`, http.StatusOK)
 	node, err := NewCloudNode("env", cloud.Config{StartURL: srv.URL, StopURL: srv.URL, StatsURL: srv.URL, Region: "us-east-1"})
 	if err != nil {
 		t.Fatal(err)
@@ -563,6 +565,10 @@ func TestStatusFromCloudCarriesTheEngineAddress(t *testing.T) {
 func TestCloudNodeStartStopMetricsOverTheControlPlane(t *testing.T) {
 	stubAWSCreds(t)
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /start", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"state":"stopped","engineInstances":[]}`))
+	})
 	mux.HandleFunc("POST /start", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"state":"ready","healthy":true}`))
@@ -656,7 +662,7 @@ func TestFanOutNodesOverAMixedSet(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cloudUp := cloudControlServer(t, `{"state":"running","healthy":true}`, http.StatusOK)
+	cloudUp := cloudControlServer(t, `{"state":"running","healthy":true,"engineInstances":[{"instanceId":"engine-1","state":"running"}]}`, http.StatusOK)
 	rnode, _ := NewCloudNode("env", cloud.Config{StartURL: cloudUp.URL, StopURL: cloudUp.URL, Region: "us-east-1"})
 
 	results := FanOutNodes(context.Background(), StatusCall, []Node{dnode, rnode})
@@ -677,7 +683,7 @@ func TestFanOutNodesOverAMixedSet(t *testing.T) {
 
 func TestFanOutNodesKeepsAGoodNodeWhenAnotherFails(t *testing.T) {
 	stubAWSCreds(t)
-	good := cloudControlServer(t, `{"state":"running"}`, http.StatusOK)
+	good := cloudControlServer(t, `{"state":"running","engineInstances":[{"instanceId":"engine-1","state":"running"}]}`, http.StatusOK)
 	rnode, _ := NewCloudNode("env", cloud.Config{StartURL: good.URL, StopURL: good.URL, Region: "us-east-1"})
 
 	results := FanOutNodes(context.Background(), StatusCall, []Node{&failingNode{name: "bad"}, rnode})
@@ -738,11 +744,11 @@ func TestCloudNodeStartWithProgressReportsTheBoot(t *testing.T) {
 	mux.HandleFunc("GET /start", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		gets++
-		second := gets > 1
+		second := gets > 2
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if !second {
-			w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"starting","lifecycle_retry_after_seconds":5}`))
+			w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"starting","lifecycle_retry_after_seconds":5,"engineInstances":[]}`))
 			return
 		}
 		w.Write([]byte(`{"state":"running","healthy":true}`))
@@ -811,10 +817,13 @@ func TestCloudNodeStartWithProgressRetiresACapacityWait(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case current == 1:
-			w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_retry_after_seconds":120}`))
+			// Instance discovery reads the status once before the start trigger.
+			w.Write([]byte(`{"state":"stopped","engineInstances":[]}`))
 		case current == 2:
+			w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"no-capacity","lifecycle_retry_after_seconds":120,"engineInstances":[]}`))
+		case current == 3:
 			// The wake was re-entered and the record moved on to the boot.
-			w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"starting","lifecycle_retry_after_seconds":60}`))
+			w.Write([]byte(`{"state":"starting","lifecycle_action":"start","lifecycle_state":"starting","lifecycle_retry_after_seconds":60,"engineInstances":[]}`))
 		default:
 			w.Write([]byte(`{"state":"running","healthy":true}`))
 		}
@@ -867,7 +876,7 @@ func TestCloudNodeStartWithProgressAcceptsNoReporter(t *testing.T) {
 	})
 	mux.HandleFunc("GET /start", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"state":"running","healthy":true}`))
+		w.Write([]byte(`{"state":"running","healthy":true,"engineInstances":[]}`))
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)

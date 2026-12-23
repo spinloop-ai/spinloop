@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spinloop-ai/spinloop/internal/daemon"
@@ -86,6 +88,10 @@ type httpError struct {
 	body   []byte
 }
 
+func conflictError(message string) error {
+	return &httpError{status: http.StatusConflict, body: []byte(fmt.Sprintf(`{"error":%q}`, message))}
+}
+
 func (e *httpError) Error() string {
 	var decoded struct {
 		Error   string `json:"error"`
@@ -102,36 +108,147 @@ func (e *httpError) Error() string {
 	return fmt.Sprintf("HTTP %d", e.status)
 }
 
-// Status reads the daemon's engine state.
+// AmbiguityError says that a node has several engine instances and the caller
+// must choose one. It deliberately lists IDs rather than selecting or merging.
+type AmbiguityError struct {
+	InstanceIDs []string
+}
+
+func (e *AmbiguityError) Error() string {
+	return fmt.Sprintf("node has multiple engine instances; choose an instanceId from %s", strings.Join(e.InstanceIDs, ", "))
+}
+
+// ListInstances reads every daemon engine instance on the node. The instance
+// list is the only discovery operation: there is deliberately no singular-route
+// fallback, so an old daemon cannot silently become an implicit engine.
+func (c *Client) ListInstances(ctx context.Context) ([]daemon.StatusResponse, error) {
+	var raw json.RawMessage
+	if err := c.do(ctx, http.MethodGet, "/v1/engines", nil, &raw); err != nil {
+		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, fmt.Errorf("decoding /v1/engines reply: %w", err)
+	}
+	rawInstances, ok := fields["instances"]
+	if !ok || string(rawInstances) == "null" {
+		return nil, fmt.Errorf("decoding /v1/engines reply: expected an instances array")
+	}
+	var instances []daemon.StatusResponse
+	if err := json.Unmarshal(rawInstances, &instances); err != nil {
+		return nil, fmt.Errorf("decoding /v1/engines reply: expected an instances array: %w", err)
+	}
+	seen := make(map[string]bool, len(instances))
+	for _, inst := range instances {
+		inst.InstanceID = strings.TrimSpace(inst.InstanceID)
+		if inst.InstanceID == "" {
+			return nil, fmt.Errorf("decoding /v1/engines reply: instance is missing instanceId")
+		}
+		if seen[inst.InstanceID] {
+			return nil, fmt.Errorf("decoding /v1/engines reply: duplicate instanceId %q", inst.InstanceID)
+		}
+		seen[inst.InstanceID] = true
+	}
+	return instances, nil
+}
+
+func (c *Client) onlyInstance(ctx context.Context) (daemon.StatusResponse, error) {
+	instances, err := c.ListInstances(ctx)
+	if err != nil {
+		return daemon.StatusResponse{}, err
+	}
+	if len(instances) == 0 {
+		return daemon.StatusResponse{State: string(daemon.StateIdle)}, nil
+	}
+	if len(instances) > 1 {
+		ids := make([]string, 0, len(instances))
+		for _, inst := range instances {
+			ids = append(ids, inst.InstanceID)
+		}
+		sort.Strings(ids)
+		return daemon.StatusResponse{}, &AmbiguityError{InstanceIDs: ids}
+	}
+	return instances[0], nil
+}
+
+// Status reads the sole instance's state, or returns an explicit ambiguity when
+// the node has multiple instances. Use StatusInstance for an explicit choice.
 func (c *Client) Status(ctx context.Context) (daemon.StatusResponse, error) {
+	return c.onlyInstance(ctx)
+}
+
+func (c *Client) StatusInstance(ctx context.Context, instanceID string) (daemon.StatusResponse, error) {
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID == "" {
+		return daemon.StatusResponse{}, fmt.Errorf("instanceId is required")
+	}
 	var out daemon.StatusResponse
-	err := c.do(ctx, http.MethodGet, "/v1/status", nil, &out)
-	return out, err
+	path := "/v1/engines/" + url.PathEscape(instanceID)
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return daemon.StatusResponse{}, err
+	}
+	if out.InstanceID != instanceID {
+		return daemon.StatusResponse{}, fmt.Errorf("decoding %s reply: expected instanceId %q, got %q", path, instanceID, out.InstanceID)
+	}
+	return out, nil
 }
 
-// Metrics reads the daemon's collected engine and system metrics.
+// Metrics reads the sole instance's metrics, or returns an ambiguity rather
+// than aggregating multiple engines. An empty list is an idle node, not a
+// reason to contact a retired singular metrics route.
 func (c *Client) Metrics(ctx context.Context) (metrics.Stats, error) {
-	var out metrics.Stats
-	err := c.do(ctx, http.MethodGet, "/v1/metrics", nil, &out)
-	return out, err
+	inst, err := c.onlyInstance(ctx)
+	if err != nil {
+		return metrics.Stats{}, err
+	}
+	if inst.InstanceID == "" {
+		return metrics.Stats{State: string(daemon.StateIdle)}, nil
+	}
+	return c.MetricsInstance(ctx, inst.InstanceID)
 }
 
-// Logs reads a slice of the node's engine log. offset is where to read from —
-// daemon.TailLog for the end, or the NextOffset of a previous reply to receive
-// only what has been appended since. limit bounds the read; zero takes the
-// daemon's default. A daemon predating the endpoint answers 404, which classify
-// turns into a "needs upgrading" outcome rather than a generic failure.
+func (c *Client) MetricsInstance(ctx context.Context, instanceID string) (metrics.Stats, error) {
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID == "" {
+		return metrics.Stats{}, fmt.Errorf("instanceId is required")
+	}
+	var out metrics.Stats
+	path := "/v1/engines/" + url.PathEscape(instanceID) + "/metrics"
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return metrics.Stats{}, err
+	}
+	if out.InstanceID != instanceID {
+		return metrics.Stats{}, fmt.Errorf("decoding %s reply: expected instanceId %q, got %q", path, instanceID, out.InstanceID)
+	}
+	return out, nil
+}
+
+// Logs reads the sole instance's log, or returns an ambiguity rather than
+// choosing an arbitrary engine's output.
 func (c *Client) Logs(ctx context.Context, offset int64, limit int) (daemon.LogsResponse, error) {
+	inst, err := c.onlyInstance(ctx)
+	if err != nil {
+		return daemon.LogsResponse{}, err
+	}
+	if inst.InstanceID == "" {
+		return daemon.LogsResponse{Missing: true}, nil
+	}
+	return c.LogsInstance(ctx, inst.InstanceID, offset, limit)
+}
+
+func (c *Client) LogsInstance(ctx context.Context, instanceID string, offset int64, limit int) (daemon.LogsResponse, error) {
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID == "" {
+		return daemon.LogsResponse{}, fmt.Errorf("instanceId is required")
+	}
 	q := url.Values{}
-	// The endpoint reads the tail when no offset is given; sending the
-	// sentinel would be rejected as a negative offset.
 	if offset != daemon.TailLog {
 		q.Set("offset", strconv.FormatInt(offset, 10))
 	}
 	if limit > 0 {
 		q.Set("limit", strconv.Itoa(limit))
 	}
-	path := "/v1/logs"
+	path := "/v1/engines/" + url.PathEscape(instanceID) + "/logs"
 	if encoded := q.Encode(); encoded != "" {
 		path += "?" + encoded
 	}
@@ -140,31 +257,65 @@ func (c *Client) Logs(ctx context.Context, offset int64, limit int) (daemon.Logs
 	return out, err
 }
 
-// Start asks the daemon to start its engine, returning the resulting status.
+// Start is retained for interface compatibility but cannot perform a bare
+// start: every daemon start requires a deploy config.
 func (c *Client) Start(ctx context.Context) (daemon.StatusResponse, error) {
-	return c.StartWith(ctx, nil, "")
+	return daemon.StatusResponse{}, fmt.Errorf("a deploy config is required for every daemon start; use StartWith")
 }
 
-// StartWith asks the daemon to start its engine on a deploy config it carries,
-// so a caller can say what to run and run it in one call. A nil config starts
-// from what the node already has. The daemon validates the config against what
-// it can serve and stores it only if the start is accepted.
+// StartWith starts one new instance from the supplied config and key. It never
+// falls back to stored daemon state.
 func (c *Client) StartWith(ctx context.Context, dc *inference.DeployConfig, engineKey string) (daemon.StatusResponse, error) {
-	var out daemon.StatusResponse
-	var body any
-	if dc != nil {
-		// The key travels with the config, in the one request that runs it:
-		// the caller decides what the engine is gated with, and therefore
-		// knows what to hand the agent.
-		body = daemon.StartRequest{DeployConfig: *dc, EngineAPIKey: engineKey}
+	if dc == nil {
+		return daemon.StatusResponse{}, fmt.Errorf("a deploy config is required for every daemon start")
 	}
-	err := c.do(ctx, http.MethodPost, "/v1/start", body, &out)
-	return out, err
+	var out daemon.StatusResponse
+	body := daemon.StartRequest{DeployConfig: *dc, EngineAPIKey: engineKey}
+	if err := c.do(ctx, http.MethodPost, "/v1/start", body, &out); err != nil {
+		return daemon.StatusResponse{}, err
+	}
+	if out.InstanceID == "" {
+		return daemon.StatusResponse{}, fmt.Errorf("decoding /v1/start reply: missing instanceId")
+	}
+	return out, nil
 }
 
-// Stop asks the daemon to stop its engine, returning the resulting status.
+// StopInstance stops one explicitly selected instance.
+func (c *Client) StopInstance(ctx context.Context, instanceID string) (daemon.StatusResponse, error) {
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID == "" {
+		return daemon.StatusResponse{}, fmt.Errorf("instanceId is required; use StopAll for an explicit whole-node stop")
+	}
+	var out daemon.StopResponse
+	request := daemon.StopRequest{InstanceID: instanceID}
+	if err := c.do(ctx, http.MethodPost, "/v1/stop", request, &out); err != nil {
+		return daemon.StatusResponse{}, err
+	}
+	if out.InstanceID != instanceID {
+		return daemon.StatusResponse{}, fmt.Errorf("decoding /v1/stop reply: expected instanceId %q, got %q", instanceID, out.InstanceID)
+	}
+	return out.StatusResponse, nil
+}
+
+// StopAll explicitly stops every engine instance on the node.
+func (c *Client) StopAll(ctx context.Context) ([]daemon.StatusResponse, error) {
+	var out daemon.StopResponse
+	err := c.do(ctx, http.MethodPost, "/v1/stop", daemon.StopRequest{All: true}, &out)
+	if err == nil && len(out.Instances) == 0 && out.State == "" && !out.All {
+		return nil, fmt.Errorf("decoding /v1/stop reply: missing instance statuses")
+	}
+	return out.Instances, err
+}
+
+// Stop is the node-level whole-node operation. It always sends all:true; an
+// empty stop request is never sent implicitly.
 func (c *Client) Stop(ctx context.Context) (daemon.StatusResponse, error) {
-	var out daemon.StatusResponse
-	err := c.do(ctx, http.MethodPost, "/v1/stop", nil, &out)
-	return out, err
+	instances, err := c.StopAll(ctx)
+	if err != nil {
+		return daemon.StatusResponse{}, err
+	}
+	if len(instances) == 1 {
+		return instances[0], nil
+	}
+	return daemon.StatusResponse{State: string(daemon.StateStopped)}, nil
 }

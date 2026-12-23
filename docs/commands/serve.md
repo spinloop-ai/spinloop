@@ -480,10 +480,10 @@ of you exits. Two related surfaces build on it:
   always has. The flag changes only whether the API listens: the foreground
   behaviour — the view on a terminal, stdio forwarding off one — is the same
   with and without it.
-- `spinloop daemon` is the long-lived agent: it supervises one engine, writes
-  its output to `daemon/engine.log` under
+- `spinloop daemon` is the long-lived agent: it supervises multiple engine
+  instances, writes each instance's output under `daemon/instances/` in
   [spinloop's config directory](../env-vars.md#config-directory-resolution),
-  tracks its state
+  and tracks each instance's state
   (`idle`, `running`, `stopped`, `crashed` — a crash is reported, never
   auto-restarted), and starts **nothing** until a start request asks. Stopping
   the engine leaves the daemon answering; only a signal ends it. The daemon
@@ -493,8 +493,8 @@ of you exits. Two related surfaces build on it:
 The daemon is a worker: **its inputs are its flags and its API, and nothing
 else**. It reads no Spinloop, no preset and no `fleet.yaml`, and takes no Spinloop
 path — passing one is an error rather than being quietly ignored. What a node
-runs is decided by the client that asks: the start request's own deploy config,
-or the one stored from a previous ask. With neither, a start says so.
+runs is decided by the client that asks: every start request carries its own
+complete deploy config. There is no stored-config or stored-key fallback.
 
 That is why a node and a client want different files. A client's Spinloop names a
 model and a fleet; a node holds nothing. See
@@ -508,12 +508,12 @@ See [HTTP Control API](../http-api.md) for details, or
 
 | Endpoint | Meaning |
 | -------- | ------- |
-| `GET /v1/status` | Engine state, what is served, the engine log path, and how long it has been idle |
-| `POST /v1/start` | Start the engine (optional deploy-config body, optionally carrying the engine's API key; 409 while one runs) |
-| `POST /v1/stop` | Stop the engine (idempotent; never ends the daemon) |
-| `GET /v1/metrics` | Engine token counters plus host GPU/CPU/RAM |
-| `GET /v1/logs` | A slice of the engine's captured output, by offset — where the output is captured: under the daemon, and under the serve view; a plain foreground serve forwards its engine's output to its own stdio, and the endpoint reports the log missing |
-| `PUT /v1/deploy-config` | Set what the *next* start serves |
+| `GET /v1/engines` | List every daemon engine instance |
+| `GET /v1/engines/{instanceId}` | One instance's state, served model, log path, endpoint, and activity |
+| `POST /v1/start` | Validate a required deploy-config body and start a new instance, returning its `instanceId` |
+| `POST /v1/stop` | Stop exactly one `instanceId` or explicitly `{ "all": true }` |
+| `GET /v1/engines/{instanceId}/metrics` | One instance's token counters plus host GPU/CPU/RAM |
+| `GET /v1/engines/{instanceId}/logs` | A bounded slice of one instance's captured output, by offset |
 
 Requests carry `Authorization: Bearer <token>`. The token comes from one of
 three places, and giving two at once is an error rather than a silent
@@ -539,28 +539,29 @@ both — while `systemd`'s `EnvironmentFile=` and launchd's `EnvironmentVariable
 are the environment form if you would rather keep it there.
 
 This is also why the *engine's* key can never be given literally (see below):
-that key is set remotely by a client and persists on the node, where this token
-is configured locally by whoever starts the daemon.
+each key is supplied by the client with one start and is kept only in that
+instance's private key file, never as a daemon-wide stored fallback.
 
 ### Gating the engine
 
 An engine can require its own API key, separately from the token above — one
 authorises driving the node, the other authorises using its engine. **The
 caller supplies it**, in the start request, and a node sources no key of its
-own. The daemon writes it to a private file and points the engine at that path,
-so the key never appears in the node's process list; an engine with no
-key-file option is refused rather than gated with a literal argument.
+own. The daemon writes it to a private per-instance file and points that engine
+at the path, so the key never appears in the node's process list or leaks to
+another instance; an engine with no key-file option is refused rather than
+gated with a literal argument.
 
 Because the client sets the key, it knows the key — which is what it gives the
-agent it launches. `/v1/status` reports only *that* a key is required, never
-what it is, and no endpoint returns it. A supervised engine gets its own `/metrics` endpoint switched on
+agent it launches. The instance status route reports only *that* a key is
+required, never what it is, and no endpoint returns it. A supervised engine gets its own `/metrics` endpoint switched on
 (llama.cpp `--metrics`), which is where the token counters come from; GPU
 readings come from `nvidia-smi` on Linux and from the I/O Kit accelerator
 (`ioreg`) on macOS, where only utilisation and the GPU name are reported — no
 GPU memory or temperature.
 
-Those counters are also read every 15 seconds in the background, so
-`/v1/status` and `/v1/metrics` can both report `lastActiveAt` and
+Those counters are also read every 15 seconds in the background, so the
+instance status and metrics routes can both report `lastActiveAt` and
 `idleSeconds` — how long it has been since the engine last had a request in
 flight or moved a counter. Both endpoints answer from one record, so they
 cannot disagree, and both keep answering after the engine stops: the point of

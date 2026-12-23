@@ -95,6 +95,16 @@ func TestCheckReadyOnceNotReady(t *testing.T) {
 	d := startRunningDaemon(t, "vllm")
 	d.SetScrape(metrics.ScrapeTarget{BaseURL: srv.URL, Engine: "vllm"})
 
+	// Before the sampler's first reading, a known runner with a health target
+	// is pending, not unknown. A router must not use its TCP fallback to get
+	// past this state while the engine is still loading.
+	if got := d.Status().Ready; got != ReadyNo {
+		t.Errorf("Status().Ready before the first check = %q, want not-ready", got)
+	}
+	if got := d.Metrics(context.Background()).Ready; got != ReadyNo {
+		t.Errorf("Metrics().Ready before the first check = %q, want not-ready", got)
+	}
+
 	d.checkReadyOnce(context.Background())
 	if got := d.readinessField(); got != "not-ready" {
 		t.Fatalf("readinessField = %q, want not-ready", got)
@@ -169,7 +179,7 @@ func TestReadinessAbsentWhenNotRunning(t *testing.T) {
 	}
 }
 
-func TestStartEngineForgetsReadiness(t *testing.T) {
+func TestStartEngineResetsReadinessToPending(t *testing.T) {
 	health := &fakeHealth{status: http.StatusOK}
 	srv := httptest.NewServer(health)
 	defer srv.Close()
@@ -197,7 +207,14 @@ while true; do sleep 0.05; done`)
 		t.Fatal(err)
 	}
 	waitForState(t, d.Sup, StateRunning)
-	if got := d.readinessField(); got != "" {
-		t.Fatalf("readinessField right after restart, before a new check = %q, want empty", got)
+	if got := d.readinessField(); got != ReadyNo {
+		t.Fatalf("readinessField right after restart, before a new check = %q, want not-ready", got)
+	}
+}
+
+func TestReadinessWithoutHealthTargetStaysUnknown(t *testing.T) {
+	d := startRunningDaemon(t, "llamacpp")
+	if got := d.Status().Ready; got != "" {
+		t.Errorf("Status().Ready without a health target = %q, want empty", got)
 	}
 }

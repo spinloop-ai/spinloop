@@ -55,7 +55,7 @@ safe to commit.
 
 **How do I watch what an engine is doing?** On a terminal, `spinloop serve`
 shows metrics and the log in a full-screen view. Under a daemon,
-`GET /v1/status` and `/v1/metrics` answer over the [control
+`GET /v1/engines` and the instance metrics route answer over the [control
 API](http-api.md), and `spinloop fleet metrics -w` or the fleet's dashboard
 draws the whole fleet in place.
 

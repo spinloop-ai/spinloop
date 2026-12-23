@@ -243,6 +243,7 @@ func loggingDaemon(t *testing.T, buf *syncBuffer, level slog.Level) *Daemon {
 	d := testDaemon(t, "exit 0")
 	d.Logger = captureLogger(buf, level)
 	d.Sup.Logger = d.Logger
+	d.RegisterForeground()
 	return d
 }
 
@@ -252,7 +253,7 @@ func TestRequestSummaryFields(t *testing.T) {
 	srv := httptest.NewServer(d.Handler("sekrit"))
 	defer srv.Close()
 
-	req, err := http.NewRequest("GET", srv.URL+"/v1/logs?offset=0&limit=10", nil)
+	req, err := http.NewRequest("GET", srv.URL+"/v1/engines/foreground/logs?offset=0&limit=10", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,9 +275,8 @@ func TestRequestSummaryFields(t *testing.T) {
 	if got := rec.fields["method"]; got != "GET" {
 		t.Errorf("method = %q", got)
 	}
-	// The query is part of the path: cursors and bounds are what diagnosis
-	// needs, and they are all the API's parameters ever carry.
-	if got := rec.fields["path"]; got != "/v1/logs?offset=0&limit=10" {
+	// The summary retains the request URI, including its cursor and bound.
+	if got := rec.fields["path"]; got != "/v1/engines/foreground/logs?offset=0&limit=10" {
 		t.Errorf("path = %q, want the request URI with its query", got)
 	}
 	if got := rec.fields["status"]; got != "200" {
@@ -312,10 +312,10 @@ func TestRequestSummaryGradesBySeverity(t *testing.T) {
 		resp.Body.Close()
 	}
 
-	do("GET", "/v1/status", "sekrit")        // 200 -> DEBUG
-	do("GET", "/v1/status", "")              // 401 -> WARN, from outside the auth layer
-	do("GET", "/v1/nope", "sekrit")          // 404 from the mux -> WARN
-	do("GET", "/v1/logs?offset=x", "sekrit") // 400 bad input -> WARN
+	do("GET", "/v1/engines/foreground", "sekrit")               // 200 -> DEBUG
+	do("GET", "/v1/engines/foreground", "")                     // 401 -> WARN, from outside the auth layer
+	do("GET", "/v1/nope", "sekrit")                             // 404 from the mux -> WARN
+	do("GET", "/v1/engines/foreground/logs?offset=x", "sekrit") // 400 bad input -> WARN
 
 	recs := requestRecords(parseRecords(t, buf.String()))
 	if len(recs) != 4 {
@@ -341,7 +341,7 @@ func TestRequestSummaryNeverCarriesTheToken(t *testing.T) {
 	srv := httptest.NewServer(d.Handler("sekrit"))
 	defer srv.Close()
 
-	req, err := http.NewRequest("GET", srv.URL+"/v1/status", nil)
+	req, err := http.NewRequest("GET", srv.URL+"/v1/engines/foreground", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,7 +383,7 @@ func TestRequestSummaryNeverCarriesABody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := srv.Client().Post(srv.URL+"/v1/deploy-config", "application/json", bytes.NewReader(body))
+	resp, err := srv.Client().Post(srv.URL+"/v1/start", "application/json", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +412,8 @@ func TestEveryRouteIsSummarised(t *testing.T) {
 		if !ok {
 			t.Fatalf("route pattern %q is not \"METHOD /path\"", route.Pattern)
 		}
-		req, err := http.NewRequest(method, srv.URL+path, strings.NewReader(""))
+		requestPath := strings.ReplaceAll(path, "{instanceId}", ForegroundInstanceID)
+		req, err := http.NewRequest(method, srv.URL+requestPath, strings.NewReader(""))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -429,7 +430,9 @@ func TestEveryRouteIsSummarised(t *testing.T) {
 		seen[r.fields["method"]+" "+r.fields["path"]] = true
 	}
 	for _, route := range Routes() {
-		if !seen[route.Pattern] {
+		method, requestPath, _ := strings.Cut(route.Pattern, " ")
+		requestPath = strings.ReplaceAll(requestPath, "{instanceId}", ForegroundInstanceID)
+		if !seen[method+" "+requestPath] {
 			t.Errorf("no summary for %s; got %v", route.Pattern, seen)
 		}
 	}
@@ -451,7 +454,7 @@ func TestSummariesAreSilencedAtWarnButFailuresAreNot(t *testing.T) {
 
 			// The fleet-poll case: many successful status reads, one bad token.
 			for range 5 {
-				req, _ := http.NewRequest("GET", srv.URL+"/v1/status", nil)
+				req, _ := http.NewRequest("GET", srv.URL+"/v1/engines/foreground", nil)
 				req.Header.Set("Authorization", "Bearer sekrit")
 				resp, err := srv.Client().Do(req)
 				if err != nil {
@@ -459,7 +462,7 @@ func TestSummariesAreSilencedAtWarnButFailuresAreNot(t *testing.T) {
 				}
 				resp.Body.Close()
 			}
-			resp, err := srv.Client().Get(srv.URL + "/v1/status")
+			resp, err := srv.Client().Get(srv.URL + "/v1/engines/foreground")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -482,7 +485,7 @@ func TestLoggingDoesNotChangeTheResponse(t *testing.T) {
 		t.Helper()
 		srv := httptest.NewServer(d.Handler(""))
 		defer srv.Close()
-		resp, err := srv.Client().Get(srv.URL + "/v1/status")
+		resp, err := srv.Client().Get(srv.URL + "/v1/engines/foreground")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -533,7 +536,7 @@ while true; do sleep 0.05; done`)
 		"starting engine", // what the daemon resolved to serve
 		"org/model",       // and what that was
 		"engine started",  // the supervisor launching it
-		"engine command",  // the full argv, at debug only
+		"engine command",  // command diagnostics, with argument values omitted
 		"stopping engine", // the stop
 		"engine exited",   // and the exit it produced
 	} {
@@ -545,7 +548,7 @@ while true; do sleep 0.05; done`)
 
 func TestFullEngineCommandIsDebugOnly(t *testing.T) {
 	// A command built from a pushed deploy config can carry a literal
-	// --api-key, so the argv is not an info-level detail.
+	// --api-key, so argument values are not an info-level detail.
 	var buf syncBuffer
 	s := NewSupervisor(filepath.Join(t.TempDir(), "engine.log"))
 	s.Logger = captureLogger(&buf, slog.LevelInfo)
@@ -626,7 +629,7 @@ func TestServerErrorIsRecordedAtErrorSeverity(t *testing.T) {
 	srv := httptest.NewServer(d.Handler(""))
 	defer srv.Close()
 
-	resp, err := srv.Client().Get(srv.URL + "/v1/logs")
+	resp, err := srv.Client().Get(srv.URL + "/v1/engines/foreground/logs")
 	if err != nil {
 		t.Fatal(err)
 	}

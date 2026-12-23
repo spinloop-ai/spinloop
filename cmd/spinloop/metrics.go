@@ -23,6 +23,7 @@ func metricsCmd() *cobra.Command {
 		spinloopPath string
 		watch        bool
 		withCost     bool
+		instanceID   string
 	)
 	c := &cobra.Command{
 		Use:   "metrics",
@@ -57,7 +58,12 @@ cost at all.`,
 				return err
 			}
 			call := fleet.MetricsCall
-			if withCost {
+			if instanceID != "" {
+				call = fleet.MetricsCallForInstance(instanceID)
+				if withCost {
+					call = fleet.PricedMetricsCallForInstance(instanceID)
+				}
+			} else if withCost {
 				call = fleet.PricedMetricsCall
 			}
 			cfg = narrowedTarget(cfg, nodeName)
@@ -71,6 +77,7 @@ cost at all.`,
 	fs := c.Flags()
 	fs.StringVarP(&path, "fleet", "f", "", fleetFileUsage)
 	fs.StringVarP(&nodeName, "node", "n", "", nodeFlagTargetUsage)
+	fs.StringVar(&instanceID, "instance-id", "", "read one daemon engine instanceId (multiple instances otherwise require a selection)")
 	registerSpinloopEnvFlag(fs, &spinloopPath)
 	fs.StringVar(&format, "format", "gauge", "output format: gauge (default), bar, table or json")
 	fs.BoolVarP(&watch, "watch", "w", false, "redraw every 60 seconds")

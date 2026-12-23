@@ -44,20 +44,31 @@ func newRoutableNode(t *testing.T, model string, running bool, idleSeconds int) 
 	if running {
 		state = string(daemon.StateRunning)
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/status", func(w http.ResponseWriter, r *http.Request) {
-		resp := daemon.StatusResponse{State: state, Model: model}
+	const instanceID = "engine-1"
+	status := func() daemon.StatusResponse {
+		resp := daemon.StatusResponse{InstanceID: instanceID, State: state, Model: model}
 		if state == string(daemon.StateRunning) {
 			resp.Engine = &daemon.EngineEndpoint{Port: n.enginePort}
 			resp.LastActiveAt = "2026-08-12T10:00:00Z"
 			resp.IdleSeconds = idleSeconds
 		}
-		json.NewEncoder(w).Encode(resp)
+		return resp
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/engines", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"instances": []any{status()}})
 	})
-	mux.HandleFunc("/v1/start", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/engines/{instanceId}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("instanceId") != instanceID {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode(status())
+	})
+	mux.HandleFunc("POST /v1/start", func(w http.ResponseWriter, r *http.Request) {
 		n.started = true
 		state = string(daemon.StateRunning)
-		json.NewEncoder(w).Encode(daemon.StatusResponse{State: state, Model: model})
+		json.NewEncoder(w).Encode(status())
 	})
 	n.srv = httptest.NewServer(mux)
 	t.Cleanup(n.srv.Close)
@@ -1002,7 +1013,7 @@ func TestRouteToACloudNodeUsesThePlaneKey(t *testing.T) {
 	var engineURL string
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"state":"running","healthy":true,"runner":"llamacpp","modelId":"qwen3-27b","servedName":"qwen3-27b","base_url":"%s/v1"}`, engineURL)
+		fmt.Fprint(w, legacyCloudFixture(t, fmt.Sprintf(`{"state":"running","healthy":true,"runner":"llamacpp","modelId":"qwen3-27b","servedName":"qwen3-27b","base_url":"%s/v1"}`, engineURL), true))
 	})
 	mux.HandleFunc("GET /env", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

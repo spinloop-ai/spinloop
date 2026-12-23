@@ -18,12 +18,14 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/smithy-go"
 
+	"github.com/spinloop-ai/spinloop/internal/daemon"
 	"github.com/spinloop-ai/spinloop/internal/inference"
 	"github.com/spinloop-ai/spinloop/internal/metrics"
 )
@@ -102,7 +104,13 @@ type Response struct {
 	// the engine at, in place of the public address base_url carries. Absent
 	// for an environment with no running instance.
 	PrivateIP string `json:"private_ip,omitempty"`
-	APIKey    string `json:"api_key"`
+	// EngineInstances are daemon engine statuses, not EC2 instances. They are
+	// present only when the control plane can read the on-host instance API.
+	EngineInstances []daemon.StatusResponse `json:"engineInstances,omitempty"`
+	// EngineInstanceID and Stopped belong to the daemon-stop relay reply.
+	EngineInstanceID string `json:"engineInstanceId,omitempty"`
+	Stopped          *bool  `json:"stopped,omitempty"`
+	APIKey           string `json:"api_key"`
 	// Node names the cloud node the reply is about. The wire key stays
 	// `environment`: already-deployed planes answer with it.
 	Node              string `json:"environment"`
@@ -925,6 +933,14 @@ func controlReplyError(region, method string, resp *Response) error {
 	return fmt.Errorf("%s returned HTTP %d%s: %s", method, resp.StatusCode, hint, truncate(detail, 200))
 }
 
+// EngineInstanceStats is one daemon engine and its own metrics in a stats
+// relay. The embedded status carries the daemon instanceId; Metrics never
+// borrows another engine's figures.
+type EngineInstanceStats struct {
+	daemon.StatusResponse
+	Metrics *metrics.Stats `json:"metrics,omitempty"`
+}
+
 // StatsResponse is the JSON reply from the stats Lambda.
 type StatsResponse struct {
 	StatusCode int `json:"-"`
@@ -936,10 +952,15 @@ type StatsResponse struct {
 	// `environment`: already-deployed planes answer with it.
 	Node         string `json:"environment"`
 	State        string `json:"state"`
-	InstanceID   string `json:"instanceId"`
+	InstanceID   string `json:"instanceId"` // EC2 instance, never a daemon engine ID
 	InstanceType string `json:"instanceType"`
-	Runner       string `json:"runner"`
-	ModelID      string `json:"modelId"`
+	// EngineInstances carries each daemon engine separately. EngineInstanceID
+	// and Logs are used only by the targeted daemon-log relay.
+	EngineInstances  []EngineInstanceStats `json:"engineInstances,omitempty"`
+	EngineInstanceID string                `json:"engineInstanceId,omitempty"`
+	Logs             *daemon.LogsResponse  `json:"logs,omitempty"`
+	Runner           string                `json:"runner"`
+	ModelID          string                `json:"modelId"`
 	// ServedName is the name the engine answers to beside the model id,
 	// relayed from the node's deploy config — the same field the
 	// status reply's Response.ServedName carries, so a stopped node's
@@ -1041,6 +1062,85 @@ func Stats(ctx context.Context, cfg Config) (*StatsResponse, error) {
 		return nil, fmt.Errorf("stats failed (HTTP %d)%s: %s", out.StatusCode, hint, detail)
 	}
 	return out, nil
+}
+
+// DaemonLogs relays one daemon engine's log through the stats Lambda. The
+// query names a daemon instanceId, never the EC2 instance ID carried by the
+// host lookup.
+func DaemonLogs(ctx context.Context, cfg Config, instanceID string, offset int64, limit int) (*StatsResponse, error) {
+	if cfg.StatsURL == "" {
+		return nil, fmt.Errorf("no stats_url configured: the control plane needs re-deploying with `pnpm run deploy` (or set SPINLOOP_CLOUD_STATS_URL)")
+	}
+	if strings.TrimSpace(instanceID) == "" {
+		return nil, fmt.Errorf("a daemon engine instanceId is required")
+	}
+	u, err := url.Parse(cfg.StatsURL)
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	q.Set("daemonLog", instanceID)
+	if offset != daemon.TailLog {
+		q.Set("offset", strconv.FormatInt(offset, 10))
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if cfg.Node != "" {
+		q.Set("env", cfg.Node)
+	}
+	u.RawQuery = q.Encode()
+	status, body, err := sendPlane(ctx, cfg, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	out := &StatsResponse{StatusCode: status}
+	if err := json.Unmarshal(body, out); err != nil {
+		return nil, fmt.Errorf("stats returned HTTP %d: %s", status, truncate(string(body), 200))
+	}
+	if status != http.StatusOK {
+		detail := out.Message
+		if detail == "" && len(out.Errors) > 0 {
+			detail = strings.Join(out.Errors, "; ")
+		}
+		return nil, fmt.Errorf("daemon log returned HTTP %d: %s", status, detail)
+	}
+	return out, nil
+}
+
+// StopDaemon stops either one explicitly named daemon engine or every engine
+// on the host, without stopping EC2. The ordinary Stop/Pause path remains the
+// EC2 lifecycle operation and performs its own graceful all:true first.
+func StopDaemon(ctx context.Context, cfg Config, instanceID string, all bool) (*Response, error) {
+	if cfg.StopURL == "" {
+		return nil, fmt.Errorf("no stop_url configured")
+	}
+	if !all && strings.TrimSpace(instanceID) == "" {
+		return nil, fmt.Errorf("a daemon engine instanceId or an explicit all target is required")
+	}
+	u, err := url.Parse(cfg.StopURL)
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	if all {
+		q.Set("daemonStop", "all")
+	} else {
+		q.Set("daemonStop", "instance")
+		q.Set("daemonInstance", instanceID)
+	}
+	u.RawQuery = q.Encode()
+	resp, err := call(ctx, cfg, http.MethodPost, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, controlReplyError(cfg.Region, "daemon stop", resp)
+	}
+	if resp.Stopped != nil && !*resp.Stopped {
+		return nil, fmt.Errorf("daemon stop request was not delivered")
+	}
+	return resp, nil
 }
 
 // callStats signs and sends a request to the stats Lambda, parsing the

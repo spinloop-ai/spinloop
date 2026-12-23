@@ -254,7 +254,7 @@ the engine port — portable across runners.
 ## Idle / stop
 
 Engine activity is judged **on the instance**, not here. The daemon samples its
-engine's counters every 15 seconds and reports `idleSeconds` on `/v1/status`;
+engine's counters every 15 seconds and reports `idleSeconds` on `/v1/engines/{instanceId}`;
 the Lambda reads that number and applies the policy only it knows — retention,
 the hard cap, the grace period.
 
@@ -279,7 +279,7 @@ flowchart TB
   cap -->|yes| stopit["StopInstances<br/>+ Stopped-At tag"]
   cap -->|no| grace{"within grace<br/>of session start?"}
   grace -->|yes| wait2["wait"]
-  grace -->|no| scrape["HTTP: scrape /v1/status"]
+  grace -->|no| scrape["HTTP: scrape /v1/engines/{instanceId}"]
   scrape --> idle{"daemon idleSeconds<br/>> threshold?"}
   idle -->|yes| stopit
   idle -->|no| wait3["wait"]
