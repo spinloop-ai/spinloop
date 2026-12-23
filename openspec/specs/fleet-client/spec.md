@@ -8,41 +8,13 @@ reached.
 
 ## Requirements
 
-### Requirement: Fleet status
-
-
-
-`spinloop status` SHALL query every node in the resolved target and render
-one row per node: the node name, its engine state
-(`idle`/`running`/`stopped`/`crashed`), what it is serving (runner and model
-when known), the spinloop version of the daemon on that node, and its
-reachability. Nodes SHALL be queried concurrently so the command's latency
-is that of the slowest reachable node, not their sum.
-
-
-
-#### Scenario: Mixed fleet renders every node
-
-- **WHEN** `spinloop status` runs against a fleet of several nodes
-- **THEN** the output has one row per node showing its state, version, and what it serves
-
-#### Scenario: A named environment is read by the same command
-
-- **WHEN** `spinloop status --node prod` runs
-- **THEN** that environment's row is rendered with no fleet file required, and
-  it reads the same as the row for the same environment named in a fleet file
-
 ### Requirement: The target SHALL resolve as it does
-
-
 
 The target SHALL resolve as it does for every other command that acts on a
 fleet — a named environment, a named fleet file, or the working directory's
 fleet file — so one environment, a fleet, and a fleet holding that same
 environment are all read by the one command, rendered identically however
 the target was named.
-
-
 
 #### Scenario: An unhealthy endpoint reads as not ready
 
@@ -58,15 +30,11 @@ the target was named.
 
 ### Requirement: A node's health SHALL be reported as
 
-
-
 A node's health SHALL be reported as the readiness mark every node carries,
 so a cloud environment whose endpoint is unhealthy reads the same as a
 daemon node whose engine has not answered its health check. A field only one
 node kind fills — an endpoint's address, a retention deadline — SHALL NOT be
 a column of a table meant to be scanned one row per node.
-
-
 
 #### Scenario: A node with no recorded activity omits the figure
 
@@ -80,15 +48,11 @@ a column of a table meant to be scanned one row per node.
 
 ### Requirement: A node SHALL also report how long
 
-
-
 A node SHALL also report how long it has been since its engine last did
 work, taken from the activity its daemon tracks — "which of my nodes is
 doing nothing?" is a question a fleet view exists to answer, and the daemon
 already knows. That figure SHALL NOT be labelled in a way that collides with
 the `idle` engine state, which means something different.
-
-
 
 #### Scenario: Version is omitted for unreachable nodes
 
@@ -97,12 +61,8 @@ the `idle` engine state, which means something different.
 
 ### Requirement: A node whose daemon reports no activity
 
-
-
 A node whose daemon reports no activity yet SHALL omit the figure rather
 than imply an engine has sat unused since it started.
-
-
 
 #### Scenario: The fleet-scoped spelling names its replacement
 
@@ -132,12 +92,8 @@ that resolves to nothing; - `failed`
 
 ### Requirement: Such a node SHALL NOT abort the
 
-
-
 Such a node SHALL NOT abort the command: every other node's result SHALL
 still render, and the command SHALL succeed.
-
-
 
 #### Scenario: A refused request is distinguished from an unreachable node
 
@@ -146,106 +102,13 @@ still render, and the command SHALL succeed.
 - **THEN** that node's outcome reads `failed` with the daemon's own message,
   not `unreachable` — the node was reached, the request was refused
 
-### Requirement: Fleet metrics
-
-
-
-
-`spinloop metrics` SHALL query every node in the resolved target and render
-each node's engine and system metrics using the same bar, gauge, table and
-json formats, selected by `--format`.
-Unreachable nodes SHALL be reported as in status rather than omitted. The
-command SHALL support a `--watch`/`-w` mode that refreshes on an interval,
-clearing and redrawing the screen in place with no scrollback accumulation,
-and exiting cleanly on interrupt.
-
-
-
-
-#### Scenario: Gauge format per node
-
-- **WHEN** `spinloop metrics` runs without `--format`
-- **THEN** each reachable node's resource series render in gauge format under
-  its name
-
-#### Scenario: Bar format per node
-
-- **WHEN** `spinloop fleet metrics --format=bar` runs
-- **THEN** each reachable node's metrics render in bar format under its name
-
-#### Scenario: JSON aggregates the fleet
-
-- **WHEN** `spinloop fleet metrics --format=json` runs
-- **THEN** the output is valid JSON keyed or labelled by node, including
-  unreachable nodes with their error
-
-#### Scenario: Watch redraws in place
-
-- **WHEN** `spinloop fleet metrics --watch` runs
-- **THEN** each refresh clears the screen and redraws the fleet, and Ctrl+C
-  exits cleanly
-
-The target SHALL resolve as it does for every other command that acts on a
-fleet — a named environment, a named fleet file, or the working directory's
-fleet file — so one environment and a fleet holding it are read by the one
-command.
-
-#### Scenario: A named environment is read by the same command
-
-- **WHEN** `spinloop metrics --node prod` runs
-- **THEN** that environment's metrics are rendered with no fleet file
-  required, in the same format a fleet file naming it would produce
-
-#### Scenario: The fleet-scoped spelling names its replacement
-
-- **WHEN** the operator runs `spinloop fleet metrics`
-- **THEN** it fails naming `spinloop metrics` as the command that replaced it
-
-### Requirement: Driving one node
-
-
-
-`spinloop fleet start <node...>` SHALL call each named node's daemon start
-endpoint (or push a resolved deploy config, for a `kind: daemon` node — see
-below); `spinloop fleet stop <node...>` SHALL call each named node's daemon
-stop endpoint. `spinloop fleet start --all`/`spinloop fleet stop --all`
-SHALL target every node in the file instead, of either kind.
-
-
-
-#### Scenario: Start a named node
-
-- **WHEN** `spinloop fleet start gpu-box` runs, that node is idle, and its
-  Spinloop source resolves
-- **THEN** the client derives a deploy config from the resolved source and
-  calls that node's daemon start endpoint with it, reporting the resulting
-  state
-
-#### Scenario: Start several named nodes
-
-- **WHEN** `spinloop fleet start gpu-a gpu-b` runs and both nodes' Spinloop
-  sources resolve
-- **THEN** both nodes start, independently, whatever else the file lists
-
-#### Scenario: Start every node
-
-- **WHEN** `spinloop fleet start --all` runs against a file mixing `kind:
-  cloud` and `kind: daemon` nodes, and every `kind: daemon` node's Spinloop
-  source resolves
-- **THEN** every node in the file starts — the daemon nodes with their
-  resolved config, the cloud nodes with a plain start
-
 ### Requirement: Either command
-
-
 
 Either command invoked with neither a node name nor `--all` SHALL fail and
 list the available nodes, rather than acting on the whole fleet by default.
 `--all` combined with one or more node names SHALL fail as ambiguous, for
 either command. An unknown node name SHALL fail the command, naming the
 known nodes, before anything is started or stopped.
-
-
 
 #### Scenario: Start with no node names the fleet
 
@@ -263,47 +126,12 @@ known nodes, before anything is started or stopped.
 - **WHEN** `spinloop fleet stop nope` runs and no node is named `nope`
 - **THEN** it fails, naming the known nodes, and stops nothing
 
-### Requirement: The daemon's own rules still
-
-
-
-The daemon's own rules still hold — a start while that node's engine is
-running is reported as the daemon's conflict for that node, and a stop is
-idempotent. Multiple targeted nodes SHALL be driven independently, for
-either command: one node's failure (including, for start, an unresolved
-Spinloop source, see below) SHALL be reported against that node alone and
-SHALL NOT stop the others; the command SHALL exit non-zero when any targeted
-node failed.
-
-
-
-#### Scenario: An unknown name among several fails before starting any
-
-- **WHEN** `spinloop fleet start gpu-a nope` runs and no node is named `nope`
-- **THEN** the command fails, naming the known nodes, and starts neither node
-
-#### Scenario: Stop several named nodes
-
-- **WHEN** `spinloop fleet stop gpu-a gpu-b` runs
-- **THEN** both nodes are stopped, independently, whatever else the file
-  lists
-
-#### Scenario: Stop every node
-
-- **WHEN** `spinloop fleet stop --all` runs against a file mixing `kind:
-  cloud` and `kind: daemon` nodes
-- **THEN** every node in the file is stopped
-
 ### Requirement: For a `kind: daemon` node, `fleet start`
-
-
 
 For a `kind: daemon` node, `fleet start` SHALL first resolve that node's
 Spinloop source (see fleet-config's "Node Spinloop source" and "...falls
 back to name-based lookup" requirements), and SHALL fail that node's start,
 naming all three ways a source could have been given, when none resolves.
-
-
 
 #### Scenario: Stop with no node names the fleet
 
@@ -317,16 +145,12 @@ naming all three ways a source could have been given, when none resolves.
 
 ### Requirement: When one resolves, the client SHALL derive
 
-
-
 When one resolves, the client SHALL derive a deploy config from it — the
 same node-owned derivation a routed wake already uses
 (`deployConfigForNode`) — report the resolved source and derived config
 alongside the node's name, and start the node's engine with that config
 (`StartWith`) rather than a plain start, exactly as a routed wake tells a
 node what to serve.
-
-
 
 #### Scenario: Starting a daemon node with a resolved source pushes it
 
@@ -345,14 +169,10 @@ node what to serve.
 
 ### Requirement: The behaviour described here SHALL apply
 
-
-
 The behaviour described here SHALL apply. A `kind: cloud` node's start is
 unaffected regardless of whether a source resolves for it: what it serves is
 fixed at deploy time, not pushed at start time, so it always uses a plain
 start.
-
-
 
 #### Scenario: One unresolved node among several fails only that node
 
@@ -372,8 +192,6 @@ start.
 
 ### Requirement: Fleet deploy targets cloud nodes
 
-
-
 `spinloop fleet deploy <node...>` SHALL deploy the AWS environment for one
 or more `kind: cloud` nodes in the fleet file, named explicitly. `spinloop
 fleet deploy --all` SHALL target every `kind: cloud` node in the file
@@ -381,8 +199,6 @@ instead. Invoked with neither a node name nor `--all`, it SHALL fail,
 listing the fleet's `kind: cloud` nodes, and deploy nothing — mutating
 however many cloud environments a fleet file lists SHALL NOT happen by
 default.
-
-
 
 #### Scenario: Deploy every cloud node
 
@@ -405,16 +221,12 @@ default.
 
 ### Requirement: `--all` combined with one or more node
 
-
-
 `--all` combined with one or more node names SHALL fail as ambiguous. An
 unknown node name SHALL fail the command, naming the known nodes, without
 deploying anything. A named `kind: daemon` node SHALL fail the command,
 explaining that `fleet deploy` provisions cloud environments and that node
 is not one; `--all` SHALL only ever select `kind: cloud` nodes, so a `kind:
 daemon` node is never targeted by it and is not reported at all.
-
-
 
 #### Scenario: Combining --all with node names is an error
 
@@ -461,15 +273,11 @@ exactly as `spinloop cloud deploy <file>` does for that same file
 
 ### Requirement: A
 
-
-
 A targeted node for which no source resolves SHALL fail for that node alone,
 naming all three ways one could have been given, without touching the other
 targeted nodes. The resolved source (the path used, or the alias name when
 one was used) SHALL be reported alongside that node's plan, so which of the
 three supplied it is never left to be inferred.
-
-
 
 #### Scenario: A node with no instance type deploys the default
 
@@ -480,15 +288,11 @@ three supplied it is never left to be inferred.
 
 ### Requirement: Where a node declares an `instance-type` in
 
-
-
 Where a node declares an `instance-type` in the fleet file, the deploy
 config derived for it SHALL carry that type, so the node's environment
 launches as named — the same value a standalone `spinloop cloud deploy
 --instance-type` would record for the environment — and a node declaring
 none SHALL deploy an environment on the control plane's default type.
-
-
 
 #### Scenario: A node with no resolvable source fails only that node
 
@@ -501,8 +305,6 @@ none SHALL deploy an environment on the control plane's default type.
 
 ### Requirement: This keeps `fleet deploy` and
 
-
-
 This keeps `fleet deploy` and a matching standalone deploy in agreement
 about what a node's environment launches as. Nodes SHALL be deployed
 independently: one node already registered or live SHALL require
@@ -510,8 +312,6 @@ independently: one node already registered or live SHALL require
 refusing it SHALL NOT stop the other targeted nodes from deploying. A node
 whose deploy fails for any other reason SHALL likewise be reported against
 that node without aborting the rest.
-
-
 
 #### Scenario: One node's guard does not block the others
 
@@ -523,15 +323,11 @@ that node without aborting the rest.
 
 ### Requirement: The command SHALL exit
 
-
-
 The command SHALL exit non-zero when any targeted node failed to deploy,
 having still attempted every other targeted node. `--dry-run` SHALL print
 the plan for every targeted node without deploying any of them, exactly as a
 standalone `cloud deploy --dry-run` does for one. `--overwrite` SHALL apply
 to every targeted node that needs it.
-
-
 
 #### Scenario: Dry run previews every targeted node
 
@@ -541,8 +337,6 @@ to every targeted node that needs it.
 
 ### Requirement: Fleet deploy reports progress and results legibly
 
-
-
 `fleet deploy` SHALL indicate that a targeted node's deploy is still in
 progress for as long as it is running, on an output capable of an in-place
 update, so a run against several nodes — which can take AWS-call minutes per
@@ -550,8 +344,6 @@ node — is never silently unresponsive. Each targeted node's final report
 SHALL be clearly delimited from every other targeted node's, identifying
 which node it describes, so one node's report cannot be mistaken for
 bleeding into the next.
-
-
 
 #### Scenario: Progress is shown while nodes are still deploying
 
@@ -568,16 +360,12 @@ bleeding into the next.
 
 ### Requirement: The command SHALL close with a summary
 
-
-
 The command SHALL close with a summary stating how many of the targeted
 nodes succeeded. On an output that is not an interactive terminal (piped,
 redirected, or otherwise non-interactive), the command SHALL NOT emit an
 in-place progress indicator or other terminal-control escape sequences — a
 downstream consumer of that output (a log file, a script, CI) SHALL see only
 the per-node reports and the summary, in the order the nodes were targeted.
-
-
 
 #### Scenario: A summary closes the report
 
@@ -595,17 +383,11 @@ the per-node reports and the summary, in the order the nodes were targeted.
 
 ### Requirement: Authenticated fan-out
 
-
-
-
 Every request the client makes to a node SHALL carry that node's resolved
 bearer token when one is configured, as the daemon control API requires. A
 node configured with a token whose env var is unset SHALL be reported as a
 configuration error for that node (distinct from an unreachable node), without
 aborting the rest of the fleet.
-
-
-
 
 #### Scenario: Missing token env var is a per-node error
 
@@ -613,47 +395,13 @@ aborting the rest of the fleet.
 - **THEN** that node reports a configuration error and the other nodes still
   render
 
-### Requirement: Fleet logs
-
-
-
-`spinloop logs` SHALL read the engine output of the target's nodes, so "what
-did that engine say?" is answerable from the same place as "what is it
-doing?" — without shell access to any machine. With no node named it SHALL
-read every node in the fleet; naming a node SHALL restrict it to that one.
-Nodes SHALL be read concurrently, so the command's latency is that of the
-slowest reachable node rather than their sum.
-
-
-
-#### Scenario: Reading the whole fleet
-
-- **WHEN** the operator runs `spinloop logs` with no node named
-- **THEN** every node's engine output is read and printed
-
-#### Scenario: Reading one node
-
-- **WHEN** the operator names a node
-- **THEN** only that node's output is printed, and the other nodes are not
-  contacted
-
-#### Scenario: A crashed node's output is readable
-
-- **WHEN** a node's engine has crashed, as `spinloop status` reports
-- **THEN** its output up to the crash is printed, explaining what status can
-  only report
-
 ### Requirement: The target SHALL resolve as it does for
-
-
 
 The target SHALL resolve as it does for every other command that acts on a
 fleet. The fleet file SHALL be named by the long form `--fleet` only: unlike
 the other commands that take one, `logs` SHALL NOT accept `-f` for it,
 because `-f` is that command's `--follow` short form and a flag cannot carry
 two meanings on one command line.
-
-
 
 #### Scenario: The fleet file has no short flag here
 
@@ -674,16 +422,12 @@ two meanings on one command line.
 
 ### Requirement: Fleet log lines are attributed to their node
 
-
-
 When output from more than one node is printed, every line SHALL identify
 the node it came from, since interleaved output from several machines is
 misleading otherwise. When the output is from a single node — because the
 fleet holds one, or because a node was named — that attribution SHALL be
 omitted, so the common case of reading one node reads like that node's own
 log.
-
-
 
 #### Scenario: Several nodes are labelled
 
@@ -692,14 +436,10 @@ log.
 
 ### Requirement: Lines SHALL NOT be interleaved across nodes
 
-
-
 Lines SHALL NOT be interleaved across nodes by time: the daemon returns
 captured output as the engine wrote it, and an engine's output carries no
 timestamp the client can rely on, so each node's output SHALL be kept in its
 own order rather than merged into a false chronology.
-
-
 
 #### Scenario: A single node is not labelled
 
@@ -708,16 +448,10 @@ own order rather than merged into a false chronology.
 
 ### Requirement: Fleet logs can be followed
 
-
-
-
 `spinloop fleet logs` SHALL be able to keep running and print output as nodes
 produce it, rather than exiting after one read. Following SHALL resume each node
 from the position that node last returned, so a line already printed is never
 printed twice. Interrupting SHALL exit cleanly, without reporting an error.
-
-
-
 
 #### Scenario: New output appears
 
@@ -737,18 +471,12 @@ printed twice. Interrupting SHALL exit cleanly, without reporting an error.
 
 ### Requirement: A node that cannot supply logs does not fail the command
 
-
-
-
 Reading logs SHALL degrade per node in the same way the rest of the fleet
 commands do: a node that cannot be reached, that rejects the client's
 credentials, that has never run an engine, or whose daemon is too old to serve
 logs SHALL be reported against that node while every other node's output is
 still printed. The command SHALL NOT fail as a whole because one node could not
 answer.
-
-
-
 
 #### Scenario: One node is unreachable
 
@@ -770,16 +498,12 @@ answer.
 
 ### Requirement: Explaining a route
 
-
-
 `spinloop fleet route` SHALL report the node a harness launch would choose
 for a given Spinloop, the endpoint that node resolves to, and why it was
 chosen — and SHALL change nothing: it SHALL never push a config, start an
 engine, or write a harness config. It is how a routing decision is checked
 before an agent depends on it, and how an unexpected choice is diagnosed
 after one.
-
-
 
 #### Scenario: The chosen node is explained
 
@@ -797,8 +521,6 @@ after one.
 
 ### Requirement: When no node would be chosen, it
 
-
-
 When no node would be chosen, it SHALL report each node's state and the
 reason it was passed over, and SHALL name what would happen on a real
 launch: which node would be woken, or that none could serve it. The Spinloop
@@ -807,8 +529,6 @@ defaults to `./Spinloop`, the fleet file comes from `--fleet`/`-f` or from
 `SPINLOOP_FLEET`, and a Spinloop the user did not name explicitly picks up a
 `./fleet.yaml` in the
 working directory.
-
-
 
 #### Scenario: The two preferences can be compared
 
@@ -825,15 +545,11 @@ working directory.
 
 ### Requirement: It SHALL accept `--prefer` and
 
-
-
 It SHALL accept `--prefer` and `--node` as a launch does, and SHALL name the
 activity preference in force — comparing the two preferences on a live fleet
 is the cheapest way to decide which one a fleet should be run with. With no
 fleet file in force, the command SHALL fail naming `--fleet` and
 `SPINLOOP_FLEET`.
-
-
 
 #### Scenario: No fleet file names the flag
 
@@ -845,15 +561,11 @@ fleet file in force, the command SHALL fail naming `--fleet` and
 
 ### Requirement: Fleet dashboard
 
-
-
 `spinloop dashboard` SHALL open an interactive, full-screen view of the
 resolved target: one panel per node, arranged in a grid and refreshed
 continuously without operator input. It is the one place where what the
 fleet is doing and acting on it meet: unlike `fleet metrics --watch`, it
 takes keyboard input and drives the node the operator has selected.
-
-
 
 #### Scenario: A mixed fleet renders every node
 
@@ -871,16 +583,12 @@ takes keyboard input and drives the node the operator has selected.
 
 ### Requirement: The dashboard shows a card for the gateway
 
-
-
 When the resolved target is a fleet file whose gateway section names a gateway,
 the dashboard SHALL show a card for the gateway, drawn before the node panels
 and refreshed on the same cadence as the control plane calls behind the node
 cards. The card SHALL show the gateway's address, its reachability and the
 node count, and a failed poll SHALL be shown as the reason, never as an error
 that closes the view.
-
-
 
 #### Scenario: The gateway's card shows its health
 
@@ -922,15 +630,11 @@ that closes the view.
 
 ### Requirement: The gateway card is read-only
 
-
-
 The gateway card SHALL NOT offer any action: it has no engine to start, stop
 or keep, and the start, stop, keep and abort keys SHALL drive nothing for it.
 The format, refresh and quit keys are board-level and SHALL work for the card
 as they do for the nodes. The card SHALL be selectable like any other entry
 and SHALL open its own details screen with the same key the node panels open.
-
-
 
 #### Scenario: The gateway card offers no actions
 
@@ -940,15 +644,11 @@ and SHALL open its own details screen with the same key the node panels open.
 
 ### Requirement: The gateway card opens a details screen
 
-
-
 Entering the gateway card SHALL open a full-screen details screen for the
 gateway, the same way enter opens a node's detail view: replacing the grid,
 closing with escape, and leaving the fleet's refresh and any in-flight action
 on any node running behind it. The details screen SHALL show the gateway's
 address, its reachability and the node count — the same facts its card shows.
-
-
 
 #### Scenario: The details screen replaces the grid
 
@@ -962,8 +662,6 @@ address, its reachability and the node count — the same facts its card shows.
 
 ### Requirement: The gateway card's details screen streams the gateway's logs
 
-
-
 For a cloud-deployed gateway — one whose stack is deployed on the control
 plane — the details screen SHALL stream the gateway's logs from the function's
 own log group, following new output while the screen is open, stopping and
@@ -971,8 +669,6 @@ resuming with the node detail view's pause and resume, and showing whether the
 log is following or paused. For any other gateway, the details screen SHALL
 state that log streaming is only available for cloud-deployed gateways, rather
 than an empty pane or a failure.
-
-
 
 #### Scenario: A cloud-deployed gateway streams its logs
 
@@ -1051,15 +747,11 @@ lines and hide them again, and the footer SHALL name the toggle and its state.
 
 ### Requirement: The target SHALL resolve as it does for (2)
 
-
-
 The target SHALL resolve as it does for every other command that acts on a
 fleet, so a single named environment opens as a board of one panel. The
 dashboard SHALL be openable and usable from cold — a fleet where nothing is
 up: every panel SHALL show its node's outcome and reason rather than
 metrics, and a node SHALL be startable from within the dashboard.
-
-
 
 #### Scenario: Opening on a fleet where nothing is up
 
@@ -1074,14 +766,10 @@ metrics, and a node SHALL be startable from within the dashboard.
 
 ### Requirement: A problem with the target itself (a
 
-
-
 A problem with the target itself (a missing or unparseable fleet file, an
 environment that is not registered) SHALL fail the command before the view
 opens, as it does for the other commands that act on a fleet; a problem with
 any node SHALL NOT.
-
-
 
 #### Scenario: A non-interactive context is refused
 
@@ -1097,15 +785,11 @@ any node SHALL NOT.
 
 ### Requirement: Dashboard panels show the node's metrics
 
-
-
 Each panel SHALL show, for a node that answered the last completed refresh,
 the same facts the bar format of `fleet metrics` renders for that node: its
 state, what it serves (runner and model when known), how long since it last
 did work (with the same labelling rules as the rest of the fleet surfaces),
 its resource usage, and its token and request counters.
-
-
 
 #### Scenario: A running node's panel updates
 
@@ -1121,16 +805,12 @@ its resource usage, and its token and request counters.
 
 ### Requirement: A panel SHALL draw the node's
 
-
-
 A panel SHALL draw the node's resource series in the board's current format
 — gauge by default; where the board is in bar format, from the history the
 node's daemon reports, falling back per the bar format's no-history rule
 where it reports none. A panel SHALL show the answer of the last completed
 refresh for that node — not a mix of refreshes and not a stale bar with a
 fresh outcome.
-
-
 
 #### Scenario: A failing node's panel shows why
 
@@ -1146,16 +826,12 @@ fresh outcome.
 
 ### Requirement: A panel SHALL degrade gracefully when a
 
-
-
 A panel SHALL degrade gracefully when a node answers with fewer facts (no
 system stats, no GPUs, an engine that is not running) rather than failing to
 render. A node whose answer is a failure — unreachable, unauthorised, a
 configuration error — SHALL show its typed outcome and reason in its panel
 instead of metrics. One node SHALL be selected at a time, and the selected
 panel SHALL be distinguishable at a glance from the others.
-
-
 
 #### Scenario: Up and down move by grid row
 
@@ -1174,16 +850,12 @@ panel SHALL be distinguishable at a glance from the others.
 
 ### Requirement: Selection SHALL move according to
 
-
-
 Selection SHALL move according to the grid the dashboard is currently
 rendering, not the fleet file's flat order: the up and down keys SHALL move
 the selection to the tile directly above or below it, in the same column of
 the adjacent row; the left and right keys SHALL move the selection to the
 adjacent tile in the same row. None of the four directions SHALL wrap — a
 move off the grid's edge SHALL leave the selection where it was.
-
-
 
 #### Scenario: Movement clamps at the grid's edges
 
@@ -1201,13 +873,9 @@ move off the grid's edge SHALL leave the selection where it was.
 
 ### Requirement: A resize that changes how many tiles
 
-
-
 A resize that changes how many tiles fit per row SHALL be reflected
 immediately: the next move follows the new grid, not the one the dashboard
 was drawing before the resize.
-
-
 
 #### Scenario: A resize changes the grid the arrow keys follow
 
@@ -1218,16 +886,12 @@ was drawing before the resize.
 
 ### Requirement: The dashboard drives and aborts the selected node
 
-
-
 The dashboard SHALL let the operator start and stop the engine of the node
 currently selected, from the keyboard, through the same node operations the
 one- shot `fleet start` and `fleet stop` commands use. An action SHALL reach
 the node under the cursor and no other. An action is one per node, not one
 per board: while one node is starting, the operator selects another and
 starts it, and the wakes run side by side.
-
-
 
 #### Scenario: Starting a cold node
 
@@ -1246,16 +910,12 @@ starts it, and the wakes run side by side.
 
 ### Requirement: A node that already has an action
 
-
-
 A node that already has an action in flight — locally or recorded by the
 control plane — SHALL take no further start or stop; the dashboard says it
 is still working and drives nothing. Start SHALL proceed without
 confirmation. Stop SHALL require an explicit confirmation before it is sent,
 because it ends an engine that may be serving work: a declined or abandoned
 confirmation SHALL send nothing.
-
-
 
 #### Scenario: A confirmed stop is sent
 
@@ -1304,15 +964,11 @@ as today.
 
 ### Requirement: For a node
 
-
-
 For a node whose last completed refresh answered, the tile SHALL show that
 answer's state, what it serves, its last-active record, and its resource
 usage and token and request counters whenever the answer carries them,
 whatever the node's state — a boot half done is already measuring, and that
 is the truth the tile keeps showing while the call works.
-
-
 
 #### Scenario: A start's elapsed time keeps moving
 
@@ -1322,15 +978,11 @@ is the truth the tile keeps showing while the call works.
 
 ### Requirement: A node whose action reports nothing and
 
-
-
 A node whose action reports nothing and whose refresh has not yet answered
 SHALL show the verb alone, and a latest refresh that failed SHALL change
 nothing on the tile. Each finished action SHALL clear the action from its
 node's tile, which is then the node's report alone, and leave its outcome on
 the status line, the one-shot wording.
-
-
 
 #### Scenario: A wait counts down and an action counts up
 
@@ -1343,15 +995,11 @@ the status line, the one-shot wording.
 
 ### Requirement: An action SHALL have exactly one current
 
-
-
 An action SHALL have exactly one current situation at a time, and a new one
 SHALL replace its predecessor outright rather than being added to it. A
 situation that was true of an attempt the action has moved on from SHALL NOT
 be shown: the tile reports what the action is doing now, never what it was
 doing before.
-
-
 
 #### Scenario: An in-flight start before any report
 
@@ -1405,8 +1053,6 @@ outcome on the status line without disturbing the other.
 
 ### Requirement: A start's situation can hold unchanged for minutes
 
-
-
 A start's situation can hold unchanged for minutes — the attempt that
 succeeds keeps one request open for the whole boot and reports nothing while
 it does — so these are what distinguish an action that is waiting from one
@@ -1415,8 +1061,6 @@ plane — SHALL also carry a spinner beside its verb, whose frame is likewise
 chosen when the tile is drawn, and the board SHALL redraw often enough for
 it to turn.
 
-
-
 #### Scenario: A node still starting is not started again
 
 - **WHEN** the operator presses start on a node whose start is in flight
@@ -1424,16 +1068,12 @@ it to turn.
 
 ### Requirement: It says the same thing as the
 
-
-
 It says the same thing as the elapsed time to an operator glancing rather
 than reading, and it says it on a tile whose every other line can hold still
 for minutes. The outcome of an action SHALL be shown inside the dashboard (a
 status line the operator can read before the next refresh replaces
 attention), and a refused or unreachable action SHALL NOT close the
 dashboard.
-
-
 
 #### Scenario: An in-flight start can be abandoned
 
@@ -1447,15 +1087,11 @@ dashboard.
 
 ### Requirement: What an action changes in state
 
-
-
 What an action changes in state — an engine coming up after a start, coming
 down after a stop — SHALL appear through the normal refresh, without the
 operator asking for it. A start in flight SHALL be abortable from the
 keyboard, on the node under the cursor, whether the start was issued by this
 session or by another.
-
-
 
 #### Scenario: An abort cancels the start at the control plane
 
@@ -1505,14 +1141,10 @@ to leave it — SHALL appear through the normal refresh.
 
 ### Requirement: An abort
 
-
-
 A stop in flight SHALL NOT be abortable: it targets an engine that is already
 running rather than a cold wake with no deadline of its own, and abandoning
 the dashboard's wait on it would leave the operator unsure whether the stop
 still went ahead.
-
-
 
 #### Scenario: An abort is offered for a start this session did not issue
 
@@ -1529,8 +1161,6 @@ still went ahead.
 
 ### Requirement: The abort key SHALL drive nothing on
 
-
-
 The abort key SHALL drive nothing on a node whose in-flight action is a
 stop. The dashboard's key help SHALL name the abort key only while a start
 is in flight on the node it describes — the node under the cursor on the
@@ -1538,8 +1168,6 @@ grid, the node in view in the detail view — locally or recorded by the
 control plane, and SHALL NOT name it for an idle or running node, or one
 whose in-flight action is a stop, so the operator is never invited to press
 a key that would do nothing there.
-
-
 
 #### Scenario: The key help hides abort when nothing is abortable
 
@@ -1563,8 +1191,6 @@ a key that would do nothing there.
 
 ### Requirement: The dashboard's key help SHALL name the
 
-
-
 The dashboard's key help SHALL name the start key for the node it describes
 only when that node has no action in flight, neither local nor recorded by
 the control plane, and the board's current read of it does not report it
@@ -1572,8 +1198,6 @@ running, and SHALL name the stop key for that node only when it has no
 action in flight, neither local nor recorded, and the board's current read
 of it reports it running, so the operator is never invited to press a key
 that would do nothing there.
-
-
 
 #### Scenario: The key help offers start when the node's state is unknown
 
@@ -1590,8 +1214,6 @@ that would do nothing there.
 
 ### Requirement: A read reports its node running when
 
-
-
 A read reports its node running when it answered and carries a running
 state; a node whose current read reports no state at all — no read has
 answered yet, or its newest read failed — SHALL be offered the start key
@@ -1600,8 +1222,6 @@ start is the key that might still do something on it. A node that could not
 become a node at all SHALL be offered neither key, since neither would drive
 anything on it.
 
-
-
 #### Scenario: An action that fails keeps the dashboard open
 
 - **WHEN** an action is sent to a node that cannot be reached, or the node
@@ -1609,18 +1229,13 @@ anything on it.
 - **THEN** the failure is shown in the status line with the daemon's own reason
   and the dashboard keeps running with its refreshes
 
-
 ### Requirement: Node detail view opens and closes
-
-
 
 From the grid, `<enter>` on the selected node SHALL open a full-screen
 detail view of that node, replacing the grid; `<esc>` SHALL close the detail
 view and return to the grid with the same node still selected. Opening or
 closing the detail view SHALL NOT interrupt the fleet's refresh or any
 action in flight on any node.
-
-
 
 #### Scenario: Opening the detail view
 
@@ -1634,14 +1249,10 @@ action in flight on any node.
 
 ### Requirement: The detail view SHALL be available for
 
-
-
 The detail view SHALL be available for any node, including one whose last
 answer was a failure (unreachable, unauthorised, a configuration error): the
 detail view SHALL show what it can for that node rather than refusing to
 open.
-
-
 
 #### Scenario: The detail view opens on a failing node
 
@@ -1659,8 +1270,6 @@ open.
 
 ### Requirement: The detail view shows the node's metrics and log
 
-
-
 The detail view SHALL be laid out as three stacked sections: the node's
 metrics, the node's engine log, and a line naming the keys the view answers
 to. The metrics section SHALL show the same facts, in the same wording, that
@@ -1668,8 +1277,6 @@ the node's tile and `fleet metrics` show for it, without the tile's clipping
 — a fact that does not fit the tile SHALL be shown in full here. The metrics
 section SHALL update on the node's normal refresh cadence, exactly as the
 tile does.
-
-
 
 #### Scenario: Metrics match the tile
 
@@ -1685,16 +1292,12 @@ tile does.
 
 ### Requirement: The log section SHALL show the node's
 
-
-
 The log section SHALL show the node's engine log, tailing and following it
 the same way `spinloop fleet logs -f <node>` follows one node's log, so new
 output appears while the view is open without the operator asking for it. A
 node whose engine has not run yet, or that cannot supply its log, SHALL show
 the same explanation the `fleet logs` command gives for it, rather than an
 empty pane.
-
-
 
 #### Scenario: A line longer than the view wraps
 
@@ -1711,16 +1314,12 @@ empty pane.
 
 ### Requirement: A log line longer than the view's
 
-
-
 A log line longer than the view's width SHALL wrap onto continuation rows at
 the left margin, so the whole line is readable within the view; wrapping
 SHALL be on by default. The operator SHALL be able to turn wrapping off and
 back on from the keyboard with the same key the serve view answers to; while
 wrapping is off a longer line SHALL be cut at the view's width as before.
 The view SHALL show whether wrapping is on or off.
-
-
 
 #### Scenario: A node with no log yet
 
@@ -1730,15 +1329,11 @@ The view SHALL show whether wrapping is on or off.
 
 ### Requirement: The pane's rows are then its
 
-
-
 The pane's rows are then its lines expanded to their wrapped rows, the
 newest rows at the pane's bottom. The operator SHALL be able to pause and
 resume the log's follow from the keyboard, independently of the rest of the
 view: while paused, the log section SHALL stop picking up new output, and
 the view SHALL show whether the log is following or paused.
-
-
 
 #### Scenario: Pausing the log
 
@@ -1749,14 +1344,10 @@ the view SHALL show whether the log is following or paused.
 
 ### Requirement: Nothing written while paused is lost: resuming
 
-
-
 Nothing written while paused is lost: resuming SHALL fetch and show whatever
 the engine wrote in the meantime, the same backlog a poll would have picked
 up had it never paused. Pausing SHALL NOT affect the metrics section's own
 refresh, or any node's start, stop or abort.
-
-
 
 #### Scenario: Resuming the log
 
@@ -1766,15 +1357,11 @@ refresh, or any node's start, stop or abort.
 
 ### Requirement: The detail view drives the node like the grid
 
-
-
 While the detail view is open, the operator SHALL be able to start, stop and
 abort the node it shows, through the same confirmation and in-flight rules
 the grid applies to the selected node. The node's in-flight status — the
 verb and the action's status lines — SHALL be shown in place of its metrics
 for the life of the action, the same as the tile shows it.
-
-
 
 #### Scenario: Starting a node from its detail view
 
@@ -1790,14 +1377,10 @@ for the life of the action, the same as the tile shows it.
 
 ### Requirement: The quit key and
 
-
-
 The quit key and interrupt SHALL NOT exit the dashboard from inside the
 detail view: quitting is a grid-level action, and the detail view SHALL take
 the operator back to the grid on escape rather than closing the dashboard
 out from under it.
-
-
 
 #### Scenario: The quit key does nothing from the detail view
 
@@ -1809,12 +1392,8 @@ out from under it.
 
 ### Requirement: The fleet refreshes without stalling
 
-
-
 The dashboard SHALL refresh the fleet continuously, and SHALL also refresh
 immediately on the operator's request.
-
-
 
 #### Scenario: Continuous refresh without input
 
@@ -1824,16 +1403,12 @@ immediately on the operator's request.
 
 ### Requirement: The cadence SHALL be by node kind
 
-
-
 The cadence SHALL be by node kind: a local daemon machine SHALL refresh on a
 short interval — seconds, not the watch mode's minute — and a `kind: cloud`
 environment SHALL refresh on a much slower cadence, a 60-second interval,
 one status call a minute, because its status is a signed call through the
 cloud control plane rather than a local socket, and its state changes on the
 scale of minutes.
-
-
 
 #### Scenario: An immediate refresh
 
@@ -1843,15 +1418,11 @@ scale of minutes.
 
 ### Requirement: A manual refresh
 
-
-
 A manual refresh SHALL read every node, whether or not its kind's cadence
 was due. A refresh of a group SHALL read that group's nodes concurrently, as
 fan-out does elsewhere. A node with an action in flight SHALL refresh on the
 short interval whatever its kind, and SHALL return to its kind's own cadence
 once the action settles.
-
-
 
 #### Scenario: A node being acted on is read more often
 
@@ -1863,15 +1434,11 @@ once the action settles.
 
 ### Requirement: The
 
-
-
 The reasons a cloud environment is read once a minute — the call is
 expensive and its state changes slowly — hold for an environment nobody is
 touching and hold for neither one the operator has just started. Every
 reading of a node SHALL carry the time it was taken, and the dashboard SHALL
 NOT show a reading older than the one it is already showing for that node.
-
-
 
 #### Scenario: A late reading does not overwrite a newer one
 
@@ -1882,15 +1449,11 @@ NOT show a reading older than the one it is already showing for that node.
 
 ### Requirement: Reads are concurrent and of uneven duration
 
-
-
 Reads are concurrent and of uneven duration, so a reading can land after one
 taken later than it; showing it would replace what the node is doing with
 what it was doing. A node whose newest reading has aged well past its
 cadence SHALL be shown as such — its age on the panel, and its health
 unknown rather than whatever the aged reading said.
-
-
 
 #### Scenario: A panel with an out-of-date reading shows its age
 
@@ -1903,16 +1466,12 @@ unknown rather than whatever the aged reading said.
 
 ### Requirement: A stale reading is not a wrong
 
-
-
 A stale reading is not a wrong reading, but presenting it indistinguishably
 from a current one is: the operator SHALL be able to tell how old what they
 are looking at is. One node that is slow or unanswerable SHALL NOT hold the
 rest of the fleet hostage to it: a refresh SHALL give up on a node that has
 not answered within the budget of the node's group, show that node with its
 outcome for this round, and the other nodes SHALL keep their cadence.
-
-
 
 #### Scenario: One hung node does not stall the board
 
@@ -1924,13 +1483,9 @@ outcome for this round, and the other nodes SHALL keep their cadence.
 
 ### Requirement: The dashboard SHALL NOT
 
-
-
 The dashboard SHALL NOT start a second read of a group while that group's
 previous one has not finished; the two groups' reads MAY run at the same
 time, and a slow cloud round SHALL NOT stretch the local machines' cadence.
-
-
 
 #### Scenario: A slow cloud round keeps the local cadence
 
@@ -1940,16 +1495,10 @@ time, and a slow cloud round SHALL NOT stretch the local machines' cadence.
 
 ### Requirement: The dashboard exits cleanly
 
-
-
-
 The dashboard SHALL quit on its quit key and on interrupt. On every exit path it
 SHALL restore the terminal — leaving the alternate screen, showing the cursor
 again, and restoring terminal modes — so the operator's shell is immediately
 usable, and it SHALL leave no trace in the terminal's scrollback.
-
-
-
 
 #### Scenario: Quitting returns to the shell
 
@@ -1959,17 +1508,12 @@ usable, and it SHALL leave no trace in the terminal's scrollback.
 
 ### Requirement: Dashboard panels show a health indicator
 
-
-
 Each panel SHALL show a coloured status glyph alongside its node's name,
 distinct from the border colour that marks the selected panel, so a node's
 health reads at a glance across a grid of many panels without reading each
 panel's text. The glyph SHALL be shown in every panel shape: a settled
 answer, an action in flight, a panel awaiting its first refresh, and a panel
 showing a failed outcome.
-
-
-
 
 #### Scenario: A running, ready node reads healthy
 
@@ -1998,16 +1542,12 @@ showing a failed outcome.
 
 ### Requirement: A tile SHALL draw its first line
 
-
-
 A tile SHALL draw its first line — the glyph, the node's name, and what the
 node is doing — as a header bar: light text on one background colour running
 the tile's full width, so the name reads as the panel's title rather than as
 another line of the panel's body. That background SHALL be a single neutral
 colour, the same on every tile, so it never competes with the glyph's own
 colour for what a node's health is read from.
-
-
 
 #### Scenario: An unreachable node reads unhealthy
 
@@ -2128,9 +1668,7 @@ describes the node now.
 
 ### Requirement: The behaviour described here SHALL apply (2)
 
-
 The behaviour described here SHALL apply.
-
 
 #### Scenario: An undeployed node with a start in flight reads attention
 
@@ -2195,9 +1733,7 @@ engine is ready.
 
 ### Requirement: The behaviour described here SHALL apply (3)
 
-
 The behaviour described here SHALL apply.
-
 
 #### Scenario: The title bar names the product and the screen
 
@@ -2241,16 +1777,10 @@ node now.
 
 ### Requirement: Dashboard format toggle
 
-
-
-
 The dashboard SHALL provide a key, `g`, that toggles the resource series of
 every panel between bar and gauge. The board SHALL open in gauge. The toggle
 SHALL be board-wide — one format for every panel — rather than per node, and
 the key help line SHALL name it.
-
-
-
 
 #### Scenario: Pressing the key switches every panel
 
@@ -2270,16 +1800,12 @@ the key help line SHALL name it.
 
 ### Requirement: The dashboard keeps the selected node
 
-
-
 The dashboard SHALL let the operator set the retention deadline of the node
 currently selected, from the keyboard, through the same node operation the
 one-shot keep command uses. Keep applies to a node's instance — the time
 until which the cloud's idle sweep leaves it alone — so it SHALL be offered
 only for nodes that support retention, namely the fleet's cloud
 environments; a node without retention support SHALL take no keep.
-
-
 
 #### Scenario: Keep opens a prompt, it does not send
 
@@ -2296,16 +1822,12 @@ environments; a node without retention support SHALL take no keep.
 
 ### Requirement: The keep key SHALL open a duration
 
-
-
 The keep key SHALL open a duration prompt rather than send anything. The
 prompt SHALL name the node it will apply to, show the duration as the
 operator has it, and name its confirm and cancel keys. It SHALL open
 pre-filled with a default duration, so that the common case is the key and a
 confirm, and the confirm SHALL send the duration as shown, whatever the
 operator has changed it to.
-
-
 
 #### Scenario: A pre-filled keep is one key and a confirm
 
@@ -2321,8 +1843,6 @@ operator has changed it to.
 
 ### Requirement: The duration SHALL be expressed in the
 
-
-
 The duration SHALL be expressed in the same syntax the one-shot keep command
 accepts. A confirm of an entry that is not a positive duration SHALL send
 nothing: the prompt SHALL stay open and show why the entry was rejected, so
@@ -2330,8 +1850,6 @@ the operator can correct it and confirm again. A cancel SHALL close the
 prompt and send nothing. Once the prompt is open, the navigation and
 selection keys SHALL drive nothing: the prompt takes the keyboard until it
 is confirmed or cancelled.
-
-
 
 #### Scenario: Cancelling sends nothing
 
@@ -2345,13 +1863,9 @@ is confirmed or cancelled.
 
 ### Requirement: Keep SHALL not ask for a second
 
-
-
 Keep SHALL not ask for a second confirmation after the prompt: the operator
 has typed, or deliberately kept, the duration and chosen to send it, and a
 keep overwrites a deadline rather than ending anything.
-
-
 
 #### Scenario: A local node takes no keep
 
@@ -2369,16 +1883,12 @@ keep overwrites a deadline rather than ending anything.
 
 ### Requirement: A keep in flight SHALL
 
-
-
 A keep in flight SHALL be shown on the node's panel like any action — its
 verb and how long it has been running — and SHALL NOT be abortable: it is
 one fast call with no open-ended wait, and abandoning the wait on it would
 leave the operator unsure whether the deadline was set. A node that already
 has an action in flight SHALL take no keep; the dashboard SHALL say it is
 still working and drive nothing.
-
-
 
 #### Scenario: A busy node is not kept again
 
@@ -2388,13 +1898,9 @@ still working and drive nothing.
 
 ### Requirement: The key help SHALL name the
 
-
-
 The key help SHALL name the keep key only for the node it describes when
 that node supports retention and has no action in flight, so the operator is
 never invited to press a key that would do nothing there.
-
-
 
 #### Scenario: A keep in flight cannot be aborted
 
@@ -2404,16 +1910,12 @@ never invited to press a key that would do nothing there.
 
 ### Requirement: The outcome of a keep SHALL be
 
-
-
 The outcome of a keep SHALL be shown on the status line: on success the
 deadline the control plane set, on failure the control plane's own reason —
 a deployment that predates keep support, an environment with no instance to
 retain — and a failed keep SHALL NOT close the dashboard. What the keep
 changes — the deadline the node now carries — SHALL appear on the node's
 panel through the normal refresh, without the operator asking for it.
-
-
 
 #### Scenario: A keep that fails keeps the dashboard open
 
@@ -2424,12 +1926,8 @@ panel through the normal refresh, without the operator asking for it.
 
 ### Requirement: The node's detail view SHALL offer keep
 
-
-
 The node's detail view SHALL offer keep on the node it shows, through the
 same prompt and the same rules the grid applies to the selected node.
-
-
 
 #### Scenario: Keep from the detail view
 
@@ -2440,16 +1938,12 @@ same prompt and the same rules the grid applies to the selected node.
 
 ### Requirement: The dashboard panels show the retention deadline
 
-
-
 A node's panel SHALL show the node's retention deadline — the time until
 which the idle sweep leaves the node alone — whenever the node's last
 answered refresh carries one, worded the same way the one-shot surfaces
 report it, and SHALL omit the line when the answer carries none: a node with
 no active retention, a node without retention at all, or a read from a
 control plane that predates the field.
-
-
 
 #### Scenario: A retained node shows its deadline
 
@@ -2466,14 +1960,10 @@ control plane that predates the field.
 
 ### Requirement: The deadline SHALL appear on the tile
 
-
-
 The deadline SHALL appear on the tile and on the node's detail screen, which
 draw the same lines, so the two cannot show the same read differently, and
 it SHALL sit among the panel's other time facts rather than displacing the
 node's state or what it serves.
-
-
 
 #### Scenario: An older control plane degrades to no line
 
@@ -2489,14 +1979,10 @@ node's state or what it serves.
 
 ### Requirement: A deadline that has passed carries no
 
-
-
 A deadline that has passed carries no active retention: a refresh taken
 after the deadline SHALL not show the line, and a panel SHALL NOT draw a
 deadline the sweep has already moved past as though the node were still
 held.
-
-
 
 #### Scenario: Tile and detail agree
 
@@ -2506,16 +1992,12 @@ held.
 
 ### Requirement: A node answers only what its kind can
 
-
-
 A node kind SHALL answer the operations its kind supports and no more. Where
 a read verb offers a flag whose answer only some node kinds carry — an
 instance's price, a log store's source, time window or instance id — the
 flag SHALL apply to the nodes that can answer it and SHALL leave the rest as
 they read without it. A target holding no node that can answer SHALL NOT be
 an error.
-
-
 
 #### Scenario: A priced node and an unpriced one in one table
 
@@ -2531,15 +2013,11 @@ an error.
 
 ### Requirement: Rendering a
 
-
-
 Rendering a column blank for a node that has no such fact is what these
 views already do for every fact only one kind reports, and a flag is not a
 different case: a fleet of daemons asked for a cost is a fleet with no cost
 to show, not a malformed command. The capability SHALL be a property of the
 node kind, asserted by the caller, not a field on the shared reply.
-
-
 
 #### Scenario: A log query narrows the nodes that support it
 
@@ -2550,14 +2028,10 @@ node kind, asserted by the caller, not a field on the shared reply.
 
 ### Requirement: A kind that cannot answer SHALL simply
 
-
-
 A kind that cannot answer SHALL simply not implement it, so adding a kind
 that can requires no change to the callers and adding one that cannot
 requires no exception. Which flags apply to which kinds SHALL be documented
 on each verb's page, since a blank column is not self-explaining.
-
-
 
 #### Scenario: A kind that cannot answer implements nothing
 
@@ -2567,16 +2041,12 @@ on each verb's page, since a blank column is not self-explaining.
 
 ### Requirement: `--node gateway` reads the fleet's gateway logs
 
-
-
 `spinloop logs --node gateway` SHALL read the fleet's gateway's own output —
 the deployed gateway function's log group, read with the caller's own AWS
 credentials: the same source the dashboard's gateway card streams. The fleet
 SHALL resolve as it does for every other target, except that the name SHALL
 NOT fall through to the control plane — `gateway` names the fleet's gateway
 section, never a cloud node.
-
-
 
 #### Scenario: The deployed gateway's log is read
 
@@ -2607,8 +2077,6 @@ section, never a cloud node.
 
 ### Requirement: The gateway's log is read with the logs command's discipline
 
-
-
 A one-shot read SHALL print the gateway's most recent output within the
 `--since` window, up to `--limit` lines of it. `-f`/`--follow` SHALL keep
 printing new output as it arrives, and `--format json` SHALL carry the same
@@ -2616,8 +2084,6 @@ facts in the machine-readable shape the command already uses. `--source` and
 `--instance` SHALL NOT narrow the gateway's log: given them, it is read as it
 would be without them. A single source is read, so the lines SHALL carry no
 node prefix.
-
-
 
 #### Scenario: The gateway's log can be followed
 
@@ -2631,3 +2097,39 @@ node prefix.
   --instance i-0abc`
 - **THEN** the gateway's log is read as it would be without them, and the read
   does not fail for the flags
+
+### Requirement: Fleet observation is instance-aware
+Fleet status, metrics, and logs SHALL remain node-centric, but a daemon node with multiple engine instances SHALL require an explicit `instanceId`. The client SHALL return an ambiguity response naming the available instances rather than aggregate their figures or choose one arbitrarily; a single instance SHALL be selectable explicitly as well.
+
+#### Scenario: Multiple instances require a selection
+- **WHEN** status, metrics, or logs is requested for a node with two instances and no `instanceId`
+- **THEN** the client returns an ambiguity response listing both IDs and reads no engine figures
+
+#### Scenario: An explicit instance is read
+- **WHEN** the caller supplies the node and `instanceId`
+- **THEN** only that instance's status, metrics, or logs are returned and attributed to the node and instance
+
+### Requirement: Node start creates an identified instance
+A daemon-node start SHALL send the resolved deploy config and return the new daemon `instanceId`; it SHALL NOT use a bare start or expect a stored config. A node-level start SHALL preserve no-displacement by refusing to replace an already running engine on that node.
+
+#### Scenario: Start reports its instance
+- **WHEN** a daemon node starts successfully
+- **THEN** the client reports the returned instance ID and the instance's status
+
+#### Scenario: A running engine is not displaced
+- **WHEN** a node-level start is requested while an engine is already running on that node
+- **THEN** the start is refused as a conflict and the running instance is untouched
+
+### Requirement: Node stop all is explicit
+A node-level stop-all SHALL send `{ "all": true }` to stop every daemon engine instance on that node. A stop without a node target, instance ID, or explicit all target SHALL fail before contacting the node.
+
+#### Scenario: Stop all targets the whole node
+- **WHEN** the operator explicitly stops a whole node
+- **THEN** the client sends `all: true` and stops every instance on that node
+
+### Requirement: Targeted nodes remain independent
+Multiple explicitly named nodes SHALL still be driven concurrently and independently, with one node's failure reported against that node without stopping the others; node selection and fleet-file ordering SHALL remain unchanged.
+
+#### Scenario: One failure does not stop other nodes
+- **WHEN** two named nodes are started and one rejects its config
+- **THEN** the other node still starts and the failure is reported only against the first

@@ -21,7 +21,7 @@
 
 - [x] 4.1 Run gofmt, relevant Go tests, `go vet ./...`, coverage, and OpenSpec validation; resolve regressions
 - [x] 4.2 Run the broader Go suite where feasible and inspect the final diff for unrelated changes or cloud identifiers
-- [ ] 4.3 Create the conventional-commit draft PR with before/after API evidence and check CI
+- [x] 4.3 Create the conventional-commit draft PR with before/after API evidence and check CI
 
 ## Workflow follow-up
 
