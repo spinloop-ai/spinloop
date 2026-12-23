@@ -14,7 +14,7 @@ The OpenAPI description SHALL cover `GET /v1/aliases/{alias}` and `POST /v1/alia
 - **THEN** the contract test fails and names the route or field that disagrees
 
 ### Requirement: Alias contract schemas exclude credentials
-The alias metadata and start schemas SHALL describe only non-secret deployment and instance fields, SHALL NOT define credential values or credential-bearing source URLs as returned fields, and SHALL use sanitised error responses. Remote alias operations SHALL document TLS and bearer authentication requirements. Other control API routes retain the `daemon-multi-engine` transport and authentication behaviour; global TLS enforcement is outside this change.
+The alias metadata and start schemas SHALL describe only non-secret deployment and instance fields, SHALL NOT define credential values or credential-bearing source URLs as returned fields, and SHALL use sanitised error responses. Remote alias operations SHALL document TLS and bearer authentication requirements. Other control API routes retain the `daemon-multi-engine` transport and authentication behaviour; optional daemon TLS is tracked in spinloop#368.
 
 #### Scenario: Metadata schema is safe
 - **WHEN** a client generates or validates alias metadata from the contract

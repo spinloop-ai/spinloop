@@ -29,7 +29,7 @@ The daemon SHALL expose `GET /v1/aliases/{alias}` for safe alias metadata and `P
 - **THEN** the daemon returns 400 naming the required deploy-config body and starts nothing
 
 ### Requirement: Remote alias API requires transport security
-Remote daemon access to alias metadata or start SHALL require TLS and the configured bearer authentication. A request that fails authentication or transport validation SHALL be rejected before alias resolution, source fetching, or engine allocation. Other control API routes retain the `daemon-multi-engine` transport and authentication behaviour; global TLS enforcement is outside this change.
+Remote daemon access to alias metadata or start SHALL require TLS and the configured bearer authentication. A request that fails authentication or transport validation SHALL be rejected before alias resolution, source fetching, or engine allocation. Other control API routes retain the `daemon-multi-engine` transport and authentication behaviour; optional daemon TLS is tracked in spinloop#368.
 
 #### Scenario: Plain remote HTTP is refused
 - **WHEN** a remote caller uses plaintext HTTP for an alias route

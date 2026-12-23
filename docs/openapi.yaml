@@ -29,8 +29,8 @@ info:
      forwards to the daemon. TLS must be terminated at a reverse proxy or provided
      by a TLS listener; the daemon's plain HTTP listener must not be exposed
      directly to remote alias clients. Other control API routes retain the
-     `daemon-multi-engine` transport and authentication behaviour; global TLS
-     enforcement is a separate migration.
+     `daemon-multi-engine` transport and authentication behaviour; optional
+     daemon TLS is tracked in [spinloop#368](https://github.com/spinloop-ai/spinloop/issues/368).
 
     Under `spinloop daemon` nothing runs until a start request asks, and stopping
     the engine never ends the daemon — the API keeps answering. Under

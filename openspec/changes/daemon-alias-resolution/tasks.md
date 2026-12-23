@@ -32,4 +32,4 @@
 
 - Archive `daemon-alias-resolution` after review and verification, before merging.
 - Reconcile the instance API and alias API without editing the `daemon-multi-engine` artifacts.
-- Handle the desktop app's daemon-API integration as a separate follow-up change; its shared client must preflight every daemon operation and every redirect target before token resolution or transport, rejecting non-loopback plain HTTP without following it.
+- Handle the desktop app's daemon-API integration as a separate follow-up change; its shared client must preflight every daemon operation and every redirect target before token resolution or transport, rejecting non-loopback plain HTTP without following it and showing an actionable HTTPS warning. Optional daemon TLS is tracked in [spinloop#368](https://github.com/spinloop-ai/spinloop/issues/368).
