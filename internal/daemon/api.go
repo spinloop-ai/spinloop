@@ -77,6 +77,7 @@ type Route struct {
 // and the OpenAPI drift test checks docs/openapi.yaml against it.
 func Routes() []Route {
 	return []Route{
+		{"GET /v1/aliases", "AliasListResponse"},
 		{"GET /v1/aliases/{alias}", "AliasMetadataResponse"},
 		{"POST /v1/aliases/{alias}/start", "AliasStartResponse"},
 		{"GET /v1/engines", "EngineListResponse"},
@@ -93,6 +94,7 @@ func Routes() []Route {
 // replacement without keeping global deploy-config semantics alive.
 func (d *Daemon) Handler(token string) http.Handler {
 	handlers := map[string]http.HandlerFunc{
+		"GET /v1/aliases":                      d.handleAliasList,
 		"GET /v1/aliases/{alias}":              d.handleAliasMetadata,
 		"POST /v1/aliases/{alias}/start":       d.handleAliasStart,
 		"GET /v1/engines":                      d.handleEngines,

@@ -57,6 +57,40 @@ tags:
     description: What the engine serves.
 
 paths:
+  /v1/aliases:
+    get:
+      tags: [alias]
+      operationId: listAliases
+      summary: List daemon-local aliases with safe deployment metadata.
+      description: |
+        Lists aliases from the daemon machine's own registry in deterministic
+        alias-name order. The response contains only allow-listed metadata and
+        never source contents, serve arguments, credentials, or credential-bearing
+        URLs. Remote access requires HTTPS and bearer authentication.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Aliases in deterministic alias-name order.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AliasListResponse"
+        "400":
+          description: The alias registry or one alias resolution failed; diagnostics are sanitised and no partial list is returned.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          description: The daemon alias registry could not be read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /v1/aliases/{alias}:
     get:
       tags: [alias]
@@ -388,6 +422,17 @@ components:
             $ref: "#/components/schemas/Error"
 
   schemas:
+    AliasListResponse:
+      type: object
+      description: Allow-listed metadata for every alias registered on the daemon.
+      additionalProperties: false
+      required: [aliases]
+      properties:
+        aliases:
+          type: array
+          items:
+            $ref: "#/components/schemas/AliasMetadataResponse"
+
     AliasMetadataResponse:
       type: object
       description: |

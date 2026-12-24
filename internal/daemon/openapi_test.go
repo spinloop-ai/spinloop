@@ -36,6 +36,7 @@ const openAPIPath = "../../docs/openapi.yaml"
 // coverage.
 func schemaFor() map[string]any {
 	return map[string]any{
+		"AliasListResponse":     AliasListResponse{},
 		"AliasMetadataResponse": AliasMetadataResponse{},
 		"AliasStartResponse":    AliasStartResponse{},
 		"StatusResponse":        StatusResponse{},

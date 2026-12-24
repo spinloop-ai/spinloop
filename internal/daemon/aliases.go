@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/spinloop-ai/spinloop/internal/resolver"
@@ -30,6 +31,12 @@ type AliasMetadataResponse struct {
 	ContextSize int                 `json:"contextSize,omitempty"`
 }
 
+// AliasListResponse is the allow-listed envelope returned by GET /v1/aliases.
+// Aliases is always an array, including when the registry is empty.
+type AliasListResponse struct {
+	Aliases []AliasMetadataResponse `json:"aliases"`
+}
+
 // AliasStartResponse is the allow-listed initial status returned by alias
 // start. In particular, it does not expose the derived deploy config, serve
 // arguments, local environment, log path, or engine credential state beyond
@@ -50,6 +57,55 @@ func (d *Daemon) resolveAlias(name string) (resolver.Snapshot, error) {
 	return resolver.ResolveAlias(name)
 }
 
+func (d *Daemon) aliasNames() ([]string, error) {
+	if d.ListAliases != nil {
+		return d.ListAliases()
+	}
+	return resolver.ListAliases()
+}
+
+func aliasMetadata(name string, snapshot resolver.Snapshot) AliasMetadataResponse {
+	provider := snapshot.Selection.Provider
+	if provider == "" {
+		provider = snapshot.DeployConfig.Runner
+	}
+	return AliasMetadataResponse{
+		Alias:       name,
+		SourceKind:  snapshot.SourceKind,
+		Provider:    provider,
+		Model:       sanitiseDeploymentValue(snapshot.DeployConfig.ModelID),
+		ServedName:  sanitiseDeploymentValue(snapshot.DeployConfig.ServedModelName),
+		ContextSize: snapshot.DeployConfig.ContextSize,
+	}
+}
+
+func (d *Daemon) handleAliasList(w http.ResponseWriter, r *http.Request) {
+	if !aliasTransportSecure(r) {
+		writeAliasTransportError(w)
+		return
+	}
+	if r.URL.RawQuery != "" {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("alias requests do not accept query parameters"))
+		return
+	}
+	names, err := d.aliasNames()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Errorf("reading the daemon alias registry"))
+		return
+	}
+	sort.Strings(names)
+	aliases := make([]AliasMetadataResponse, 0, len(names))
+	for _, name := range names {
+		snapshot, err := d.resolveAlias(name)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("alias listing failed; check the daemon-local Spinloop, .env, ENV, and preset configuration"))
+			return
+		}
+		aliases = append(aliases, aliasMetadata(name, snapshot))
+	}
+	writeJSON(w, http.StatusOK, AliasListResponse{Aliases: aliases})
+}
+
 func (d *Daemon) handleAliasMetadata(w http.ResponseWriter, r *http.Request) {
 	if !aliasTransportSecure(r) {
 		writeAliasTransportError(w)
@@ -64,18 +120,7 @@ func (d *Daemon) handleAliasMetadata(w http.ResponseWriter, r *http.Request) {
 		writeAliasResolutionError(w, name, err)
 		return
 	}
-	provider := snapshot.Selection.Provider
-	if provider == "" {
-		provider = snapshot.DeployConfig.Runner
-	}
-	writeJSON(w, http.StatusOK, AliasMetadataResponse{
-		Alias:       name,
-		SourceKind:  snapshot.SourceKind,
-		Provider:    provider,
-		Model:       sanitiseDeploymentValue(snapshot.DeployConfig.ModelID),
-		ServedName:  sanitiseDeploymentValue(snapshot.DeployConfig.ServedModelName),
-		ContextSize: snapshot.DeployConfig.ContextSize,
-	})
+	writeJSON(w, http.StatusOK, aliasMetadata(name, snapshot))
 }
 
 func (d *Daemon) handleAliasStart(w http.ResponseWriter, r *http.Request) {
@@ -179,7 +224,7 @@ func aliasAuthenticated(token string, next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/v1/aliases/") && !requestLoopback(r) {
+		if (r.URL.Path == "/v1/aliases" || strings.HasPrefix(r.URL.Path, "/v1/aliases/")) && !requestLoopback(r) {
 			writeError(w, http.StatusUnauthorized, fmt.Errorf("missing or invalid bearer token"))
 			return
 		}

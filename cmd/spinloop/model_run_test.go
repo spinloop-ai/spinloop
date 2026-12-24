@@ -1,0 +1,164 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/spinloop-ai/spinloop/internal/daemon"
+)
+
+func runModelCommandForTest(t *testing.T, c *cobra.Command, args []string, input string) (string, string, error) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	c.SetOut(&stdout)
+	c.SetErr(&stderr)
+	c.SetIn(strings.NewReader(input))
+	err := execCmd(c, args)
+	return stdout.String(), stderr.String(), err
+}
+
+func TestModelServeCommand(t *testing.T) {
+	starts := make(chan daemon.StartRequest, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/start" {
+			http.NotFound(w, r)
+			return
+		}
+		var request daemon.StartRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode start: %v", err)
+		}
+		starts <- request
+		fmt.Fprint(w, "{\"instanceId\":\"engine-1\",\"state\":\"running\"}\n")
+	}))
+	defer server.Close()
+
+	stdout, stderr, err := runModelCommandForTest(t, modelServeCmd(), []string{
+		"--daemon", server.URL, "--runner", "llamacpp", "--model", "org/model",
+	}, "")
+	if err != nil {
+		t.Fatalf("model serve: %v", err)
+	}
+	if stdout != "{\"instanceId\":\"engine-1\",\"state\":\"running\"}\n" {
+		t.Errorf("stdout = %q", stdout)
+	}
+	if !strings.Contains(stderr, "starting model instance") {
+		t.Errorf("stderr = %q", stderr)
+	}
+	request := <-starts
+	if request.DeployConfig.Runner != "llamacpp" || request.DeployConfig.ModelID != "org/model" {
+		t.Errorf("start request = %+v", request)
+	}
+}
+
+func TestModelStopCommandTargets(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		all  bool
+		id   string
+	}{
+		{name: "one instance", args: []string{"--instance-id", "engine-1", "--yes"}, id: "engine-1"},
+		{name: "all instances", args: []string{"--all", "--yes"}, all: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stops := make(chan daemon.StopRequest, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request daemon.StopRequest
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Errorf("decode stop: %v", err)
+				}
+				stops <- request
+				fmt.Fprint(w, "{\"instanceId\":\"engine-1\",\"state\":\"stopped\"}\n")
+			}))
+			defer server.Close()
+			args := append([]string{"--daemon", server.URL}, tt.args...)
+			stdout, stderr, err := runModelCommandForTest(t, modelStopCmd(), args, "")
+			if err != nil {
+				t.Fatalf("model stop: %v", err)
+			}
+			if !strings.Contains(stdout, "engine-1") || !strings.Contains(stderr, "stopping") {
+				t.Errorf("stdout = %q, stderr = %q", stdout, stderr)
+			}
+			request := <-stops
+			if request.All != tt.all || request.InstanceID != tt.id {
+				t.Errorf("stop request = %+v, want all=%v id=%q", request, tt.all, tt.id)
+			}
+		})
+	}
+}
+
+func TestModelStopConfirmation(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		input string
+		args  []string
+		hits  int32
+	}{
+		{name: "declined", input: "n\n", args: []string{"--instance-id", "engine-1"}, hits: 0},
+		{name: "confirmed", input: "yes\n", args: []string{"--instance-id", "engine-1"}, hits: 1},
+		{name: "yes flag", input: "", args: []string{"--instance-id", "engine-1", "--yes"}, hits: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var hits atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				hits.Add(1)
+				fmt.Fprint(w, "{\"instanceId\":\"engine-1\",\"state\":\"stopped\"}\n")
+			}))
+			defer server.Close()
+			args := append([]string{"--daemon", server.URL}, tt.args...)
+			stdout, stderr, err := runModelCommandForTest(t, modelStopCmd(), args, tt.input)
+			if err != nil {
+				t.Fatalf("model stop: %v", err)
+			}
+			if hits.Load() != tt.hits {
+				t.Errorf("daemon hits = %d, want %d", hits.Load(), tt.hits)
+			}
+			if tt.hits == 0 && (stdout != "" || !strings.Contains(stderr, "nothing was done")) {
+				t.Errorf("declined stop output = %q, %q", stdout, stderr)
+			}
+		})
+	}
+}
+
+func TestModelStopRejectsInvalidTargets(t *testing.T) {
+	for _, args := range [][]string{
+		{"--yes"},
+		{"--instance-id", "engine-1", "--all", "--yes"},
+		{"--instance-id", " ", "--yes"},
+		{"--all=false", "--yes"},
+		{"--instance-id", "one", "--instance-id", "two", "--yes"},
+	} {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			var hits atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				hits.Add(1)
+				fmt.Fprint(w, "{}")
+			}))
+			defer server.Close()
+			args = append([]string{"--daemon", server.URL}, args...)
+			if _, _, err := runModelCommandForTest(t, modelStopCmd(), args, ""); err == nil {
+				t.Fatal("invalid stop target was accepted")
+			}
+			if hits.Load() != 0 {
+				t.Errorf("invalid target sent %d requests", hits.Load())
+			}
+		})
+	}
+}
+
+func TestModelRequestErrorUncertain(t *testing.T) {
+	err := modelRequestError(context.DeadlineExceeded)
+	if err == nil || !strings.Contains(err.Error(), "outcome is uncertain") {
+		t.Fatalf("timeout error = %v", err)
+	}
+}

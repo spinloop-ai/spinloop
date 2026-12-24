@@ -57,6 +57,9 @@ type Daemon struct {
 	// snapshot. Nil uses the production resolver; tests can inject a snapshot or
 	// failure without touching the daemon's registry or network.
 	ResolveAlias func(string) (resolver.Snapshot, error)
+	// ListAliases returns the daemon registry's names in stable order. Nil uses
+	// the production resolver; tests can inject names without reading config.
+	ListAliases func() ([]string, error)
 	// Collector gathers system stats; nil skips them.
 	Collector *metrics.Collector
 	// SampleInterval is how often SampleActivity reads the engine's
