@@ -2,7 +2,7 @@
 
 ## Context
 
-The repository already has a foreground `serve` path, fleet-first `up`, an instance-scoped daemon API, and daemon-local alias resolution. The new command family is a CLI UX layer, not a new daemon API. The existing `daemon.StartRequest` and `daemon.StopRequest` types are the contract to reuse.
+The repository has a foreground `serve` path, fleet-first `up`, and an instance-scoped daemon API with explicit start and stop contracts. The alpha `serve --api` mode is being removed rather than preserved: control-API ownership belongs to `spinloop daemon`. The existing `daemon.StartRequest` and `daemon.StopRequest` types remain the wire contract.
 
 ## Goals / Non-Goals
 
@@ -10,44 +10,59 @@ The repository already has a foreground `serve` path, fleet-first `up`, an insta
 
 - Give operators a detailed `spinloop model` command group for explicit daemon start and stop.
 - Keep top-level `serve` and `up` as the simpler Spinloop-aware convenience commands.
-- Reuse the existing resolver and deployment derivation without duplicating the Spinloop grammar.
-- Preserve explicit instance targeting, credential safety, and existing daemon transport behaviour.
+- Reuse the existing runner dialect and deployment derivation without reading a Spinloop or introducing a second file grammar.
+- Preserve explicit instance targeting, credential safety, and bounded daemon transport behaviour.
 
 **Non-Goals:**
 
-- Foreground execution through `model serve` or foreground stopping through `model stop`.
-- Changes to the existing daemon alias routes.
-- A second daemon client architecture or changes to the paused PR #365 implementation.
+- Foreground execution through `model serve` or direct foreground stopping through `model stop`.
+- Any compatibility alias, fallback, or special error for the removed `serve --api` flags.
+- Changes to the existing daemon alias routes or a second broad `daemon-client` architecture.
 
 ## Decisions
 
-### Separate executors, shared derivation
+### Separate executors and alpha API removal
 
-`model serve` is a daemon client operation: it translates Spinloop-style deployment options into the existing explicit `StartRequest` and calls `POST /v1/start`. It does not read a Spinloop, registry alias, Spinloop environment file, preset, or fleet file; only the daemon URL environment variable is consulted for endpoint selection. Top-level `serve` remains the foreground executor and uses the existing resolution and deployment-derivation path; `up` retains fleet-first dispatch and falls back to that same foreground path. A dual-mode `model serve` was considered and rejected because it would blur process ownership and make stop semantics ambiguous.
+`model serve` is a daemon client operation: it translates explicit deployment flags into the existing `StartRequest` and calls `POST /v1/start`. Top-level `serve` remains a foreground-only engine launcher; `up` retains fleet-first dispatch and falls back to that same foreground path. The alpha `-a`/`--api` and API-only `--api-addr` flags are removed from `serve`, along with foreground API instance registration and serving. They are simply unknown flags when used; there is no compatibility path or special error.
 
-The detailed option mapping is kept in one CLI adapter and tested against the daemon request types. Spinloop-style values such as provider, model, context, and passthrough parameters are translated into the existing deployment fields; no registry lookup is performed. The served name is an explicit deployment value.
+### Explicit deployment adapter
 
-### Daemon URL resolution
+`model serve` accepts these explicit inputs:
 
-Both model commands resolve `--daemon` first, then `SPINLOOP_DAEMON_URL`, then `http://127.0.0.1:4242`, derived from `daemon.LoopbackAPIAddr` and `daemon.DefaultAPIPort`. An explicit flag wins over the environment variable, and the environment variable wins over the default. Invalid resolved URLs fail before transport. This keeps local use convenient without hiding a remote endpoint.
+- `--runner`: the local runner name; required.
+- `--model`: the model reference; required where the selected runner needs one, following the existing runner rules.
+- `--context`: an optional human-friendly context size.
+- `--parallel`: an optional positive request-slot count.
+- `--served-name`: an optional served-model name.
+- `--base-url`: an optional engine bind URL, translated into the selected runner's existing host/port arguments.
+- `--param`: a repeatable `key=value` or bare `key` runner parameter, rendered with the selected runner's existing dialect. Typed options take precedence over parameters.
+- `--engine-key-env`: an optional environment-variable name supplying the per-start engine key. The key is read only into memory and sent in `StartRequest.EngineAPIKey`; no literal key flag or stored-key fallback exists.
 
-### Reuse the daemon contract and a narrow client seam
+The adapter reuses the existing runner metadata, dialect, context/parallel parsing, and bind-argument derivation with an in-memory input. It does not read a Spinloop, alias registry, Spinloop environment file, preset, fleet file, or stored deployment. Parameter values are not environment-expanded. Every context value accepted by this command is explicit wire input; the adapter does not rely on preset-origin `ContextFromPreset` metadata, which is not part of the HTTP request. Missing or invalid required values fail before any request or instance allocation.
 
-Use the existing `daemon.StartRequest` and `daemon.StopRequest` JSON contracts and instance routes. Reuse an existing daemon/fleet client where it fits; otherwise add a small internal client for these two operations rather than reviving the broader paused `daemon-client` design. The client must refuse redirects, bound response handling, and use the existing explicit process-environment or file-based authentication mechanisms. It must not persist tokens, engine keys, resolved environment values, or deployment snapshots.
+### Daemon URL, authentication, and transport
 
-`model stop` validates exactly one of `--instance-id` or `--all` before any request. It maps those values to `daemon.StopRequest`; it never defaults to stop-all and never attempts to stop a foreground process.
+Both model commands resolve the daemon URL from `--daemon`, then `SPINLOOP_DAEMON_URL`, then `http://127.0.0.1:4242`, derived from the daemon's loopback address and default port. The resolved URL must be an absolute HTTP(S) URL without userinfo, query, fragment, or credential references. Non-loopback model calls require HTTPS and an explicitly selected bearer token; loopback HTTP may be tokenless.
 
-### Preserve existing command behaviour and output conventions
+Daemon authentication is selected explicitly with mutually exclusive `--api-token-file` or `--token-env` flags. Ambient `SPINLOOP_API_TOKEN` is not an implicit client fallback. The token is used only in the Authorization header and is never written to disk, URLs, logs, output, or error messages.
 
-Top-level `serve` and `up` keep their current lifecycle and dispatch requirements. The new commands emit daemon results as machine-readable stdout and diagnostics on stderr, with help and completion following `cli-ux` and `shell-completion`. Existing daemon alias metadata/start routes remain available independently.
+Use a narrow model client or raw request methods rather than `fleet.daemonNode.StartWith`, which adds discovery and no-displacement policy that direct explicit starts do not have. Reuse fleet client code only where its behaviour matches: validate and join the base URL safely, disable redirects, allow enough time for the daemon's stop grace period, detect oversized responses, and preserve the raw daemon JSON for stdout. Do not revive the broader paused `daemon-client` design. The CLI persists no resolved environment, deployment snapshot, token, or engine key; existing daemon-side per-instance key handling is unchanged.
+
+### Explicit stop and confirmation
+
+`model stop` requires exactly one of `--instance-id` or `--all` before any request and maps the choice to `daemon.StopRequest`. It never defaults to stop-all and never directly stops a foreground process. Stopping is a destructive action: the command asks for confirmation on stderr and defaults to declining. `--yes` skips the prompt for unattended use; a declined or abandoned prompt sends no request.
+
+### Output and lifecycle
+
+Successful model commands write only the raw daemon JSON result to stdout; progress, prompts, and diagnostics go to stderr. Long operations report their current situation on stderr, and redirected output remains plain. If a request times out or is cancelled after it may have reached the daemon, the error says the outcome is uncertain. Errors are lowercase, actionable, and sanitised. Top-level `serve` and `up` otherwise retain their existing foreground and fleet behaviour, with regression tests covering that boundary.
 
 ## Risks / Trade-offs
 
-- **Flag mapping drift** → Keep the Spinloop-style option-to-`StartRequest` mapping in one adapter and cover required, invalid, and passthrough values with request-shape tests.
-- **Credential disclosure** → Use explicit process or file credentials only, refuse redirects, and test that tokens and engine keys never appear in output, URLs, logs, or persisted state.
-- **A second client implementation** → Reuse existing daemon/fleet transport code where possible and keep any new client narrowly scoped to explicit start and stop.
-- **Wrapper drift** → Keep the existing `serve` and `up` specs unchanged and add regression tests showing foreground ownership and fleet-first dispatch remain intact.
+- **Flag mapping drift** → Keep the explicit option-to-`StartRequest` mapping in one adapter and cover required, invalid, passthrough, and runner-dialect cases with request-shape tests.
+- **Credential disclosure** → Use explicit process or file credentials only, reject credential-bearing URLs, refuse redirects, and test that tokens and engine keys never appear in output, URLs, logs, or persisted state.
+- **A second client implementation** → Reuse existing daemon/fleet transport code where possible and keep any new handling narrowly scoped to explicit start and stop.
+- **Wrapper drift** → Keep the existing foreground and fleet dispatch tests and add regression coverage for the alpha API removal.
 
 ## Migration Plan
 
-This is an additive CLI change with no daemon API migration. Existing `serve`, `up`, explicit start/stop, and daemon-local alias routes continue to work unchanged. Rollback is to remove the `model` command group; no stored configuration or credential migration is needed.
+This is an additive model CLI change plus removal of the alpha `serve --api` mode. There is no compatibility path for the removed flags and no stored configuration or credential migration. Users who need the control API run `spinloop daemon`. Rollback removes the model command group; no stored configuration or credential migration is needed.

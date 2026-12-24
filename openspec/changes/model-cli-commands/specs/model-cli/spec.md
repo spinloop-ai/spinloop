@@ -7,7 +7,7 @@ Defines the detailed `spinloop model` command family for explicit daemon operati
 ## ADDED Requirements
 
 ### Requirement: The model command group is daemon-only
-`spinloop model` SHALL provide `serve` and `stop` subcommands for daemon operations. `model serve` SHALL NOT run an engine in the foreground, and neither subcommand SHALL provide an in-process foreground stop mechanism.
+`spinloop model` SHALL provide `serve` and `stop` subcommands for daemon operations. `model serve` SHALL NOT run an engine in the foreground, and neither subcommand SHALL directly stop a foreground process.
 
 #### Scenario: Model serve never runs foreground
 - **WHEN** a user invokes `spinloop model serve` with valid explicit deployment parameters
@@ -32,19 +32,72 @@ Model commands SHALL resolve the daemon URL from `--daemon`, then `SPINLOOP_DAEM
 - **WHEN** neither `--daemon` nor `SPINLOOP_DAEMON_URL` is supplied
 - **THEN** the command uses `http://127.0.0.1:4242`
 
-### Requirement: Model serve uses explicit deployment parameters
-`spinloop model serve [--daemon URL]` SHALL accept Spinloop-style deployment options and translate them into the existing explicit daemon `StartRequest`. It SHALL NOT read a Spinloop file, alias registry, Spinloop environment file, preset, or fleet file, and SHALL NOT use a stored config or stored key as a fallback.
+### Requirement: Model serve accepts an explicit deployment
+`model serve` SHALL accept `--runner`, `--model`, `--context`, `--parallel`, `--served-name`, `--base-url`, repeatable `--param`, and `--engine-key-env`, and translate them into the existing explicit start request.
 
 #### Scenario: Explicit parameters start an instance
 - **WHEN** a user supplies a daemon URL and a valid explicit deployment
 - **THEN** the command sends the explicit start request and returns the daemon's instance ID and initial status
 
+#### Scenario: Runner parameters use the selected dialect
+- **WHEN** a user supplies `--param` values for the selected runner
+- **THEN** they are rendered using that runner's existing flag vocabulary and typed options take precedence
+
 #### Scenario: Missing or invalid input is actionable
 - **WHEN** required deployment values are missing or invalid, or the resolved daemon URL is invalid
 - **THEN** the command fails before making a start request or allocating an instance
 
+#### Scenario: Context remains explicit
+- **WHEN** a user supplies `--context` and `--parallel` without a preset or Spinloop
+- **THEN** the request carries those explicit values without inferring preset-origin context behaviour
+
+### Requirement: Model serve does not read sources or stored state
+`model serve` SHALL NOT read a Spinloop, alias registry, Spinloop environment file, preset, fleet file, stored deployment, or stored key. It SHALL NOT environment-expand `--param` values or use a stored config or key as a fallback.
+
+#### Scenario: Source files are not read
+- **WHEN** a model start is requested in a directory containing Spinloop, preset, environment, and fleet files
+- **THEN** none of those files is read and no stored deployment or key is used
+
+#### Scenario: Engine key is explicit
+- **WHEN** `--engine-key-env` names a variable containing an engine key
+- **THEN** the key is sent only in the start request and the CLI does not write it to output, URLs, logs, or disk; existing daemon-side per-instance handling is unchanged
+
+### Requirement: Model commands authenticate explicitly
+Model commands SHALL accept mutually exclusive `--api-token-file` and `--token-env` daemon credential sources and SHALL NOT use ambient `SPINLOOP_API_TOKEN` as an implicit client fallback. Loopback HTTP may be tokenless; non-loopback calls SHALL require HTTPS and an explicitly selected bearer token.
+
+#### Scenario: Explicit token source is used
+- **WHEN** a user supplies `--api-token-file` or `--token-env`
+- **THEN** the token is used only in the Authorization header and is not disclosed in output or errors
+
+#### Scenario: Ambient token is not a fallback
+- **WHEN** an authenticated daemon is called without an explicit token source but with ambient `SPINLOOP_API_TOKEN`
+- **THEN** the command fails before sending a request
+
+#### Scenario: Remote plain HTTP is refused
+- **WHEN** a model command uses a non-loopback plain HTTP daemon URL
+- **THEN** it fails before transport
+
+### Requirement: Model commands use safe bounded transport
+The resolved daemon URL SHALL be an absolute HTTP(S) URL without userinfo, query, fragment, or credential references. Model commands SHALL refuse redirects, bound response handling, and sanitise daemon errors so credentials and response bodies are not disclosed.
+
+#### Scenario: Credential-bearing URL is refused
+- **WHEN** the resolved daemon URL contains userinfo or another credential reference
+- **THEN** the command fails before transport without echoing the credential
+
+#### Scenario: Redirect is not followed
+- **WHEN** the daemon responds with a redirect
+- **THEN** the command fails without forwarding the Authorization header or request body
+
+#### Scenario: Oversized response is bounded
+- **WHEN** the daemon returns more than the client's response limit
+- **THEN** the command fails without buffering the entire response
+
+#### Scenario: Timeout outcome is uncertain
+- **WHEN** a request times out or is cancelled after it may have reached the daemon
+- **THEN** the command reports that its outcome is uncertain rather than claiming it did not happen
+
 ### Requirement: Model stop requires one explicit target
-`spinloop model stop [--daemon URL]` SHALL require exactly one of `--instance-id ID` or `--all` and SHALL send the existing explicit stop request. It SHALL NOT stop instances by default, accept an ambiguous target, or stop a foreground engine.
+`model stop` SHALL require exactly one of `--instance-id ID` or `--all` and SHALL send the existing explicit stop request. It SHALL NOT stop instances by default or accept an ambiguous target.
 
 #### Scenario: One instance is stopped
 - **WHEN** a user supplies a daemon URL and one non-empty instance ID
@@ -55,11 +108,37 @@ Model commands SHALL resolve the daemon URL from `--daemon`, then `SPINLOOP_DAEM
 - **THEN** the request explicitly targets all instances on that daemon
 
 #### Scenario: Missing or ambiguous targets are refused
-- **WHEN** the resolved daemon URL is invalid, neither target is supplied, or both targets are supplied
+- **WHEN** neither target is supplied or both targets are supplied
 - **THEN** the command fails before sending a stop request
 
+#### Scenario: Empty or false targets are refused
+- **WHEN** the instance ID is blank or `--all=false` is supplied without an instance ID
+- **THEN** the command fails before sending a stop request
+
+### Requirement: Model stop asks for confirmation
+Stopping an engine SHALL ask for confirmation on stderr and default to declining. `--yes` SHALL skip the prompt for unattended use. A declined or abandoned prompt SHALL send no request.
+
+#### Scenario: Declined confirmation changes nothing
+- **WHEN** the user declines or abandons the stop confirmation
+- **THEN** nothing is sent and the command says nothing was done
+
+#### Scenario: Unattended stop skips the prompt
+- **WHEN** the user supplies `--yes` with an explicit stop target
+- **THEN** the stop request proceeds without a prompt
+
+### Requirement: The alpha serve API flags are removed
+`spinloop serve` SHALL NOT accept `-a`, `--api`, or the API-only `--api-addr` flag. Uses of those flags SHALL fail as unknown flags, with no compatibility alias or special migration hint.
+
+#### Scenario: Removed API flag fails
+- **WHEN** a user runs `spinloop serve --api`
+- **THEN** the command fails as an unknown flag and starts no API listener
+
+#### Scenario: Plain serve remains foreground
+- **WHEN** a user runs `spinloop serve` without the removed flags
+- **THEN** the engine runs in the foreground without a control API listener
+
 ### Requirement: Convenience commands retain their boundaries
-Top-level `spinloop serve` SHALL remain the foreground executor, and `spinloop up` SHALL retain fleet-first dispatch with a `serve` fallback. They SHALL share alias/source/environment/preset resolution and deployment derivation with other CLI paths where practical, without turning `model serve` into a dual-mode executor.
+Top-level `spinloop serve` SHALL remain a foreground engine launcher, and `spinloop up` SHALL retain fleet-first dispatch with a `serve` fallback. They SHALL NOT become daemon supervisors or bypass fleet selection.
 
 #### Scenario: Up still chooses the fleet
 - **WHEN** `spinloop up` runs in a directory containing both `fleet.yaml` and a Spinloop
@@ -70,15 +149,19 @@ Top-level `spinloop serve` SHALL remain the foreground executor, and `spinloop u
 - **THEN** it resolves and runs the Spinloop through the existing foreground serve path
 
 ### Requirement: Model command output and credentials stay safe
-Model commands SHALL preserve the existing daemon authentication and transport behaviour, write machine-readable daemon results to stdout with diagnostics on stderr, and SHALL NOT persist credentials or include them in URLs, logs, or error messages.
+Model commands SHALL write the daemon's JSON result to stdout with diagnostics on stderr. Long operations SHALL report their current situation on stderr. The CLI SHALL NOT persist credentials or include them in URLs, logs, or error messages.
 
 #### Scenario: Daemon result is machine readable
 - **WHEN** a model command succeeds and its output is captured
-- **THEN** stdout contains the daemon result and progress or warnings are written to stderr
+- **THEN** stdout contains only the raw daemon result and progress or warnings are written to stderr
+
+#### Scenario: Long operation keeps reporting
+- **WHEN** a model operation takes longer than a few seconds
+- **THEN** stderr reports its current situation and redirected output contains no spinner or escape sequences
 
 #### Scenario: Credentials are not disclosed
 - **WHEN** a daemon or engine credential is supplied through an explicit process or file mechanism
-- **THEN** the command does not write the credential to disk, stdout, stderr, URLs, or logs
+- **THEN** the CLI does not write the credential to disk, stdout, stderr, URLs, or logs; existing daemon-side handling is unchanged
 
 ### Requirement: Model command help and completion follow CLI conventions
 Model command help SHALL use the existing lowercase imperative, British-English CLI conventions, and completion SHALL remain silent and error-free when configuration or a daemon is unavailable.
