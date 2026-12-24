@@ -21,11 +21,12 @@ import (
 // carries — its instructions the launch's prompt, its name the record's
 // step and its log's name. Zero where the item names no workflow.
 type flight struct {
-	item    Item
-	child   Child
-	done    chan struct{}
-	stepDef WorkflowStep
-	attempt *Attempt
+	item      Item
+	child     Child
+	done      chan struct{}
+	stepDef   WorkflowStep
+	attempt   *Attempt
+	recovered bool
 }
 
 // WorkList is the work the factory is working: the backlog's items, in
@@ -487,6 +488,24 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 			}
 		}
 		if launchErr != nil {
+			var fenceErr *attemptFenceError
+			if errors.As(launchErr, &fenceErr) {
+				if attempt == nil {
+					w.log.Error("launch fencing failed without a durable attempt identity",
+						slog.String("item", item.ID), slog.String("error", launchErr.Error()))
+					continue
+				}
+				// The claim is authoritative even when fencing it failed. Watch
+				// that exact attempt rather than admitting a replacement or
+				// writing a contradictory failed item state.
+				w.log.Error("watching the durable attempt after a launch fencing failure",
+					slog.String("item", item.ID), slog.String("error", launchErr.Error()))
+				child = newAgentcoreAttemptChild(attempt.AttemptRecord, w.attempts)
+				sessionID = attempt.SessionID
+				launchErr = nil
+			}
+		}
+		if launchErr != nil {
 			err := launchErr
 			st := ItemState{
 				State: StateFailed, Why: err.Error(),
@@ -566,7 +585,7 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 		go func(id string, f *flight) {
 			err := f.child.Wait()
 			close(f.done)
-			w.results <- result{id: id, err: err}
+			w.results <- result{id: id, flight: f, err: err}
 		}(item.ID, fl)
 	}
 }
@@ -677,7 +696,9 @@ func (w *WorkList) finish(r result) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	fl, ok := w.inflight[r.id]
-	if !ok {
+	if !ok || r.flight != nil && fl != r.flight {
+		// A result from an aborted or replaced flight must never finish the
+		// newer flight that happens to carry the same item id.
 		return
 	}
 	delete(w.inflight, r.id)
@@ -726,7 +747,11 @@ func (w *WorkList) finishStepLocked(fl *flight, stepErr error, now string) {
 			st.Steps[i] = StepState{Name: fl.stepDef.Name, State: StepFailed, Why: stepErr.Error(), EndedAt: now}
 		}
 	}
-	w.appendStepOutputLocked(fl.item, fl.stepDef.Name)
+	if fl.recovered {
+		w.appendRecoveredStepOutputLocked(fl.item, fl.stepDef.Name)
+	} else {
+		w.appendStepOutputLocked(fl.item, fl.stepDef.Name)
+	}
 	// The step's agent has ended its turn: the session it ran under goes
 	// with it, and the next step's launch carries its own.
 	st.Session = ""
@@ -779,6 +804,32 @@ func (w *WorkList) appendStepOutputLocked(item Item, stepName string) {
 		w.log.Error("appending the step's output to the item's log",
 			slog.String("item", item.ID),
 			slog.String("error", err.Error()))
+	}
+}
+
+// appendRecoveredStepOutputLocked is the recovery counterpart of
+// appendStepOutputLocked. A previous factory may already have assembled the
+// same durable transcript into the canonical log before crashing, so append it
+// only when that exact body is not already present.
+func (w *WorkList) appendRecoveredStepOutputLocked(item Item, stepName string) {
+	data, ok, err := w.store.ReadStepLog(item.ID, stepName)
+	if err != nil {
+		w.log.Error("reading the recovered step log", "item", item.ID, "error", err.Error())
+		return
+	}
+	if !ok || data == "" {
+		return
+	}
+	canonical, canonicalOK, err := w.store.ReadLog(item.ID)
+	if err != nil {
+		w.log.Error("reading the canonical log during recovery", "item", item.ID, "error", err.Error())
+		return
+	}
+	if canonicalOK && strings.Contains(canonical, data) {
+		return
+	}
+	if err := w.store.AppendLog(item.ID, []byte(data)); err != nil {
+		w.log.Error("appending the recovered step output", "item", item.ID, "error", err.Error())
 	}
 }
 
@@ -857,16 +908,20 @@ func (w *WorkList) saveLocked() {
 func (w *WorkList) shutdown() error {
 	w.mu.Lock()
 	var fenceErr error
+	// Fence every flight before stopping any of them. If one fence fails, an
+	// earlier flight must not be left stopped but unreconciled while shutdown
+	// returns an error for a later flight.
 	for _, fl := range w.inflight {
 		if err := w.fenceAttempt(fl); err != nil {
 			fenceErr = errors.Join(fenceErr, err)
-			continue
 		}
-		fl.child.Stop()
 	}
 	if fenceErr != nil {
 		w.mu.Unlock()
 		return fenceErr
+	}
+	for _, fl := range w.inflight {
+		fl.child.Stop()
 	}
 	for id, fl := range w.inflight {
 		if fl.stepDef.Name != "" {
@@ -884,12 +939,12 @@ func (w *WorkList) shutdown() error {
 	for w.inflightCount() > 0 {
 		select {
 		case r := <-w.results:
-			w.dropFlight(r.id)
+			w.dropFlight(r)
 		case <-deadline:
 			w.killFlights()
 			for w.inflightCount() > 0 {
 				r := <-w.results
-				w.dropFlight(r.id)
+				w.dropFlight(r)
 			}
 		}
 	}
@@ -907,11 +962,17 @@ func (w *WorkList) inflightCount() int {
 // it up first. The clean interrupt's note goes here: the item's record is
 // already gone — the run put it back in the backlog — and the agent's final
 // output is kept.
-func (w *WorkList) dropFlight(id string) {
+func (w *WorkList) dropFlight(r result) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	delete(w.inflight, id)
-	if it, ok := w.itemByIDLocked(id); ok {
+	fl, ok := w.inflight[r.id]
+	if !ok || r.flight != nil && fl != r.flight {
+		// A result from an aborted or replaced flight must not free the newer
+		// flight that happens to carry the same item id.
+		return
+	}
+	delete(w.inflight, r.id)
+	if it, ok := w.itemByIDLocked(r.id); ok {
 		w.note(it, "interrupted, back in the backlog")
 	}
 }
@@ -1055,6 +1116,9 @@ func (w *WorkList) Remove(id string) error {
 	if _, running := w.inflight[id]; running {
 		return &errConflict{msg: fmt.Sprintf("item %q is running: abort it first, then remove it", id)}
 	}
+	if _, stopping := w.stopping[id]; stopping {
+		return &errConflict{msg: fmt.Sprintf("item %q is stopping: wait for the old agent to confirm termination before removing it", id)}
+	}
 	kept := make([]Item, 0, len(w.items))
 	var removed Item
 	found := false
@@ -1132,6 +1196,35 @@ func (w *WorkList) Abort(id string) error {
 		// treating the item as an unrelated backlog entry.
 		fl = w.stopping[id]
 		if fl == nil {
+			// A workflow can be running between steps: the previous attempt is
+			// done, the next step is pending, and no child holds a slot. There is
+			// no remote agent to stop, but the item must still return to the
+			// backlog at that pending step rather than being refused as "not
+			// running". Refuse if an active durable attempt is still present.
+			if item, carries := w.itemByIDLocked(id); carries && item.Workflow != "" {
+				if r, recorded := w.records[id]; recorded && r.State == StateRunning && len(r.Steps) > 0 {
+					if next := nextPendingIndex(r.Steps); next >= 0 {
+						if w.attempts != nil {
+							active, err := w.attempts.ActiveAttempts(context.Background())
+							if err != nil {
+								w.mu.Unlock()
+								return &errConflict{msg: fmt.Sprintf("item %q could not confirm its durable attempts; retry the abort: %v", id, err)}
+							}
+							for _, attempt := range active {
+								if attempt.ItemID == id {
+									w.mu.Unlock()
+									return &errConflict{msg: fmt.Sprintf("item %q is still running under attempt %s", id, attempt.AttemptID)}
+								}
+							}
+						}
+						w.records[id] = backToBacklogLocked(r, r.Steps[next].Name)
+						w.saveLocked()
+						w.note(item, "aborted, back in the backlog")
+						w.mu.Unlock()
+						return nil
+					}
+				}
+			}
 			state := ""
 			if r, recorded := w.records[id]; recorded {
 				state = r.State

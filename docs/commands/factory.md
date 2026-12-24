@@ -69,6 +69,8 @@ own directory, and the model it runs against:
 ```
 
 - **`id`** — unique in the file; the state and the per-item log are keyed by it.
+  It must be a non-empty name without path separators or dot segments, so log
+  and workspace keys cannot escape their directories.
 - **`instructions`** — the task the agent is given, whole. Beside a
   `workflow`, the item's brief instead rides appended to the first step.
 - **`workflow`** — the name of a [workflow](#workflows-an-items-steps-in-order)

@@ -2,6 +2,7 @@ package factory
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -101,6 +102,24 @@ func (s *attemptHostedState) CompleteAttempt(ctx context.Context, id, credential
 
 func (s *attemptHostedState) ValidateAttemptCredential(ctx context.Context, id, credential string) error {
 	return s.attempts.ValidateAttemptCredential(ctx, id, credential)
+}
+
+func TestHostedAttemptRoutesRejectMissingCredentialBeforeStateInitialization(t *testing.T) {
+	calls := 0
+	handler := newLazyHostedHandler("operator-token", func(context.Context) (DurableState, error) {
+		calls++
+		return nil, errors.New("state must not be opened for a missing credential")
+	}, nil)
+	for _, action := range []string{"completion", "heartbeat"} {
+		path := "/v1/attempts/att_test/" + action
+		rec := hostedRequest(t, handler, "", http.MethodPost, path, `{}`)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("missing credential for %s = %d, want 401: %s", action, rec.Code, rec.Body.String())
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("state factory called %d times for unauthenticated requests", calls)
+	}
 }
 
 func TestHostedHandlerAttemptCompletionUsesAttemptCredential(t *testing.T) {

@@ -100,8 +100,9 @@ func (t *awsTable) key(ns, kind string) map[string]types.AttributeValue {
 
 func (t *awsTable) get(ctx context.Context, ns, kind string) (map[string]types.AttributeValue, bool, error) {
 	out, err := t.client.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(t.table),
-		Key:       t.key(ns, kind),
+		TableName:      aws.String(t.table),
+		Key:            t.key(ns, kind),
+		ConsistentRead: aws.Bool(true),
 	})
 	if err != nil {
 		return nil, false, errUnreachable(t.table, err)
@@ -144,6 +145,7 @@ func (t *awsTable) queryPrefix(ctx context.Context, ns, prefix string) ([]map[st
 	for {
 		resp, err := t.client.Query(ctx, &dynamodb.QueryInput{
 			TableName:              aws.String(t.table),
+			ConsistentRead:         aws.Bool(true),
 			KeyConditionExpression: aws.String("#ns = :ns AND begins_with (#k, :p)"),
 			ExpressionAttributeNames: map[string]string{
 				"#ns": "ns", "#k": "k",
@@ -447,7 +449,7 @@ func (b *dynamoBacklog) putAll(items []fileItem, readds map[string]bool) error {
 				condition: condition, names: names, values: values,
 			})
 		}
-		if err := tx.transact(ctx, b.w.ns, writes); err != nil {
+		if err := transactDurableWrites(ctx, tx, b.w.ns, writes); err != nil {
 			return durableConditionalConflict(err)
 		}
 	} else {
@@ -722,7 +724,7 @@ func (s *dynamoStore) Save(items map[string]ItemState) error {
 		writes = append(writes, write)
 	}
 	if len(writes) > 0 {
-		if err := tx.transact(ctx, s.w.ns, writes); err != nil {
+		if err := transactDurableWrites(ctx, tx, s.w.ns, writes); err != nil {
 			return durableConditionalConflict(err)
 		}
 	}

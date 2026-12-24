@@ -232,8 +232,8 @@ func agentcoreFactoryAPIURL(configured, deployed string) (string, error) {
 		return "", fmt.Errorf("the agentcore backend needs a reachable factory API URL: set dispatch-agentcore-factory-api-url or deploy with --factory-api-url")
 	}
 	parsed, err := url.Parse(candidate)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
-		return "", fmt.Errorf("the factory API URL %q is invalid: use an absolute http(s) URL", candidate)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", fmt.Errorf("the factory API URL %q is invalid: use an absolute http(s) URL without userinfo, query or fragment", candidate)
 	}
 	hostname := parsed.Hostname()
 	ip := net.ParseIP(hostname)
@@ -428,7 +428,8 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		if hc.Workspace == nil && agentcoreDeployment.Workspace.Bucket != "" {
 			hc.Workspace = &factory.WorkspaceConfig{
 				Store: "s3", Bucket: agentcoreDeployment.Workspace.Bucket,
-				Prefix: agentcoreDeployment.Workspace.Prefix,
+				Prefix:   agentcoreDeployment.Workspace.Prefix,
+				Excludes: agentcoreDeployment.Workspace.Excludes,
 			}
 		}
 		if hc.State != nil && hc.State.LogsBucket == "" && agentcoreDeployment.Workspace.LogsBucket != "" {

@@ -92,6 +92,32 @@ func (s *DynamoDurableState) ValidateAttemptCredential(ctx context.Context, id, 
 	return s.attempts.ValidateAttemptCredential(ctx, id, credential)
 }
 
+// HeartbeatAttempt forwards the hosted lease renewal to the same durable
+// attempt store used by completion and credential validation.
+func (s *DynamoDurableState) HeartbeatAttempt(ctx context.Context, id, claimID, credential string) error {
+	if s.attempts == nil {
+		return fmt.Errorf("the durable factory state has no asynchronous attempt store")
+	}
+	return s.attempts.HeartbeatAttempt(ctx, id, claimID, credential)
+}
+
+// openDurableStateReadOnly opens only the table read needed for attempt
+// credential and heartbeat checks. It performs no probe writes, log-bucket
+// verification, lease acquisition, or backlog seeding.
+func openDurableStateReadOnly(ctx context.Context, cfg *StateConfig, opts DurableStateOptions) (*DynamoDurableState, error) {
+	if cfg == nil || cfg.StoreName() != StateDynamoDB {
+		return nil, fmt.Errorf("the hosted factory API requires state.store: dynamodb with state.table and state.namespace")
+	}
+	tbl, err := newDynamoTable(ctx, cfg.Table)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := tbl.get(ctx, cfg.Namespace, dynamoRowItem+".probe"); err != nil {
+		return nil, err
+	}
+	return NewDynamoDurableState(tbl, cfg.Namespace, nil, opts), nil
+}
+
 // OpenDurableState resolves the real table and optional S3 log mirror from a
 // state section. Unlike OpenState it does not take the single-writer lease:
 // the API is a collection of stateless request handlers, not a second run.
@@ -140,10 +166,11 @@ func OpenDurableState(ctx context.Context, cfg *StateConfig, opts DurableStateOp
 	return NewDynamoDurableState(tbl, cfg.Namespace, objects, opts), nil
 }
 
-// durableSnapshot is one consistent-enough read of the two row families used
-// by the API. DynamoDB does not provide a multi-row read transaction here;
-// each request re-reads both, and mutations use conditional writes to avoid
-// overwriting a concurrent change.
+// durableSnapshot reads the two row families used by the API with strong
+// per-row consistency. DynamoDB does not provide a multi-row read transaction
+// here, so a concurrent mutation can land between the item and state queries;
+// callers must use conditional writes for fencing rather than treating this as
+// a linearizable snapshot.
 type durableSnapshot struct {
 	items     []Item
 	records   map[string]ItemState
@@ -394,7 +421,7 @@ func (s *DynamoDurableState) commit(ctx context.Context, writes []durableWrite) 
 	if !ok {
 		return fmt.Errorf("the durable factory API requires DynamoDB transactions; the configured table seam does not support them")
 	}
-	if err := tx.transact(ctx, s.ns, writes); err != nil {
+	if err := transactDurableWrites(ctx, tx, s.ns, writes); err != nil {
 		return durableConditionalConflict(err)
 	}
 	return nil

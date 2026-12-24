@@ -116,12 +116,18 @@ async function gatewayToken(): Promise<string> {
   if (!secret) throw new Error('the gateway secret has no string value');
   // Accept either a plain token or a JSON object with a token field. The value
   // is never logged or written to the deployment package.
+  let parsed: { token?: unknown } | undefined;
   try {
-    const parsed = JSON.parse(secret) as { token?: unknown };
-    if (typeof parsed.token === 'string') return parsed.token;
+    parsed = JSON.parse(secret) as { token?: unknown };
   } catch {
     // A plain bearer token is not JSON; use it directly.
+    return secret;
   }
+  if (typeof parsed?.token === 'string') {
+    if (parsed.token.length === 0) throw new Error('the gateway secret has an empty token');
+    return parsed.token;
+  }
+  if (parsed && typeof parsed === 'object') throw new Error('the gateway secret has no token field');
   return secret;
 }
 
@@ -139,7 +145,10 @@ export function loadModel(): Promise<OpenAIModel> {
         apiKey: gatewayToken,
         clientConfig: { baseURL },
       });
-    })();
+    })().catch((error) => {
+      modelPromise = undefined;
+      throw error;
+    });
   }
   return modelPromise;
 }
@@ -158,16 +167,68 @@ import type { AttemptInput } from './types.js';
 const s3 = new S3Client({});
 
 function missingObject(error: unknown): boolean {
-  const candidate = error as { name?: string; $metadata?: { httpStatusCode?: number } };
-  return candidate?.name === 'NoSuchKey' || candidate?.name === 'NotFound' || candidate?.$metadata?.httpStatusCode === 404;
+  const candidate = error as { name?: string; code?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+  const codes = [candidate?.name, candidate?.code, candidate?.Code];
+  if (codes.includes('NoSuchBucket')) return false;
+  if (codes.includes('NoSuchKey') || codes.includes('NotFound')) return true;
+  return candidate?.$metadata?.httpStatusCode === 404;
+}
+
+function regexLiteral(value: string): string {
+  return value.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+}
+
+function excludeMatch(pattern: string, value: string): boolean {
+  let expression = '^';
+  for (let index = 0; index < pattern.length; index += 1) {
+    const char = pattern[index];
+    if (char === '\\') {
+      if (index + 1 >= pattern.length) throw new Error('invalid workspace exclude pattern: trailing escape');
+      expression += regexLiteral(pattern[index + 1]);
+      index += 1;
+    } else if (char === '*') {
+      expression += '.*';
+    } else if (char === '?') {
+      expression += '.';
+    } else if (char === '[') {
+      const end = pattern.indexOf(']', index + 1);
+      if (end < 0) throw new Error('invalid workspace exclude pattern: unclosed character class');
+      let content = pattern.slice(index + 1, end);
+      let negated = false;
+      if (content.startsWith('!') || content.startsWith('^')) {
+        negated = true;
+        content = content.slice(1);
+      }
+      let safe = '';
+      for (let part = 0; part < content.length; part += 1) {
+        if (content[part] === '\\' && part + 1 < content.length) {
+          safe += regexLiteral(content[part + 1]);
+          part += 1;
+        } else if (content[part] === '[' || content[part] === ']' || content[part] === '^') {
+          safe += '\\' + content[part];
+        } else {
+          safe += content[part];
+        }
+      }
+      expression += '[' + (negated ? '^' : '') + safe + ']';
+      index = end;
+    } else {
+      expression += regexLiteral(char);
+    }
+  }
+  return new RegExp(expression + '$').test(value);
 }
 
 function snapshotKey(input: AttemptInput): { bucket: string; key: string } {
   const bucket = input.workspaceBucket || process.env.SPINLOOP_WORKSPACE_BUCKET;
   if (!bucket) throw new Error('no S3 workspace bucket is configured');
-  if (!input.itemId) throw new Error('the workspace invocation has no item id');
+  if (!input.itemId || input.itemId === '.' || input.itemId === '..' || input.itemId.includes('/') || input.itemId.includes('\\')) {
+    throw new Error('the workspace invocation has an unsafe item id');
+  }
+  // Keep the factory's existing raw-prefix key contract, including a trailing
+  // slash in an authored prefix, so old snapshots remain visible.
   const prefix = input.workspacePrefix || process.env.SPINLOOP_WORKSPACE_PREFIX || 'workspaces';
-  return { bucket, key: prefix.replace(/\/+$/, '') + '/items/' + input.itemId + '.tar.gz' };
+  return { bucket, key: prefix + '/items/' + input.itemId + '.tar.gz' };
 }
 
 export interface PreparedWorkspace {
@@ -180,7 +241,7 @@ export interface PreparedWorkspace {
 // kept outside that directory so it can never become workspace content.
 export async function prepareWorkspace(input: AttemptInput): Promise<PreparedWorkspace> {
   const bucket = input.workspaceBucket || process.env.SPINLOOP_WORKSPACE_BUCKET;
-  if (!bucket) return { dir: '', sync: async () => undefined, cleanup: async () => undefined };
+  if (!bucket) throw new Error('no S3 workspace bucket is configured');
   const work = await mkdtemp(join(tmpdir(), 'spinloop-workspace-'));
   const dir = join(work, 'workspace');
   const archive = join(work, 'snapshot.tar.gz');
@@ -188,11 +249,20 @@ export async function prepareWorkspace(input: AttemptInput): Promise<PreparedWor
   let cleaned = false;
   const cleanup = async () => {
     if (!cleaned) {
-      cleaned = true;
       await rm(work, { recursive: true, force: true });
+      cleaned = true;
     }
   };
-  const { bucket: snapshotBucket, key } = snapshotKey(input);
+  let snapshotBucket = '';
+  let key = '';
+  try {
+    const snapshot = snapshotKey(input);
+    snapshotBucket = snapshot.bucket;
+    key = snapshot.key;
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
   try {
     const response = await s3.send(new GetObjectCommand({ Bucket: snapshotBucket, Key: key }));
     if (!response.Body) throw new Error('the workspace snapshot has no body');
@@ -205,19 +275,28 @@ export async function prepareWorkspace(input: AttemptInput): Promise<PreparedWor
       throw error;
     }
   }
-  let synced = false;
+  let syncPromise: Promise<void> | undefined;
   return {
     dir,
-    sync: async () => {
-      if (synced) return;
-      synced = true;
-      const configured = input.workspaceExcludes?.length ? input.workspaceExcludes : ['node_modules', '.venv'];
-      const excluded = (filePath: string): boolean => filePath.split('/')
-        .filter((part) => part && part !== '.')
-        .some((part) => configured.includes(part));
-      await createTar({ file: archive, cwd: dir, gzip: true, follow: false, portable: true,
-        filter: (filePath) => !excluded(filePath) }, ['.']);
-      await s3.send(new PutObjectCommand({ Bucket: snapshotBucket, Key: key, Body: await readFile(archive) }));
+    sync: () => {
+      if (!syncPromise) {
+        syncPromise = (async () => {
+          const configured = input.workspaceExcludes ? input.workspaceExcludes : ['node_modules', '.venv'];
+          const excluded = (filePath: string, stat: { isDirectory?: () => boolean; type?: string }): boolean => {
+            const parts = filePath.split('/').filter((part) => part && part !== '.');
+            const directory = typeof stat.isDirectory === 'function' ? stat.isDirectory() : stat.type === 'Directory';
+            const directories = directory ? parts : parts.slice(0, -1);
+            return directories.some((part) => configured.some((pattern) => excludeMatch(pattern, part)));
+          };
+          await createTar({ file: archive, cwd: dir, gzip: true, follow: false, portable: true,
+            filter: (filePath, stat) => !excluded(filePath, stat) }, ['.']);
+          await s3.send(new PutObjectCommand({ Bucket: snapshotBucket, Key: key, Body: await readFile(archive) }));
+        })().catch((error) => {
+          syncPromise = undefined;
+          throw error;
+        });
+      }
+      return syncPromise;
     },
     cleanup,
   };
@@ -284,6 +363,9 @@ export async function runAgent(input: AttemptInput, workspaceDir?: string): Prom
     },
     ...(timeoutSeconds ? { cancelSignal: AbortSignal.timeout(timeoutSeconds * 1000) } : {}),
   });
+  if (result.stopReason !== 'endTurn' && result.stopReason !== 'stopSequence') {
+    throw new Error('agent stopped before completion: ' + result.stopReason);
+  }
   return { result: result.toString(), transcript: JSON.stringify(result.toJSON()) };
 }
 `
@@ -299,23 +381,39 @@ const secrets = new SecretsManagerClient({});
 const credentialCache = new Map<string, Promise<string>>();
 
 function secretValue(secret: string): string {
+  let parsed: { token?: unknown } | undefined;
   try {
-    const parsed = JSON.parse(secret) as { token?: unknown };
-    if (typeof parsed.token === 'string') return parsed.token;
+    parsed = JSON.parse(secret) as { token?: unknown };
   } catch {
     // The deployment writes a plain random value; a JSON token is also accepted.
+    return secret;
   }
+  if (typeof parsed?.token === 'string') {
+    if (parsed.token.length === 0) throw new Error('the factory API secret has an empty token');
+    return parsed.token;
+  }
+  if (parsed && typeof parsed === 'object') throw new Error('the factory API secret has no token field');
   return secret;
+}
+
+function factoryAPIBase(input: AttemptInput): string {
+  const base = (input.factoryApiUrl || process.env.SPINLOOP_FACTORY_API_URL || '').replace(/\/+$/, '');
+  if (!base) throw new Error('no factory API URL is configured');
+  const parsed = new URL(base);
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error('the factory API URL must be an HTTP(S) URL without userinfo');
+  }
+  return base;
 }
 
 // Resolve the deployment secret once per attempt and derive the same scoped
 // bearer value as the Go factory. Only the ARN crosses the invocation boundary;
 // the derived value remains in this process and is never logged or persisted.
-export function factoryApiCredential(input: AttemptInput): Promise<string> {
+export function factoryApiCredential(input: AttemptInput, signal?: AbortSignal): Promise<string> {
   const cached = credentialCache.get(input.attemptId);
   if (cached) return cached;
   const pending = (async () => {
-    const response = await secrets.send(new GetSecretValueCommand({ SecretId: input.factoryApiSecretArn }));
+    const response = await secrets.send(new GetSecretValueCommand({ SecretId: input.factoryApiSecretArn }), { abortSignal: signal });
     const secret = response.SecretString;
     if (!secret) throw new Error('the factory API secret has no string value');
     return createHmac('sha256', secretValue(secret))
@@ -323,45 +421,73 @@ export function factoryApiCredential(input: AttemptInput): Promise<string> {
       .digest('hex');
   })();
   credentialCache.set(input.attemptId, pending);
-  void pending.catch(() => credentialCache.delete(input.attemptId));
+  void pending.catch(() => {
+    if (credentialCache.get(input.attemptId) === pending) credentialCache.delete(input.attemptId);
+  });
   return pending;
 }
 
+export function clearFactoryApiCredential(attemptId: string): void {
+  credentialCache.delete(attemptId);
+}
+
 export async function heartbeatAttempt(input: AttemptInput, credential?: string): Promise<void> {
-  const token = credential ?? await factoryApiCredential(input);
-  const base = (input.factoryApiUrl || process.env.SPINLOOP_FACTORY_API_URL || '').replace(/\/+$/, '');
-  if (!base) throw new Error('no factory API URL is configured');
+  const signal = AbortSignal.timeout(10_000);
+  const token = credential ?? await factoryApiCredential(input, signal);
+  const base = factoryAPIBase(input);
   const response = await fetch(base + '/v1/attempts/' + encodeURIComponent(input.attemptId) + '/heartbeat', {
     method: 'POST',
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
     body: JSON.stringify({ attemptId: input.attemptId, claim: input.claim }),
-    signal: AbortSignal.timeout(10_000),
+    signal,
   });
   if (response.status !== 202) throw new Error('factory API heartbeat failed (' + response.status + ')');
 }
 
 export async function writeAttemptLog(
   input: AttemptInput,
-  status: 'succeeded' | 'failed',
+  status: 'staged' | 'succeeded' | 'failed',
   transcript: string,
   result: string,
 ): Promise<string> {
   const bucket = input.logBucket || process.env.SPINLOOP_LOG_BUCKET || input.workspaceBucket || process.env.SPINLOOP_WORKSPACE_BUCKET;
   if (!bucket) throw new Error('no S3 log bucket is configured');
-  const prefix = input.logPrefix || process.env.SPINLOOP_LOG_PREFIX || 'logs';
+  const configuredPrefix = input.logPrefix || process.env.SPINLOOP_LOG_PREFIX || 'logs';
+  // Match s3LogStore.key: remove at most one trailing slash and do not
+  // reinterpret an authored prefix.
   const relativeKey = input.logKey || 'attempts/' + encodeURIComponent(input.attemptId) + '/transcript.json';
   if (relativeKey.startsWith('/') || relativeKey.split('/').includes('..')) {
     throw new Error('the attempt log key must be relative and remain beneath the log prefix');
   }
-  const key = prefix.replace(/\/+$/, '') + '/' + relativeKey;
+  const key = configuredPrefix === '' ? relativeKey : configuredPrefix.replace(/\/$/, '') + '/' + relativeKey;
   await s3.send(new PutObjectCommand({
     Bucket: bucket,
     Key: key,
     Body: JSON.stringify({ attemptId: input.attemptId, claim: input.claim, status, transcript, result,
-      logLocation: 's3://' + bucket + '/' + key }),
+      workspaceCommitted: status === 'succeeded', logLocation: 's3://' + bucket + '/' + key }),
     ContentType: 'application/json',
   }));
   return 's3://' + bucket + '/' + key;
+}
+
+async function withinSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) throw signal.reason;
+  let listener: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    listener = () => reject(signal.reason);
+    signal.addEventListener('abort', listener, { once: true });
+  });
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    if (listener) signal.removeEventListener('abort', listener);
+  }
+}
+
+function permanentSecretError(error: unknown): boolean {
+  const candidate = error as { name?: string; code?: string; Code?: string };
+  return [candidate?.name, candidate?.code, candidate?.Code].some((code) =>
+    ['AccessDeniedException', 'UnrecognizedClientException', 'InvalidParameterException', 'ResourceNotFoundException'].includes(code ?? ''));
 }
 
 // completeAttempt uses the same idempotency key and body on every retry. A
@@ -374,14 +500,20 @@ export async function completeAttempt(
   logLocation: string,
   credential?: string,
 ): Promise<void> {
-  const token = credential ?? await factoryApiCredential(input);
-  const base = (input.factoryApiUrl || process.env.SPINLOOP_FACTORY_API_URL || '').replace(/\/+$/, '');
-  if (!base) throw new Error('no factory API URL is configured');
+  const base = factoryAPIBase(input);
   const url = base + '/v1/attempts/' + encodeURIComponent(input.attemptId) + '/completion';
-  const body = JSON.stringify({ attemptId: input.attemptId, claim: input.claim, status, result, logLocation });
+  const body = JSON.stringify({ attemptId: input.attemptId, claim: input.claim, status, result, logLocation,
+    ...(status === 'failed' ? { error: result } : {}) });
+  let token = credential;
+  const deadline = Date.now() + 240_000;
+  const deadlineSignal = AbortSignal.timeout(240_000);
   for (let attempt = 0; ; attempt += 1) {
-    let response: Response;
+    if (Date.now() >= deadline) throw new Error('factory API completion retry deadline exceeded');
+    let response: Response | undefined;
     try {
+      // Secret resolution is inside the retry path too: an initial Secrets
+      // Manager failure must not bypass recovery or lose the completion.
+      if (!token) token = await withinSignal(factoryApiCredential(input, deadlineSignal), deadlineSignal);
       response = await fetch(url, {
         method: 'POST',
         headers: {
@@ -390,21 +522,25 @@ export async function completeAttempt(
           'idempotency-key': input.attemptId,
         },
         body,
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.any([deadlineSignal, AbortSignal.timeout(10_000)]),
       });
-    } catch {
-      // Keep the same body and idempotency key while the factory is unavailable.
-      // The heartbeat remains active until this background task reaches finally.
-      await new Promise((resolve) => setTimeout(resolve, Math.min(250 * 2 ** Math.min(attempt, 6), 5000)));
-      continue;
+    } catch (error) {
+      if (permanentSecretError(error)) throw new Error('factory API credential resolution failed permanently');
+      // Network, timeout and transient secret-read failures retry until the
+      // same deadline. The request body and idempotency key never change.
     }
-    if (response.status === 200 || response.status === 202) return;
-    // Authentication, stale-attempt and unknown-attempt responses are not
-    // transient. Do not retry them or include the response body in an error.
-    if ([400, 401, 403, 404, 409].includes(response.status)) {
-      throw new Error('factory API refused completion (' + response.status + ')');
+    if (response) {
+      if (response.status === 200 || response.status === 202) return;
+      // Authentication, stale-attempt and other permanent client responses are
+      // not transient. Do not retry them or include the response body.
+      if (response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status)) {
+        throw new Error('factory API refused completion (' + response.status + ')');
+      }
     }
-    await new Promise((resolve) => setTimeout(resolve, Math.min(250 * 2 ** Math.min(attempt, 6), 5000)));
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error('factory API completion retry deadline exceeded');
+    const backoff = Math.min(250 * 2 ** Math.min(attempt, 6), 5000);
+    await new Promise((resolve) => setTimeout(resolve, Math.min(backoff, remaining)));
   }
 }
 `
@@ -415,7 +551,7 @@ const mainTS = `// spinloop-managed by spinloop runtime deploy.
 import { createServer } from 'node:http';
 import { z } from 'zod';
 import { runAgent } from './agent.js';
-import { completeAttempt, factoryApiCredential, heartbeatAttempt, writeAttemptLog } from './completion.js';
+import { clearFactoryApiCredential, completeAttempt, factoryApiCredential, heartbeatAttempt, writeAttemptLog } from './completion.js';
 import { prepareWorkspace, type PreparedWorkspace } from './workspace.js';
 import type { AttemptInput } from './types.js';
 
@@ -425,7 +561,7 @@ const invocationSchema = z.object({
   prompt: z.string().min(1),
   factoryApiUrl: z.string().url().optional(),
   factoryApiSecretArn: z.string().min(1),
-  itemId: z.string().optional(),
+  itemId: z.string().min(1).refine((id) => id !== '.' && id !== '..' && !id.includes('/') && !id.includes('\\')).optional(),
   logKey: z.string().min(1).optional(),
   sessionId: z.string().optional(),
   workspaceBucket: z.string().optional(),
@@ -438,14 +574,16 @@ const invocationSchema = z.object({
   timeoutSeconds: z.number().int().positive().optional(),
 }).passthrough();
 
-const activeAttempts = new Map<string, number>();
+// AgentCore can retry an invocation after a lost response. The active guard
+// suppresses only the same active attempt identity; it never suppresses a retry
+// after a failed delivery. Durable attempt state is authoritative across
+// runtime processes and after completion.
+const activeAttempts = new Map<string, { identity: string }>();
 let lastHealth = 'Healthy';
 let lastHealthUpdate = 0;
 
 function healthPayload(): Record<string, unknown> {
-  let busy = 0;
-  for (const count of activeAttempts.values()) busy += count;
-  const status = busy > 0 ? 'HealthyBusy' : 'Healthy';
+  const status = activeAttempts.size > 0 ? 'HealthyBusy' : 'Healthy';
   const payload: Record<string, unknown> = { status };
   let changed = false;
   if (status !== lastHealth) {
@@ -457,15 +595,13 @@ function healthPayload(): Record<string, unknown> {
   return payload;
 }
 
-function addAsyncTask(attemptId: string): void {
-  activeAttempts.set(attemptId, (activeAttempts.get(attemptId) ?? 0) + 1);
+function addAsyncTask(attemptId: string, identity: string): void {
+  activeAttempts.set(attemptId, { identity });
   healthPayload();
 }
 
 function completeAsyncTask(attemptId: string): void {
-  const count = activeAttempts.get(attemptId) ?? 0;
-  if (count <= 1) activeAttempts.delete(attemptId);
-  else activeAttempts.set(attemptId, count - 1);
+  activeAttempts.delete(attemptId);
   healthPayload();
 }
 
@@ -514,11 +650,19 @@ async function runAttempt(input: AttemptInput): Promise<void> {
     // The agent can still produce a transcript; completion will retry the read.
   }
   let workspace: PreparedWorkspace | undefined;
-  const heartbeat = (): void => {
-    void heartbeatAttempt(input, credential).catch(() => undefined);
+  let heartbeatPromise: Promise<void> | undefined;
+  const heartbeat = (): Promise<void> => {
+    if (!heartbeatPromise) {
+      heartbeatPromise = heartbeatAttempt(input, credential).finally(() => {
+        heartbeatPromise = undefined;
+      });
+    }
+    return heartbeatPromise;
   };
-  heartbeat();
-  const heartbeatTimer = setInterval(heartbeat, 30_000);
+  void heartbeat().catch(() => undefined);
+  const heartbeatTimer = setInterval(() => {
+    void heartbeat().catch(() => undefined);
+  }, 30_000);
   try {
     let outcome: { result: string; transcript: string };
     try {
@@ -529,22 +673,36 @@ async function runAttempt(input: AttemptInput): Promise<void> {
       await failAttempt(input, error, credential);
       return;
     }
-    let logLocation: string;
+    let stagedLocation: string;
     try {
-      // Write the durable final transcript before committing the workspace. If
-      // this write fails, the attempt fails without publishing partial changes.
-      logLocation = await writeAttemptLog(input, 'succeeded', outcome.transcript, outcome.result);
+      // Revalidate the durable claim before publishing any workspace state.
+      await heartbeat();
+      // A staged transcript is not recovery evidence of a completed commit.
+      stagedLocation = await writeAttemptLog(input, 'staged', outcome.transcript, outcome.result);
+      // Check again immediately before the upload; an abort or expired claim
+      // then fails the attempt without syncing partial work.
+      await heartbeat();
     } catch (error) {
       await failAttempt(input, error, credential);
       return;
     }
     try {
-      // A clean agent result and its transcript are the workspace commit
-      // boundary. A sync failure leaves the last good snapshot in place.
       await workspace.sync();
-    } catch (error) {
-      await failAttempt(input, error, credential);
+    } catch {
+      // S3 does not make an upload and an abort one distributed transaction.
+      // The outcome is ambiguous once upload starts; never turn it into a
+      // an ordinary failed completion that could hide a committed workspace.
+      // Leave the durable attempt for factory recovery/reconciliation.
       return;
+    }
+    let logLocation = stagedLocation;
+    try {
+      // Only this post-commit transcript carries workspaceCommitted:true and
+      // can be used by factory recovery as a successful final result.
+      logLocation = await writeAttemptLog(input, 'succeeded', outcome.transcript, outcome.result);
+    } catch {
+      // The staged location still names the same attempt/result. Completion
+      // below is idempotent; do not misreport the committed workspace as failed.
     }
     try {
       await completeAttempt(input, 'succeeded', outcome.result, logLocation, credential);
@@ -554,8 +712,14 @@ async function runAttempt(input: AttemptInput): Promise<void> {
     }
   } finally {
     clearInterval(heartbeatTimer);
-    if (workspace) await workspace.cleanup();
-    completeAsyncTask(input.attemptId);
+    const pendingHeartbeat = heartbeatPromise;
+    if (pendingHeartbeat) await pendingHeartbeat.catch(() => undefined);
+    try {
+      if (workspace) await workspace.cleanup();
+    } finally {
+      clearFactoryApiCredential(input.attemptId);
+      completeAsyncTask(input.attemptId);
+    }
   }
 }
 
@@ -582,7 +746,18 @@ async function handleRequest(req: import('node:http').IncomingMessage, res: impo
     sendJson(res, 400, { error: 'invalid invocation' });
     return;
   }
-  addAsyncTask(input.attemptId);
+  const active = activeAttempts.get(input.attemptId);
+  if (active) {
+    if (active.identity !== body) {
+      sendJson(res, 409, { error: 'attempt identity conflict' });
+      return;
+    }
+    // Acknowledge only the identical active invocation. A different claim or
+    // payload is never treated as a duplicate.
+    sendJson(res, 202, { status: 'accepted', attemptId: input.attemptId, duplicate: true });
+    return;
+  }
+  addAsyncTask(input.attemptId, body);
   sendJson(res, 202, { status: 'accepted', attemptId: input.attemptId });
   // Start only after the acceptance response has been handed to the runtime.
   setImmediate(() => {
@@ -616,13 +791,13 @@ const packageJSONTemplate = `{
     "start": "tsx main.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.900.0",
-    "@aws-sdk/client-secrets-manager": "^3.900.0",
+    "@aws-sdk/client-s3": "^3.1078.0",
+    "@aws-sdk/client-secrets-manager": "^3.1078.0",
     "@strands-agents/sdk": "^1.30.0",
-    "openai": "^6.7.0",
+    "openai": "^6.45.0",
     "tar": "^7.4.3",
     "tsx": "^4.19.0",
-    "zod": "^4.4.3"
+    "zod": "^4.5.4"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

@@ -70,7 +70,9 @@ factory's other backends; the custom runtime carries its own remote configuratio
    `spinloop/runtime/<runtime>/factory-api` through the AWS SDK. Only their ARNs
    are supplied to the runtime; tokens and secret values are not logged or
    persisted in project files. A redeploy reuses the recorded factory API secret
-   so active attempts keep their credential derivation key.
+   and, when the current configuration omits the URL, the recorded factory API
+   URL so active attempts keep their credential derivation key and completion
+   endpoint.
 4. Writes a scoped policy document and, on first deployment, runs
    `agentcore add runtime --language typescript --protocol HTTP --platform-version V2`.
    On redeploy it reconciles the existing runtime entry while preserving unrelated
@@ -92,13 +94,18 @@ The generated application contains real TypeScript code, not a placeholder:
 - The agent uses the fleet gateway through `OpenAIModel` and refreshes its token
   from Secrets Manager. S3 workspace tools read and write attempt files.
 - The completion client writes transcript/result objects to S3 and calls
-  `POST /v1/attempts/{attemptID}/completion`. It retries the same body and
-  idempotency key after transient failures. While the agent runs it also extends
-  the durable claim through `POST /v1/attempts/{attemptID}/heartbeat`; heartbeat
-  and completion use the same attempt-scoped credential. The runtime has no
-  DynamoDB client.
+  `POST /v1/attempts/{attemptID}/completion`. A staged transcript is written
+  before the workspace upload; only the post-upload transcript marked
+  `workspaceCommitted: true` is final recovery evidence. Once an upload starts,
+  an ambiguous S3 outcome is not reported as an ordinary failed attempt; the
+  factory's abort/removal fences remain authoritative and recovery reconciles
+  the attempt. The client retries the same body and idempotency key after
+  transient failures within a bounded deadline. While the agent runs it also
+  extends the durable claim through
+  `POST /v1/attempts/{attemptID}/heartbeat`; heartbeat and completion use the
+  same attempt-scoped credential. The runtime has no DynamoDB client.
 
-The runtime execution policy grants only the required S3 object/list operations
+The runtime execution policy grants only the required S3 object operations
 and `secretsmanager:GetSecretValue` on the gateway and factory API secrets. It
 grants no direct DynamoDB state-table permission. Factory API and fleet gateway HTTP calls use
 their bearer credentials; spinloop does not invent broad IAM invoke permissions
@@ -131,12 +138,14 @@ credential is written to the project, deployment package, or invocation payload.
 }
 ```
 
-The optional bucket, prefix, and limit fields default to the values recorded at
-deployment. Completion is durable factory state, not the `/invocations` response
-or the `/ping` health state. The final S3 transcript includes its exact
-`logLocation`; if the completion response or runtime process is lost, factory
-recovery can submit that result without invoking the agent again. An ambiguous
-invocation is watched until its claim lease expires rather than assumed dead.
+The optional bucket, prefix, exclusion and limit fields default to the values
+recorded at deployment. Completion is durable factory state, not the
+`/invocations` response or the `/ping` health state. The final S3 transcript
+includes its exact `logLocation`; a staged or uncommitted transcript is not a
+successful recovery result. If the completion response or runtime process is
+lost, factory recovery can submit the final result without invoking the agent
+again. An ambiguous invocation is watched until its claim lease expires rather
+than assumed dead.
 
 ## Deployment metadata
 
@@ -160,7 +169,8 @@ contains no credential values:
     "bucket": "my-workspaces",
     "prefix": "workspaces",
     "logsBucket": "my-logs",
-    "logsPrefix": "logs"
+    "logsPrefix": "logs",
+    "excludes": ["node_modules", ".venv"]
   },
   "maxIterations": 25,
   "maxTokens": 4096,

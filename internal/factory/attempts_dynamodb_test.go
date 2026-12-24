@@ -2,6 +2,7 @@ package factory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,6 +10,21 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
+
+type staleAttemptReadTable struct {
+	*hostedMemTable
+	kind  string
+	stale map[string]types.AttributeValue
+}
+
+func (t *staleAttemptReadTable) get(ctx context.Context, ns, kind string) (map[string]types.AttributeValue, bool, error) {
+	if kind == t.kind && t.stale != nil {
+		row := t.stale
+		t.stale = nil
+		return row, true, nil
+	}
+	return t.hostedMemTable.get(ctx, ns, kind)
+}
 
 func newAttemptTestStore(t *testing.T, item Item, workflows map[string][]WorkflowStep) (*hostedMemTable, *DynamoAttemptStore) {
 	t.Helper()
@@ -72,6 +88,113 @@ func TestDynamoAttemptBeginAndCompletionAreDurableAndIdempotent(t *testing.T) {
 	}
 }
 
+func TestDynamoAttemptInvocationUpdatesUseThePreviousRecordVersion(t *testing.T) {
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	_, store := newAttemptTestStore(t, item, nil)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	store.now = func() time.Time { return now }
+	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	if err := store.MarkAttemptInvoking(context.Background(), attempt.AttemptID, attempt.ClaimID); err != nil {
+		t.Fatalf("recording invocation: %v", err)
+	}
+	now = now.Add(time.Second)
+	if err := store.MarkAttemptAccepted(context.Background(), attempt.AttemptID, attempt.ClaimID); err != nil {
+		t.Fatalf("recording acceptance: %v", err)
+	}
+	record, err := store.GetAttempt(context.Background(), attempt.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.InvocationState != AttemptInvocationAccepted {
+		t.Fatalf("invocation state = %q, want %q", record.InvocationState, AttemptInvocationAccepted)
+	}
+}
+
+func TestDynamoAttemptAdmissionReplayReusesTheSameClaim(t *testing.T) {
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	_, store := newAttemptTestStore(t, item, nil)
+	req := AttemptRequest{Item: item, Launch: item, SessionID: "session-replay"}
+	first, err := store.BeginAttempt(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := store.BeginAttempt(context.Background(), req)
+	if err != nil {
+		t.Fatalf("replaying admission: %v", err)
+	}
+	if !replayed.Reused || replayed.AttemptID != first.AttemptID || replayed.ClaimID != first.ClaimID || replayed.Credential != first.Credential {
+		t.Fatalf("replayed attempt = %+v, first = %+v", replayed, first)
+	}
+	changed := req
+	changed.Item.Instructions = "different work"
+	changed.Launch = changed.Item
+	if _, err := store.BeginAttempt(context.Background(), changed); err == nil {
+		t.Fatal("a reused session admitted different work")
+	}
+}
+
+func TestDynamoAttemptInvocationRevisionRejectsStaleWriter(t *testing.T) {
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	tbl, store := newAttemptTestStore(t, item, nil)
+	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, found, err := tbl.get(context.Background(), "ns", dynamoRowAttempt+attempt.AttemptID)
+	if err != nil || !found {
+		t.Fatalf("reading the initial attempt: %v, found=%v", err, found)
+	}
+	if err := store.MarkAttemptInvoking(context.Background(), attempt.AttemptID, attempt.ClaimID); err != nil {
+		t.Fatal(err)
+	}
+	store.tbl = &staleAttemptReadTable{hostedMemTable: tbl, kind: dynamoRowAttempt + attempt.AttemptID, stale: stale}
+	if err := store.MarkAttemptAccepted(context.Background(), attempt.AttemptID, attempt.ClaimID); err == nil {
+		t.Fatal("a stale invocation writer overwrote the newer revision")
+	}
+	record, err := store.GetAttempt(context.Background(), attempt.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.InvocationState != AttemptInvocationInvoking || record.Revision != 2 {
+		t.Fatalf("stale writer changed the record: %+v", record)
+	}
+}
+
+func TestDynamoAttemptExpiredRecoveryLosesToHeartbeat(t *testing.T) {
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	tbl, store := newAttemptTestStore(t, item, nil)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	store.now = func() time.Time { return now }
+	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, found, err := tbl.get(context.Background(), "ns", dynamoRowAttempt+attempt.AttemptID)
+	if err != nil || !found {
+		t.Fatalf("reading initial attempt: %v, found=%v", err, found)
+	}
+	now = now.Add(AttemptClaimLease - time.Second)
+	if err := store.HeartbeatAttempt(context.Background(), attempt.AttemptID, attempt.ClaimID, attempt.Credential); err != nil {
+		t.Fatalf("renewing the claim: %v", err)
+	}
+	now = now.Add(time.Second)
+	store.tbl = &staleAttemptReadTable{hostedMemTable: tbl, kind: dynamoRowAttempt + attempt.AttemptID, stale: stale}
+	if err := store.FailExpiredAttempt(context.Background(), attempt.AttemptID, attempt.ClaimID, errors.New("expired")); err == nil {
+		t.Fatal("stale expiry recovery failed a renewed claim")
+	}
+	record, err := store.GetAttempt(context.Background(), attempt.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Status != AttemptStatusActive || record.Revision != 2 {
+		t.Fatalf("renewed claim was changed by recovery: %+v", record)
+	}
+}
+
 func TestDynamoAttemptCompletionRejectsUnknownStaleAndWrongClaim(t *testing.T) {
 	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
 	_, store := newAttemptTestStore(t, item, nil)
@@ -108,6 +231,27 @@ func TestDynamoAttemptAbortFencesLateCompletion(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "abort") {
 		t.Fatalf("late completion error = %v", err)
+	}
+}
+
+func TestDynamoAttemptAbortDoesNotAcceptCompletedAttempt(t *testing.T) {
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	_, store := newAttemptTestStore(t, item, nil)
+	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CompleteAttempt(context.Background(), attempt.AttemptID, attempt.Credential, AttemptCompletion{
+		ClaimID: attempt.ClaimID, Status: "done", Result: "finished",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AbortAttempt(context.Background(), item.ID, attempt.AttemptID, attempt.ClaimID); err == nil {
+		t.Fatal("a completed attempt was successfully aborted")
+	}
+	record, err := store.GetAttempt(context.Background(), attempt.AttemptID)
+	if err != nil || record.Status != AttemptStatusDone {
+		t.Fatalf("completed attempt changed state: %+v, %v", record, err)
 	}
 }
 
@@ -214,6 +358,38 @@ func TestDynamoAttemptDuplicateCompletionIsFencedByReplacement(t *testing.T) {
 	}
 }
 
+func TestDynamoAttemptDuplicateCompletionIgnoresControlIntents(t *testing.T) {
+	for _, operation := range []string{OutboxOperationPriority, OutboxOperationAbort} {
+		t.Run(operation, func(t *testing.T) {
+			item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+			tbl, store := newAttemptTestStore(t, item, nil)
+			attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
+			if err != nil {
+				t.Fatal(err)
+			}
+			completion := AttemptCompletion{ClaimID: attempt.ClaimID, Status: "done", Result: "finished"}
+			if _, err := store.CompleteAttempt(context.Background(), attempt.AttemptID, attempt.Credential, completion); err != nil {
+				t.Fatal(err)
+			}
+			intent := DispatchIntent{
+				Version: 1, Namespace: "ns", ItemID: item.ID, AttemptID: "control-" + operation,
+				TargetAttemptID: attempt.AttemptID, Operation: operation, Dispatch: operation == OutboxOperationAbort,
+				Item: dispatchItemFromItem(item), CreatedAt: store.timestamp(),
+			}
+			attrs, err := durableIntentRow(intent, OutboxStatusPending)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tbl.put(context.Background(), "ns", dynamoRowOutbox+intent.AttemptID, attrs); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.CompleteAttempt(context.Background(), attempt.AttemptID, attempt.Credential, completion); err != nil {
+				t.Fatalf("duplicate completion was fenced by %s intent: %v", operation, err)
+			}
+		})
+	}
+}
+
 func TestDynamoAttemptCustomLogLocationIsReadExactly(t *testing.T) {
 	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
@@ -249,7 +425,14 @@ func TestDynamoAttemptRecoversFinalTranscriptWithoutDuplicateCompletion(t *testi
 	}
 	objects := store.objects.(*memObjects)
 	location := "s3://logs/final.json"
-	body := fmt.Sprintf(`{"attemptId":%q,"claim":%q,"status":"succeeded","result":"finished","logLocation":%q}`, attempt.AttemptID, attempt.ClaimID, location)
+	body := fmt.Sprintf(`{"attemptId":%q,"claim":%q,"status":"succeeded","result":"finished","workspaceCommitted":true,"logLocation":%q}`, attempt.AttemptID, attempt.ClaimID, location)
+	staged := strings.Replace(body, `"status":"succeeded"`, `"status":"staged"`, 1)
+	if err := objects.put(context.Background(), attempt.LogKey, staged); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := store.RecoverAttempt(context.Background(), attempt.AttemptRecord); err != nil || ok {
+		t.Fatalf("staged transcript was accepted as completion: ok=%v err=%v", ok, err)
+	}
 	if err := objects.put(context.Background(), attempt.LogKey, body); err != nil {
 		t.Fatal(err)
 	}
@@ -266,6 +449,34 @@ func TestDynamoAttemptRecoversFinalTranscriptWithoutDuplicateCompletion(t *testi
 	again, ok, err := store.RecoverAttempt(context.Background(), recovered)
 	if err != nil || ok || again.Status != AttemptStatusDone {
 		t.Fatalf("terminal recovery repeated a transition: %+v, %v, %v", again, ok, err)
+	}
+}
+
+func TestDynamoAttemptRecoveryRequiresIdentityAndCommittedSuccess(t *testing.T) {
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	_, store := newAttemptTestStore(t, item, nil)
+	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects := store.objects.(*memObjects)
+	base := fmt.Sprintf(`{"attemptId":%q,"claim":%q,"status":"succeeded","result":"finished","workspaceCommitted":true,"logLocation":"s3://logs/final.json"}`, attempt.AttemptID, attempt.ClaimID)
+	missingIdentity := strings.Replace(base, `"attemptId":`+fmt.Sprintf("%q", attempt.AttemptID)+`,`, ``, 1)
+	if err := objects.put(context.Background(), attempt.LogKey, missingIdentity); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := store.RecoverAttempt(context.Background(), attempt.AttemptRecord); err == nil || ok {
+		t.Fatalf("transcript without attempt identity was accepted: ok=%v err=%v", ok, err)
+	}
+	for _, status := range []string{"done", "completed"} {
+		body := strings.Replace(base, `"status":"succeeded"`, `"status":"`+status+`"`, 1)
+		body = strings.Replace(body, `"workspaceCommitted":true`, `"workspaceCommitted":false`, 1)
+		if err := objects.put(context.Background(), attempt.LogKey, body); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := store.RecoverAttempt(context.Background(), attempt.AttemptRecord); err != nil || ok {
+			t.Fatalf("uncommitted %s transcript was accepted: ok=%v err=%v", status, ok, err)
+		}
 	}
 }
 

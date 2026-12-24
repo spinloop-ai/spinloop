@@ -17,6 +17,11 @@ type AttemptLauncher interface {
 	LaunchAttempt(item Item, logPath string, attempt Attempt) (Child, string, error)
 }
 
+type attemptFenceError struct{ err error }
+
+func (e *attemptFenceError) Error() string { return e.err.Error() }
+func (e *attemptFenceError) Unwrap() error { return e.err }
+
 func supportsAttemptLauncher(dispatch Launcher) bool {
 	if capable, ok := dispatch.(interface{ AttemptCapable() bool }); ok {
 		return capable.AttemptCapable()
@@ -92,6 +97,13 @@ func (w *WorkList) resumeAttempts() error {
 	if err != nil {
 		return err
 	}
+	seenItems := make(map[string]string, len(active))
+	for _, record := range active {
+		if previous, exists := seenItems[record.ItemID]; exists {
+			return fmt.Errorf("item %s has multiple active attempts %s and %s; refusing to choose one", record.ItemID, previous, record.AttemptID)
+		}
+		seenItems[record.ItemID] = record.AttemptID
+	}
 	for _, record := range active {
 		// A final transcript is evidence that the agent finished even when its
 		// completion response or process did not survive. Finish that delivery
@@ -103,9 +115,44 @@ func (w *WorkList) resumeAttempts() error {
 			}
 			if recovered {
 				w.mu.Lock()
-				if current, ok := w.records[record.ItemID]; ok && current.AttemptID == record.AttemptID {
-					w.records[record.ItemID] = latest.State
+				item, carries := w.itemByIDLocked(record.ItemID)
+				st, recorded := w.records[record.ItemID]
+				if !carries || !recorded || st.State != StateRunning || st.AttemptID != record.AttemptID || st.ClaimID != record.ClaimID {
+					w.mu.Unlock()
+					return fmt.Errorf("recovered attempt %s does not match item %s state", record.AttemptID, record.ItemID)
 				}
+				var stepDef WorkflowStep
+				if record.Step != "" {
+					foundStep := false
+					for _, candidate := range w.workflows[item.Workflow] {
+						if candidate.Name == record.Step {
+							stepDef = candidate
+							foundStep = true
+							break
+						}
+					}
+					if !foundStep {
+						w.mu.Unlock()
+						return fmt.Errorf("recovered attempt %s names undefined workflow step %q", record.AttemptID, record.Step)
+					}
+				}
+				fl := &flight{item: item, attempt: &Attempt{AttemptRecord: record}, stepDef: stepDef, recovered: true}
+				w.inflight[record.ItemID] = fl
+				w.mu.Unlock()
+				// Use the ordinary completion path so a recovered workflow step is
+				// appended to the canonical log and the item copy is rewritten. The
+				// durable record is already terminal; this only rebuilds the local
+				// WorkList view and its log assembly.
+				w.finish(result{id: record.ItemID, flight: fl, err: AttemptError(latest)})
+				w.mu.Lock()
+				if fl.stepDef.Name != "" {
+					if _, running := w.inflight[record.ItemID]; !running {
+						if current, ok := w.records[record.ItemID]; ok && current.AttemptID == record.AttemptID {
+							w.records[record.ItemID] = latest.State
+						}
+					}
+				}
+				w.rewriteItemCopyLocked(item)
 				w.mu.Unlock()
 				continue
 			}
@@ -119,7 +166,7 @@ func (w *WorkList) resumeAttempts() error {
 			w.mu.Unlock()
 			return fmt.Errorf("active attempt %s names item %s, which is no longer in the backlog; refusing to hide it or admit a replacement", record.AttemptID, record.ItemID)
 		}
-		if !recorded || st.State != StateRunning || st.AttemptID != record.AttemptID {
+		if !recorded || st.State != StateRunning || st.AttemptID != record.AttemptID || st.ClaimID != record.ClaimID {
 			w.mu.Unlock()
 			return fmt.Errorf("active attempt %s for item %s does not match the recovered item state; refusing to admit a replacement", record.AttemptID, record.ItemID)
 		}
@@ -146,11 +193,7 @@ func (w *WorkList) resumeAttempts() error {
 			if expired {
 				reason = "the attempt claim expired before completion"
 			}
-			fencer, ok := w.attempts.(AttemptFencer)
-			if !ok {
-				return fmt.Errorf("attempt %s needs recovery but the attempt store cannot fence it", record.AttemptID)
-			}
-			if err := fencer.FailAttempt(context.Background(), record.AttemptID, record.ClaimID, errors.New(reason)); err != nil {
+			if err := fenceRecoveredAttempt(context.Background(), w.attempts, record, errors.New(reason), expired); err != nil {
 				latest, getErr := w.attempts.GetAttempt(context.Background(), record.AttemptID)
 				if getErr != nil || !IsAttemptTerminal(latest.Status) {
 					return fmt.Errorf("recovering attempt %s: %v", record.AttemptID, err)
@@ -175,7 +218,7 @@ func (w *WorkList) resumeAttempts() error {
 			w.mu.Unlock()
 			return fmt.Errorf("active attempt %s changed during recovery and its item disappeared", record.AttemptID)
 		}
-		if !recorded || st.State != StateRunning || st.AttemptID != record.AttemptID {
+		if !recorded || st.State != StateRunning || st.AttemptID != record.AttemptID || st.ClaimID != record.ClaimID {
 			w.mu.Unlock()
 			return fmt.Errorf("active attempt %s changed during recovery; refusing to admit a replacement", record.AttemptID)
 		}
@@ -185,11 +228,17 @@ func (w *WorkList) resumeAttempts() error {
 		}
 		var stepDef WorkflowStep
 		if record.Step != "" {
+			foundStep := false
 			for _, candidate := range w.workflows[item.Workflow] {
 				if candidate.Name == record.Step {
 					stepDef = candidate
+					foundStep = true
 					break
 				}
+			}
+			if !foundStep {
+				w.mu.Unlock()
+				return fmt.Errorf("active attempt %s names workflow step %q, which is no longer defined for item %s", record.AttemptID, record.Step, record.ItemID)
 			}
 		}
 		attempt := Attempt{AttemptRecord: record}
@@ -200,7 +249,7 @@ func (w *WorkList) resumeAttempts() error {
 		go func(id string, f *flight) {
 			err := f.child.Wait()
 			close(f.done)
-			w.results <- result{id: id, err: err}
+			w.results <- result{id: id, flight: f, err: err}
 		}(record.ItemID, fl)
 	}
 	return nil
@@ -229,7 +278,9 @@ func (w *WorkList) launchAttempt(item, launchItem Item, stepDef WorkflowStep, st
 	child, returnedSession, err := launcher.LaunchAttempt(launchItem, logPath, attempt)
 	if err != nil {
 		if fencer, ok := w.attempts.(AttemptFencer); ok {
-			_ = fencer.FailAttempt(context.Background(), attempt.AttemptID, attempt.ClaimID, err)
+			if fenceErr := fencer.FailAttempt(context.Background(), attempt.AttemptID, attempt.ClaimID, err); fenceErr != nil {
+				return nil, "", &attempt, &attemptFenceError{err: fmt.Errorf("launch failed (%v), but the durable attempt could not be fenced: %v", err, fenceErr)}
+			}
 		}
 		return nil, "", &attempt, err
 	}
@@ -237,6 +288,21 @@ func (w *WorkList) launchAttempt(item, launchItem Item, stepDef WorkflowStep, st
 		returnedSession = attempt.SessionID
 	}
 	return child, returnedSession, &attempt, nil
+}
+
+// fenceRecoveredAttempt uses the expiry-aware fence when recovery decided that
+// a claim expired. Other stores retain the ordinary factory-side failure path.
+func fenceRecoveredAttempt(ctx context.Context, store AttemptStore, record AttemptRecord, runErr error, expired bool) error {
+	if expired {
+		if fencer, ok := store.(AttemptExpiryFencer); ok {
+			return fencer.FailExpiredAttempt(ctx, record.AttemptID, record.ClaimID, runErr)
+		}
+	}
+	fencer, ok := store.(AttemptFencer)
+	if !ok {
+		return fmt.Errorf("attempt %s needs recovery but the attempt store cannot fence it", record.AttemptID)
+	}
+	return fencer.FailAttempt(ctx, record.AttemptID, record.ClaimID, runErr)
 }
 
 // fenceAttempt writes the durable abort fence before WorkList removes its

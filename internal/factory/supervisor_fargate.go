@@ -1003,6 +1003,10 @@ type hostedFargateRun struct {
 	// Hosted Fargate runs leave it nil and retain their original transaction.
 	attemptRecord *AttemptRecord
 	completion    *AttemptCompletion
+	// expectedAttemptRevision and expectedClaimExpiry are set only by the
+	// factory's conditional attempt completion/fencing path.
+	expectedAttemptRevision *int64
+	expectedClaimExpiry     string
 }
 
 // hostedNextDispatch builds the next durable dispatch without writing it.
@@ -1433,6 +1437,16 @@ func finishHostedFargateRun(ctx context.Context, tx dynamoTransactor, run *hoste
 			values: map[string]types.AttributeValue{
 				":active": sAttr(AttemptStatusActive), ":claim": sAttr(run.claimID),
 			},
+		}
+		if run.expectedAttemptRevision != nil {
+			attemptWrite.condition += " AND (attribute_not_exists(#revision) OR #revision = :revision)"
+			attemptWrite.names["#revision"] = "revision"
+			attemptWrite.values[":revision"] = nAttr(*run.expectedAttemptRevision)
+		}
+		if run.expectedClaimExpiry != "" {
+			attemptWrite.condition += " AND #expiry = :expiry"
+			attemptWrite.names["#expiry"] = "claimExpiresAt"
+			attemptWrite.values[":expiry"] = sAttr(run.expectedClaimExpiry)
 		}
 		writes = append(writes, attemptWrite)
 	}

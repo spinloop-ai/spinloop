@@ -123,9 +123,13 @@ func (m *s3LogStore) fetchKey(ctx context.Context, key string) (string, bool, er
 		return "", false, fmt.Errorf("reading the kept log %s from bucket %s: %v", key, m.bucket, err)
 	}
 	defer out.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(out.Body, 64<<20))
+	const maxLogBytes = 64 << 20
+	data, err := io.ReadAll(io.LimitReader(out.Body, maxLogBytes+1))
 	if err != nil {
 		return "", false, fmt.Errorf("reading the kept log %s from bucket %s: %v", key, m.bucket, err)
+	}
+	if len(data) > maxLogBytes {
+		return "", false, fmt.Errorf("the kept log %s exceeds the %d-byte read limit", key, maxLogBytes)
 	}
 	return string(data), true, nil
 }

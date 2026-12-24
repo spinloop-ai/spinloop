@@ -3,6 +3,7 @@ package factory
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -22,9 +23,10 @@ func TestWorkspaceDecoratorDoesNotMakeOrdinaryBackendsAsynchronous(t *testing.T)
 }
 
 type fakeAttemptLauncher struct {
-	store    *MemoryAttemptStore
-	launches int
-	attempts []Attempt
+	store     *MemoryAttemptStore
+	launches  int
+	attempts  []Attempt
+	launchErr error
 }
 
 func (f *fakeAttemptLauncher) Launch(Item, string) (Child, string, error) {
@@ -34,6 +36,9 @@ func (f *fakeAttemptLauncher) Launch(Item, string) (Child, string, error) {
 func (f *fakeAttemptLauncher) LaunchAttempt(_ Item, _ string, attempt Attempt) (Child, string, error) {
 	f.launches++
 	f.attempts = append(f.attempts, attempt)
+	if f.launchErr != nil {
+		return nil, "", f.launchErr
+	}
 	return newAgentcoreAttemptChild(attempt.AttemptRecord, f.store), attempt.SessionID, nil
 }
 
@@ -80,6 +85,69 @@ type failingAbortAttemptStore struct {
 
 func (f *failingAbortAttemptStore) AbortAttempt(context.Context, string, string, string) error {
 	return errors.New("injected abort fence failure")
+}
+
+type failingFailAttemptStore struct {
+	*MemoryAttemptStore
+}
+
+func (f *failingFailAttemptStore) FailAttempt(context.Context, string, string, error) error {
+	return errors.New("injected completion fence failure")
+}
+
+type recoveredAttemptStore struct {
+	*MemoryAttemptStore
+	active AttemptRecord
+	latest AttemptRecord
+	body   string
+}
+
+func (s *recoveredAttemptStore) ActiveAttempts(context.Context) ([]AttemptRecord, error) {
+	return []AttemptRecord{s.active}, nil
+}
+
+func (s *recoveredAttemptStore) GetAttempt(context.Context, string) (AttemptRecord, error) {
+	return s.latest, nil
+}
+
+func (s *recoveredAttemptStore) RecoverAttempt(context.Context, AttemptRecord) (AttemptRecord, bool, error) {
+	return s.latest, true, nil
+}
+
+func (s *recoveredAttemptStore) ReadAttemptLog(context.Context, AttemptRecord) (string, bool, error) {
+	return s.body, true, nil
+}
+
+type selectiveAbortAttemptStore struct {
+	*MemoryAttemptStore
+	failItem string
+}
+
+func (s *selectiveAbortAttemptStore) AbortAttempt(ctx context.Context, itemID, attemptID, claimID string) error {
+	if itemID == s.failItem {
+		return errors.New("injected selective abort fence failure")
+	}
+	return s.MemoryAttemptStore.AbortAttempt(ctx, itemID, attemptID, claimID)
+}
+
+func TestMemoryAttemptStoreFencesAdmissionAndTerminalFailure(t *testing.T) {
+	attempts := NewMemoryAttemptStore()
+	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	first, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "second"}); err == nil {
+		t.Fatal("a second active attempt was admitted")
+	}
+	if _, err := attempts.CompleteAttempt(context.Background(), first.AttemptID, first.Credential, AttemptCompletion{
+		ClaimID: first.ClaimID, Status: "done", Result: "finished",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := attempts.FailAttempt(context.Background(), first.AttemptID, first.ClaimID, errors.New("different terminal outcome")); err == nil {
+		t.Fatal("a terminal attempt accepted a different failure")
+	}
 }
 
 func TestWorkListRecoveryFailsUnconfirmedAttemptWithoutLaunch(t *testing.T) {
@@ -193,6 +261,92 @@ func TestWorkListDetachKeepsFlightWhenAbortFenceFails(t *testing.T) {
 	}
 }
 
+func TestWorkListWatchesAttemptWhenLaunchFencingFails(t *testing.T) {
+	path := writeItems(t, itemsFile(itemSpec{id: "a", instr: "do", dir: t.TempDir()}))
+	store := newMemStore(t)
+	attempts := &failingFailAttemptStore{MemoryAttemptStore: NewMemoryAttemptStore()}
+	launcher := &fakeAttemptLauncher{store: attempts.MemoryAttemptStore, launchErr: errors.New("injected invocation failure")}
+	wl, err := NewWorkList(&fileBacklog{path: path}, store, launcher, "http://gateway", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wl.Close()
+	wl.WithAttemptStore(attempts).WithFactoryAPIURL("http://factory.test")
+	wl.pass(nil)
+	if launcher.launches != 1 || len(launcher.attempts) != 1 {
+		t.Fatalf("launches=%d attempts=%d", launcher.launches, len(launcher.attempts))
+	}
+	wl.mu.Lock()
+	_, watching := wl.inflight["a"]
+	state := wl.records["a"].State
+	wl.mu.Unlock()
+	if !watching || state != StateRunning {
+		t.Fatalf("failed launch fence did not retain a watch: watching=%v state=%q", watching, state)
+	}
+	attempt := launcher.attempts[0]
+	if _, err := attempts.CompleteAttempt(context.Background(), attempt.AttemptID, attempt.Credential, AttemptCompletion{
+		ClaimID: attempt.ClaimID, Status: "done", Result: "finished",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reapUntil(t, wl, "a", StateDone)
+}
+
+func TestWorkListDropFlightIgnoresStaleResult(t *testing.T) {
+	oldFlight := &flight{}
+	currentFlight := &flight{}
+	wl := &WorkList{inflight: map[string]*flight{"a": currentFlight}}
+	wl.dropFlight(result{id: "a", flight: oldFlight})
+	if wl.inflight["a"] != currentFlight {
+		t.Fatal("a stale result dropped the replacement flight")
+	}
+	wl.dropFlight(result{id: "a", flight: currentFlight})
+	if _, ok := wl.inflight["a"]; ok {
+		t.Fatal("the current flight result was not dropped")
+	}
+}
+
+func TestWorkListShutdownFencesAllFlightsBeforeStopping(t *testing.T) {
+	attempts := NewMemoryAttemptStore()
+	firstItem := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	secondItem := Item{ID: "b", Instructions: "do", Dir: "./b"}
+	first, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
+		Item: firstItem, Launch: firstItem,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
+		Item: secondItem, Launch: secondItem,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &selectiveAbortAttemptStore{MemoryAttemptStore: attempts, failItem: "b"}
+	firstChild := newFakeChild(nil, make(chan struct{}))
+	secondChild := newFakeChild(nil, make(chan struct{}))
+	wl := &WorkList{
+		attempts: store,
+		inflight: map[string]*flight{
+			"a": {item: firstItem, child: firstChild, attempt: &first},
+			"b": {item: secondItem, child: secondChild, attempt: &second},
+		},
+		records: map[string]ItemState{"a": first.State, "b": second.State},
+	}
+	if err := wl.shutdown(); err == nil {
+		t.Fatal("shutdown ignored a failed abort fence")
+	}
+	firstChild.mu.Lock()
+	firstStopped := firstChild.stopped
+	firstChild.mu.Unlock()
+	secondChild.mu.Lock()
+	secondStopped := secondChild.stopped
+	secondChild.mu.Unlock()
+	if firstStopped || secondStopped {
+		t.Fatalf("a flight was stopped before all fences succeeded: first=%v second=%v", firstStopped, secondStopped)
+	}
+}
+
 func TestWorkListAsyncAttemptCompletesAndReadsRuntimeLog(t *testing.T) {
 	path := writeItems(t, itemsFile(itemSpec{id: "a", instr: "do", dir: t.TempDir()}))
 	store := newMemStore(t)
@@ -214,6 +368,101 @@ func TestWorkListAsyncAttemptCompletesAndReadsRuntimeLog(t *testing.T) {
 	log, ok, err := wl.Log("a")
 	if err != nil || !ok || !strings.Contains(log, "runtime transcript") {
 		t.Fatalf("work-list log = %q, ok=%v, err=%v", log, ok, err)
+	}
+}
+
+func TestWorkListAbortBetweenWorkflowStepsReturnsToBacklog(t *testing.T) {
+	dir := t.TempDir()
+	item := Item{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: dir}
+	attempts := NewMemoryAttemptStore()
+	previous, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
+		Item: item, Launch: item, Step: "design", StepIndex: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := attempts.CompleteAttempt(context.Background(), previous.AttemptID, previous.Credential, AttemptCompletion{
+		ClaimID: previous.ClaimID, Status: "done", Result: "designed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store := newMemStore(t)
+	store.seedRecord(item.ID, ItemState{
+		State: StateRunning, AttemptID: previous.AttemptID, ClaimID: previous.ClaimID,
+		Steps: []StepState{
+			{Name: "design", State: StepDone},
+			{Name: "build", State: StepPending},
+		},
+	})
+	path := writeItems(t, itemsFile(itemSpec{id: item.ID, dir: dir, workflow: item.Workflow}))
+	launcher := &fakeAttemptLauncher{store: attempts}
+	wl, err := NewWorkList(&fileBacklog{path: path}, store, launcher, "http://gateway", map[string][]WorkflowStep{
+		item.Workflow: {{Name: "design", Instructions: "design"}, {Name: "build", Instructions: "build"}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wl.Close()
+	wl.WithAttemptStore(attempts)
+	if err := wl.Abort(item.ID); err != nil {
+		t.Fatalf("aborting between workflow steps: %v", err)
+	}
+	wl.mu.Lock()
+	state := wl.records[item.ID]
+	wl.mu.Unlock()
+	if state.State != StateBacklog || state.Step != "build" || state.Steps[0].State != StepDone || state.Steps[1].State != StepPending {
+		t.Fatalf("between-step abort state = %+v", state)
+	}
+}
+
+func TestWorkListRecoveredWorkflowStepIsAssembledOnce(t *testing.T) {
+	dir := t.TempDir()
+	item := Item{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: dir}
+	base := NewMemoryAttemptStore()
+	active, err := base.BeginAttempt(context.Background(), AttemptRequest{
+		Item: item, Launch: item, Step: "design", StepIndex: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest := active.AttemptRecord
+	latest.Status = AttemptStatusDone
+	latest.State = ItemState{
+		State: StateRunning, AttemptID: active.AttemptID, ClaimID: active.ClaimID,
+		Steps: []StepState{{Name: "design", State: StepDone}, {Name: "build", State: StepPending}},
+	}
+	syncStep(&latest.State)
+	attempts := &recoveredAttemptStore{
+		MemoryAttemptStore: base, active: active.AttemptRecord, latest: latest, body: "recovered design output\n",
+	}
+	store := newMemStore(t)
+	store.seedRecord(item.ID, active.State)
+	path := writeItems(t, itemsFile(itemSpec{id: item.ID, dir: dir, workflow: item.Workflow}))
+	launcher := &fakeAttemptLauncher{store: base}
+	wl, err := NewWorkList(&fileBacklog{path: path}, store, launcher, "http://gateway", map[string][]WorkflowStep{
+		item.Workflow: {{Name: "design", Instructions: "design"}, {Name: "build", Instructions: "build"}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wl.Close()
+	wl.WithAttemptStore(attempts)
+	if err := wl.resumeAttempts(); err != nil {
+		t.Fatal(err)
+	}
+	log, ok, err := wl.Log(item.ID)
+	if err != nil || !ok || strings.Count(log, attempts.body) != 1 {
+		t.Fatalf("recovered canonical log = %q, ok=%v, err=%v", log, ok, err)
+	}
+	itemCopy, err := os.ReadFile(ItemLogFile(dir))
+	if err != nil || strings.Count(string(itemCopy), attempts.body) != 1 {
+		t.Fatalf("recovered item copy = %q, err=%v", itemCopy, err)
+	}
+	wl.mu.Lock()
+	state := wl.records[item.ID]
+	wl.mu.Unlock()
+	if state.State != StateRunning || state.Step != "build" || state.Steps[0].State != StepDone || state.Steps[1].State != StepPending {
+		t.Fatalf("recovered workflow state = %+v", state)
 	}
 }
 

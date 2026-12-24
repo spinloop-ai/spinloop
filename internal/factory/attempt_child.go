@@ -64,12 +64,7 @@ func (c *agentcoreAttemptChild) run() {
 					}
 				}
 				if canFail {
-					fencer, ok := c.store.(AttemptFencer)
-					if !ok {
-						c.setErr(errors.New("the attempt claim expired and the store cannot fence it"))
-						return
-					}
-					if failErr := fencer.FailAttempt(context.Background(), record.AttemptID, record.ClaimID, errors.New("the attempt claim expired before completion")); failErr == nil {
+					if failErr := fenceRecoveredAttempt(context.Background(), c.store, record, errors.New("the attempt claim expired before completion"), true); failErr == nil {
 						latest, getErr := c.store.GetAttempt(context.Background(), record.AttemptID)
 						if getErr == nil {
 							c.setErr(AttemptError(latest))
@@ -119,7 +114,12 @@ func attemptClaimExpired(record AttemptRecord) bool {
 		return false
 	}
 	expiry, err := time.Parse(time.RFC3339Nano, record.ClaimExpiresAt)
-	return err == nil && !time.Now().Before(expiry)
+	if err != nil {
+		// A malformed lease cannot be renewed by a valid heartbeat. Treat it as
+		// expired so recovery fails closed instead of polling forever.
+		return true
+	}
+	return !time.Now().Before(expiry)
 }
 
 func (c *agentcoreAttemptChild) setErr(err error) {

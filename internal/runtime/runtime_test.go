@@ -122,12 +122,12 @@ func TestRuntimePolicy_IsScopedAndHasNoDynamoDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	for _, want := range []string{"s3:GetObject", "s3:PutObject", "s3:ListBucket", "secretsmanager:GetSecretValue", opts.GatewaySecretArn} {
+	for _, want := range []string{"s3:GetObject", "s3:PutObject", "secretsmanager:GetSecretValue", opts.GatewaySecretArn} {
 		if !strings.Contains(text, want) {
 			t.Errorf("policy missing %q: %s", want, text)
 		}
 	}
-	for _, forbidden := range []string{"dynamodb", "DynamoDB", "s3:*", "\"Action\": \"*\""} {
+	for _, forbidden := range []string{"dynamodb", "DynamoDB", "s3:*", "s3:DeleteObject", "s3:ListBucket", "\"Action\": \"*\""} {
 		if strings.Contains(text, forbidden) {
 			t.Errorf("policy contains an unscoped or state-table permission %q: %s", forbidden, text)
 		}
@@ -153,7 +153,7 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"/invocations", "/ping", "202", "addAsyncTask", "completeAsyncTask", "runAgent", "completeAttempt"} {
+	for _, want := range []string{"/invocations", "/ping", "202", "addAsyncTask", "completeAsyncTask", "runAgent", "completeAttempt", "staged", "activeAttempts", "identity conflict", "duplicate"} {
 		if !strings.Contains(string(main), want) {
 			t.Errorf("main.ts missing %q", want)
 		}
@@ -162,7 +162,7 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"idempotency-key", "factoryApiSecretArn", "GetSecretValueCommand", "PutObjectCommand", "s3://"} {
+	for _, want := range []string{"idempotency-key", "factoryApiSecretArn", "GetSecretValueCommand", "PutObjectCommand", "s3://", "workspaceCommitted", "240_000", "clearFactoryApiCredential"} {
 		if !strings.Contains(string(completion), want) {
 			t.Errorf("completion.ts missing %q", want)
 		}

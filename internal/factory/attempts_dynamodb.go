@@ -26,7 +26,10 @@ func attemptRecordRow(record AttemptRecord) (map[string]types.AttributeValue, er
 		"attemptId": sAttr(record.AttemptID), "claimId": sAttr(record.ClaimID),
 		"namespace": sAttr(record.Namespace), "status": sAttr(record.Status),
 		"doc": sAttr(string(doc)), "createdAt": sAttr(record.CreatedAt),
-		"updatedAt": sAttr(record.UpdatedAt),
+		"updatedAt": sAttr(record.UpdatedAt), "revision": nAttr(record.Revision),
+	}
+	if record.ClaimExpiresAt != "" {
+		attrs["claimExpiresAt"] = sAttr(record.ClaimExpiresAt)
 	}
 	if record.CredentialHash != "" {
 		attrs["credentialHash"] = sAttr(record.CredentialHash)
@@ -69,6 +72,12 @@ func attemptRecordFromRow(row map[string]types.AttributeValue) (AttemptRecord, e
 	}
 	if record.Status == "" {
 		record.Status = attrStr(row, "status")
+	}
+	if record.Revision == 0 {
+		record.Revision = attrNum(row, "revision")
+	}
+	if record.ClaimExpiresAt == "" {
+		record.ClaimExpiresAt = attrStr(row, "claimExpiresAt")
 	}
 	return record, nil
 }
@@ -118,6 +127,29 @@ func (s *DynamoAttemptStore) transactor() (dynamoTransactor, error) {
 		return nil, fmt.Errorf("asynchronous factory attempts require DynamoDB transactions")
 	}
 	return tx, nil
+}
+
+func (s *DynamoAttemptStore) attemptForSession(ctx context.Context, itemID, sessionID string) (AttemptRecord, bool, error) {
+	rows, err := s.tbl.queryPrefix(ctx, s.ns, dynamoRowAttempt)
+	if err != nil {
+		return AttemptRecord{}, false, err
+	}
+	var found AttemptRecord
+	foundAny := false
+	for _, row := range rows {
+		record, err := attemptRecordFromRow(row)
+		if err != nil {
+			return AttemptRecord{}, false, err
+		}
+		if record.ItemID != itemID || record.SessionID != sessionID {
+			continue
+		}
+		if foundAny {
+			return AttemptRecord{}, false, &errConflict{msg: fmt.Sprintf("item %q has multiple attempts for session %q", itemID, sessionID)}
+		}
+		found, foundAny = record, true
+	}
+	return found, foundAny, nil
 }
 
 // BeginAttempt writes a pending dispatch intent, then claims it and writes the
@@ -192,6 +224,32 @@ func (s *DynamoAttemptStore) BeginAttempt(ctx context.Context, req AttemptReques
 		launchPointer = &launchDispatch
 	}
 
+	if req.SessionID != "" {
+		existing, found, err := s.attemptForSession(ctx, req.Item.ID, req.SessionID)
+		if err != nil {
+			return Attempt{}, err
+		}
+		if found {
+			if !sameAttemptAdmission(existing, req, launch, step, stepIndex) {
+				return Attempt{}, &errConflict{msg: fmt.Sprintf("session %q was already used for different work on item %q", req.SessionID, req.Item.ID)}
+			}
+			if existing.Status != AttemptStatusActive {
+				return Attempt{}, &errConflict{msg: fmt.Sprintf("attempt %s for session %q is already %s", existing.AttemptID, req.SessionID, existing.Status)}
+			}
+			if s.credentials == nil {
+				return Attempt{}, fmt.Errorf("the asynchronous attempt credential provider is not configured; redeploy the custom runtime and restart the factory")
+			}
+			credential, credentialRef, err := s.credentials.Credential(ctx, existing.AttemptID)
+			if err != nil {
+				return Attempt{}, fmt.Errorf("providing the attempt credential: %v", err)
+			}
+			if credential == "" || credentialRef == "" {
+				return Attempt{}, fmt.Errorf("the attempt credential provider returned an incomplete credential")
+			}
+			return Attempt{AttemptRecord: existing, Credential: credential, Reused: true}, nil
+		}
+	}
+
 	intent, err := ds.newIntent(req.Item, OutboxOperationDispatch, "", statePointer(current, hasState), launchPointer)
 	if err != nil {
 		return Attempt{}, err
@@ -229,7 +287,7 @@ func (s *DynamoAttemptStore) BeginAttempt(ctx context.Context, req AttemptReques
 	record := AttemptRecord{
 		Version: 1, Namespace: s.ns, ItemID: req.Item.ID, AttemptID: intent.AttemptID,
 		SessionID: req.SessionID, Step: step, Dispatch: intent,
-		Status: AttemptStatusActive, InvocationState: AttemptInvocationClaimed,
+		Status: AttemptStatusActive, Revision: 1, InvocationState: AttemptInvocationClaimed,
 		ClaimExpiresAt: s.now().Add(AttemptClaimLease).UTC().Format(time.RFC3339Nano),
 		CredentialHash: hash, CredentialRef: credentialRef,
 		FactoryAPIURL: req.FactoryAPIURL, LogKey: logKey, LogLocation: req.LogLocation,
@@ -321,8 +379,24 @@ func (s *DynamoAttemptStore) updateInvocation(ctx context.Context, id, claimID, 
 		}
 	}
 	if state == "" {
+		state = record.InvocationState
+	}
+	if state == "" {
 		state = AttemptInvocationClaimed
 	}
+	stateRank := map[string]int{AttemptInvocationClaimed: 0, AttemptInvocationInvoking: 1, AttemptInvocationAccepted: 2}
+	currentState := record.InvocationState
+	if currentState == "" {
+		currentState = AttemptInvocationClaimed
+	}
+	currentRank, currentKnown := stateRank[currentState]
+	nextRank, nextKnown := stateRank[state]
+	if !currentKnown || !nextKnown || nextRank < currentRank {
+		return &errConflict{msg: fmt.Sprintf("attempt %s invocation state cannot move backwards", id)}
+	}
+	previousUpdatedAt := record.UpdatedAt
+	previousRevision := record.Revision
+	record.Revision = previousRevision + 1
 	record.InvocationState = state
 	record.ClaimExpiresAt = s.now().Add(AttemptClaimLease).UTC().Format(time.RFC3339Nano)
 	record.UpdatedAt = s.timestamp()
@@ -342,6 +416,17 @@ func (s *DynamoAttemptStore) updateInvocation(ctx context.Context, id, claimID, 
 			":active": sAttr(AttemptStatusActive), ":claim": sAttr(record.ClaimID),
 		},
 	}
+	if previousUpdatedAt != "" {
+		write.condition += " AND #updated = :updated"
+		write.names["#updated"] = "updatedAt"
+		write.values[":updated"] = sAttr(previousUpdatedAt)
+	}
+	// The revision is the optimistic-concurrency token. The attribute_not_exists
+	// branch admits pre-revision rows once; after the first writer commits, a
+	// stale writer cannot pass with the same coarse timestamp.
+	write.condition += " AND (attribute_not_exists(#revision) OR #revision = :revision)"
+	write.names["#revision"] = "revision"
+	write.values[":revision"] = nAttr(previousRevision)
 	if err := tx.transact(ctx, s.ns, []durableWrite{write}); err != nil {
 		return durableConditionalConflict(err)
 	}
@@ -380,10 +465,15 @@ func (s *DynamoAttemptStore) replacementAttemptExists(ctx context.Context, recor
 		return false, err
 	}
 	for _, row := range rows {
-		if attrStr(row, "itemId") != record.ItemID && attrStr(row, "id") != record.ItemID {
+		intent, err := durableIntentFromRow(row)
+		if err != nil {
+			return false, err
+		}
+		if intent.ItemID != record.ItemID || intent.Operation != OutboxOperationDispatch || !intent.Dispatch {
+			// Priority and abort-control intents are not replacement attempts.
 			continue
 		}
-		attemptID := attrStr(row, "attemptId")
+		attemptID := intent.AttemptID
 		if attemptID == "" || attemptID == record.AttemptID {
 			continue
 		}
@@ -409,7 +499,44 @@ func (s *DynamoAttemptStore) FailAttempt(ctx context.Context, id, claimID string
 	return err
 }
 
+// FailExpiredAttempt is the recovery-only fence for an expired claim. The
+// caller supplies the expiry it observed; the transaction must still match both
+// that expiry and its revision, so a concurrent heartbeat makes recovery retry.
+func (s *DynamoAttemptStore) FailExpiredAttempt(ctx context.Context, id, claimID string, runErr error) error {
+	record, err := s.GetAttempt(ctx, id)
+	if err != nil {
+		return err
+	}
+	if claimID != record.ClaimID {
+		return &errConflict{msg: fmt.Sprintf("attempt %s claim does not match", id)}
+	}
+	if record.ClaimExpiresAt == "" {
+		return &errConflict{msg: fmt.Sprintf("attempt %s has no claim expiry to fence", id)}
+	}
+	expiry, parseErr := time.Parse(time.RFC3339Nano, record.ClaimExpiresAt)
+	if parseErr == nil && s.now().Before(expiry) {
+		return &errConflict{msg: fmt.Sprintf("attempt %s claim was renewed", id)}
+	}
+	if runErr == nil {
+		runErr = errors.New("the attempt claim expired before completion")
+	}
+	revision := record.Revision
+	_, err = s.completeWithOptions(ctx, id, "", AttemptCompletion{
+		ClaimID: claimID, Status: AttemptStatusFailed, Error: runErr.Error(),
+	}, false, attemptCompletionOptions{expectedAttemptRevision: &revision, expectedClaimExpiry: record.ClaimExpiresAt})
+	return err
+}
+
+type attemptCompletionOptions struct {
+	expectedAttemptRevision *int64
+	expectedClaimExpiry     string
+}
+
 func (s *DynamoAttemptStore) complete(ctx context.Context, id, credential string, completion AttemptCompletion, authenticate bool) (AttemptRecord, error) {
+	return s.completeWithOptions(ctx, id, credential, completion, authenticate, attemptCompletionOptions{})
+}
+
+func (s *DynamoAttemptStore) completeWithOptions(ctx context.Context, id, credential string, completion AttemptCompletion, authenticate bool, opts attemptCompletionOptions) (AttemptRecord, error) {
 	record, err := s.GetAttempt(ctx, id)
 	if err != nil {
 		return AttemptRecord{}, err
@@ -417,9 +544,18 @@ func (s *DynamoAttemptStore) complete(ctx context.Context, id, credential string
 	if authenticate && !attemptCredentialMatches(record.CredentialHash, credential) {
 		return AttemptRecord{}, &errUnauthorized{msg: "missing or invalid attempt-scoped credential"}
 	}
+	if opts.expectedAttemptRevision == nil {
+		revision := record.Revision
+		opts.expectedAttemptRevision = &revision
+	}
 	normalized, err := completion.normalized()
 	if err != nil {
 		return AttemptRecord{}, err
+	}
+	if normalized.Status == AttemptStatusFailed && normalized.Error == "" {
+		if message, ok := normalized.Result.(string); ok {
+			normalized.Error = message
+		}
 	}
 	if completion.AttemptID != "" && completion.AttemptID != id {
 		return AttemptRecord{}, &errInvalid{msg: fmt.Sprintf("completion attempt id %q does not match %q", completion.AttemptID, id)}
@@ -441,7 +577,7 @@ func (s *DynamoAttemptStore) complete(ctx context.Context, id, credential string
 		return AttemptRecord{}, &errConflict{msg: fmt.Sprintf("attempt %s belongs to an item with a pending abort", id)}
 	}
 	if IsAttemptTerminal(record.Status) {
-		if record.Completion != nil && record.Completion.same(normalized) {
+		if (record.Status == AttemptStatusDone || record.Status == AttemptStatusFailed) && record.Completion != nil && record.Completion.same(normalized) {
 			replaced, err := s.replacementAttemptExists(ctx, record)
 			if err != nil {
 				return AttemptRecord{}, err
@@ -475,6 +611,9 @@ func (s *DynamoAttemptStore) complete(ctx context.Context, id, credential string
 	if current.State != StateRunning {
 		return AttemptRecord{}, &errConflict{msg: fmt.Sprintf("attempt %s cannot complete item %q from state %s", id, record.ItemID, current.State)}
 	}
+	if current.ClaimID != "" && current.ClaimID != record.ClaimID {
+		return AttemptRecord{}, &errConflict{msg: fmt.Sprintf("attempt %s claim does not match the item's current claim", id)}
+	}
 	stepIndex := -1
 	if record.StepIndex != nil {
 		stepIndex = *record.StepIndex
@@ -491,6 +630,7 @@ func (s *DynamoAttemptStore) complete(ctx context.Context, id, credential string
 		intent: record.Dispatch, claimID: record.ClaimID, state: current,
 		stateRow: stateRow, hasState: true, stepIndex: stepIndex, startedAt: startedAt,
 		workflows: s.workflows, attemptRecord: &record, completion: &normalized,
+		expectedAttemptRevision: opts.expectedAttemptRevision, expectedClaimExpiry: opts.expectedClaimExpiry,
 	}
 	if err := finishHostedFargateRun(ctx, tx, run, completionError(normalized)); err != nil {
 		// A lost transaction response is safe to retry: if the same completion
@@ -535,7 +675,10 @@ func (s *DynamoAttemptStore) AbortAttempt(ctx context.Context, itemID, attemptID
 		return &errConflict{msg: fmt.Sprintf("attempt %s claim does not match", attemptID)}
 	}
 	if IsAttemptTerminal(record.Status) {
-		return nil
+		if record.Status == AttemptStatusAborted || record.Status == AttemptStatusRemoved {
+			return nil
+		}
+		return &errConflict{msg: fmt.Sprintf("attempt %s is already %s", attemptID, record.Status)}
 	}
 	tx, err := s.transactor()
 	if err != nil {
@@ -754,11 +897,12 @@ func (s *DynamoAttemptStore) ReadAttemptLog(ctx context.Context, record AttemptR
 // runtime. It deliberately contains no credential; the factory derives the
 // same attempt credential from its deployment secret when recovering delivery.
 type runtimeAttemptLog struct {
-	AttemptID   string          `json:"attemptId"`
-	Claim       string          `json:"claim"`
-	Status      string          `json:"status"`
-	Result      json.RawMessage `json:"result"`
-	LogLocation string          `json:"logLocation"`
+	AttemptID          string          `json:"attemptId"`
+	Claim              string          `json:"claim"`
+	Status             string          `json:"status"`
+	Result             json.RawMessage `json:"result"`
+	LogLocation        string          `json:"logLocation"`
+	WorkspaceCommitted bool            `json:"workspaceCommitted"`
 }
 
 // RecoverAttempt completes an attempt whose final transcript exists but whose
@@ -777,12 +921,21 @@ func (s *DynamoAttemptStore) RecoverAttempt(ctx context.Context, record AttemptR
 		// A non-runtime object at the key is not evidence of completion.
 		return record, false, nil
 	}
-	if log.AttemptID != "" && log.AttemptID != record.AttemptID || log.Claim != "" && log.Claim != record.ClaimID {
+	if log.Status == "staged" || (log.Status == "succeeded" || log.Status == "done" || log.Status == "completed") && !log.WorkspaceCommitted {
+		// A pre-sync or otherwise uncommitted transcript is not a final result.
+		return record, false, nil
+	}
+	if log.AttemptID != record.AttemptID || log.Claim != record.ClaimID {
+		// Recovery evidence must name the exact attempt and claim. Do not let a
+		// malformed or stale object acquire identity from the record.
 		return record, false, &errConflict{msg: fmt.Sprintf("attempt %s final log identity does not match", record.AttemptID)}
 	}
 	location := log.LogLocation
 	if location == "" {
 		location = record.LogLocation
+	}
+	if record.LogLocation != "" && location != record.LogLocation {
+		return record, false, &errConflict{msg: fmt.Sprintf("attempt %s final log location does not match", record.AttemptID)}
 	}
 	if location == "" {
 		return record, false, nil

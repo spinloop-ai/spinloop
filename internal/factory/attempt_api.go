@@ -156,7 +156,7 @@ func (h *Handler) handleAttemptHeartbeat(attemptID string) http.HandlerFunc {
 }
 
 func (h *HostedHandler) attemptStoreForRequest(r *http.Request) (AttemptCompletionStore, error) {
-	state, err := h.stateForRequest(r.Context())
+	state, err := h.attemptStateForRequest(r.Context())
 	if err != nil {
 		return nil, err
 	}
@@ -181,6 +181,18 @@ func (h *HostedHandler) handleAttemptCompletion(attemptID string) http.HandlerFu
 
 func (h *HostedHandler) authenticateAttemptCompletion(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// Reject a missing attempt credential before resolving lazy state. State
+		// construction can perform AWS reads (and the normal factory can seed
+		// rows), so it must not turn an unauthenticated request into a 500 or
+		// cause side effects.
+		attemptID := attemptIDFromCompletionPath(r.URL.Path)
+		if attemptID == "" {
+			attemptID = attemptIDFromHeartbeatPath(r.URL.Path)
+		}
+		if attemptID == "" || bearerCredential(r) == "" {
+			writeError(w, http.StatusUnauthorized, fmt.Errorf("missing attempt-scoped credential"))
+			return
+		}
 		store, err := h.attemptStoreForRequest(r)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
@@ -196,7 +208,7 @@ func (h *HostedHandler) authenticateAttemptCompletion(next http.HandlerFunc) htt
 
 func (h *HostedHandler) handleAttemptHeartbeat(attemptID string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		state, err := h.stateForRequest(r.Context())
+		state, err := h.attemptStateForRequest(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return

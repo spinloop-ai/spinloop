@@ -38,11 +38,12 @@ const (
 // WorkspaceConfig is the S3 contract shared by the runtime and the factory.
 // LogsBucket may differ from Bucket when the factory mirrors logs separately.
 type WorkspaceConfig struct {
-	Bucket            string `json:"bucket" yaml:"bucket"`
-	Prefix            string `json:"prefix" yaml:"prefix"`
-	LogsBucket        string `json:"logsBucket,omitempty" yaml:"logsBucket,omitempty"`
-	LogsPrefix        string `json:"logsPrefix,omitempty" yaml:"logsPrefix,omitempty"`
-	CreateIfNotExists bool   `json:"-" yaml:"-"`
+	Bucket            string   `json:"bucket" yaml:"bucket"`
+	Prefix            string   `json:"prefix" yaml:"prefix"`
+	LogsBucket        string   `json:"logsBucket,omitempty" yaml:"logsBucket,omitempty"`
+	LogsPrefix        string   `json:"logsPrefix,omitempty" yaml:"logsPrefix,omitempty"`
+	Excludes          []string `json:"excludes" yaml:"excludes,omitempty"`
+	CreateIfNotExists bool     `json:"-" yaml:"-"`
 }
 
 // DeployOptions is the resolved, non-secret configuration for one runtime.
@@ -358,6 +359,14 @@ func ConfigureRuntime(project string, opts DeployOptions) error {
 			envByName[name] = value
 		}
 	}
+	for _, name := range []string{
+		"SPINLOOP_MODEL", "SPINLOOP_GATEWAY_URL", "SPINLOOP_GATEWAY_SECRET_ARN",
+		"SPINLOOP_WORKSPACE_BUCKET", "SPINLOOP_WORKSPACE_PREFIX", "SPINLOOP_LOG_BUCKET",
+		"SPINLOOP_LOG_PREFIX", "SPINLOOP_FACTORY_API_URL", "SPINLOOP_FACTORY_API_SECRET_ARN",
+		"SPINLOOP_MAX_ITERATIONS", "SPINLOOP_MAX_TOKENS", "SPINLOOP_TIMEOUT_SECONDS",
+	} {
+		delete(envByName, name)
+	}
 	for name, value := range runtimeEnvironment(opts) {
 		envByName[name] = value
 	}
@@ -391,8 +400,25 @@ func ConfigureRuntime(project string, opts DeployOptions) error {
 		return fmt.Errorf("encoding the AgentCore registry: %v", err)
 	}
 	encoded = append(encoded, '\n')
-	if err := os.WriteFile(path, encoded, 0o600); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".agentcore-registry-*.json")
+	if err != nil {
+		return fmt.Errorf("creating the AgentCore registry temporary file: %v", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return fmt.Errorf("setting the AgentCore registry permissions: %v", err)
+	}
+	if _, err := tmp.Write(encoded); err != nil {
+		tmp.Close()
 		return fmt.Errorf("writing the AgentCore registry: %v", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("closing the AgentCore registry: %v", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("replacing the AgentCore registry: %v", err)
 	}
 	return nil
 }
@@ -432,7 +458,6 @@ func RuntimePolicy(opts DeployOptions) PolicyDocument {
 	if logsPrefix == "" {
 		logsPrefix = DefaultLogPrefix
 	}
-	bucketARN := func(name string) string { return "arn:aws:s3:::" + name }
 	objectARN := func(name, keyPrefix string) string {
 		return "arn:aws:s3:::" + name + "/" + strings.Trim(keyPrefix, "/") + "/*"
 	}
@@ -440,25 +465,9 @@ func RuntimePolicy(opts DeployOptions) PolicyDocument {
 		{
 			Sid:      "SpinloopWorkspaceObjects",
 			Effect:   "Allow",
-			Action:   []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject"},
+			Action:   []string{"s3:GetObject", "s3:PutObject"},
 			Resource: []string{objectARN(bucket, prefix), objectARN(logsBucket, logsPrefix)},
 		},
-	}
-	for _, list := range []struct {
-		sid, bucket, prefix string
-	}{
-		{sid: "SpinloopWorkspaceList", bucket: bucket, prefix: prefix},
-		{sid: "SpinloopLogsList", bucket: logsBucket, prefix: logsPrefix},
-	} {
-		statements = append(statements, PolicyStatement{
-			Sid:      list.sid,
-			Effect:   "Allow",
-			Action:   []string{"s3:ListBucket"},
-			Resource: []string{bucketARN(list.bucket)},
-			Condition: map[string]any{
-				"StringLike": map[string]any{"s3:prefix": []string{list.prefix + "/*"}},
-			},
-		})
 	}
 	if opts.GatewaySecretArn != "" {
 		statements = append(statements, PolicyStatement{

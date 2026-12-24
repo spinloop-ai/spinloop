@@ -399,6 +399,15 @@ func TestParseItems_MissingFieldsNameTheItem(t *testing.T) {
 	}
 }
 
+func TestParseItems_UnsafeIDFails(t *testing.T) {
+	for _, id := range []string{"..", "../escape", "nested/item", `nested\\item`} {
+		_, err := ParseItems([]byte(itemsFile(itemSpec{id: id, instr: "do", dir: "./a"})))
+		if err == nil || !strings.Contains(err.Error(), "unsafe id") {
+			t.Errorf("unsafe id %q was not refused: %v", id, err)
+		}
+	}
+}
+
 func TestParseItems_UnparseableFileFails(t *testing.T) {
 	if _, err := ParseItems([]byte("not: [a list\n")); err == nil {
 		t.Error("a file that is not a list of items should fail")

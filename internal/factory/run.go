@@ -58,8 +58,9 @@ type Config struct {
 
 // result is one finished child, reported by its wait.
 type result struct {
-	id  string
-	err error
+	id     string
+	flight *flight
+	err    error
 }
 
 // Run works the items file's backlog at the run's own declared pace, until

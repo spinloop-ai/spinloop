@@ -112,6 +112,10 @@ type AttemptRecord struct {
 	Dispatch  DispatchIntent `json:"dispatch"`
 	State     ItemState      `json:"state"`
 	Status    string         `json:"status"`
+	// Revision is incremented for optimistic invocation/heartbeat updates. It
+	// is stored beside the document as well as in it so a stale writer cannot
+	// pass a condition when timestamps have coarse resolution.
+	Revision int64 `json:"revision,omitempty"`
 	// InvocationState distinguishes a durable claim from a runtime acceptance.
 	// Recovery fails unconfirmed invocations instead of starting a duplicate;
 	// accepted attempts are reattached to their durable completion watch.
@@ -135,6 +139,9 @@ type AttemptRecord struct {
 type Attempt struct {
 	AttemptRecord
 	Credential string
+	// Reused marks an admission replay that already has durable invocation
+	// state. The launcher must watch it rather than invoke the runtime again.
+	Reused bool
 }
 
 // AttemptRequest describes the work and the durable destinations for one
@@ -150,6 +157,27 @@ type AttemptRequest struct {
 	LogLocation   string
 	FactoryAPIURL string
 	Workflows     map[string][]WorkflowStep
+}
+
+// sameAttemptAdmission reports whether a durable attempt is the same logical
+// admission as the request. Session ID is the replay key; the authored item,
+// effective launch and workflow step must also match so a reused session cannot
+// substitute different work.
+func sameAttemptAdmission(record AttemptRecord, req AttemptRequest, launch Item, step string, stepIndex int) bool {
+	if record.Dispatch.Operation != OutboxOperationDispatch || record.ItemID != req.Item.ID || record.Step != step {
+		return false
+	}
+	if step == "" {
+		if record.StepIndex != nil {
+			return false
+		}
+	} else if record.StepIndex == nil || *record.StepIndex != stepIndex {
+		return false
+	}
+	if !sameDispatchLaunch(record.Dispatch.Item, dispatchItemFromItem(req.Item)) {
+		return false
+	}
+	return record.Dispatch.Launch != nil && sameDispatchLaunch(*record.Dispatch.Launch, dispatchItemFromItem(launch))
 }
 
 // AttemptStore is the factory-side boundary between a launcher and durable
@@ -183,6 +211,12 @@ type AttemptStoreProvider interface {
 // without requiring the runtime's credential (the factory owns those paths).
 type AttemptFencer interface {
 	FailAttempt(context.Context, string, string, error) error
+}
+
+// AttemptExpiryFencer is implemented by stores that can fence an expired claim
+// conditionally on the expiry and revision observed by recovery.
+type AttemptExpiryFencer interface {
+	FailExpiredAttempt(context.Context, string, string, error) error
 }
 
 // AttemptHeartbeatStore extends a claim's lease without changing its terminal
@@ -234,14 +268,15 @@ func attemptCredentialMatches(wantHash, credential string) bool {
 // implementation, but is process-local and is not used by the remote runtime
 // command path.
 type MemoryAttemptStore struct {
-	mu      sync.Mutex
-	records map[string]AttemptRecord
-	logs    map[string]string
-	now     func() time.Time
+	mu          sync.Mutex
+	records     map[string]AttemptRecord
+	logs        map[string]string
+	credentials map[string]string
+	now         func() time.Time
 }
 
 func NewMemoryAttemptStore() *MemoryAttemptStore {
-	return &MemoryAttemptStore{records: map[string]AttemptRecord{}, logs: map[string]string{}, now: time.Now}
+	return &MemoryAttemptStore{records: map[string]AttemptRecord{}, logs: map[string]string{}, credentials: map[string]string{}, now: time.Now}
 }
 
 func (s *MemoryAttemptStore) BeginAttempt(_ context.Context, req AttemptRequest) (Attempt, error) {
@@ -275,6 +310,37 @@ func (s *MemoryAttemptStore) BeginAttempt(_ context.Context, req AttemptRequest)
 	if launch.ID != req.Item.ID || launch.Workflow != req.Item.Workflow {
 		return Attempt{}, &errInvalid{msg: "the launch identity does not match the authored item"}
 	}
+	if req.SessionID != "" {
+		var existing AttemptRecord
+		found := false
+		for _, record := range s.records {
+			if record.ItemID != req.Item.ID || record.SessionID != req.SessionID {
+				continue
+			}
+			if found {
+				return Attempt{}, &errConflict{msg: fmt.Sprintf("item %q has multiple attempts for session %q", req.Item.ID, req.SessionID)}
+			}
+			existing, found = record, true
+		}
+		if found {
+			if !sameAttemptAdmission(existing, req, launch, req.Step, req.StepIndex) {
+				return Attempt{}, &errConflict{msg: fmt.Sprintf("session %q was already used for different work on item %q", req.SessionID, req.Item.ID)}
+			}
+			if existing.Status != AttemptStatusActive {
+				return Attempt{}, &errConflict{msg: fmt.Sprintf("attempt %s for session %q is already %s", existing.AttemptID, req.SessionID, existing.Status)}
+			}
+			credential := s.credentials[existing.AttemptID]
+			if credential == "" {
+				return Attempt{}, fmt.Errorf("the memory attempt store has no credential for attempt %s", existing.AttemptID)
+			}
+			return Attempt{AttemptRecord: existing, Credential: credential, Reused: true}, nil
+		}
+	}
+	for _, record := range s.records {
+		if record.ItemID == req.Item.ID && record.Status == AttemptStatusActive {
+			return Attempt{}, &errConflict{msg: fmt.Sprintf("item %q is still running under attempt %s", req.Item.ID, record.AttemptID)}
+		}
+	}
 	now := s.now().UTC().Format(time.RFC3339Nano)
 	logKey := req.LogKey
 	if logKey == "" {
@@ -282,7 +348,7 @@ func (s *MemoryAttemptStore) BeginAttempt(_ context.Context, req AttemptRequest)
 	}
 	record := AttemptRecord{
 		Version: 1, Namespace: "memory", ItemID: req.Item.ID, AttemptID: attemptID,
-		ClaimID: claimID, SessionID: req.SessionID, Step: req.Step, Status: AttemptStatusActive,
+		ClaimID: claimID, SessionID: req.SessionID, Step: req.Step, Status: AttemptStatusActive, Revision: 1,
 		InvocationState: AttemptInvocationClaimed, ClaimExpiresAt: s.now().Add(AttemptClaimLease).UTC().Format(time.RFC3339Nano),
 		CredentialHash: hash, CredentialRef: "memory://attempts/" + attemptID + "/completion",
 		FactoryAPIURL: req.FactoryAPIURL, LogKey: logKey, LogLocation: req.LogLocation,
@@ -306,6 +372,7 @@ func (s *MemoryAttemptStore) BeginAttempt(_ context.Context, req AttemptRequest)
 	}
 	record.State = state
 	s.records[attemptID] = record
+	s.credentials[attemptID] = credential
 	return Attempt{AttemptRecord: record, Credential: credential}, nil
 }
 
@@ -354,6 +421,23 @@ func (s *MemoryAttemptStore) updateInvocation(id, claimID, state string, credent
 			return &errConflict{msg: fmt.Sprintf("attempt %s claim has expired", id)}
 		}
 	}
+	if state == "" {
+		state = record.InvocationState
+	}
+	if state == "" {
+		state = AttemptInvocationClaimed
+	}
+	stateRank := map[string]int{AttemptInvocationClaimed: 0, AttemptInvocationInvoking: 1, AttemptInvocationAccepted: 2}
+	currentState := record.InvocationState
+	if currentState == "" {
+		currentState = AttemptInvocationClaimed
+	}
+	currentRank, currentKnown := stateRank[currentState]
+	nextRank, nextKnown := stateRank[state]
+	if !currentKnown || !nextKnown || nextRank < currentRank {
+		return &errConflict{msg: fmt.Sprintf("attempt %s invocation state cannot move backwards", id)}
+	}
+	record.Revision++
 	record.InvocationState = state
 	record.ClaimExpiresAt = s.now().Add(AttemptClaimLease).UTC().Format(time.RFC3339Nano)
 	record.UpdatedAt = s.now().UTC().Format(time.RFC3339Nano)
@@ -394,6 +478,11 @@ func (s *MemoryAttemptStore) CompleteAttempt(_ context.Context, id, credential s
 	if err != nil {
 		return AttemptRecord{}, err
 	}
+	if normalized.Status == AttemptStatusFailed && normalized.Error == "" {
+		if message, ok := normalized.Result.(string); ok {
+			normalized.Error = message
+		}
+	}
 	if completion.AttemptID != "" && completion.AttemptID != id {
 		return AttemptRecord{}, &errInvalid{msg: fmt.Sprintf("completion attempt id %q does not match %q", completion.AttemptID, id)}
 	}
@@ -401,7 +490,7 @@ func (s *MemoryAttemptStore) CompleteAttempt(_ context.Context, id, credential s
 		return AttemptRecord{}, &errConflict{msg: fmt.Sprintf("attempt %s claim does not match the active claim", id)}
 	}
 	if record.Status != AttemptStatusActive {
-		if record.Completion != nil && record.Completion.same(normalized) {
+		if (record.Status == AttemptStatusDone || record.Status == AttemptStatusFailed) && record.Completion != nil && record.Completion.same(normalized) {
 			for _, other := range s.records {
 				if other.ItemID == record.ItemID && other.AttemptID != id && other.Status == AttemptStatusActive {
 					return AttemptRecord{}, &errConflict{msg: fmt.Sprintf("attempt %s has been replaced by a newer attempt", id)}
@@ -444,6 +533,16 @@ func (s *MemoryAttemptStore) CompleteAttempt(_ context.Context, id, credential s
 func (s *MemoryAttemptStore) FailAttempt(_ context.Context, id, claimID string, runErr error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.failAttemptLocked(id, claimID, runErr, false)
+}
+
+func (s *MemoryAttemptStore) FailExpiredAttempt(_ context.Context, id, claimID string, runErr error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.failAttemptLocked(id, claimID, runErr, true)
+}
+
+func (s *MemoryAttemptStore) failAttemptLocked(id, claimID string, runErr error, requireExpired bool) error {
 	record, ok := s.records[id]
 	if !ok {
 		return &errMissing{msg: fmt.Sprintf("the factory carries no attempt with id %q", id)}
@@ -451,11 +550,26 @@ func (s *MemoryAttemptStore) FailAttempt(_ context.Context, id, claimID string, 
 	if claimID != "" && claimID != record.ClaimID {
 		return &errConflict{msg: fmt.Sprintf("attempt %s claim does not match", id)}
 	}
+	if runErr == nil {
+		runErr = errors.New("the runtime dispatch failed")
+	}
+	if requireExpired {
+		if record.ClaimExpiresAt == "" {
+			return &errConflict{msg: fmt.Sprintf("attempt %s has no claim expiry to fence", id)}
+		}
+		expiry, err := time.Parse(time.RFC3339Nano, record.ClaimExpiresAt)
+		if err == nil && s.now().Before(expiry) {
+			return &errConflict{msg: fmt.Sprintf("attempt %s claim was renewed", id)}
+		}
+	}
+	completion := AttemptCompletion{ClaimID: record.ClaimID, Status: AttemptStatusFailed, Error: runErr.Error(), LogLocation: record.LogLocation}
 	if record.Status != AttemptStatusActive {
-		return nil
+		if (record.Status == AttemptStatusDone || record.Status == AttemptStatusFailed) && record.Completion != nil && record.Completion.same(completion) {
+			return nil
+		}
+		return &errConflict{msg: fmt.Sprintf("attempt %s is already %s", id, record.Status)}
 	}
 	now := s.now().UTC().Format(time.RFC3339Nano)
-	completion := AttemptCompletion{ClaimID: record.ClaimID, Status: AttemptStatusFailed, Error: runErr.Error(), LogLocation: record.LogLocation}
 	record.Status = AttemptStatusFailed
 	record.CompletedAt = now
 	record.UpdatedAt = now
@@ -484,7 +598,10 @@ func (s *MemoryAttemptStore) AbortAttempt(_ context.Context, itemID, attemptID, 
 		return &errConflict{msg: fmt.Sprintf("attempt %s claim does not match", attemptID)}
 	}
 	if record.Status != AttemptStatusActive {
-		return nil
+		if record.Status == AttemptStatusAborted || record.Status == AttemptStatusRemoved {
+			return nil
+		}
+		return &errConflict{msg: fmt.Sprintf("attempt %s is already %s", attemptID, record.Status)}
 	}
 	now := s.now().UTC().Format(time.RFC3339Nano)
 	record.Status = AttemptStatusAborted

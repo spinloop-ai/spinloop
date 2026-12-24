@@ -150,7 +150,7 @@ func (s *S3Store) HasSnapshot(ctx context.Context, sc Scope) (bool, error) {
 	switch {
 	case err == nil:
 		return true, nil
-	case isNotFound(err):
+	case isMissingObject(err):
 		return false, nil
 	default:
 		return false, MaskURLsErr(fmt.Errorf("reading the snapshot for item %q: %w", sc.ID, err))
@@ -232,6 +232,16 @@ func isNotFound(err error) bool {
 	}
 	var re *ResponseStatus
 	return errors.As(err, &re) && re.Status == http.StatusNotFound
+}
+
+// isMissingObject is deliberately narrower than isNotFound for snapshot reads.
+// A missing bucket is a configuration/IAM failure, not an empty workspace.
+func isMissingObject(err error) bool {
+	var api smithy.APIError
+	if errors.As(err, &api) && api.ErrorCode() == "NoSuchBucket" {
+		return false
+	}
+	return isNotFound(err)
 }
 
 // isForbidden says whether an S3 error is the identity not being allowed

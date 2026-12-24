@@ -7,6 +7,7 @@ package factory
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -142,6 +143,12 @@ func checkItem(f fileItem) error {
 // the run's default (see ModelRules), which the work list resolves at
 // intake and refuses where neither source names one.
 func validateItemFields(id, dir string, tags []string) error {
+	if id == "" {
+		return fmt.Errorf("item has no id")
+	}
+	if id == "." || id == ".." || strings.ContainsAny(id, `/\\`) {
+		return fmt.Errorf("item %q has an unsafe id: use a name without path separators or dot segments", id)
+	}
 	if dir == "" {
 		return fmt.Errorf("item %q has no working directory", id)
 	}
