@@ -495,32 +495,6 @@ process. Configuring authentication on the server is the engine's own concern.
 - **WHEN** the provider's API key variable is set in the environment
 - **THEN** neither the printed command nor the launched process carries the key
 
-### Requirement: Control API flag
-
-
-
-`spinloop serve` SHALL accept `-a`/`--api` to expose the control API over the
-foreground engine, as defined by the `daemon-api` capability. Serve SHALL
-remain a foreground command with no daemon flag — long-lived supervision is
-`spinloop daemon`'s job. The flag SHALL change only whether the control API
-listens: the foreground behaviour — the view on a terminal, stdio forwarding
-off one — is the same with and without it.
-
-
-
-#### Scenario: Plain serve is unchanged
-
-- **WHEN** the user runs `spinloop serve` without `--api`, with output not on
-  a terminal
-- **THEN** the engine runs in the foreground with stdio forwarded, exactly as
-  before
-
-#### Scenario: Serve with the API stays foreground
-
-- **WHEN** the user runs `spinloop serve -a`
-- **THEN** the engine runs in the foreground with the control API listening
-  beside it, and the foreground behaviour is the same as without the flag
-
 ### Requirement: The serve view
 
 
@@ -783,48 +757,22 @@ When serve runs the view, the engine's stdout and stderr SHALL be captured
 to the daemon's state-dir engine log — the same file `spinloop daemon`
 writes — rather than forwarded to serve's stdio. The capture SHALL hold the
 engine's whole output from its first line, so the log the view tails is
-complete, and the log's path SHALL be the one the control API's status
-reports.
+complete.
 
 
 #### Scenario: The engine's output lands in the log
 
 - **WHEN** the engine writes to stdout or stderr while the view is open
-- **THEN** the output is appended to the engine log file named in the
-  daemon's status, and appears in the view's log section
+- **THEN** the output is appended to the view's engine log file and appears in the view's log section
 
-### Requirement: With
+### Requirement: The serve view captures normalised terminal output
 
+The serve view SHALL present engine stdout through a pseudo-terminal and normalise captured terminal output into log lines. Terminal escape sequences SHALL NOT reach the log, and redrawn lines SHALL be recorded as distinct states with the first and final state always retained.
 
-With `--api`, the API's log endpoint SHALL serve the captured file rather
-than reporting the log missing.
+#### Scenario: The serve view shows captured output
 
-
-#### Scenario: A model download's progress is shown
-
-- **WHEN** the engine downloads a model while the view is open, printing its
-  progress to stdout only because stdout is a terminal
-- **THEN** the view's log section shows the download's progress as it runs,
-  not silence
-
-### Requirement: The engine's stdout SHALL be presented to
-
-
-The engine's stdout SHALL be presented to the engine as a pseudo-terminal,
-and the captured terminal output SHALL be normalised into log lines the same
-way the daemon's engine log capture does: terminal escape sequences SHALL
-NOT reach the log file, a line the engine redraws in place  SHALL be
-recorded as its state, the first and final state always and any further
-distinct state at most once per fixed interval, and the engine's stderr
-SHALL be written to the log file directly.
-
-
-#### Scenario: serve --api's log endpoint serves the capture
-
-- **WHEN** `spinloop serve --api` runs under the view and a client asks its
-  log endpoint for the engine log
-- **THEN** the reply carries the engine's output, not the missing-log answer
-  — a download progress bar among them —
+- **WHEN** `spinloop serve` runs under the view and the engine writes output
+- **THEN** the view's log carries the engine's output, including normalised download progress
 
 ### Requirement: A model
 

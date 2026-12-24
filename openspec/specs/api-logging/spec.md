@@ -11,11 +11,12 @@ captured and served since the daemon shipped, but nothing recorded what the API
 itself did — so a request that was rejected, a start that failed before the
 engine existed, or a caller using a stale token left no evidence anywhere on
 the machine.
+
 ## Requirements
+
 ### Requirement: A request summary for every API request
 
-Wherever the control API is exposed — under `spinloop daemon`, which always
-exposes it, and under `spinloop serve --api`, which opts in — spinloop SHALL
+Under `spinloop daemon`, which always exposes the control API, spinloop SHALL
 emit one log record per request it serves, after the response is complete.
 The record SHALL identify the request method, the request path, the response
 status, how long the request took, how many bytes the response body carried,
@@ -204,10 +205,11 @@ stream a caller may be piping.
 
 ### Requirement: The human-facing narration the serve commands already
 
-The human-facing narration the serve commands already print — the command
-being run, the preset selected, the address the API listens on — SHALL
-remain readable output rather than becoming records the level control can
-hide, except where a line is purely operational and belongs in the log.
+The human-facing narration the serve and daemon commands already print — the
+command being run and the preset selected, and for the daemon the address the
+API listens on — SHALL remain readable output rather than becoming records the
+level control can hide, except where a line is purely operational and belongs
+in the log.
 
 #### Scenario: A dry run is unaffected
 

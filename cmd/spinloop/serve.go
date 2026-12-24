@@ -121,7 +121,7 @@ type serveEngine struct {
 	// installHint completes "<binary> not found — ...".
 	installHint string
 	// metricsArgs switches the engine's own /metrics endpoint on. Appended
-	// only for a supervised engine (daemon or --api serve) — a plain
+	// only for a supervised engine (daemon or the serve view) — a plain
 	// foreground serve runs exactly the command it always has.
 	metricsArgs []string
 	// metricsEngine names the Prometheus dialect the engine speaks, for the
@@ -269,13 +269,11 @@ func orList(names []string) string {
 // With a PRESET it turns the matching preset section into the command; without
 // one it derives the command from the Spinloop's own instructions. Either way it
 // prints the command before running it. The Spinloop path defaults to ./Spinloop.
-// Serve is strictly foreground; with --api the control API is served alongside
-// the engine. Long-lived supervision is `spinloop daemon`'s job.
+// Serve is strictly foreground. Long-lived supervision and the control API
+// belong to `spinloop daemon`.
 func serveCmd() *cobra.Command {
 	var (
 		dryRun   bool
-		apiOn    bool
-		apiAddr  string
 		logLevel string
 	)
 	c := &cobra.Command{
@@ -300,16 +298,11 @@ always have, with no view.`, orList(servedProviders())),
 		SilenceUsage:  true,
 		RunE: func(c *cobra.Command, args []string) error {
 			resolve(c)
-			return runServe(args, dryRun, apiOn, apiAddr, logLevel)
+			return runServe(args, dryRun, logLevel)
 		},
 	}
 	fs := c.Flags()
 	fs.BoolVarP(&dryRun, "dry-run", "n", false, "print the server command without running it")
-	fs.BoolVarP(&apiOn, "api", "a", false, "expose the control API beside the foreground engine")
-	fs.StringVar(&apiAddr, "api-addr", daemon.DefaultAPIAddr, "control API listen address")
-	// Accepted with or without --api, so the same command line works both
-	// ways. Without --api there is no API to summarise and nothing supervised,
-	// so it governs nothing — which is better than rejecting it.
 	fs.StringVar(&logLevel, "log-level", "", logLevelUsage)
 	c.ValidArgsFunction = aliasSlot
 	compRegister(c, "log-level", compLogLevel)
@@ -317,11 +310,8 @@ always have, with no view.`, orList(servedProviders())),
 }
 
 // runServe is the body of `spinloop serve`.
-func runServe(args []string, dryRun, apiOn bool, apiAddr, logLevel string) error {
-	// A mistyped level is refused up front, whether or not this serve will host
-	// the API — a flag spinloop accepted and then ignored would be worse than a
-	// flag it rejected. The API path resolves it again once the Spinloop's .env
-	// is loaded, which is where an SPINLOOP_LOG_LEVEL set there gets its say.
+func runServe(args []string, dryRun bool, logLevel string) error {
+	// A mistyped level is refused up front rather than accepted and ignored.
 	if _, err := daemon.ResolveLevel(logLevel); err != nil {
 		return err
 	}
@@ -356,7 +346,7 @@ func runServe(args []string, dryRun, apiOn bool, apiAddr, logLevel string) error
 	if err != nil {
 		return err
 	}
-	if apiOn || viewOn {
+	if viewOn {
 		// A supervised engine gets its metrics endpoint switched on, exactly
 		// as the cloud path does for a deployed one. Applied here so the
 		// printed command is the one that runs; the shared construction
@@ -370,10 +360,7 @@ func runServe(args []string, dryRun, apiOn bool, apiAddr, logLevel string) error
 	}
 
 	if viewOn {
-		return runServeView(sel, spinloopPath, engine, argv, apiOn, apiAddr, logLevel)
-	}
-	if apiOn {
-		return runServeForegroundAPI(sel, spinloopPath, engine, argv, apiAddr, logLevel)
+		return runServeView(sel, spinloopPath, engine, argv, logLevel)
 	}
 
 	cmd := exec.Command(argv[0], argv[1:]...)

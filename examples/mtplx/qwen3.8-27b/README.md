@@ -110,7 +110,7 @@ gets no `apiKey` field at all. If you put a key on the engine, set
 
 `spinloop serve` never passes `--api-key`: it prints the command it runs, so a
 key there would land on your screen and in the process table. A supervised
-engine (`serve --api` or `spinloop daemon`) is gated with a key file the daemon
+engine (`spinloop daemon`) is gated with a key file the daemon
 writes instead.
 
 ## See also

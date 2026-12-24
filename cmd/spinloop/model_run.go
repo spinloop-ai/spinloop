@@ -1,0 +1,179 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"github.com/spinloop-ai/spinloop/internal/daemon"
+	"github.com/spinloop-ai/spinloop/internal/modelclient"
+)
+
+// modelInstanceIDValue rejects repeated instance flags instead of silently
+// keeping the last value.
+type modelInstanceIDValue struct {
+	target *string
+	set    bool
+}
+
+func (v *modelInstanceIDValue) Set(value string) error {
+	if v.set {
+		return fmt.Errorf("instance ID may be supplied only once")
+	}
+	v.set = true
+	*v.target = value
+	return nil
+}
+
+func (v *modelInstanceIDValue) String() string {
+	if v.target == nil {
+		return ""
+	}
+	return *v.target
+}
+
+func (v *modelInstanceIDValue) Type() string { return "string" }
+
+func runModelServe(c *cobra.Command, opts modelServeOptions) error {
+	request, err := modelStartRequest(opts)
+	if err != nil {
+		return err
+	}
+	baseURL, token, err := modelClientConfig(c, opts.apiTokenFile, opts.tokenEnv)
+	if err != nil {
+		return err
+	}
+	client := modelclient.Client{BaseURL: baseURL, Token: token}
+	fmt.Fprintln(c.ErrOrStderr(), "starting model instance")
+	data, err := client.Start(c.Context(), request)
+	if err != nil {
+		return modelRequestError(err)
+	}
+	return writeModelResult(c, data)
+}
+
+func runModelStop(c *cobra.Command, opts modelStopOptions) error {
+	request, err := modelStopRequest(c, opts)
+	if err != nil {
+		return err
+	}
+	confirmed, err := confirmModelStop(c, opts.all, opts.yes)
+	if err != nil {
+		return err
+	}
+	if !confirmed {
+		return nil
+	}
+	baseURL, token, err := modelClientConfig(c, opts.apiTokenFile, opts.tokenEnv)
+	if err != nil {
+		return err
+	}
+	client := modelclient.Client{BaseURL: baseURL, Token: token}
+	if opts.all {
+		fmt.Fprintln(c.ErrOrStderr(), "stopping all model instances")
+	} else {
+		fmt.Fprintln(c.ErrOrStderr(), "stopping the selected model instance")
+	}
+	data, err := client.Stop(c.Context(), request)
+	if err != nil {
+		return modelRequestError(err)
+	}
+	return writeModelResult(c, data)
+}
+
+func modelStopRequest(c *cobra.Command, opts modelStopOptions) (daemon.StopRequest, error) {
+	id := strings.TrimSpace(opts.instanceID)
+	if id != "" && opts.all {
+		return daemon.StopRequest{}, fmt.Errorf("stop requires exactly one of --instance-id or --all")
+	}
+	if id == "" && !opts.all {
+		return daemon.StopRequest{}, fmt.Errorf("stop requires --instance-id or --all")
+	}
+	// --all=false is not a target. It is valid only alongside an explicit ID.
+	if c.Flags().Changed("all") && !opts.all && id == "" {
+		return daemon.StopRequest{}, fmt.Errorf("stop requires --instance-id or --all")
+	}
+	return daemon.StopRequest{InstanceID: id, All: opts.all}, nil
+}
+
+func confirmModelStop(c *cobra.Command, all, yes bool) (bool, error) {
+	if yes {
+		return true, nil
+	}
+	if all {
+		fmt.Fprintln(c.ErrOrStderr(), "stop all model instances? [y/N]")
+	} else {
+		fmt.Fprintln(c.ErrOrStderr(), "stop the selected model instance? [y/N]")
+	}
+	answer, err := bufio.NewReader(c.InOrStdin()).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, fmt.Errorf("reading stop confirmation: %w", err)
+	}
+	answer = strings.ToLower(strings.TrimSpace(answer))
+	if answer == "y" || answer == "yes" {
+		return true, nil
+	}
+	fmt.Fprintln(c.ErrOrStderr(), "nothing was done")
+	return false, nil
+}
+
+func modelRequestError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || os.IsTimeout(err) {
+		return fmt.Errorf("daemon request outcome is uncertain: %w", err)
+	}
+	return err
+}
+
+func writeModelResult(c *cobra.Command, data []byte) error {
+	if _, err := io.Copy(c.OutOrStdout(), bytes.NewReader(data)); err != nil {
+		return fmt.Errorf("writing daemon result: %w", err)
+	}
+	if len(data) == 0 || data[len(data)-1] != '\n' {
+		if _, err := fmt.Fprintln(c.OutOrStdout()); err != nil {
+			return fmt.Errorf("writing daemon result: %w", err)
+		}
+	}
+	return nil
+}
+
+func runModelStatus(c *cobra.Command, opts modelStatusOptions) error {
+	instanceID := strings.TrimSpace(opts.instanceID)
+	if c.Flags().Changed("instance-id") && instanceID == "" {
+		return fmt.Errorf("instance ID must not be blank")
+	}
+	baseURL, token, err := modelClientConfig(c, opts.apiTokenFile, opts.tokenEnv)
+	if err != nil {
+		return err
+	}
+	client := modelclient.Client{BaseURL: baseURL, Token: token}
+	if instanceID == "" {
+		fmt.Fprintln(c.ErrOrStderr(), "reading model instances")
+	} else {
+		fmt.Fprintln(c.ErrOrStderr(), "reading the selected model instance")
+	}
+	data, err := client.Status(c.Context(), instanceID)
+	if err != nil {
+		return modelRequestError(err)
+	}
+	return writeModelResult(c, data)
+}
+
+func runModelLs(c *cobra.Command, opts modelLsOptions) error {
+	baseURL, token, err := modelClientConfig(c, opts.apiTokenFile, opts.tokenEnv)
+	if err != nil {
+		return err
+	}
+	client := modelclient.Client{BaseURL: baseURL, Token: token}
+	fmt.Fprintln(c.ErrOrStderr(), "listing daemon model aliases")
+	data, err := client.ListAliases(c.Context())
+	if err != nil {
+		return modelRequestError(err)
+	}
+	return writeModelResult(c, data)
+}

@@ -99,6 +99,24 @@ func (r *Resolver) LookupAlias(name string) (string, error) {
 	return target, nil
 }
 
+// ListAliases returns the daemon registry's alias names in stable order.
+func ListAliases() ([]string, error) {
+	return New().ListAliases()
+}
+
+// ListAliases returns the daemon registry's alias names in stable order.
+func (r *Resolver) ListAliases() ([]string, error) {
+	load := r.loadConfig
+	if load == nil {
+		load = config.Load
+	}
+	file, err := load()
+	if err != nil {
+		return nil, fmt.Errorf("reading the daemon alias registry: %w", err)
+	}
+	return file.AliasNames(), nil
+}
+
 // ResolveAlias resolves and derives an alias in one snapshot.
 func ResolveAlias(name string) (Snapshot, error) {
 	return New().ResolveAlias(name)

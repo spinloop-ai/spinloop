@@ -18,9 +18,8 @@ counters a caller would have to compare for itself.
 ### Requirement: API exposure
 
 `spinloop daemon` SHALL always expose the control API — it is the command's
-purpose. `spinloop serve` SHALL expose it only when `-a`/`--api` is passed,
-and remains a foreground command either way; serve SHALL have no daemon
-flag.
+purpose. `spinloop serve` SHALL remain a foreground-only command and SHALL NOT
+expose the control API; serve SHALL have no daemon or API flag.
 
 #### Scenario: The daemon exposes the API
 
@@ -39,7 +38,7 @@ The listen address SHALL default to port 4242 on all interfaces and SHALL be
 overridable by flag; `spinloop daemon` SHALL also offer a `--loopback`
 (short `-l`) boolean flag that binds the API to loopback on the default
 port, identical to giving `--api-addr 127.0.0.1:4242`. The shorthand applies
-to `spinloop daemon` only — `spinloop serve`'s API keeps `--api-addr` alone.
+to `spinloop daemon` only; `spinloop serve` has no API listen-address flag.
 
 #### Scenario: Loopback with an explicit address is a conflict
 
@@ -48,18 +47,8 @@ to `spinloop daemon` only — `spinloop serve`'s API keeps `--api-addr` alone.
 
 #### Scenario: Foreground serve is API-off by default
 
-- **WHEN** `spinloop serve` runs without `--api`
+- **WHEN** a user runs `spinloop serve` without API flags
 - **THEN** no control API listens
-
-### Requirement: Giving
-
-Giving `--loopback` together with an explicit `--api-addr` SHALL fail,
-naming the conflict, rather than letting one win.
-
-#### Scenario: Foreground serve can opt in
-
-- **WHEN** `spinloop serve --api` runs
-- **THEN** the control API listens while the engine runs in the foreground
 
 ### Requirement: Bearer-token authentication
 
@@ -753,3 +742,19 @@ Before network I/O, the daemon SHALL validate the alias name, request body, and 
 #### Scenario: Diagnostics do not echo secrets
 - **WHEN** source resolution fails after a credential-bearing reference was supplied
 - **THEN** the API error and log summary redact the credential and credential-bearing URL
+
+### Requirement: Alias list route
+
+The daemon SHALL expose `GET /v1/aliases` for safe alias listing. It SHALL return an `aliases` array in deterministic alias-name order, with an empty array when no aliases are registered, and SHALL NOT return a partial list when any alias cannot be resolved.
+
+#### Scenario: List aliases
+- **WHEN** a caller requests `GET /v1/aliases` with registered aliases
+- **THEN** the response contains allow-listed alias metadata and no credentials or source contents
+
+#### Scenario: Empty alias registry
+- **WHEN** the daemon has no registered aliases
+- **THEN** the response contains an empty `aliases` array
+
+#### Scenario: Resolution failure is sanitised
+- **WHEN** any registered alias cannot be resolved
+- **THEN** the response is a sanitised error and contains no partial alias list

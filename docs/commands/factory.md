@@ -445,7 +445,7 @@ The mutations refuse rather than force:
 Callers present the API's token as a bearer token on every request,
 `/health` included — a wrong or missing one is a `401`. The token comes from
 one of four places, the same rules the
-[daemon's](serve.md#the-control-api-api-and-spinloop-daemon) token follows —
+[daemon's](serve.md#the-control-api-and-spinloop-daemon) token follows —
 but over the work list API's own environment variable, not the daemon's —
 and giving two of the flags at once is an error rather than a silent
 precedence:

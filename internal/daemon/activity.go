@@ -74,7 +74,7 @@ func (a *activity) snapshot() (time.Time, bool) {
 }
 
 // MarkActive records that the engine has just started doing work. StartEngine
-// calls it for itself; it is exported for the foreground `serve --api` path,
+// calls it for itself; it is exported for the foreground serve view,
 // which starts its engine through the supervisor directly.
 func (d *Daemon) MarkActive() {
 	d.act.markActive(d.now())

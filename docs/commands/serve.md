@@ -75,7 +75,7 @@ instead of leaving the console with a bare exit status. A stop on request and
 a clean exit print nothing extra.
 
 Under the view, the engine's stdout and stderr are captured to the same
-`daemon/engine.log` [spinloop's daemon](#the-control-api-api-and-spinloop-daemon)
+`daemon/engine.log` [spinloop's daemon](#the-control-api-and-spinloop-daemon)
 writes, from the engine's first line — so with `--api` the control API's log
 endpoint serves the engine's output rather than reporting the log missing.
 
@@ -469,26 +469,19 @@ start that asks it to is refused.
 `~/.unsloth/studio/unsloth_studio/bin/unsloth`, where the Studio installer
 puts it.
 
-## The control API (`--api`) and `spinloop daemon`
+## The control API and `spinloop daemon`
 
 `serve` is strictly foreground: it runs the engine in front of you until one
-of you exits. Two related surfaces build on it:
-
-- `serve --api` (`-a`) exposes the control API *beside* the foreground
-  engine — status and metrics answer, start fails (the engine is already
-  running), and stop terminates the engine, after which serve exits as it
-  always has. The flag changes only whether the API listens: the foreground
-  behaviour — the view on a terminal, stdio forwarding off one — is the same
-  with and without it.
-- `spinloop daemon` is the long-lived agent: it supervises multiple engine
-  instances, writes each instance's output under `daemon/instances/` in
-  [spinloop's config directory](../env-vars.md#config-directory-resolution),
-  and tracks each instance's state
-  (`idle`, `running`, `stopped`, `crashed` — a crash is reported, never
-  auto-restarted), and starts **nothing** until a start request asks. Stopping
-  the engine leaves the daemon answering; only a signal ends it. The daemon
-  stays in the foreground itself; background it with tmux, systemd, launchd or
-  similar.
+of you exits, and it does not expose a control API. `spinloop daemon` is the
+long-lived agent: it supervises multiple engine instances, writes each
+instance's output under `daemon/instances/` in
+[spinloop's config directory](../env-vars.md#config-directory-resolution),
+and tracks each instance's state
+(`idle`, `running`, `stopped`, `crashed` — a crash is reported, never
+auto-restarted), and starts **nothing** until a start request asks. Stopping
+the engine leaves the daemon answering; only a signal ends it. The daemon
+stays in the foreground itself; background it with tmux, systemd, launchd or
+similar.
 
 The daemon is a worker: **its inputs are its flags and its API, and nothing
 else**. It reads no Spinloop, no preset and no `fleet.yaml`, and takes no Spinloop
@@ -602,10 +595,11 @@ output.
 | Flag | Meaning |
 | ---- | ------- |
 | `-n`, `--dry-run` | Print the server command without running it |
-| `-a`, `--api` | Expose the control API beside the foreground engine |
-| `--api-addr` | Control API listen address (default `:4242`) |
-| `--loopback`, `-l` | (daemon only) Bind the control API to loopback, `127.0.0.1:4242` — needs no token |
 | `--log-level` | `debug`, `info` (default), `warn` or `error`; overrides [`SPINLOOP_LOG_LEVEL`](../env-vars.md) |
+
+The daemon additionally accepts `--api-addr` (control API listen address,
+default `:4242`) and `--loopback`/`-l` (bind `127.0.0.1:4242`, with no token
+required). Those daemon flags are not serve flags.
 
 ## Notes
 
