@@ -30,29 +30,65 @@ func stubNode(t *testing.T, state string) *httptest.Server {
 // stubNodeWithVersion is like stubNode but also returns a version field.
 func stubNodeWithVersion(t *testing.T, state string, ver string) *httptest.Server {
 	t.Helper()
+	const instanceID = "engine-1"
 	mux := http.NewServeMux()
 	status := map[string]any{
-		"state": state, "runner": "llamacpp", "model": "org/qwen", "uptimeSeconds": 65,
+		"instanceId": instanceID, "state": state, "runner": "llamacpp", "model": "org/qwen", "uptimeSeconds": 65,
 	}
 	if ver != "" {
 		status["version"] = ver
 	}
-	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
+	stats := map[string]any{
+		"instanceId": instanceID, "state": state, "runner": "llamacpp", "modelId": "org/qwen",
+		"cpu":    map[string]any{"utilization": 30.0},
+		"memory": map[string]any{"total": 1000, "used": 400},
+		"tokens": map[string]any{"running": 2, "promptTokens": 4096, "generationTokens": 1024, "requests": 17},
+	}
+	mux.HandleFunc("GET /v1/engines", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"instances": []any{status}})
+	})
+	mux.HandleFunc("GET /v1/engines/{instanceId}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("instanceId") != instanceID {
+			http.NotFound(w, r)
+			return
+		}
 		json.NewEncoder(w).Encode(status)
 	})
-	mux.HandleFunc("GET /v1/metrics", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{
-			"state": state, "runner": "llamacpp", "modelId": "org/qwen",
-			"cpu":    map[string]any{"utilization": 30.0},
-			"memory": map[string]any{"total": 1000, "used": 400},
-			"tokens": map[string]any{"running": 2, "promptTokens": 4096, "generationTokens": 1024, "requests": 17},
-		})
+	mux.HandleFunc("GET /v1/engines/{instanceId}/metrics", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("instanceId") != instanceID {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode(stats)
+	})
+	mux.HandleFunc("GET /v1/engines/{instanceId}/logs", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("instanceId") != instanceID {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode(daemon.LogsResponse{Missing: true})
 	})
 	mux.HandleFunc("POST /v1/start", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"state": "running"})
+		json.NewEncoder(w).Encode(map[string]any{
+			"instanceId": instanceID, "state": "running", "runner": "llamacpp", "model": "org/qwen",
+		})
 	})
 	mux.HandleFunc("POST /v1/stop", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"state": "stopped"})
+		var req daemon.StopRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		stopped := map[string]any{"instanceId": instanceID, "state": "stopped"}
+		if req.All {
+			json.NewEncoder(w).Encode(map[string]any{"all": true, "instances": []any{stopped}})
+			return
+		}
+		if req.InstanceID != instanceID {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode(stopped)
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -291,18 +327,39 @@ func TestCmdFleetMetricsDrawsHistory(t *testing.T) {
 	if !strings.Contains(out, "░") {
 		t.Errorf("up's RAM did not fall back to the gauge:\n%s", out)
 	}
-	if !strings.Contains(out, "halted  stopped  org/qwen") || !strings.Contains(out, "  GPU  ") {
+	if !strings.Contains(out, "halted  stopped  engine-1  org/qwen") || !strings.Contains(out, "  GPU  ") {
 		t.Errorf("halted's history not drawn:\n%s", out)
 	}
 }
 
-// metricsOnlyDaemon serves a daemon control API that answers /v1/metrics with
-// the given body and nothing else.
+// metricsOnlyDaemon serves one daemon engine instance and answers its
+// instance-scoped metrics route with the given body.
 func metricsOnlyDaemon(t *testing.T, body map[string]any) *httptest.Server {
 	t.Helper()
+	const instanceID = "engine-1"
+	status := map[string]any{"instanceId": instanceID, "state": body["state"]}
+	if runner, ok := body["runner"].(string); ok && runner != "" {
+		status["runner"] = runner
+	}
+	if model, ok := body["modelId"].(string); ok && model != "" {
+		status["model"] = model
+	}
+	stats := make(map[string]any, len(body)+1)
+	for key, value := range body {
+		stats[key] = value
+	}
+	stats["instanceId"] = instanceID
+
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/metrics", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(body)
+	mux.HandleFunc("GET /v1/engines", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"instances": []any{status}})
+	})
+	mux.HandleFunc("GET /v1/engines/{instanceId}/metrics", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("instanceId") != instanceID {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode(stats)
 	})
 	return httptest.NewServer(mux)
 }
@@ -806,14 +863,17 @@ func TestCmdFleetMetricsWatchExitsOnInterrupt(t *testing.T) {
 // The daemon tracks when its engine last did work; the fleet view is where
 // "which node is doing nothing?" gets asked, so the row shows it.
 func TestCmdFleetStatusShowsIdleTime(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{
-			"state": "running", "runner": "llamacpp", "model": "org/qwen",
-			"uptimeSeconds": 600,
-			"lastActiveAt":  "2026-08-10T10:00:00Z",
-			"idleSeconds":   125,
-		})
-	}))
+	status := map[string]any{
+		"instanceId": "engine-1", "state": "running", "runner": "llamacpp", "model": "org/qwen",
+		"uptimeSeconds": 600,
+		"lastActiveAt":  "2026-08-10T10:00:00Z",
+		"idleSeconds":   125,
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/engines", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"instances": []any{status}})
+	})
+	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	host, port := hostPort(t, srv)
 	writeFleetFile(t, fmt.Sprintf("nodes:\n  - name: busy\n    host: %s\n    port: %d\n", host, port))
@@ -832,12 +892,15 @@ func TestCmdFleetStatusShowsIdleTime(t *testing.T) {
 // A daemon that has recorded no activity yet must not be reported as idle
 // since boot — there is no last-active time to measure from.
 func TestCmdFleetStatusOmitsIdleWithoutActivity(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{
-			"state": "running", "runner": "llamacpp", "model": "org/qwen",
-			"uptimeSeconds": 600,
-		})
-	}))
+	status := map[string]any{
+		"instanceId": "engine-1", "state": "running", "runner": "llamacpp", "model": "org/qwen",
+		"uptimeSeconds": 600,
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/engines", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"instances": []any{status}})
+	})
+	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	host, port := hostPort(t, srv)
 	writeFleetFile(t, fmt.Sprintf("nodes:\n  - name: fresh\n    host: %s\n    port: %d\n", host, port))

@@ -126,11 +126,10 @@ func (r *recorder) Write(b []byte) (int, error) {
 // summarize logs one record per request the control API serves, after the
 // response is complete.
 //
-// It wraps the authentication layer rather than sitting inside it, which is
-// the point: a request rejected for a bad token is one of the two things this
-// exists to make visible, and an unrouted path (the mux's own 404) is how a
-// client calling a misspelt endpoint shows up. Both would be invisible from
-// inside a handler.
+// It wraps the authentication and transport layers rather than sitting inside
+// them, which is the point: rejected requests and unrouted paths (the mux's own
+// 404, recorded as /unmatched) would otherwise be invisible from inside a
+// handler. The raw URI is never needed for that visibility.
 //
 // The record carries no header and no body. The token therefore cannot leak
 // through it — there is no code path here that reads one, which is a stronger
@@ -150,10 +149,10 @@ func summarize(logger *slog.Logger, next http.Handler) http.Handler {
 		}
 		log.Log(r.Context(), levelForStatus(status), "api request",
 			slog.String("method", r.Method),
-			// RequestURI carries the query, which is only ever a cursor or a
-			// bound. A future endpoint taking something sensitive in a query
-			// string would have to revisit this.
-			slog.String("path", r.URL.RequestURI()),
+			// Only a registered route template or a fixed placeholder is safe
+			// here. Never log RequestURI: it can carry queries, credentials, or
+			// an unmatched raw URI.
+			slog.String("path", requestLogPath(r)),
 			slog.Int("status", status),
 			slog.Duration("duration", time.Since(start)),
 			slog.Int("bytes", rec.bytes),

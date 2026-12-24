@@ -9,9 +9,11 @@
 package spinloopsrc
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -43,17 +45,23 @@ func IsURL(ref string) bool {
 //   - otherwise — ref resolves as a filesystem path joined against base's own
 //     directory, the rule PRESET has always used.
 func Resolve(base, ref string) (string, error) {
+	if err := ValidateReference(base); err != nil {
+		return "", err
+	}
+	if err := ValidateReference(ref); err != nil {
+		return "", err
+	}
 	if IsURL(ref) || filepath.IsAbs(ref) {
 		return ref, nil
 	}
 	if IsURL(base) {
 		baseURL, err := url.Parse(base)
 		if err != nil {
-			return "", fmt.Errorf("parsing %s: %w", base, err)
+			return "", unsafeReference("malformed base URL")
 		}
 		refURL, err := url.Parse(ref)
 		if err != nil {
-			return "", fmt.Errorf("parsing %s: %w", ref, err)
+			return "", unsafeReference("malformed relative reference")
 		}
 		return baseURL.ResolveReference(refURL).String(), nil
 	}
@@ -70,33 +78,137 @@ const fetchTimeout = 15 * time.Second
 // hand-editable text file, so this is generous headroom, not a tight limit.
 const maxFetchSize = 1 << 20 // 1 MiB
 
+var errRedirectRefused = errors.New("redirects are not allowed")
+
 var client = &http.Client{Timeout: fetchTimeout}
 
-// Fetch reads ref's content: os.ReadFile for a local path, a bounded HTTP GET
-// for a URL. A non-2xx status or an oversized response body is an error.
-func Fetch(ref string) ([]byte, error) {
-	if !IsURL(ref) {
-		return os.ReadFile(ref)
-	}
+// fetchError keeps the underlying error available for errors.Is and timeout
+// checks without formatting its text: net/url errors can contain the complete
+// request URL, including credentials or a canary in its path.
+type fetchError struct {
+	origin string
+	reason string
+	cause  error
+}
 
-	resp, err := client.Get(ref)
+func (e *fetchError) Error() string {
+	return fmt.Sprintf("fetching %s: %s", e.origin, e.reason)
+}
+
+func (e *fetchError) Unwrap() error { return e.cause }
+
+// Fetch reads ref's content with the same size bound for local files and HTTP
+// responses. A non-2xx status, redirect, timeout, or oversized input is an
+// error. All remote diagnostics use only the URL origin.
+func Fetch(ref string) ([]byte, error) {
+	if err := ValidateReference(ref); err != nil {
+		return nil, err
+	}
+	if !IsURL(ref) {
+		return fetchLocal(ref)
+	}
+	return fetchRemote(ref)
+}
+
+// fetchLocal bounds both the stat and read sides of a local source. The stat
+// rejects a known oversized file before allocating its contents; the limited
+// read also catches a file that grows after the stat.
+func fetchLocal(ref string) ([]byte, error) {
+	file, err := os.Open(ref)
 	if err != nil {
-		return nil, fmt.Errorf("fetching %s: %w", ref, err)
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxFetchSize {
+		return nil, fmt.Errorf("local source exceeds %d bytes", maxFetchSize)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxFetchSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxFetchSize {
+		return nil, fmt.Errorf("local source exceeds %d bytes", maxFetchSize)
+	}
+	return data, nil
+}
+
+func fetchRemote(ref string) ([]byte, error) {
+	resp, err := remoteClient().Get(ref)
+	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, newFetchError(ref, err, "request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("fetching %s: HTTP %d: %w", ref, resp.StatusCode, ErrNotFound)
+		return nil, fmt.Errorf("fetching %s: HTTP %d: %w", diagnosticOrigin(ref), resp.StatusCode, ErrNotFound)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("fetching %s: HTTP %d", ref, resp.StatusCode)
+		return nil, fmt.Errorf("fetching %s: HTTP %d", diagnosticOrigin(ref), resp.StatusCode)
+	}
+	if resp.ContentLength > maxFetchSize {
+		return nil, fmt.Errorf("fetching %s: response exceeds %d bytes", diagnosticOrigin(ref), maxFetchSize)
 	}
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchSize+1))
 	if err != nil {
-		return nil, fmt.Errorf("fetching %s: %w", ref, err)
+		return nil, newFetchError(ref, err, "response read failed")
 	}
 	if len(data) > maxFetchSize {
-		return nil, fmt.Errorf("fetching %s: response exceeds %d bytes", ref, maxFetchSize)
+		return nil, fmt.Errorf("fetching %s: response exceeds %d bytes", diagnosticOrigin(ref), maxFetchSize)
 	}
 	return data, nil
+}
+
+// remoteClient clones the package client so the redirect policy cannot be
+// disabled by a test or another package-level client replacement. The production
+// client has the fixed timeout; a shorter test timeout is still honoured.
+func remoteClient() *http.Client {
+	if client == nil {
+		return &http.Client{Timeout: fetchTimeout, CheckRedirect: rejectRedirect}
+	}
+	cloned := *client
+	cloned.CheckRedirect = rejectRedirect
+	if cloned.Timeout <= 0 || cloned.Timeout > fetchTimeout {
+		cloned.Timeout = fetchTimeout
+	}
+	return &cloned
+}
+
+func rejectRedirect(_ *http.Request, _ []*http.Request) error {
+	return errRedirectRefused
+}
+
+func newFetchError(ref string, cause error, fallback string) error {
+	reason := fallback
+	switch {
+	case errors.Is(cause, errRedirectRefused):
+		reason = "redirects are not allowed"
+	case isTimeout(cause):
+		reason = "timeout"
+	}
+	return &fetchError{origin: diagnosticOrigin(ref), reason: reason, cause: cause}
+}
+
+func isTimeout(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+// diagnosticOrigin deliberately omits the path, query, and fragment. Those
+// components can carry credentials even when the authority itself is safe.
+func diagnosticOrigin(ref string) string {
+	parsed, err := url.Parse(ref)
+	if err != nil || parsed.Host == "" {
+		return "remote source"
+	}
+	return parsed.Scheme + "://" + parsed.Host
 }

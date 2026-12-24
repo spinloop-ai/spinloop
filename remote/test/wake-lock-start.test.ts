@@ -227,8 +227,8 @@ beforeEach(() => {
   // The daemon answers its status probe, and the engine answers /health 200.
   fetchMock.mockImplementation(async (url: string | URL) => {
     const u = String(url);
-    if (u.endsWith('/v1/status')) {
-      return new Response(JSON.stringify({ state: 'running' }), { status: 200 });
+    if (u.endsWith('/v1/engines')) {
+      return new Response(JSON.stringify({ instances: [] }), { status: 200 });
     }
     if (u.endsWith('/health')) {
       return new Response('', { status: 200 });
@@ -503,8 +503,11 @@ describe('status while a start is in progress', () => {
       if (u.endsWith('/health')) {
         return new Response('', { status: 503 });
       }
-      if (u.endsWith('/v1/status')) {
-        return new Response(JSON.stringify({ state: 'running' }), { status: 200 });
+      if (u.endsWith('/v1/engines')) {
+        return new Response(
+          JSON.stringify({ instances: [{ instanceId: 'engine-1', state: 'running' }] }),
+          { status: 200 },
+        );
       }
       return new Response('', { status: 404 });
     });
@@ -704,8 +707,11 @@ describe('a stop during a start', () => {
   it('terminated while the engine loads ends the start', async () => {
     fetchMock.mockImplementation(async (url: string | URL) => {
       const u = String(url);
-      if (u.endsWith('/v1/status')) {
-        return new Response(JSON.stringify({ state: 'stopped' }), { status: 200 });
+      if (u.endsWith('/v1/engines')) {
+        return new Response(
+          JSON.stringify({ instances: [{ instanceId: 'engine-1', state: 'stopped' }] }),
+          { status: 200 },
+        );
       }
       if (u.endsWith('/health')) {
         return new Response('', { status: 503 });

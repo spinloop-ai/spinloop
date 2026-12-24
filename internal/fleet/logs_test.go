@@ -12,18 +12,22 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/daemon"
 )
 
-// stubLogsDaemon serves /v1/logs, echoing back the query it was asked so the
-// tests can assert on the cursor the client sent. A body of "" with serveLogs
-// false omits the route entirely, standing in for a daemon that predates it.
+// stubLogsDaemon serves the instance list and /v1/engines/engine-1/logs,
+// echoing back the query it was asked so the tests can assert on the cursor the
+// client sent. With serveLogs false it omits the log route, standing in for a
+// daemon that predates it.
 func stubLogsDaemon(t *testing.T, content string, serveLogs bool) (*httptest.Server, *string) {
 	t.Helper()
+	const instanceID = "engine-1"
 	var gotQuery string
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"state": "running"})
+	mux.HandleFunc("GET /v1/engines", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(daemon.EngineListResponse{Instances: []daemon.StatusResponse{{
+			InstanceID: instanceID, State: "running",
+		}}})
 	})
 	if serveLogs {
-		mux.HandleFunc("GET /v1/logs", func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleFunc("GET /v1/engines/"+instanceID+"/logs", func(w http.ResponseWriter, r *http.Request) {
 			gotQuery = r.URL.RawQuery
 			json.NewEncoder(w).Encode(daemon.LogsResponse{
 				Content:    content,
@@ -138,7 +142,12 @@ func TestLogsCallReportsAnUnreachableNode(t *testing.T) {
 
 func TestLogsCallReportsARejectedToken(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/logs", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/engines", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(daemon.EngineListResponse{Instances: []daemon.StatusResponse{{
+			InstanceID: "engine-1", State: "running",
+		}}})
+	})
+	mux.HandleFunc("GET /v1/engines/engine-1/logs", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
 		json.NewEncoder(w).Encode(map[string]string{"error": "missing or invalid bearer token"})

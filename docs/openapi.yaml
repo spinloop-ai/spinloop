@@ -15,13 +15,22 @@ info:
   title: spinloop daemon control API
   summary: Supervise and observe a local inference engine.
   description: |
-    The control API drives one supervised inference engine: start it, stop it,
-    ask what it is doing, and set what it serves next.
+    The control API drives multiple supervised inference engine instances:
+    list them, start one from an explicit config, stop one or all explicitly,
+    and read each instance's status, metrics, and logs. Daemon-local aliases can
+    also be inspected and started without sending a deploy config or credential.
 
      It listens on `:4242` by default (`--api-addr` overrides; on the daemon,
      `--loopback` binds `127.0.0.1:4242`). A non-loopback
      listen with no bearer token configured refuses to start, since the API can
-     start and stop processes; a loopback listen may go tokenless.
+     start and stop processes; a loopback listen may go tokenless. Remote alias
+     routes require HTTPS and bearer authentication. Loopback HTTP remains
+     available for local clients and for a reverse proxy that terminates TLS and
+     forwards to the daemon. TLS must be terminated at a reverse proxy or provided
+     by a TLS listener; the daemon's plain HTTP listener must not be exposed
+     directly to remote alias clients. Other control API routes retain the
+     `daemon-multi-engine` transport and authentication behaviour; optional
+     daemon TLS is tracked in [spinloop#368](https://github.com/spinloop-ai/spinloop/issues/368).
 
     Under `spinloop daemon` nothing runs until a start request asks, and stopping
     the engine never ends the daemon — the API keeps answering. Under
@@ -40,62 +49,264 @@ security:
   - bearerAuth: []
 
 tags:
+  - name: alias
+    description: Resolving daemon-local Spinloop aliases without exposing credentials.
   - name: engine
     description: Driving and observing the supervised engine.
   - name: config
     description: What the engine serves.
 
 paths:
-  /v1/status:
+  /v1/aliases/{alias}:
     get:
-      tags: [engine]
-      operationId: getStatus
-      summary: Report the supervised engine's state and idle time.
+      tags: [alias]
+      operationId: getAliasMetadata
+      summary: Resolve a daemon-local alias and return safe deployment metadata.
       description: |
-        `lastActiveAt` and `idleSeconds` are the daemon's own answer to whether
-        the engine is busy, derived from token counters it samples every 15
-        seconds. Both are absent until an engine has run.
+        Looks up the alias in the daemon machine's own registry; it does not read
+        a client's working-directory Spinloop or a fleet file. The response is
+        allow-listed and omits source URLs, raw environment or preset contents,
+        serve arguments, and credentials. Remote access requires HTTPS and
+        bearer authentication, with TLS terminated at a reverse proxy or TLS
+        listener rather than by exposing plain HTTP directly to remote clients.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          description: A registered alias name, not a path or URL.
+          schema:
+            type: string
+            minLength: 1
       responses:
         "200":
-          description: The engine's current state.
+          description: Safe metadata for the resolved alias.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AliasMetadataResponse"
+        "400":
+          description: The alias, query, resolution, or derived deployment is invalid; diagnostics are sanitised.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: The alias is not registered; register it with `spinloop alias`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/aliases/{alias}/start:
+    post:
+      tags: [alias]
+      operationId: startAlias
+      summary: Resolve a daemon-local alias and start its derived deployment.
+      description: |
+        Resolves the alias and its daemon-local Spinloop, environment, and preset
+        in one snapshot before allocating an instance. The body may be omitted or
+        must be an empty JSON object; deploy configs and credentials are not
+        accepted. The response contains only the new instance identity and
+        allow-listed deployment fields. Remote access requires HTTPS and bearer
+        authentication, with TLS terminated at a reverse proxy or TLS listener
+        rather than by exposing plain HTTP directly to remote clients.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          description: A registered alias name, not a path or URL.
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Omit the body or send an empty JSON object.
+              additionalProperties: false
+              maxProperties: 0
+            examples:
+              empty:
+                value: {}
+      responses:
+        "200":
+          description: The derived deployment started; the reply carries instanceId and initial status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AliasStartResponse"
+        "400":
+          description: The alias, request body, resolution, derived deployment, or remote transport is invalid; diagnostics are sanitised.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: The alias is not registered; register it with `spinloop alias`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: A foreground serve owns the engine and rejects alias start.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/engines:
+    get:
+      tags: [engine]
+      operationId: listEngines
+      summary: List every daemon engine instance.
+      responses:
+        "200":
+          description: Instance statuses in deterministic instanceId order.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EngineListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/engines/{instanceId}:
+    get:
+      tags: [engine]
+      operationId: getEngineStatus
+      summary: Report one engine instance's state.
+      parameters:
+        - name: instanceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The selected instance's current state.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/StatusResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: The instance ID is unknown.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/engines/{instanceId}/metrics:
+    get:
+      tags: [engine]
+      operationId: getEngineMetrics
+      summary: Return metrics for one engine instance.
+      parameters:
+        - name: instanceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The selected instance's collected stats.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stats"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: The instance ID is unknown.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/engines/{instanceId}/logs:
+    get:
+      tags: [engine]
+      operationId: getEngineLogs
+      summary: Return a bounded slice of one instance's captured output.
+      parameters:
+        - name: instanceId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      responses:
+        "200":
+          description: The requested log slice and resume cursor.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogsResponse"
+        "400":
+          description: A query parameter was invalid.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: The instance ID is unknown.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/start:
     post:
       tags: [engine]
       operationId: startEngine
-      summary: Start the engine.
+      summary: Validate a deploy config and start a new engine instance.
       description: |
-        The body may carry a deploy config naming what to run, and the key the
-        engine is gated with — validated and persisted exactly as a push, then
-        started. With no body, the stored deploy config is served, gated with
-        the stored key; with nothing stored, the start fails saying so.
-
-        A body sent with a rejected start is not stored, neither its config nor
-        its key.
+        The body is required and is the complete deploy config plus an optional
+        per-start engineApiKey. Empty bodies, invalid configs, and unavailable
+        key-file options are rejected before an instance is allocated. The body
+        is limited to 1 MiB; oversized bodies and trailing JSON values are
+        rejected. No stored config or key is used as a fallback. A successful
+        reply carries the new instanceId and the instance status.
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/StartRequest"
       responses:
         "200":
-          description: The engine started; the reply is its new state.
+          description: The instance started; the reply carries instanceId and status.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/StatusResponse"
         "400":
-          description: |
-            The config is invalid, the engine failed to start, there is nothing
-            to serve, or a key was supplied for an engine that cannot be gated
-            by one.
+          description: The body is oversized, has trailing JSON values, or the deploy config is invalid.
           content:
             application/json:
               schema:
@@ -103,7 +314,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "409":
-          description: An engine is already running. Nothing changed, and a carried config was not stored.
+          description: A foreground engine owns this API, or the start conflicts with a running engine.
           content:
             application/json:
               schema:
@@ -113,128 +324,45 @@ paths:
     post:
       tags: [engine]
       operationId: stopEngine
-      summary: Stop the engine.
+      summary: Stop exactly one instance or explicitly stop all instances.
       description: |
-        Idempotent: stopping when nothing runs succeeds. Under `spinloop daemon`
-        this never ends the daemon itself.
-      responses:
-        "200":
-          description: The engine is stopped; the reply is its new state.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/StatusResponse"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "500":
-          description: The engine could not be stopped.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
-  /v1/metrics:
-    get:
-      tags: [engine]
-      operationId: getMetrics
-      summary: Return collected engine and host metrics.
-      description: |
-        Engine token counters scraped from the engine's own Prometheus endpoint,
-        plus host GPU, CPU and memory figures. Every stat is optional: a host
-        with no source for one simply omits it, so a machine without
-        `nvidia-smi` reports engine stats and no GPU figures.
-      responses:
-        "200":
-          description: The collected stats.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Stats"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-
-  /v1/logs:
-    get:
-      tags: [engine]
-      operationId: getLogs
-      summary: Return a slice of the engine's captured output.
-      description: |
-        The supervised engine's stdout and stderr, as captured to the file
-        `/v1/status` reports as `logPath`. Read-only: it never touches the
-        engine, so it answers whether the engine is running, stopped or
-        crashed — the last of which is when it is wanted most.
-
-        Reads are always bounded. Omit `offset` to read the **end** of the log;
-        pass the `nextOffset` from a previous reply to receive only what has
-        been appended since, which makes following exact — no overlap window
-        and no de-duplication. Nothing rotates this file, so it grows for the
-        daemon's lifetime and a full read is never offered.
-      parameters:
-        - name: offset
-          in: query
-          required: false
-          description: |
-            Byte position to read from, normally the `nextOffset` of a previous
-            reply. Omitted, the end of the log is returned.
-          schema:
-            type: integer
-            format: int64
-            minimum: 0
-        - name: limit
-          in: query
-          required: false
-          description: |
-            Maximum bytes to return. Capped by the daemon regardless of what is
-            asked for; omitted, a default slice is returned.
-          schema:
-            type: integer
-            format: int64
-            minimum: 1
-      responses:
-        "200":
-          description: The requested slice of the log.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/LogsResponse"
-        "400":
-          description: A query parameter was not a whole number, or was negative.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-
-  /v1/deploy-config:
-    put:
-      tags: [config]
-      operationId: putDeployConfig
-      summary: Set what the next start serves.
-      description: |
-        A running engine is deliberately untouched — the config takes effect on
-        the next start, which the reply says.
+        The body must contain exactly one non-empty instanceId or {all: true}.
+        Empty and ambiguous requests are rejected; stop is never all by default.
+        The body is limited to 1 MiB; oversized bodies and trailing JSON values
+        are rejected before any instance is stopped.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/DeployConfig"
+              $ref: "#/components/schemas/StopRequest"
       responses:
         "200":
-          description: The config was stored.
+          description: The stopped instance status, or all instance statuses for all:true.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Message"
+                $ref: "#/components/schemas/StopResponse"
         "400":
-          description: The config is invalid or names a runner this host cannot serve.
+          description: The stop target is empty, ambiguous, malformed, oversized, or has trailing JSON values.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: The instance ID is unknown.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: An instance could not be stopped.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
 components:
   securitySchemes:
@@ -242,10 +370,14 @@ components:
       type: http
       scheme: bearer
       description: |
-        The token comes from the `SPINLOOP_API_TOKEN` environment variable —
-        reachable through the Spinloop's adjacent `.env` — never from a flag, so
-        the secret stays out of the process table. When no token is configured
-        the API is unauthenticated, which `Listen` permits only on loopback.
+        Under `spinloop daemon`, the token comes from `--api-token`,
+        `--api-token-file`, or `SPINLOOP_API_TOKEN`; under `serve --api`, it comes
+        from the environment, including the Spinloop's adjacent `.env`. A
+        non-loopback listen without a token is refused, while loopback may be
+        tokenless. Remote alias routes require bearer authentication and HTTPS,
+        with TLS terminated at a reverse proxy or TLS listener. Loopback HTTP is
+        allowed for local clients and reverse proxies; a tokenless loopback daemon
+        requires the proxy to enforce authentication for remote alias access.
 
   responses:
     Unauthorized:
@@ -256,6 +388,109 @@ components:
             $ref: "#/components/schemas/Error"
 
   schemas:
+    AliasMetadataResponse:
+      type: object
+      description: |
+        Allow-listed, non-secret metadata for a resolved daemon-local alias.
+        Source references, raw configuration, environment values, serve arguments,
+        and credentials are deliberately not response fields.
+      additionalProperties: false
+      required: [alias, sourceKind, provider, model]
+      properties:
+        alias:
+          type: string
+          description: The registered alias name.
+        sourceKind:
+          type: string
+          enum: [local, remote]
+          description: Whether the resolved Spinloop source is local or remote.
+        provider:
+          type: string
+          description: The resolved provider, or the runner when no provider is named.
+        model:
+          type: string
+          description: The resolved model identifier.
+        servedName:
+          type: string
+          description: The optional name the resolved deployment serves.
+        contextSize:
+          type: integer
+          description: The optional resolved context window.
+
+    AliasStartResponse:
+      type: object
+      description: |
+        Allow-listed initial status after an alias-derived start. It contains no
+        derived deploy config, source reference, environment, log path, serve
+        arguments, or engine credential.
+      additionalProperties: false
+      required: [instanceId, state]
+      properties:
+        instanceId:
+          type: string
+          description: The new daemon engine instance ID.
+        state:
+          type: string
+          enum: [idle, running, stopped, crashed]
+          description: The new instance's initial state.
+        runner:
+          type: string
+          description: The derived engine runner, when known.
+        model:
+          type: string
+          description: The derived model identifier, when known.
+        servedName:
+          type: string
+          description: The derived served name, when known.
+        contextSize:
+          type: integer
+          description: The derived context window, when known.
+
+    EngineListResponse:
+      type: object
+      required: [instances]
+      properties:
+        instances:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatusResponse"
+
+    StopRequest:
+      type: object
+      description: Exactly one non-empty instanceId or all:true is required.
+      properties:
+        instanceId:
+          type: string
+        all:
+          type: boolean
+
+    StopResponse:
+      type: object
+      description: |
+        A single stop returns the flattened instance status. An all:true reply
+        also returns instances, including an explicit [] when no instances
+        existed. The flattened state is always a published state; an empty
+        stop-all uses stopped and has no instanceId.
+      allOf:
+        - $ref: "#/components/schemas/StatusResponse"
+        - type: object
+          properties:
+            all:
+              type: boolean
+              description: Whether this was an explicit stop-all request.
+            instances:
+              type: array
+              description: Required for all:true; [] is returned when there were no instances.
+              items:
+                $ref: "#/components/schemas/StatusResponse"
+          if:
+            properties:
+              all:
+                const: true
+            required: [all]
+          then:
+            required: [instances]
+
     StartRequest:
       type: object
       description: |
@@ -269,11 +504,9 @@ components:
             engineApiKey:
               type: string
               description: |
-                The API key the engine is started with. Supplied by the caller
-                — a node sources no key of its own — and travelling with the
-                config it accompanies: a start carrying a config and no key
-                opens the engine, while a start carrying neither reuses what
-                was stored.
+                The API key for this one engine instance. Supplied by the caller
+                with this start only; a later start never inherits it. A start
+                carrying a config and no key opens an ungated instance.
 
                 It is never returned. No reply, error, or log line produced by
                 this API contains it, and the daemon passes it to the engine
@@ -285,6 +518,9 @@ components:
       description: The supervised engine's state. Mirrors Go's daemon.StatusResponse.
       required: [state]
       properties:
+        instanceId:
+          type: string
+          description: The daemon engine instance ID, distinct from any EC2 instance ID.
         state:
           type: string
           enum: [idle, running, stopped, crashed]
@@ -406,6 +642,9 @@ components:
       description: Collected engine and host metrics. Mirrors Go's metrics.Stats.
       required: [state]
       properties:
+        instanceId:
+          type: string
+          description: The daemon engine instance ID, distinct from any EC2 instance ID.
         state:
           type: string
           enum: [idle, running, stopped, crashed]
@@ -490,7 +729,7 @@ components:
           format: date-time
           description: |
             When the engine last did any work, RFC 3339. The same value
-            `/v1/status` reports, from the same record. Reported whatever the
+            `/v1/engines/{instanceId}` reports, from the same record. Reported whatever the
             engine's state — a stopped engine still says when it last worked,
             even though the figures above are absent. Absent until an engine
             has run.
@@ -502,7 +741,7 @@ components:
           enum: [ready, not-ready]
           description: |
             Whether the running engine last answered its own health check.
-            The same value `/v1/status` reports, from the same record.
+            The same value `/v1/engines/{instanceId}` reports, from the same record.
             Absent, not `not-ready`, when it does not apply: no engine is
             running, its runner has no known health-check convention, or
             this daemon predates the check.
@@ -639,16 +878,19 @@ components:
       type: object
       description: |
         What to serve, in the same shape `spinloop cloud deploy` derives from an
-        Spinloop. Mirrors Go's remote.DeployConfig. There is no default runner: an
-        unset or invalid one fails loudly rather than guessing.
+        Spinloop. Mirrors Go's remote.DeployConfig. The runner enum lists the
+        local serve/daemon engines; cloud deploy and wake paths may accept a
+        subset. There is no default runner: an unset or invalid one fails loudly
+        rather than guessing.
       required: [runner]
       properties:
         runner:
           type: string
           # The engines a deploy config can name. mtplx appears because a fleet
           # node can be woken with it; it is not a cloud runner (no machine
-          # image). omlx is not a wakeable runner yet.
-          enum: [llamacpp, vllm, mtplx]
+          # image). omlx and unsloth are supported local serve runners, not
+          # cloud wake targets.
+          enum: [llamacpp, omlx, vllm, mtplx, unsloth]
         modelId:
           type: string
           description: The weights to serve — a Hugging Face repo, or a local path on the instance.

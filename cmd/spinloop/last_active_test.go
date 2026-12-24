@@ -18,13 +18,13 @@ import (
 
 // statsServer stands in for the stats Lambda, replying with whatever the test
 // wants `spinloop cloud metrics` to render.
-func statsServer(t *testing.T, body string) {
+func statsServer(t *testing.T, body string, withEngine bool) {
 	t.Helper()
 	isolateConfig(t)
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, body)
+		fmt.Fprint(w, legacyCloudFixture(t, body, withEngine))
 	}))
 	t.Cleanup(server.Close)
 	writeCloudConfig(t, server.URL)
@@ -45,7 +45,7 @@ const runningWithActivity = `{
 }`
 
 func TestCloudMetricsBarShowsLastActive(t *testing.T) {
-	statsServer(t, runningWithActivity)
+	statsServer(t, runningWithActivity, true)
 
 	out := captureStdout(t, func() {
 		if err := cmdMetrics([]string{"--node", "default", "--format=bar"}); err != nil {
@@ -66,7 +66,7 @@ func TestCloudMetricsBarShowsLastActive(t *testing.T) {
 }
 
 func TestCloudMetricsTableShowsLastActive(t *testing.T) {
-	statsServer(t, runningWithActivity)
+	statsServer(t, runningWithActivity, true)
 
 	out := captureStdout(t, func() {
 		if err := cmdMetrics([]string{"--node", "default", "--format=table"}); err != nil {
@@ -83,7 +83,7 @@ func TestCloudMetricsTableShowsLastActive(t *testing.T) {
 }
 
 func TestCloudMetricsJSONCarriesLastActive(t *testing.T) {
-	statsServer(t, runningWithActivity)
+	statsServer(t, runningWithActivity, true)
 
 	out := captureStdout(t, func() {
 		if err := cmdMetrics([]string{"--node", "default", "--format=json"}); err != nil {
@@ -122,7 +122,7 @@ func TestCloudMetricsStoppedStillShowsLastActive(t *testing.T) {
 		"modelId": "unsloth/Qwen3.6-27B",
 		"lastActiveAt": "2026-08-10T10:00:00Z",
 		"idleSeconds": 3600
-	}`)
+	}`, true)
 
 	// The bar format indents the line to the bar-label column; the table
 	// format makes it a key-value row. Same fact, each format's own idiom.
@@ -154,7 +154,7 @@ func TestLastActiveZeroIdleStillRenders(t *testing.T) {
 		"state": "running",
 		"cpu": {"utilization": 90},
 		"lastActiveAt": "2026-08-10T10:00:00Z"
-	}`)
+	}`, true)
 
 	for format, want := range map[string]string{
 		"bar":   "active  0s ago",
@@ -179,7 +179,7 @@ func TestLastActiveOmittedWithoutATimestamp(t *testing.T) {
 		"state": "running",
 		"uptimeSeconds": 60,
 		"cpu": {"utilization": 24}
-	}`)
+	}`, true)
 
 	for _, format := range []string{"bar", "table"} {
 		t.Run(format, func(t *testing.T) {
@@ -201,13 +201,13 @@ func TestLastActiveOmittedWithoutATimestamp(t *testing.T) {
 
 // statusServer stands in for the start Lambda's GET branch, which is what
 // `spinloop cloud status` calls.
-func statusServer(t *testing.T, body string) {
+func statusServer(t *testing.T, body string, withEngine bool) {
 	t.Helper()
 	isolateConfig(t)
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, body)
+		fmt.Fprint(w, legacyCloudFixture(t, body, withEngine))
 	}))
 	t.Cleanup(server.Close)
 	writeCloudConfig(t, server.URL)
@@ -220,7 +220,7 @@ func TestCloudStatusShowsLastActive(t *testing.T) {
 		"base_url": "http://198.51.100.7:8000",
 		"lastActiveAt": "2026-08-10T10:00:00Z",
 		"idleSeconds": 125
-	}`)
+	}`, true)
 
 	out := captureStdout(t, func() {
 		if err := cmdStatus([]string{"--node", "default"}); err != nil {
@@ -244,7 +244,7 @@ func TestCloudStatusShowsLastActive(t *testing.T) {
 }
 
 func TestCloudStatusZeroIdleStillRenders(t *testing.T) {
-	statusServer(t, `{"state": "running", "healthy": true, "lastActiveAt": "2026-08-10T10:00:00Z"}`)
+	statusServer(t, `{"state": "running", "healthy": true, "lastActiveAt": "2026-08-10T10:00:00Z"}`, true)
 
 	out := captureStdout(t, func() {
 		if err := cmdStatus([]string{"--node", "default"}); err != nil {
@@ -259,7 +259,7 @@ func TestCloudStatusZeroIdleStillRenders(t *testing.T) {
 // A stopped instance cannot be asked — reaching the daemon needs a running
 // box — so the control plane sends nothing and the command claims nothing.
 func TestCloudStatusOmitsLastActiveWhenAbsent(t *testing.T) {
-	statusServer(t, `{"state": "stopped", "healthy": false}`)
+	statusServer(t, `{"state": "stopped", "healthy": false}`, false)
 
 	out := captureStdout(t, func() {
 		if err := cmdStatus([]string{"--node", "default"}); err != nil {
@@ -274,15 +274,11 @@ func TestCloudStatusOmitsLastActiveWhenAbsent(t *testing.T) {
 	}
 }
 
-// fleetNodeWithMetrics writes a one-node fleet whose /v1/metrics reply is
-// whatever the test needs.
+// fleetNodeWithMetrics writes a one-node fleet whose instance-scoped metrics
+// reply is whatever the test needs.
 func fleetNodeWithMetrics(t *testing.T, metrics map[string]any) {
 	t.Helper()
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/metrics", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(metrics)
-	})
-	srv := httptest.NewServer(mux)
+	srv := metricsOnlyDaemon(t, metrics)
 	t.Cleanup(srv.Close)
 	host, port := hostPort(t, srv)
 	writeFleetFile(t, fmt.Sprintf("nodes:\n  - name: box\n    host: %s\n    port: %d\n", host, port))

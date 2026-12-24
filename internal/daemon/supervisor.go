@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 )
@@ -170,15 +169,17 @@ func (s *Supervisor) Start(argv []string) error {
 	done := make(chan struct{})
 	s.done = done
 
-	// The binary and the argument count at info; the whole command only at
-	// debug. A command assembled from a pushed deploy config can carry a
-	// literal --api-key, and info is where a service manager's journal picks
-	// records up — the full argv is available to whoever asks for it.
+	// The binary and argument count are useful lifecycle diagnostics. Never
+	// log argv here: a deploy config can carry a literal --api-key (or another
+	// credential-bearing flag), and debug logs are commonly shipped to the
+	// same service-manager journal as info records.
 	s.log().Info("engine started",
 		slog.String("engine", argv[0]),
 		slog.Int("args", len(argv)-1),
 		slog.Int("pid", cmd.Process.Pid))
-	s.log().Debug("engine command", slog.String("command", strings.Join(argv, " ")))
+	s.log().Debug("engine command",
+		slog.String("engine", argv[0]),
+		slog.Int("args", len(argv)-1))
 
 	go func() {
 		err := cmd.Wait()

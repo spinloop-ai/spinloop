@@ -65,18 +65,27 @@ func newFakeNode(t *testing.T, state, model string) *fakeNode {
 	// port stays free until the engine is meant to be up.
 	ln.Close()
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/status", func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		resp := daemon.StatusResponse{State: f.state, Model: f.model}
+	const instanceID = "engine-1"
+	status := func() daemon.StatusResponse {
+		resp := daemon.StatusResponse{InstanceID: instanceID, State: f.state, Model: f.model}
 		if f.state == string(daemon.StateRunning) {
 			resp.Engine = &daemon.EngineEndpoint{Port: f.enginePort}
 			if f.ready != "" {
 				resp.Ready = f.ready
 			}
 		}
-		json.NewEncoder(w).Encode(resp)
+		return resp
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/engines", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		json.NewEncoder(w).Encode(daemon.EngineListResponse{Instances: []daemon.StatusResponse{status()}})
+	})
+	mux.HandleFunc("GET /v1/engines/"+instanceID, func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		json.NewEncoder(w).Encode(status())
 	})
 	mux.HandleFunc("/v1/start", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -108,7 +117,7 @@ func newFakeNode(t *testing.T, state, model string) *fakeNode {
 				f.listenAsEngine()
 			}()
 		}
-		json.NewEncoder(w).Encode(daemon.StatusResponse{State: f.state, Model: f.model})
+		json.NewEncoder(w).Encode(daemon.StatusResponse{InstanceID: instanceID, State: f.state, Model: f.model})
 	})
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(func() {
@@ -572,11 +581,13 @@ func TestWakeStartsADeployedCloudNode(t *testing.T) {
 			// The control plane carries no deploy facts on a stopped
 			// the node's status reply — only a running one's does — so
 			// this deliberately reports none, the way the real one does.
-			return `{"state":"stopped"}`
+			return `{"state":"stopped","engineInstances":[]}`
 		}
+		_, port, _ := net.SplitHostPort(engine.Addr().String())
 		return fmt.Sprintf(
-			`{"state":"running","runner":"llamacpp","modelId":"org/m","servedName":"m","base_url":"http://%s/v1"}`,
-			engine.Addr())
+			`{"state":"running","runner":"llamacpp","modelId":"org/m","servedName":"m","base_url":"http://%s/v1",`+
+				`"engineInstances":[{"instanceId":"engine-1","state":"running","runner":"llamacpp","model":"org/m","servedName":"m","ready":"ready","engine":{"port":%s}}]}`,
+			engine.Addr(), port)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
@@ -662,12 +673,18 @@ func TestWakeWaitsForARemoteEngineToBecomeHealthy(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		if engine == nil {
-			return `{"state":"stopped"}`
+			return `{"state":"stopped","engineInstances":[]}`
 		}
 		healthy := time.Now().After(healthyAt)
+		ready := "not-ready"
+		if healthy {
+			ready = "ready"
+		}
+		_, port, _ := net.SplitHostPort(engine.Addr().String())
 		return fmt.Sprintf(
-			`{"state":"running","healthy":%t,"runner":"llamacpp","modelId":"org/m","servedName":"m","base_url":"http://%s/v1"}`,
-			healthy, engine.Addr())
+			`{"state":"running","healthy":%t,"runner":"llamacpp","modelId":"org/m","servedName":"m","base_url":"http://%s/v1",`+
+				`"engineInstances":[{"instanceId":"engine-1","state":"running","runner":"llamacpp","model":"org/m","servedName":"m","ready":%q,"engine":{"port":%s}}]}`,
+			healthy, engine.Addr(), ready, port)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {

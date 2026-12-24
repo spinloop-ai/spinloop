@@ -163,7 +163,7 @@ fleet() {
 #   The command's stdout; stderr is discarded so assertions read cleanly.
 #######################################
 status() {
-  "${SPINLOOP_BIN}" status --fleet "${HERE}/fleet.yaml" 2>/dev/null
+  "${SPINLOOP_BIN}" status "$@" --fleet "${HERE}/fleet.yaml" 2>/dev/null
 }
 
 #######################################
@@ -214,8 +214,34 @@ fleet_with_stderr() {
 # Outputs:
 #   Writes the node's state to stdout.
 #######################################
+# Print the current daemon instance ID for a node. Prefer a running instance;
+# after a stop, use the latest instance so the assertion can inspect it explicitly.
+instance_id() {
+  local name="$1" port token body running
+  case "${name}" in
+    studio) port=14242 ;;
+    gpu-box) port=14243 ;;
+    laptop) port=14244 ;;
+    *) return 1 ;;
+  esac
+  token="${FLEET_TOKEN}"
+  body="$(curl -fsS -H "Authorization: Bearer ${token}" \
+    "http://127.0.0.1:${port}/v1/engines" 2>/dev/null || true)"
+  running="$(grep -o '"instanceId":"[^"]*","state":"running"' <<<"${body}" | head -1 | cut -d'"' -f4)"
+  if [[ -n "${running}" ]]; then
+    printf '%s\n' "${running}"
+    return 0
+  fi
+  grep -o '"instanceId":"[^"]*"' <<<"${body}" | tail -1 | cut -d'"' -f4
+}
+
 node_state() {
-  local name="$1"
+  local name="$1" id
+  id="$(instance_id "${name}")"
+  if [[ -n "${id}" ]]; then
+    status --instance-id "${id}" | awk -v n="${name}" '$1 == n {print $2}'
+    return
+  fi
   status | awk -v n="${name}" '$1 == n {print $2}'
 }
 
@@ -316,7 +342,13 @@ wait_for_metrics() {
   local deadline=$((SECONDS + timeout))
   local out
   while (( SECONDS < deadline )); do
-    out="$(metrics)"
+    local id
+    id="$(instance_id studio)"
+    if [[ -n "${id}" ]]; then
+      out="$(metrics --node studio --instance-id "${id}")"
+    else
+      out="$(metrics --node studio)"
+    fi
     if [[ "${out}" == *"prompt tokens"* && "${out}" == *"RAM"* ]]; then
       return 0
     fi
@@ -521,16 +553,17 @@ STUB
 
   # studio names an engine key, so the engine it was woken with is gated —
   # with the fleet's shared key.
-  local status
+  local status id
+  id="$(instance_id studio)"
   status="$(curl -fsS -H "Authorization: Bearer ${FLEET_TOKEN}" \
-    http://127.0.0.1:14242/v1/status 2>/dev/null || true)"
+    "http://127.0.0.1:14242/v1/engines/${id}" 2>/dev/null || true)"
   assert_contains "a woken node reports its engine needs a key" "${status}" '"requiresKey":true'
   assert_not_contains "the node never discloses the key" "${status}" "${FLEET_TOKEN}"
   # The key reached the engine as a path, not a literal. The shim echoes its
   # own argv into the engine log, which is where that can be checked — in the
   # process list the shim has already exec'd and replaced itself.
   local enginelog
-  enginelog="$(logs studio --limit 50 2>/dev/null || true)"
+  enginelog="$(logs --node studio --instance-id "${id}" --limit 50 2>/dev/null || true)"
   assert_contains "the engine was gated by file" "${enginelog}" "--api-key-file"
   assert_not_contains "the key itself never reaches the command line" \
     "${enginelog}" "${FLEET_TOKEN}"
@@ -556,8 +589,13 @@ test_metrics() {
   # missing, which is more use than an abort.
   wait_for_metrics 30 || true
 
-  local out
-  out="$(metrics)"
+  local out id
+  id="$(instance_id studio)"
+  if [[ -n "${id}" ]]; then
+    out="$(metrics --node studio --instance-id "${id}")"
+  else
+    out="$(metrics --node studio)"
+  fi
   # The counters the fake engine serves, parsed by spinloop's own collector.
   assert_contains "token counters reach the fleet view" "${out}" "prompt tokens"
   assert_contains "prompt token count is the engine's" "${out}" "4096"

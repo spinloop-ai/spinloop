@@ -13,7 +13,9 @@ an engine in the foreground and knew nothing else about it, while the cloud ran
 a hand-rolled systemd unit. A crashed engine is deliberately reported and left
 alone rather than restarted: the daemon states what is true, and restarting is
 a policy for whoever is watching.
+
 ## Requirements
+
 ### Requirement: The daemon command
 
 `spinloop daemon` SHALL run a long-lived foreground process that supervises
@@ -68,14 +70,12 @@ accepted and quietly ignored.
 
 ### Requirement: Supervised engine lifecycle
 
-
 The daemon SHALL track the engine's state as one of `idle` (nothing started),
 `running`, `stopped` (stopped on request or exited with success), and
 `crashed` (exited unexpectedly). A stop request SHALL terminate the engine
 gracefully, escalating to a forced kill after a grace period. The daemon SHALL
 NOT restart a crashed engine on its own; a crashed engine restarts only on an
 explicit start request.
-
 
 #### Scenario: Crash is reported, not restarted
 
@@ -88,20 +88,6 @@ explicit start request.
 - **WHEN** a stop is requested for a running engine
 - **THEN** the engine receives a graceful termination signal, and is force
   killed only if it has not exited after the grace period
-
-### Requirement: One engine per daemon
-
-
-The daemon SHALL supervise at most one engine at a time. A start request while
-an engine is running SHALL fail, naming the running engine; it SHALL NOT stop
-or replace the running engine implicitly.
-
-
-#### Scenario: Start while running fails
-
-- **WHEN** a start is requested and an engine is already running
-- **THEN** the request fails with an error naming the running engine, which
-  keeps running
 
 ### Requirement: Engine log capture
 
@@ -161,44 +147,61 @@ than the capture did before.
 - **THEN** the engine's stdout is written to the log file directly, and the
   engine runs and is supervised exactly as before
 
-### Requirement: What the daemon runs
+### Requirement: Multiple engine instances per daemon
+The daemon SHALL supervise multiple engine instances concurrently, each with its own state, log, activity, readiness, and metrics record. A start creates a new instance unless an equivalent in-flight start is coalesced; it SHALL NOT displace or implicitly stop another running instance.
 
-When starting an engine, the daemon SHALL determine what to serve in this
-order: a deploy config carried by the start request itself; else a deploy
-config previously pushed and stored for this daemon. With neither, a start
-request SHALL fail saying there is nothing to serve and naming what would
-supply it. The daemon SHALL NOT read a Spinloop, a preset, or a fleet file
-for this or any other purpose.
+#### Scenario: Independent instances run together
+- **WHEN** two valid start requests create different engine instances
+- **THEN** both instances are listed and retain independent status, logs, and metrics
 
-#### Scenario: A bare start serves the stored config
+#### Scenario: Equivalent concurrent starts are coalesced
+- **WHEN** concurrent start requests for the same node, model, and config race
+- **THEN** at most one equivalent engine instance is created
 
-- **WHEN** a deploy config was pushed to the daemon and a start request with no
-  body arrives
-- **THEN** the engine starts serving the stored config
+### Requirement: Foreground serve exposes one existing instance
+`spinloop serve --api` SHALL expose its pre-existing foreground engine through the instance routes with one stable instance ID. API start SHALL be rejected because serve owns the engine; stop SHALL accept only that ID or explicit `all: true` and SHALL end the foreground engine.
 
-#### Scenario: Nothing to serve fails the start
+#### Scenario: Foreground start is refused
+- **WHEN** `spinloop serve --api` receives a start request
+- **THEN** it returns a conflict explaining that the foreground engine is already managed by serve
 
-- **WHEN** a bare start request arrives with no stored deploy config
-- **THEN** the start fails saying there is nothing to serve and how to supply
-  it, and the daemon keeps running
+#### Scenario: Foreground stop is targeted
+- **WHEN** the foreground engine's ID or explicit `all: true` is stopped
+- **THEN** only that foreground engine is stopped and serve exits according to its normal lifecycle
 
-### Requirement: A node runs what it is told
+### Requirement: Alias start is an explicit daemon operation
+The daemon SHALL start an alias-derived engine only when `POST /v1/aliases/{alias}/start` is received. The presence of a daemon-local alias registry or Spinloop SHALL NOT cause an engine to start on boot, and `spinloop daemon` SHALL continue to reject a positional Spinloop path.
 
-A node runs what it is told to run: workload configuration belongs to the
-client that asks, and a fleet file is that client's map of the fleet, which
-a node has no use for and should not be handed. A pushed or start-carried
-deploy config SHALL be persisted so a restarted daemon serves the same thing
-on its next start.
+#### Scenario: Registry presence does not auto-start
+- **WHEN** the daemon starts with registered aliases but no start request
+- **THEN** it remains idle and starts no engine
 
-#### Scenario: An adjacent Spinloop is not a source
+#### Scenario: Daemon path argument is still refused
+- **WHEN** `spinloop daemon ./Spinloop` is invoked
+- **THEN** the command fails and directs the caller to the alias start API
 
-- **WHEN** `spinloop daemon` runs in a directory holding a `Spinloop`, with no
-  stored deploy config, and a bare start request arrives
-- **THEN** the start fails as having nothing to serve: the adjacent file is not
-  read
+### Requirement: Alias starts use the instance supervisor
+Alias-derived starts SHALL allocate through the daemon's instance manager, return an instance ID, and leave other running instances untouched. The instance-scoped status, metrics, logs, and stop behaviour from `daemon-multi-engine` SHALL apply to the resulting instance.
 
-#### Scenario: Stored deploy config survives restart
+#### Scenario: Alias start does not displace an engine
+- **WHEN** an alias start is requested while another instance is running
+- **THEN** the existing instance remains running and the new instance has a distinct ID
 
-- **WHEN** a deploy config was pushed to the daemon and the daemon is
-  restarted
-- **THEN** a bare start request serves the stored config
+#### Scenario: Alias instance can be stopped explicitly
+- **WHEN** the caller stops the returned instance ID
+- **THEN** only that alias-derived instance stops
+
+### Requirement: Foreground serve and up dispatch are unchanged
+Top-level `spinloop serve` SHALL remain a foreground engine launcher, and `spinloop up` SHALL retain fleet-first dispatch when a `fleet.yaml` is present. Alias API start SHALL NOT turn either command into a daemon supervisor or bypass fleet selection.
+
+#### Scenario: Foreground serve stays foreground
+- **WHEN** a user runs `spinloop serve` with a Spinloop
+- **THEN** the engine runs in the foreground and no daemon-only alias start is implied
+
+#### Scenario: Fleet up still chooses the fleet
+- **WHEN** `spinloop up` runs in a directory containing both `fleet.yaml` and a Spinloop
+- **THEN** the fleet is started and the local Spinloop is not used for dispatch
+
+#### Scenario: Foreground API start remains refused
+- **WHEN** `spinloop serve --api` receives an alias start request
+- **THEN** it returns a conflict because the foreground engine is owned by serve

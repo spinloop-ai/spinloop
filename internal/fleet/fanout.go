@@ -2,10 +2,13 @@ package fleet
 
 import (
 	"context"
+	"fmt"
+	"sort"
 	"sync"
 	"time"
 
 	"github.com/spinloop-ai/spinloop/internal/daemon"
+	"github.com/spinloop-ai/spinloop/internal/metrics"
 )
 
 // Call is one node operation, as fanned out over the fleet.
@@ -13,9 +16,37 @@ type Call func(ctx context.Context, n Node) NodeResult
 
 // StatusCall reads a node's engine state.
 func StatusCall(ctx context.Context, n Node) NodeResult {
-	status, err := n.Status(ctx)
+	var status daemon.StatusResponse
+	var instances []daemon.StatusResponse
+	var err error
+	instancesKnown := false
+	if in, ok := n.(InstanceNode); ok {
+		if reader, readerOK := n.(InstanceStatusReader); readerOK {
+			status, instances, instancesKnown, err = reader.StatusWithInstances(ctx)
+		} else {
+			instances, err = in.ListInstances(ctx)
+			instancesKnown = err == nil
+			if err == nil {
+				switch len(instances) {
+				case 0:
+					status = daemon.StatusResponse{State: string(daemon.StateIdle)}
+				case 1:
+					status = instances[0]
+				default:
+					// Keep the node observation successful: the instance list is
+					// the ambiguity response and lets the gateway consider every
+					// engine. Direct Client.Status returns the typed error instead.
+					status = daemon.StatusResponse{State: "ambiguous"}
+				}
+			}
+		}
+	} else {
+		status, err = n.Status(ctx)
+	}
 	r := result(n.Name(), err)
 	r.Status = status
+	r.Instances = instances
+	r.InstancesKnown = instancesKnown
 	// A node that runs on an instance describes it; the status reply alone
 	// carries none of that, and asking costs nothing once the call is made.
 	if i, ok := n.(InstanceReporter); ok {
@@ -29,12 +60,62 @@ func StatusCall(ctx context.Context, n Node) NodeResult {
 	return r
 }
 
+// StatusCallForInstance reads one explicitly selected daemon engine. It does
+// not list or choose among the node's other engines.
+func StatusCallForInstance(instanceID string) Call {
+	return func(ctx context.Context, n Node) NodeResult {
+		in, ok := n.(InstanceNode)
+		if !ok {
+			return result(n.Name(), fmt.Errorf("node %q does not expose daemon engine instances", n.Name()))
+		}
+		status, err := in.StatusInstance(ctx, instanceID)
+		r := result(n.Name(), err)
+		r.Status = status
+		r.Instances = []daemon.StatusResponse{status}
+		r.InstancesKnown = err == nil
+		if i, ok := n.(InstanceReporter); ok {
+			r.Instance = i.Instance()
+		}
+		if l, ok := n.(LifecycleReporter); ok {
+			r.Lifecycle = l.Lifecycle()
+		}
+		return r
+	}
+}
+
 // MetricsCall reads a node's engine and system metrics, and what its kind can
 // say about the instance it runs on. The latter costs nothing: a node that
 // answers it does so from the reading just taken.
 func MetricsCall(ctx context.Context, n Node) NodeResult {
-	stats, err := n.Metrics(ctx)
+	var stats metrics.Stats
+	var instances []daemon.StatusResponse
+	var err error
+	instancesKnown := false
+	if in, ok := n.(InstanceNode); ok {
+		if reader, readerOK := n.(InstanceMetricsReader); readerOK {
+			stats, instances, instancesKnown, err = reader.MetricsWithInstances(ctx)
+		} else {
+			instances, err = in.ListInstances(ctx)
+			instancesKnown = err == nil
+			if err == nil {
+				switch len(instances) {
+				case 0:
+					stats = metrics.Stats{State: string(daemon.StateIdle)}
+				case 1:
+					stats, err = in.MetricsInstance(ctx, instances[0].InstanceID)
+				default:
+					stats = metrics.Stats{State: "ambiguous"}
+					err = instanceAmbiguity(instances)
+				}
+			}
+		}
+	} else {
+		stats, err = n.Metrics(ctx)
+	}
 	r := result(n.Name(), err)
+	r.Status = statusFromInstances(instances)
+	r.Instances = instances
+	r.InstancesKnown = instancesKnown
 	r.Metrics = stats
 	if i, ok := n.(InstanceReporter); ok {
 		r.Instance = i.Instance()
@@ -43,6 +124,65 @@ func MetricsCall(ctx context.Context, n Node) NodeResult {
 		r.Lifecycle = l.Lifecycle()
 	}
 	return r
+}
+
+// MetricsCallForInstance reads one explicitly selected daemon engine's
+// metrics, without aggregating any other engine on the node.
+func MetricsCallForInstance(instanceID string) Call {
+	return func(ctx context.Context, n Node) NodeResult {
+		in, ok := n.(InstanceNode)
+		if !ok {
+			return result(n.Name(), fmt.Errorf("node %q does not expose daemon engine instances", n.Name()))
+		}
+		stats, err := in.MetricsInstance(ctx, instanceID)
+		r := result(n.Name(), err)
+		r.Metrics = stats
+		r.InstancesKnown = err == nil
+		if i, ok := n.(InstanceReporter); ok {
+			r.Instance = i.Instance()
+		}
+		if l, ok := n.(LifecycleReporter); ok {
+			r.Lifecycle = l.Lifecycle()
+		}
+		return r
+	}
+}
+
+// PricedMetricsCallForInstance is MetricsCallForInstance plus cost when the
+// node can price its EC2 host. Cost remains host metadata, not engine data.
+func PricedMetricsCallForInstance(instanceID string) Call {
+	return func(ctx context.Context, n Node) NodeResult {
+		r := MetricsCallForInstance(instanceID)(ctx, n)
+		if !r.OK() {
+			return r
+		}
+		if c, ok := n.(Coster); ok {
+			if cost, err := c.Cost(ctx); err == nil {
+				r.Cost = cost
+			}
+		}
+		return r
+	}
+}
+
+func instanceAmbiguity(instances []daemon.StatusResponse) error {
+	ids := make([]string, 0, len(instances))
+	for _, inst := range instances {
+		ids = append(ids, inst.InstanceID)
+	}
+	sort.Strings(ids)
+	return &AmbiguityError{InstanceIDs: ids}
+}
+
+func statusFromInstances(instances []daemon.StatusResponse) daemon.StatusResponse {
+	switch len(instances) {
+	case 0:
+		return daemon.StatusResponse{State: string(daemon.StateIdle)}
+	case 1:
+		return instances[0]
+	default:
+		return daemon.StatusResponse{State: "ambiguous"}
+	}
 }
 
 // PricedMetricsCall is MetricsCall plus what the node has cost, for a caller
@@ -68,13 +208,48 @@ func PricedMetricsCall(ctx context.Context, n Node) NodeResult {
 // The cursor is per node because each node's log is its own file with its own
 // position — there is no fleet-wide position to hold.
 func LogsCall(offsets map[string]int64, limit int) Call {
+	return logsCall("", offsets, limit)
+}
+
+// LogsCallForInstance reads one explicitly selected daemon engine. It does
+// not list or choose among the node's other engines.
+func LogsCallForInstance(instanceID string, offsets map[string]int64, limit int) Call {
+	return logsCall(instanceID, offsets, limit)
+}
+
+func logsCall(instanceID string, offsets map[string]int64, limit int) Call {
 	return func(ctx context.Context, n Node) NodeResult {
 		offset, ok := offsets[n.Name()]
 		if !ok {
 			offset = daemon.TailLog
 		}
-		logs, err := n.Logs(ctx, offset, limit)
+		var logs daemon.LogsResponse
+		var err error
+		instancesKnown := false
+		if in, ok := n.(InstanceNode); ok {
+			if instanceID != "" {
+				logs, err = in.LogsInstance(ctx, instanceID, offset, limit)
+				instancesKnown = true
+			} else {
+				instances, listErr := in.ListInstances(ctx)
+				err = listErr
+				instancesKnown = listErr == nil
+				if listErr == nil {
+					switch len(instances) {
+					case 0:
+						logs = daemon.LogsResponse{Missing: true}
+					case 1:
+						logs, err = in.LogsInstance(ctx, instances[0].InstanceID, offset, limit)
+					default:
+						err = instanceAmbiguity(instances)
+					}
+				}
+			}
+		} else {
+			logs, err = n.Logs(ctx, offset, limit)
+		}
 		r := result(n.Name(), err)
+		r.InstancesKnown = instancesKnown
 		r.Logs = logs
 		return r
 	}
@@ -90,6 +265,21 @@ func LogsCall(offsets map[string]int64, limit int) Call {
 // way: how much to bring back.
 func QueriedLogsCall(q LogQuery, limit int) Call {
 	return func(ctx context.Context, n Node) NodeResult {
+		if q.EngineInstance != "" {
+			if in, ok := n.(InstanceNode); ok {
+				logs, err := in.LogsInstance(ctx, q.EngineInstance, daemon.TailLog, limit)
+				r := result(n.Name(), err)
+				r.InstancesKnown = true
+				r.Logs = logs
+				return r
+			}
+			r := result(n.Name(), fmt.Errorf("node %q does not expose daemon engine instances", n.Name()))
+			return r
+		}
+		// Cloud nodes implement both InstanceNode and SourceLogger. A query
+		// without an explicit daemon engine ID must use the cloud log store;
+		// otherwise the instance-aware fallback would incorrectly ask the
+		// control plane for daemon instance discovery instead of fetching logs.
 		if s, ok := n.(SourceLogger); ok {
 			query := q
 			query.Limit = limit
@@ -98,10 +288,7 @@ func QueriedLogsCall(q LogQuery, limit int) Call {
 			r.Logs = logs
 			return r
 		}
-		logs, err := n.Logs(ctx, daemon.TailLog, limit)
-		r := result(n.Name(), err)
-		r.Logs = logs
-		return r
+		return logsCall("", map[string]int64{}, limit)(ctx, n)
 	}
 }
 

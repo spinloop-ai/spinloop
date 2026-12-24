@@ -13,11 +13,12 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/config"
 	"github.com/spinloop-ai/spinloop/internal/inference"
 	"github.com/spinloop-ai/spinloop/internal/metrics"
+	"github.com/spinloop-ai/spinloop/internal/resolver"
 )
 
-// StateDir is where a daemon's own state lives: the stored deploy config and
-// the engine log. One daemon per machine is the working assumption (a second
-// one fails to bind the API port), so the directory is unkeyed.
+// StateDir is where a daemon's own state lives: per-instance logs, keys, and
+// legacy internal config helpers. One daemon per machine is the working
+// assumption (a second one fails to bind the API port), so the directory is unkeyed.
 func StateDir() (string, error) {
 	home, err := config.Dir()
 	if err != nil {
@@ -26,18 +27,25 @@ func StateDir() (string, error) {
 	return filepath.Join(home, "daemon"), nil
 }
 
-// Daemon ties the supervisor to what it serves: it resolves the engine
-// command, persists pushed deploy configs, and answers status and metrics.
-// The engine-specific knowledge — how a deploy config or a Spinloop becomes an
-// argv, and which runners this host can serve — is injected by the CLI, which
-// owns the engine table.
+// Daemon ties one supervisor to what it serves and answers status and metrics.
+// The multi-instance manager gives each engine its own Daemon. Legacy internal
+// config helpers remain only for older direct callers; the HTTP API never uses
+// their stored-config or stored-key paths. Engine-specific knowledge — how a
+// deploy config or a Spinloop becomes an argv, and which runners this host can
+// serve — is injected by the CLI, which owns the engine table.
 type Daemon struct {
 	Sup *Supervisor
 	// Dir is the daemon's state directory; StateDir() outside tests.
 	Dir string
 	// BuildArgv turns the source of what to serve into the engine command.
 	// dc is the stored deploy config, or nil to serve from the Spinloop.
+	// New instance starts always supply a non-nil config; the nil form is kept
+	// for the foreground and older internal callers, never for the HTTP API.
 	BuildArgv func(dc *inference.DeployConfig) ([]string, error)
+	// ScrapeFor and EndpointFor let an instance derive its own observation
+	// targets without the command builder mutating the manager's state.
+	ScrapeFor   func(dc *inference.DeployConfig, argv []string) metrics.ScrapeTarget
+	EndpointFor func(dc *inference.DeployConfig, argv []string) *EngineEndpoint
 	// EngineKeyArgs turns the path of the written key file into the
 	// arguments that gate this engine, or an error when the engine has no
 	// way to be gated by a file. Supplied by the CLI, which owns engine
@@ -45,6 +53,10 @@ type Daemon struct {
 	EngineKeyArgs func(dc *inference.DeployConfig, keyPath string) ([]string, error)
 	// ValidateConfig rejects a pushed deploy config this host cannot serve.
 	ValidateConfig func(inference.DeployConfig) error
+	// ResolveAlias resolves one daemon-local alias into a single deployment
+	// snapshot. Nil uses the production resolver; tests can inject a snapshot or
+	// failure without touching the daemon's registry or network.
+	ResolveAlias func(string) (resolver.Snapshot, error)
 	// Collector gathers system stats; nil skips them.
 	Collector *metrics.Collector
 	// SampleInterval is how often SampleActivity reads the engine's
@@ -78,6 +90,15 @@ type Daemon struct {
 	contextSize int
 	scrape      metrics.ScrapeTarget
 	endpoint    *EngineEndpoint
+
+	// Instance manager state is used by the control API. A per-engine Daemon
+	// has a nil instances map; the manager and its foreground wrapper have one.
+	instanceMu   sync.RWMutex
+	instances    map[string]*engineInstance
+	nextInstance uint64
+	foreground   bool
+	sampleCtx    context.Context
+	startMu      sync.Mutex
 }
 
 // log reads the daemon's logger, defaulting to discarding.
@@ -187,15 +208,15 @@ func (d *Daemon) Push(dc inference.DeployConfig) error {
 // daemon that reads it cannot drift.
 type StartRequest struct {
 	inference.DeployConfig
-	// EngineAPIKey gates the engine. It is supplied by the caller — a node
-	// sources no key of its own — and travels with the config it
-	// accompanies: a start carrying a config and no key opens the engine,
-	// while a start carrying neither reuses what was stored.
+	// EngineAPIKey gates this one start. Explicit API callers supply it; alias
+	// starts may supply the credential resolved from their daemon-local
+	// Spinloop. A later start never inherits it, and a start carrying a config
+	// and no key opens an ungated instance.
 	EngineAPIKey string `json:"engineApiKey,omitempty"`
 }
 
-// engineKeyFile is where a supplied key is kept: written for the engine to
-// read, and re-read on a later bare start so a restart is gated the same way.
+// engineKeyFile is where one instance's supplied key is kept for that engine
+// to read. It is never consulted as a fallback by a later start.
 func (d *Daemon) engineKeyFile() string {
 	return filepath.Join(d.Dir, "engine-api-key")
 }
@@ -213,10 +234,26 @@ func (d *Daemon) SetEngineKey(key string) error {
 	if err := os.MkdirAll(d.Dir, 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(d.engineKeyFile(), []byte(key), 0o600)
+	// MkdirAll and WriteFile only apply their modes when creating something.
+	// Existing instance directories and key files may have been left by an
+	// older daemon with broader permissions, so repair them on every write.
+	if err := os.Chmod(d.Dir, 0o700); err != nil {
+		return err
+	}
+	path := d.engineKeyFile()
+	// Repair an existing file before opening it for writing as well: a
+	// read-only old key file must not make a credential rotation fail.
+	if err := os.Chmod(path, 0o600); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.WriteFile(path, []byte(key), 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
 }
 
-// storedEngineKeyPath is the key file's path when one is stored, else "".
+// storedEngineKeyPath reports whether this instance has a key file, so status
+// can say that a key is required. It is not a start fallback.
 func (d *Daemon) storedEngineKeyPath() string {
 	if _, err := os.Stat(d.engineKeyFile()); err != nil {
 		return ""
@@ -225,29 +262,37 @@ func (d *Daemon) storedEngineKeyPath() string {
 }
 
 // StartEngine starts the engine from the stored deploy config, gated with the
-// stored key when there is one. With nothing stored, BuildArgv reports what is
-// missing.
+// stored key when there is one. This is the legacy internal/foreground helper;
+// the HTTP start path never calls it because it has no stored-config fallback.
 func (d *Daemon) StartEngine() error {
 	dc, err := d.StoredConfig()
 	if err != nil {
 		d.log().Error("engine start failed", slog.String("error", err.Error()))
 		return err
 	}
+	return d.startEngine(dc, d.storedEngineKeyPath(), nil)
+}
+
+// startEngine starts one engine from an explicit config and optional key file.
+// argv may be supplied after validation so the API can reject an invalid request
+// before allocating an instance. A nil argv builds it from dc here.
+func (d *Daemon) startEngine(dc *inference.DeployConfig, keyPath string, argv []string) error {
 	source := "spinloop"
 	if dc != nil {
 		source = "deploy-config"
 	}
-	argv, err := d.BuildArgv(dc)
-	if err != nil {
-		// The reason a start never happened is the thing worth having: before
-		// this, "nothing to serve" reached the caller and vanished.
-		d.log().Error("engine start failed",
-			slog.String("source", source), slog.String("error", err.Error()))
-		return err
+	var err error
+	if argv == nil {
+		argv, err = d.BuildArgv(dc)
+		if err != nil {
+			d.log().Error("engine start failed",
+				slog.String("source", source), slog.String("error", err.Error()))
+			return err
+		}
 	}
 	// The key reaches the engine as a path, never a value: a command line is
 	// readable by every local user, and the key exists to exclude them.
-	if keyPath := d.storedEngineKeyPath(); keyPath != "" {
+	if keyPath != "" {
 		if d.EngineKeyArgs == nil {
 			return fmt.Errorf("this engine cannot be gated: no key-file option is known for it")
 		}
@@ -256,6 +301,15 @@ func (d *Daemon) StartEngine() error {
 			return err
 		}
 		argv = append(argv, keyArgs...)
+	}
+	// Derive observation targets from the complete command. In particular, the
+	// scraper reads an --api-key-file from argv, so doing this before the key
+	// arguments are appended would silently produce an ungated scrape target.
+	if d.ScrapeFor != nil && dc != nil {
+		d.SetScrape(d.ScrapeFor(dc, argv))
+	}
+	if d.EndpointFor != nil && dc != nil {
+		d.SetEngineEndpoint(d.EndpointFor(dc, argv))
 	}
 	if dc != nil {
 		d.SetServed(dc.Runner, dc.ModelID, dc.ServedModelName, dc.ContextSize)
@@ -294,9 +348,12 @@ func (d *Daemon) StartEngine() error {
 
 // StatusResponse is the control API's status reply.
 type StatusResponse struct {
-	State  string `json:"state"`
-	Runner string `json:"runner,omitempty"`
-	Model  string `json:"model,omitempty"`
+	// InstanceID identifies this daemon engine instance. It is distinct from
+	// any EC2 instance ID reported by a cloud control plane.
+	InstanceID string `json:"instanceId,omitempty"`
+	State      string `json:"state"`
+	Runner     string `json:"runner,omitempty"`
+	Model      string `json:"model,omitempty"`
 	// ContextSize is the window the engine was started with. Empty when the
 	// engine was not started from a config that declares one — the same terms
 	// the served name is omitted on.
@@ -372,13 +429,16 @@ type EngineEndpoint struct {
 // Status reports the supervised state, what is being served, where the
 // engine's log lives, and how long the engine has been idle.
 func (d *Daemon) Status() StatusResponse {
+	if d.Sup == nil {
+		return StatusResponse{State: string(StateIdle), Version: d.Version}
+	}
 	state, _, uptime := d.Sup.Status()
 	runner, model, servedName, contextSize := d.served()
 	resp := StatusResponse{
 		State:         string(state),
 		Runner:        runner,
-		Model:         model,
-		ServedName:    servedName,
+		Model:         sanitiseDeploymentValue(model),
+		ServedName:    sanitiseDeploymentValue(servedName),
 		ContextSize:   contextSize,
 		UptimeSeconds: uptime,
 		LogPath:       d.Sup.LogPath,
@@ -388,11 +448,10 @@ func (d *Daemon) Status() StatusResponse {
 	// Only a running engine has an address worth reporting.
 	if state == StateRunning {
 		if ep := d.engineEndpoint(); ep != nil {
-			// The endpoint is derived when the command is built, which is
-			// before the key arguments are appended — so whether a key is
-			// required is the daemon's own fact, not something to read back
-			// out of an argv it has not finished assembling. A caller that
-			// picks up an already-running node has nothing else to go on.
+			// Whether a key is required is the daemon's own fact, not something
+			// to guess from an endpoint supplied before key arguments were
+			// appended. A caller that picks up an already-running node has
+			// nothing else to go on.
 			reported := *ep
 			if d.storedEngineKeyPath() != "" {
 				reported.RequiresKey = true
@@ -415,12 +474,22 @@ const (
 
 // readinessField renders the shared readiness record as the string
 // /v1/status and /v1/metrics both report: ReadyYes, ReadyNo, or "" when
-// no reading has landed — before the first check, or for a runner with no
-// known health-check convention. Callers gate this on the engine running;
-// it does not check that itself, since both callers already have.
+// readiness does not apply. A known runner with a health target is not-ready
+// until its first check lands: that pending state must not look unknown and
+// let a router accept a TCP listener while the engine is still loading. With
+// no target or no known health-check convention, the field stays unknown so
+// older daemons and unchecked runners retain their existing fallback.
+// Callers gate this on the engine running; it does not check that itself,
+// since both callers already have.
 func (d *Daemon) readinessField() string {
 	ready, have := d.ready.read()
 	if !have {
+		d.mu.Lock()
+		runner, baseURL := d.runner, d.scrape.BaseURL
+		d.mu.Unlock()
+		if baseURL != "" && readinessCheckedRunners[runner] {
+			return ReadyNo
+		}
 		return ""
 	}
 	if ready {
@@ -450,13 +519,16 @@ func (d *Daemon) activity() (lastActiveAt string, idleSeconds int) {
 // while the engine runs — its own token counters. Collection failures land in
 // Errors; an absent source is simply omitted, per the engine-metrics spec.
 func (d *Daemon) Metrics(ctx context.Context) metrics.Stats {
+	if d.Sup == nil {
+		return metrics.Stats{State: string(StateIdle)}
+	}
 	state, _, uptime := d.Sup.Status()
 	runner, model, servedName, contextSize := d.served()
 	stats := metrics.Stats{
 		State:         string(state),
 		Runner:        runner,
-		ModelID:       model,
-		ServedName:    servedName,
+		ModelID:       sanitiseDeploymentValue(model),
+		ServedName:    sanitiseDeploymentValue(servedName),
 		ContextSize:   contextSize,
 		UptimeSeconds: uptime,
 	}

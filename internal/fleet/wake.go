@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -138,7 +139,7 @@ func (c *Config) Wake(ctx context.Context, w Want, cfgFor ConfigFor, results []N
 		// (a client disconnecting) while another caller is still waiting on
 		// the same node — waitReady bounds the wait by WakeTimeout on its
 		// own regardless.
-		key := c.Path + "\x00" + cand.entry.Name
+		key := c.Path + "\x00" + cand.entry.Name + "\x00" + w.wanted() + "\x00" + daemon.CanonicalConfigKey(dc)
 		v, err, _ := wakeSingleflight.Do(key, func() (any, error) {
 			return c.startAndWait(context.Background(), node, cand, dc, engineKey, w, log)
 		})
@@ -178,17 +179,16 @@ func (e *fatalWakeError) Unwrap() error { return e.err }
 // overlapping set of wakes, however many requests are waiting on it.
 func (c *Config) startAndWait(ctx context.Context, node Node, cand candidate, dc inference.DeployConfig, engineKey string, w Want, log Waker) (daemon.StatusResponse, error) {
 	log("Waking %s to serve %s...\n", cand.entry.Name, w.wanted())
-	_, err := node.StartWith(ctx, &dc, engineKey)
+	started, err := node.StartWith(ctx, &dc, engineKey)
 	if err != nil {
-		// Another client may have woken this node first. That is another
-		// route to the same place, not a failure — re-read its state and
-		// take it if it is now serving what we want. The state alone is not
-		// the answer, though: the other start may still be loading, so the
-		// same readiness wait applies to a node we did not start ourselves.
+		// Another client may have woken this node first. Join only an explicit
+		// matching instance; a conflict can also mean a different model is
+		// running, which must never be selected arbitrarily.
 		if isAlreadyRunning(err) {
-			if status, serr := node.Status(ctx); serr == nil && w.matches(servingNames(status)...) {
-				log("%s was already started by someone else; waiting for its engine to answer...\n", cand.entry.Name)
-				ready, werr := c.waitReady(ctx, node, cand.entry, w, log)
+			if status, instanceID, ok := matchingRunningInstance(ctx, node, w); ok {
+				_ = status
+				log("%s was already started by someone else; waiting for instance %s to answer...\n", cand.entry.Name, instanceID)
+				ready, werr := c.waitReadyInstance(ctx, node, cand.entry, w, log, instanceID)
 				if werr != nil {
 					return daemon.StatusResponse{}, &fatalWakeError{werr}
 				}
@@ -197,11 +197,30 @@ func (c *Config) startAndWait(ctx context.Context, node Node, cand candidate, dc
 		}
 		return daemon.StatusResponse{}, err
 	}
-	ready, werr := c.waitReady(ctx, node, cand.entry, w, log)
+	ready, werr := c.waitReadyInstance(ctx, node, cand.entry, w, log, started.InstanceID)
 	if werr != nil {
 		return daemon.StatusResponse{}, &fatalWakeError{werr}
 	}
 	return ready, nil
+}
+
+func matchingRunningInstance(ctx context.Context, node Node, w Want) (daemon.StatusResponse, string, bool) {
+	if in, ok := node.(InstanceNode); ok {
+		instances, err := in.ListInstances(ctx)
+		if err == nil {
+			sort.Slice(instances, func(i, j int) bool { return instances[i].InstanceID < instances[j].InstanceID })
+			for _, inst := range instances {
+				if inst.State == string(daemon.StateRunning) && w.matches(servingNames(inst)...) {
+					return inst, inst.InstanceID, true
+				}
+			}
+		}
+	}
+	status, err := node.Status(ctx)
+	if err == nil && status.State == string(daemon.StateRunning) && w.matches(servingNames(status)...) {
+		return status, status.InstanceID, true
+	}
+	return daemon.StatusResponse{}, "", false
 }
 
 // wakeable keeps the nodes that could be started, in the order to try them: a
@@ -214,8 +233,8 @@ func (c *Config) startAndWait(ctx context.Context, node Node, cand candidate, dc
 func wakeable(cands []candidate, resolver *configResolver) []candidate {
 	var warm, cold []candidate
 	for _, c := range cands {
-		if !c.result.OK() || c.result.Status.State == string(daemon.StateRunning) {
-			// A running engine is never displaced to make room.
+		if !c.result.OK() || nodeHasRunning(c.result) {
+			// A running engine on any instance is never displaced to make room.
 			continue
 		}
 		dc, err := resolver.config(c.entry)
@@ -252,7 +271,7 @@ func (c *Config) WaitLoading(ctx context.Context, w Want, results []NodeResult, 
 		return nil, err
 	}
 	log("%s is starting %s; waiting for its engine to answer...\n", cand.entry.Name, w.wanted())
-	ready, err := c.waitReady(ctx, node, cand.entry, w, log)
+	ready, err := c.waitReadyInstance(ctx, node, cand.entry, w, log, cand.instanceID)
 	if err != nil {
 		return nil, err
 	}
@@ -281,11 +300,25 @@ func (c *Config) WaitLoading(ctx context.Context, w Want, results []NodeResult, 
 // On timeout the started engine is deliberately left running: it is probably
 // still loading, and stopping it throws away the only expensive part.
 func (c *Config) waitReady(ctx context.Context, node Node, entry NodeConfig, w Want, log Waker) (daemon.StatusResponse, error) {
+	return c.waitReadyInstance(ctx, node, entry, w, log, "")
+}
+
+func (c *Config) waitReadyInstance(ctx context.Context, node Node, entry NodeConfig, w Want, log Waker, instanceID string) (daemon.StatusResponse, error) {
 	deadline := time.Now().Add(WakeTimeout)
 	var last daemon.StatusResponse
 	announced := false
 	for {
-		status, err := node.Status(ctx)
+		var status daemon.StatusResponse
+		var err error
+		if instanceID != "" {
+			if in, ok := node.(InstanceNode); ok {
+				status, err = in.StatusInstance(ctx, instanceID)
+			} else {
+				status, err = node.Status(ctx)
+			}
+		} else {
+			status, err = node.Status(ctx)
+		}
 		if err == nil {
 			last = status
 			if status.State == string(daemon.StateRunning) {

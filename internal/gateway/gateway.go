@@ -193,8 +193,10 @@ type NodeTopology struct {
 	Tags map[string]string `json:"tags,omitempty"`
 	// State is the node's state — the daemon's, where it answers, and the
 	// way the call to it ended, where it does not: a node that does not
-	// answer is reported, not an error.
-	State string `json:"state"`
+	// answer is reported, not an error. "ambiguous" means multiple instances
+	// are present; Instances carries their explicit identities.
+	State     string                  `json:"state"`
+	Instances []daemon.StatusResponse `json:"instances,omitempty"`
 	// Detail is the failure's text where the node did not answer; empty
 	// where it did.
 	Detail string `json:"detail,omitempty"`
@@ -263,6 +265,25 @@ func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": h.version})
 }
 
+func resultInstances(res fleet.NodeResult) []daemon.StatusResponse {
+	if res.InstancesKnown || len(res.Instances) > 0 {
+		return res.Instances
+	}
+	if res.Status.InstanceID != "" || res.Status.State == string(daemon.StateRunning) {
+		return []daemon.StatusResponse{res.Status}
+	}
+	return nil
+}
+
+func nodeHasRunningInstance(res fleet.NodeResult) bool {
+	for _, inst := range resultInstances(res) {
+		if inst.State == string(daemon.StateRunning) {
+			return true
+		}
+	}
+	return false
+}
+
 // handleModels lists what a request can reach, in the OpenAI list shape: what
 // the running nodes report, and — when the fleet allows waking — what a
 // stopped node's own source describes, so a client sees the models it can ask
@@ -285,17 +306,22 @@ func (h *Handler) handleModels(w http.ResponseWriter, r *http.Request) {
 		data = append(data, item)
 	}
 	for _, res := range results {
-		if !res.OK() || res.Status.State != string(daemon.StateRunning) {
+		if !res.OK() {
 			continue
 		}
-		name := res.Status.ServedName
-		if name == "" {
-			name = res.Status.Model
+		for _, inst := range resultInstances(res) {
+			if inst.State != string(daemon.StateRunning) {
+				continue
+			}
+			name := inst.ServedName
+			if name == "" {
+				name = inst.Model
+			}
+			add(name, inst.ContextSize)
 		}
-		add(name, res.Status.ContextSize)
 	}
 	for _, res := range results {
-		if !res.OK() || res.Status.State == string(daemon.StateRunning) {
+		if !res.OK() || nodeHasRunningInstance(res) {
 			// A running engine is never displaced to make room, so a running
 			// node's source's model is not one this gateway would answer; a
 			// node that does not answer its status cannot be started either.
@@ -419,6 +445,10 @@ func (h *Handler) handleTopology(w http.ResponseWriter, r *http.Request) {
 		} else {
 			st := res.Status
 			nt.State = st.State
+			nt.Instances = res.Instances
+			if len(res.Instances) > 1 {
+				nt.State = "ambiguous"
+			}
 			nt.Model = st.Model
 			nt.ServedName = st.ServedName
 			nt.Ready = st.Ready
@@ -747,11 +777,37 @@ func (h *Handler) reachable(results []fleet.NodeResult) []fleet.NodeResult {
 	out := make([]fleet.NodeResult, len(results))
 	for i, res := range results {
 		out[i] = res
-		if !res.OK() || res.Status.State != string(daemon.StateRunning) {
+		if !res.OK() {
 			continue
 		}
 		entry, ok := h.cfg.Node(res.Name)
 		if !ok {
+			continue
+		}
+		if res.InstancesKnown || len(res.Instances) > 0 {
+			filtered := make([]daemon.StatusResponse, 0, len(res.Instances))
+			var firstErr error
+			for _, inst := range res.Instances {
+				if inst.State != string(daemon.StateRunning) {
+					filtered = append(filtered, inst)
+					continue
+				}
+				if _, err := h.cfg.EngineBaseURL(entry, inst); err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
+				filtered = append(filtered, inst)
+			}
+			out[i].Instances = filtered
+			if firstErr != nil && !nodeHasRunningInstance(fleet.NodeResult{Instances: filtered}) {
+				out[i].Outcome = fleet.OutcomeUnreachable
+				out[i].Err = firstErr
+			}
+			continue
+		}
+		if res.Status.State != string(daemon.StateRunning) {
 			continue
 		}
 		if _, err := h.cfg.EngineBaseURL(entry, res.Status); err != nil {

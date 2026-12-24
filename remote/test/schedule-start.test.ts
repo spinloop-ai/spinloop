@@ -116,8 +116,8 @@ beforeEach(() => {
   // The daemon answers its status probe and the engine answers /health 200.
   fetchMock.mockImplementation(async (url: string | URL) => {
     const u = String(url);
-    if (u.endsWith('/v1/status')) {
-      return new Response(JSON.stringify({ state: 'running' }), { status: 200 });
+    if (u.endsWith('/v1/engines')) {
+      return new Response(JSON.stringify({ instances: [] }), { status: 200 });
     }
     if (u.endsWith('/health')) {
       return new Response('', { status: 200 });

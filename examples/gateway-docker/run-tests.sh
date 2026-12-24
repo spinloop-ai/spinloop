@@ -166,7 +166,7 @@ fleet() {
 #   The command's stdout; stderr is discarded so assertions read cleanly.
 #######################################
 status() {
-  "${SPINLOOP_BIN}" status --fleet "${HERE}/fleet.yaml" 2>/dev/null
+  "${SPINLOOP_BIN}" status "$@" --fleet "${HERE}/fleet.yaml" 2>/dev/null
 }
 
 #######################################
@@ -210,8 +210,32 @@ fleet_with_stderr() {
 # Arguments:
 #   Node name.
 #######################################
+# Print the current daemon instance ID for a node. Prefer a running instance;
+# after a stop, use the latest instance so the assertion can inspect it explicitly.
+instance_id() {
+  local name="$1" port token body running
+  case "${name}" in
+    node-a) port=14242; token="${NODE_A_TOKEN}" ;;
+    node-b) port=14243; token="${NODE_B_TOKEN}" ;;
+    *) return 1 ;;
+  esac
+  body="$(curl -fsS -H "Authorization: Bearer ${token}" \
+    "http://127.0.0.1:${port}/v1/engines" 2>/dev/null || true)"
+  running="$(grep -o '"instanceId":"[^"]*","state":"running"' <<<"${body}" | head -1 | cut -d'"' -f4)"
+  if [[ -n "${running}" ]]; then
+    printf '%s\n' "${running}"
+    return 0
+  fi
+  grep -o '"instanceId":"[^"]*"' <<<"${body}" | tail -1 | cut -d'"' -f4
+}
+
 node_state() {
-  local name="$1"
+  local name="$1" id
+  id="$(instance_id "${name}")"
+  if [[ -n "${id}" ]]; then
+    status --instance-id "${id}" | awk -v n="${name}" '$1 == n {print $2}'
+    return
+  fi
   status | awk -v n="${name}" '$1 == n {print $2}'
 }
 
@@ -448,7 +472,8 @@ test_suggested_start_works() {
   else
     fail "fleet start node-a brings it up" "running" "$(node_state node-a)"
   fi
-  assert_contains "status shows what it serves" "$(status)" "fake-model"
+  assert_contains "status shows what it serves" \
+    "$(status --instance-id "$(instance_id node-a)")" "fake-model"
 }
 
 #######################################
@@ -513,14 +538,15 @@ test_engine_key_gating() {
     -H 'Content-Type: application/json' -d "${COMPLETION_BODY}" "${url}" 2>/dev/null || true)"
   assert_contains "the node's own key opens it" "${reply}" "Hello from the fake engine"
 
-  local status
+  local status id
+  id="$(instance_id node-a)"
   status="$(curl -fsS -H "Authorization: Bearer ${NODE_A_TOKEN}" \
-    http://127.0.0.1:14242/v1/status 2>/dev/null || true)"
+    "http://127.0.0.1:14242/v1/engines/${id}" 2>/dev/null || true)"
   assert_contains "the node reports its engine needs a key" "${status}" '"requiresKey":true'
   assert_not_contains "the node never discloses the key" "${status}" "${NODE_A_ENGINE_KEY}"
 
   local enginelog
-  enginelog="$(logs node-a --limit 50 2>/dev/null || true)"
+  enginelog="$(logs --node node-a --instance-id "${id}" --limit 50 2>/dev/null || true)"
   assert_contains "the engine was gated by file" "${enginelog}" "--api-key-file"
   assert_not_contains "the key itself never reaches the command line" \
     "${enginelog}" "${NODE_A_ENGINE_KEY}"

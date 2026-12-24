@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/spinloop-ai/spinloop/internal/inference"
-	"github.com/spinloop-ai/spinloop/internal/metrics"
 )
 
 // stubEngine writes an executable shell script and returns its path.
@@ -318,14 +317,7 @@ func TestDaemonDeployConfigOmitsUnsetParallel(t *testing.T) {
 }
 
 func TestDaemonAPI(t *testing.T) {
-	d := testDaemon(t, `trap 'exit 0' TERM
-while true; do sleep 0.05; done`)
-	d.Collector = &metrics.Collector{GOOS: "linux", Run: func(_ context.Context, name string, _ ...string) (string, error) {
-		if name == "free" {
-			return "Mem: 1000 400 600 0 0 600\n", nil
-		}
-		return "", fmt.Errorf("%s: not found", name)
-	}}
+	d := multiEngineTestDaemon(t)
 	srv := httptest.NewServer(d.Handler("sekrit"))
 	defer srv.Close()
 	client := srv.Client()
@@ -349,120 +341,65 @@ while true; do sleep 0.05; done`)
 		return resp, decoded
 	}
 
-	// Auth: missing and wrong tokens are 401; nothing happens.
-	if resp, _ := do("GET", "/v1/status", "", ""); resp.StatusCode != http.StatusUnauthorized {
+	if resp, _ := do("GET", "/v1/engines", "", ""); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("no token: HTTP %d, want 401", resp.StatusCode)
 	}
 	if resp, _ := do("POST", "/v1/start", "wrong", ""); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("wrong token: HTTP %d, want 401", resp.StatusCode)
 	}
-	if state, _, _ := d.Sup.Status(); state != StateIdle {
-		t.Fatal("unauthorised request changed engine state")
+	if resp, body := do("GET", "/v1/engines", "sekrit", ""); resp.StatusCode != 200 || len(body["instances"].([]any)) != 0 {
+		t.Fatalf("initial list = %d %v", resp.StatusCode, body)
 	}
-
-	// Status while idle.
-	if resp, body := do("GET", "/v1/status", "sekrit", ""); resp.StatusCode != 200 || body["state"] != "idle" {
-		t.Fatalf("status = %d %v", resp.StatusCode, body)
+	if resp, body := do("POST", "/v1/start", "sekrit", ""); resp.StatusCode != http.StatusBadRequest || !strings.Contains(body["error"].(string), "deploy config") {
+		t.Fatalf("empty start = %d %v", resp.StatusCode, body)
 	}
-
-	// Start with nothing to serve is a 400 with the reason.
-	if resp, body := do("POST", "/v1/start", "sekrit", ""); resp.StatusCode != http.StatusBadRequest ||
-		!strings.Contains(body["error"].(string), "nothing to serve") {
-		t.Fatalf("idle start = %d %v", resp.StatusCode, body)
-	}
-
-	// A malformed start body is a 400.
 	if resp, _ := do("POST", "/v1/start", "sekrit", "{not json"); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("bad start body = %d, want 400", resp.StatusCode)
 	}
-	// An unservable start body is a 400 and stores nothing.
 	if resp, _ := do("POST", "/v1/start", "sekrit", `{"runner":"vllm","modelId":"m"}`); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("unservable start body = %d, want 400", resp.StatusCode)
 	}
-	if dc, _ := d.StoredConfig(); dc != nil {
-		t.Fatal("rejected start body was stored")
+	if got := d.ListInstances().Instances; len(got) != 0 {
+		t.Fatalf("rejected starts allocated instances: %+v", got)
 	}
 
-	// A start carrying its config pushes and starts in one call.
 	dc := `{"runner":"llamacpp","modelId":"org/model","serveArgs":[],"servedModelName":"org/model-alias","contextSize":196608}`
-	if resp, body := do("POST", "/v1/start", "sekrit", dc); resp.StatusCode != 200 || body["state"] != "running" {
+	resp, body := do("POST", "/v1/start", "sekrit", dc)
+	if resp.StatusCode != 200 || body["state"] != "running" || body["instanceId"] == "" {
 		t.Fatalf("start with body = %d %v", resp.StatusCode, body)
 	}
-	if stored, _ := d.StoredConfig(); stored == nil || stored.ModelID != "org/model" {
-		t.Fatalf("start body not persisted: %+v", stored)
+	id := body["instanceId"].(string)
+	if body["model"] != "org/model" || body["servedName"] != "org/model-alias" || body["contextSize"] != 196608.0 {
+		t.Fatalf("start status = %v", body)
 	}
-	// The served name crosses the wire beside the model id: an aliased engine
-	// is addressed by either, and a caller may know only one of them.
-	if resp, body := do("GET", "/v1/status", "sekrit", ""); resp.StatusCode != 200 ||
-		body["model"] != "org/model" || body["servedName"] != "org/model-alias" || body["contextSize"] != 196608.0 {
-		t.Fatalf("status after aliased start = %d %v", resp.StatusCode, body)
+	if resp, body := do("GET", "/v1/engines/"+id, "sekrit", ""); resp.StatusCode != 200 || body["instanceId"] != id || body["model"] != "org/model" {
+		t.Fatalf("instance status = %d %v", resp.StatusCode, body)
 	}
-
-	// A start body while running is a 409 that stores nothing.
-	if resp, body := do("POST", "/v1/start", "sekrit",
-		`{"runner":"llamacpp","modelId":"org/other","serveArgs":[]}`); resp.StatusCode != http.StatusConflict ||
-		!strings.Contains(body["error"].(string), "already running") {
-		t.Fatalf("start body while running = %d %v", resp.StatusCode, body)
-	}
-	if stored, _ := d.StoredConfig(); stored == nil || stored.ModelID != "org/model" {
-		t.Fatalf("409 start body was stored: %+v", stored)
+	if resp, body := do("GET", "/v1/engines/"+id+"/metrics", "sekrit", ""); resp.StatusCode != 200 || body["instanceId"] != id || body["modelId"] != "org/model" {
+		t.Fatalf("instance metrics = %d %v", resp.StatusCode, body)
 	}
 
-	// Start while running is a 409 naming the engine.
-	if resp, body := do("POST", "/v1/start", "sekrit", ""); resp.StatusCode != http.StatusConflict ||
-		!strings.Contains(body["error"].(string), "already running") {
-		t.Fatalf("start while running = %d %v", resp.StatusCode, body)
+	other := `{"runner":"llamacpp","modelId":"org/other","serveArgs":[]}`
+	resp, otherBody := do("POST", "/v1/start", "sekrit", other)
+	if resp.StatusCode != 200 || otherBody["instanceId"] == id {
+		t.Fatalf("second independent start = %d %v", resp.StatusCode, otherBody)
 	}
-
-	// Push while running: stored, engine untouched.
-	if resp, body := do("PUT", "/v1/deploy-config", "sekrit", dc); resp.StatusCode != 200 ||
-		!strings.Contains(body["message"].(string), "next start") {
-		t.Fatalf("push while running = %d %v", resp.StatusCode, body)
+	if resp, body := do("GET", "/v1/engines", "sekrit", ""); resp.StatusCode != 200 || len(body["instances"].([]any)) != 2 {
+		t.Fatalf("list after two starts = %d %v", resp.StatusCode, body)
 	}
-	if state, _, _ := d.Sup.Status(); state != StateRunning {
-		t.Fatal("push disturbed the running engine")
+	if resp, _ := do("POST", "/v1/stop", "sekrit", ""); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty stop = %d, want 400", resp.StatusCode)
 	}
-
-	// Metrics while running: state, runner, and the collector's memory stat.
-	// The host figures reach the reply through the background sampler, which
-	// this test drives one tick of by hand rather than running the loop.
-	d.systemSampleOnce(context.Background())
-	if resp, body := do("GET", "/v1/metrics", "sekrit", ""); resp.StatusCode != 200 ||
-		body["state"] != "running" || body["runner"] != "llamacpp" || body["memory"] == nil || body["contextSize"] != 196608.0 {
-		t.Fatalf("metrics = %d %v", resp.StatusCode, body)
+	if resp, body := do("POST", "/v1/stop", "sekrit", `{"instanceId":"`+id+`"}`); resp.StatusCode != 200 || body["state"] != "stopped" {
+		t.Fatalf("single stop = %d %v", resp.StatusCode, body)
 	}
-
-	// The activity pair crosses the wire, not just the Go call: this is the
-	// shape the stats Lambda curls, so a field that never serialised would
-	// leave `spinloop cloud metrics` silently blank.
-	_, metricsBody := do("GET", "/v1/metrics", "sekrit", "")
-	_, statusBody := do("GET", "/v1/status", "sekrit", "")
-	if metricsBody["lastActiveAt"] == nil {
-		t.Errorf("metrics carried no lastActiveAt over HTTP: %v", metricsBody)
+	if resp, body := do("POST", "/v1/stop", "sekrit", `{"all":true}`); resp.StatusCode != 200 || len(body["instances"].([]any)) != 2 {
+		t.Fatalf("stop all = %d %v", resp.StatusCode, body)
 	}
-	// One record, so the two endpoints cannot answer differently.
-	if metricsBody["lastActiveAt"] != statusBody["lastActiveAt"] {
-		t.Errorf("metrics %v and status %v disagree on lastActiveAt",
-			metricsBody["lastActiveAt"], statusBody["lastActiveAt"])
-	}
-
-	// Stop, and stop again: idempotent.
-	if resp, body := do("POST", "/v1/stop", "sekrit", ""); resp.StatusCode != 200 || body["state"] != "stopped" {
-		t.Fatalf("stop = %d %v", resp.StatusCode, body)
-	}
-	if resp, body := do("POST", "/v1/stop", "sekrit", ""); resp.StatusCode != 200 || body["state"] != "stopped" {
-		t.Fatalf("second stop = %d %v", resp.StatusCode, body)
-	}
-
-	// A crashed engine restarts only on explicit start.
-	crash := testDaemon(t, "exit 3")
-	crash.Push(inference.DeployConfig{Runner: "llamacpp", ModelID: "org/model"})
-	if err := crash.StartEngine(); err != nil {
-		t.Fatal(err)
-	}
-	waitForState(t, crash.Sup, StateCrashed)
-	if got := crash.Status(); got.State != "crashed" || got.ServedName != "" {
-		t.Fatalf("status after crash = %+v, want no served name without an alias", got)
+	for _, path := range []string{"/v1/status", "/v1/metrics", "/v1/logs", "/v1/deploy-config"} {
+		if resp, _ := do("GET", path, "sekrit", ""); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("retired %s = %d, want 404", path, resp.StatusCode)
+		}
 	}
 }
 
@@ -710,14 +647,13 @@ func TestUngatableEngineIsRefused(t *testing.T) {
 // The key is the one field of a start request that must not come back out, on
 // any path — success, conflict, or a rejected config.
 func TestStartRequestKeyNeverComesBack(t *testing.T) {
-	d := testDaemon(t, `trap 'exit 0' TERM
-while true; do sleep 0.05; done`)
+	d := multiEngineTestDaemon(t)
 	d.EngineKeyArgs = func(_ *inference.DeployConfig, path string) ([]string, error) {
 		return []string{"--api-key-file", path}, nil
 	}
 	srv := httptest.NewServer(d.Handler(""))
 	defer srv.Close()
-	defer d.Sup.Stop()
+	defer func() { _, _ = d.StopAll() }()
 
 	const key = "sk-must-not-leak"
 	post := func(body string) (int, string) {
@@ -731,48 +667,23 @@ while true; do sleep 0.05; done`)
 		return resp.StatusCode, string(out)
 	}
 
-	// A rejected config: the runner cannot be served here.
 	code, body := post(`{"runner":"nope","modelId":"m","engineApiKey":"` + key + `"}`)
-	if code != http.StatusBadRequest {
+	if code != http.StatusBadRequest || strings.Contains(body, key) {
 		t.Fatalf("rejected config = %d %s", code, body)
 	}
-	if strings.Contains(body, key) {
-		t.Errorf("the key came back in a rejection: %s", body)
-	}
-	// ...and nothing was stored, neither config nor credential.
 	if p := d.storedEngineKeyPath(); p != "" {
-		t.Error("a refused start stored the key")
+		t.Error("a refused start stored a global key")
 	}
 
-	// A successful start.
 	code, body = post(`{"runner":"llamacpp","modelId":"m","engineApiKey":"` + key + `"}`)
-	if code != 200 {
+	if code != 200 || strings.Contains(body, key) {
 		t.Fatalf("start = %d %s", code, body)
 	}
-	if strings.Contains(body, key) {
-		t.Errorf("the key came back in the reply: %s", body)
-	}
-	waitForState(t, d.Sup, StateRunning)
-
-	// A conflict, carrying a different key: the running engine is untouched
-	// and the stored key is not replaced.
-	code, body = post(`{"runner":"llamacpp","modelId":"m","engineApiKey":"sk-second"}`)
-	if code != http.StatusConflict {
-		t.Fatalf("start while running = %d %s", code, body)
-	}
-	if strings.Contains(body, "sk-second") {
-		t.Errorf("the key came back in a conflict: %s", body)
-	}
-	stored, err := os.ReadFile(d.storedEngineKeyPath())
-	if err != nil {
+	var status StatusResponse
+	if err := json.Unmarshal([]byte(body), &status); err != nil {
 		t.Fatal(err)
 	}
-	if string(stored) != key {
-		t.Errorf("a refused start replaced the stored key with %q", stored)
-	}
-
-	// Status says a key is needed and never what it is.
-	resp, err := srv.Client().Get(srv.URL + "/v1/status")
+	resp, err := srv.Client().Get(srv.URL + "/v1/engines/" + status.InstanceID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -783,38 +694,52 @@ while true; do sleep 0.05; done`)
 	}
 }
 
-// A config arriving without a key opens the engine: the key travels with the
-// config it accompanied, so a new instruction does not inherit an old
-// credential. A start carrying neither reuses what was stored.
+// A key belongs only to its start and instance. A later keyless start must not
+// inherit a key left by an older global config or by another instance.
 func TestKeyTravelsWithItsConfig(t *testing.T) {
-	d := testDaemon(t, "exit 0")
-
-	if err := d.Push(inference.DeployConfig{Runner: "llamacpp", ModelID: "m"}); err != nil {
+	d := multiEngineTestDaemon(t)
+	d.EngineKeyArgs = func(_ *inference.DeployConfig, path string) ([]string, error) {
+		return []string{"--api-key-file", path}, nil
+	}
+	if err := d.SetEngineKey("sk-old-global"); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.SetEngineKey("sk-first"); err != nil {
-		t.Fatal(err)
-	}
-
 	srv := httptest.NewServer(d.Handler(""))
 	defer srv.Close()
+	defer func() { _, _ = d.StopAll() }()
 
-	// A new config with no key clears it.
-	resp, err := srv.Client().Post(srv.URL+"/v1/start", "application/json",
-		strings.NewReader(`{"runner":"llamacpp","modelId":"m2"}`))
-	if err != nil {
-		t.Fatal(err)
+	post := func(body string) StatusResponse {
+		t.Helper()
+		resp, err := srv.Client().Post(srv.URL+"/v1/start", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("start = %d", resp.StatusCode)
+		}
+		var status StatusResponse
+		if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
+			t.Fatal(err)
+		}
+		return status
 	}
-	resp.Body.Close()
-	if p := d.storedEngineKeyPath(); p != "" {
-		t.Error("a config carrying no key left the previous key in place")
+	first := post(`{"runner":"llamacpp","modelId":"one","engineApiKey":"sk-first"}`)
+	second := post(`{"runner":"llamacpp","modelId":"two"}`)
+	firstInstance, _ := d.instance(first.InstanceID)
+	secondInstance, _ := d.instance(second.InstanceID)
+	if firstInstance.daemon.storedEngineKeyPath() == "" {
+		t.Error("first instance lost its own key")
+	}
+	if secondInstance.daemon.storedEngineKeyPath() != "" {
+		t.Error("keyless instance inherited a key")
 	}
 }
 
-// Whether a key is required is the daemon's own fact. The endpoint is derived
-// while the command is being built, before the key arguments are appended, so
-// reading it back out of that argv would report a gated engine as open — and a
-// client picking up an already-running node has nothing else to go on.
+// Whether a key is required is the daemon's own fact. Even when an endpoint
+// was supplied before key arguments were appended, status uses the instance's
+// key file rather than guessing from an incomplete argv. The derivation
+// ordering itself is covered by TestStartEngineDerivesGatedObservationAfterKeyArgs.
 func TestStatusReportsAGatedEngineEvenWhenDerivedEarly(t *testing.T) {
 	d := testDaemon(t, `trap 'exit 0' TERM
 while true; do sleep 0.05; done`)

@@ -152,14 +152,24 @@ func TestLambdaStreamedCompletionPassesThrough(t *testing.T) {
 	enginePort := 0
 	fmt.Sscan(enginePortStr, &enginePort)
 
-	// A fake daemon reporting the engine as running.
+	// A fake daemon reporting one running engine instance.
+	const instanceID = "engine-1"
+	engineStatus := daemon.StatusResponse{
+		InstanceID: instanceID,
+		State:      string(daemon.StateRunning),
+		Model:      "qwen3-27b",
+		Engine:     &daemon.EngineEndpoint{Port: enginePort},
+	}
 	daemonMux := http.NewServeMux()
-	daemonMux.HandleFunc("/v1/status", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(daemon.StatusResponse{
-			State:  string(daemon.StateRunning),
-			Model:  "qwen3-27b",
-			Engine: &daemon.EngineEndpoint{Port: enginePort},
-		})
+	daemonMux.HandleFunc("GET /v1/engines", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"instances": []any{engineStatus}})
+	})
+	daemonMux.HandleFunc("GET /v1/engines/{instanceId}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("instanceId") != instanceID {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode(engineStatus)
 	})
 	daemonSrv := httptest.NewServer(daemonMux)
 	defer daemonSrv.Close()

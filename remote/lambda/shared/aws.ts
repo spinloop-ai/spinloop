@@ -471,7 +471,7 @@ export async function stopEngineDaemon(client: DaemonClient | null): Promise<boo
     return false;
   }
   try {
-    return await client.stop();
+    return await client.stopAll();
   } catch {
     return false;
   }

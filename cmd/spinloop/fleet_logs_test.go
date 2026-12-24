@@ -19,16 +19,24 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 )
 
-// logNode serves /v1/logs returning content. When serveLogs is false the route
-// is absent, standing in for a daemon older than the endpoint.
+// stubLogEngineList adds the instance discovery route used by the current
+// daemon client. The log fixtures use one stable engine ID throughout.
+func stubLogEngineList(mux *http.ServeMux) {
+	mux.HandleFunc("GET /v1/engines", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"instances": []any{
+			map[string]any{"instanceId": "engine-1", "state": "running"},
+		}})
+	})
+}
+
+// logNode serves an instance-scoped log returning content. When serveLogs is
+// false the instance and log routes are absent, standing in for an older daemon.
 func logNode(t *testing.T, content string, serveLogs bool) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"state": "running"})
-	})
 	if serveLogs {
-		mux.HandleFunc("GET /v1/logs", func(w http.ResponseWriter, r *http.Request) {
+		stubLogEngineList(mux)
+		mux.HandleFunc("GET /v1/engines/{instanceId}/logs", func(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(daemon.LogsResponse{
 				Content:    content,
 				NextOffset: int64(len(content)),
@@ -92,7 +100,8 @@ func TestCmdFleetLogsFollowTakesTheFleetFile(t *testing.T) {
 	var mu sync.Mutex
 	polls := 0
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/logs", func(w http.ResponseWriter, _ *http.Request) {
+	stubLogEngineList(mux)
+	mux.HandleFunc("GET /v1/engines/{instanceId}/logs", func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
 		polls++
 		mu.Unlock()
@@ -301,7 +310,8 @@ func TestFollowFleetLogsResumesPerNodeAndStopsWhenCancelled(t *testing.T) {
 	polls := 0
 	var gotOffsets []string
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/logs", func(w http.ResponseWriter, r *http.Request) {
+	stubLogEngineList(mux)
+	mux.HandleFunc("GET /v1/engines/{instanceId}/logs", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		polls++
 		gotOffsets = append(gotOffsets, r.URL.Query().Get("offset"))
@@ -362,7 +372,8 @@ func TestFollowFleetLogsResumesAfterTheLogIsTruncated(t *testing.T) {
 	polls := 0
 	var offsets []string
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/logs", func(w http.ResponseWriter, r *http.Request) {
+	stubLogEngineList(mux)
+	mux.HandleFunc("GET /v1/engines/{instanceId}/logs", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		polls++
 		offsets = append(offsets, r.URL.Query().Get("offset"))
@@ -462,7 +473,8 @@ func waitFleetLogPollsSettled(t *testing.T, mu *sync.Mutex, polls *int) {
 // shown rather than the node silently vanishing from the output.
 func TestCmdFleetLogsReportsARejectedToken(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/logs", func(w http.ResponseWriter, r *http.Request) {
+	stubLogEngineList(mux)
+	mux.HandleFunc("GET /v1/engines/{instanceId}/logs", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
 		json.NewEncoder(w).Encode(map[string]string{"error": "missing or invalid bearer token"})
@@ -495,7 +507,8 @@ func TestCmdFleetLogsReportsARejectedToken(t *testing.T) {
 // eventually, the second needs a start.
 func TestCmdFleetLogsDistinguishesAnEmptyLogFromAMissingOne(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/logs", func(w http.ResponseWriter, r *http.Request) {
+	stubLogEngineList(mux)
+	mux.HandleFunc("GET /v1/engines/{instanceId}/logs", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(daemon.LogsResponse{Content: "", NextOffset: 0, Size: 0})
 	})
 	srv := httptest.NewServer(mux)
@@ -524,7 +537,8 @@ func TestFollowFleetLogsJSON(t *testing.T) {
 	t.Cleanup(func() { fleetLogsInterval = prev })
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/logs", func(w http.ResponseWriter, r *http.Request) {
+	stubLogEngineList(mux)
+	mux.HandleFunc("GET /v1/engines/{instanceId}/logs", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(daemon.LogsResponse{Content: "line\n", NextOffset: 5, Size: 5})
 	})
 	srv := httptest.NewServer(mux)

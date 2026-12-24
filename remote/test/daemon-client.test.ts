@@ -20,12 +20,12 @@ beforeEach(() => {
 
 describe('DaemonClient', () => {
   it('targets the private IP on the default daemon port with the bearer token', async () => {
-    fetchMock.mockResolvedValue(new Response(JSON.stringify({ state: 'running' }), { status: 200 }));
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ instances: [{ instanceId: 'engine-1', state: 'running' }] }), { status: 200 }));
 
     await client.status();
 
     const [url, init] = fetchMock.mock.calls[0];
-    expect(String(url)).toBe(`http://10.0.0.5:${DAEMON_API_PORT}/v1/status`);
+    expect(String(url)).toBe(`http://10.0.0.5:${DAEMON_API_PORT}/v1/engines`);
     expect(init.headers.Authorization).toBe('Bearer token-test');
   });
 
@@ -39,7 +39,12 @@ describe('DaemonClient', () => {
   });
 
   it('returns parsed metrics from a 200 reply', async () => {
-    fetchMock.mockResolvedValue(new Response(JSON.stringify({ state: 'running', uptimeSeconds: 42 }), { status: 200 }));
+    fetchMock.mockImplementation(async (input) => {
+      if (String(input).endsWith('/v1/engines')) {
+        return new Response(JSON.stringify({ instances: [{ instanceId: 'engine-1', state: 'running' }] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ instanceId: 'engine-1', state: 'running', uptimeSeconds: 42 }), { status: 200 });
+    });
 
     const metrics = await client.metrics();
 
@@ -67,7 +72,7 @@ describe('DaemonClient', () => {
 
   it('returns parsed status from a 200 reply', async () => {
     fetchMock.mockResolvedValue(
-      new Response(JSON.stringify({ state: 'running', idleSeconds: 120 }), { status: 200 }),
+      new Response(JSON.stringify({ instances: [{ instanceId: 'engine-1', state: 'running', idleSeconds: 120 }] }), { status: 200 }),
     );
 
     const status = await client.status();
@@ -91,13 +96,13 @@ describe('DaemonClient', () => {
   it('reports a stop as delivered when the daemon answers at all — even a refused stop', async () => {
     fetchMock.mockResolvedValue(new Response('', { status: 500 }));
 
-    expect(await client.stop()).toBe(true);
+    expect(await client.stopAll()).toBe(true);
   });
 
   it('reports a stop as not delivered when the daemon cannot be reached', async () => {
     fetchMock.mockRejectedValue(new Error('connection refused'));
 
-    expect(await client.stop()).toBe(false);
+    expect(await client.stopAll()).toBe(false);
   });
 
   it('posts the deploy config to /v1/start with the JSON content type', async () => {
@@ -125,5 +130,29 @@ describe('DaemonClient', () => {
     fetchMock.mockRejectedValue(new Error('connection refused'));
 
     expect(await client.start('{}')).toBe(false);
+  });
+
+  it('stops only the explicitly named instance and rejects an empty target', async () => {
+    fetchMock.mockResolvedValue(new Response('', { status: 200 }));
+
+    expect(await client.stop('engine-2')).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain('/v1/stop');
+    expect(JSON.parse(init.body)).toEqual({ instanceId: 'engine-2' });
+
+    expect(await client.stop('  ')).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads logs for one explicit instance with its cursor', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ content: 'line\\n', nextOffset: 5 }), { status: 200 }));
+
+    const logs = await client.logs('engine-2', 5, 100);
+
+    expect(logs?.content).toBe('line\\n');
+    const url = String(fetchMock.mock.calls[0][0]);
+    expect(url).toContain('/v1/engines/engine-2/logs?');
+    expect(url).toContain('offset=5');
+    expect(url).toContain('limit=100');
   });
 });

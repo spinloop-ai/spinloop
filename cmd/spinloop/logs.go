@@ -24,6 +24,7 @@ func logsCmd() *cobra.Command {
 		source       string
 		since        time.Duration
 		instance     string
+		instanceID   string
 		spinloopPath string
 	)
 	const followUsage = "keep printing new output as it arrives"
@@ -45,11 +46,10 @@ the fleet.yaml in the working directory. --fleet has no -f here: that is
 --follow's short form, and a flag cannot carry two meanings on one command
 line.
 
---source, --since and --instance narrow a log that can be queried. Only a
-cloud node's can — a daemon's log is one file on one machine, where
-none of the three narrows anything — so a node that cannot be narrowed is
-read as it would be without them. On --node gateway only --since means
-anything: it is the window the tail is read from.`,
+--source, --since and --instance narrow a cloud log-store query. --instance-id
+instead selects one daemon engine explicitly; without it, a multi-engine node
+returns an ambiguity rather than choosing or merging logs. On --node gateway
+only --since means anything: it is the window the tail is read from.`,
 		Args:          cobra.MaximumNArgs(1),
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -58,7 +58,7 @@ anything: it is the window the tail is read from.`,
 			if err := applyReadSpinloopEnv(spinloopPath); err != nil {
 				return err
 			}
-			q := fleet.LogQuery{Source: source, Since: since, Instance: instance}
+			q := fleet.LogQuery{Source: source, Since: since, Instance: instance, EngineInstance: instanceID}
 			return runLogs(fleetTarget{nodeName: nodeName, fleetPath: resolvedFleetFile()}, q, follow, limit, format, args)
 		},
 	}
@@ -73,7 +73,8 @@ anything: it is the window the tail is read from.`,
 	fs.StringVar(&format, "format", "text", "output format: text (default) or json")
 	fs.StringVar(&source, "source", "", "which log to read on a node that has more than one: engine (default), boot or all")
 	fs.DurationVar(&since, "since", time.Hour, "how far back to read on a node whose log can be queried (30m, 2h)")
-	fs.StringVar(&instance, "instance", "", "restrict to one instance id, on a node whose log holds more than one")
+	fs.StringVar(&instance, "instance", "", "restrict a cloud log-store query to one EC2 instance id")
+	fs.StringVar(&instanceID, "instance-id", "", "restrict to one daemon engine instanceId")
 	c.ValidArgsFunction = noPositionals
 	compRegister(c, "fleet", compFiles)
 	compRegister(c, "node", compLogNodes)

@@ -86,6 +86,23 @@ func (d *Daemon) MarkActive() {
 // and only when a scrape target is known, so an idle daemon and an engine with
 // no metrics endpoint both cost nothing and report no errors.
 func (d *Daemon) SampleActivity(ctx context.Context) {
+	// A manager has no supervisor of its own. It fans the sampling context out
+	// to each instance as instances are created; a foreground daemon has a
+	// supervisor and keeps the original single-engine loop below.
+	if d.Sup == nil {
+		d.instanceMu.Lock()
+		d.sampleCtx = ctx
+		items := make([]*engineInstance, 0, len(d.instances))
+		for _, inst := range d.instances {
+			items = append(items, inst)
+		}
+		d.instanceMu.Unlock()
+		for _, inst := range items {
+			go inst.daemon.SampleActivity(ctx)
+		}
+		<-ctx.Done()
+		return
+	}
 	interval := d.SampleInterval
 	if interval <= 0 {
 		interval = DefaultSampleInterval

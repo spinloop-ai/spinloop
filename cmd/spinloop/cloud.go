@@ -19,12 +19,11 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spinloop-ai/spinloop/internal/cloud"
-	"github.com/spinloop-ai/spinloop/internal/contextsize"
 	"github.com/spinloop-ai/spinloop/internal/envref"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/inference"
 	"github.com/spinloop-ai/spinloop/internal/opencode"
-	"github.com/spinloop-ai/spinloop/internal/preset"
+	"github.com/spinloop-ai/spinloop/internal/resolver"
 	"github.com/spinloop-ai/spinloop/internal/spinloop"
 	"github.com/spinloop-ai/spinloop/internal/spinloopsrc"
 )
@@ -953,19 +952,24 @@ func splitModelQuant(model string) (repo, quant string) {
 // preset before it becomes serveArgs, so a preset written for a local run does
 // not fight the deployment — binding to 127.0.0.1, say, or serving from a local
 // .gguf path or an HF repo that the instance does not use (it syncs the weights
-// from S3 instead). Keyed by canonical name, so short aliases match too.
+// from S3 instead). Keys are canonical runner names; the shared derivation
+// canonicalises each preset key in the selected engine's dialect before lookup.
 var cloudOwnedFlags = map[string]bool{
 	"host": true, "port": true,
 	"model": true, "model-url": true,
 	"hf-repo": true, "hf-file": true, "hf-token": true,
 	"api-key": true, "api-key-file": true,
-	"ctx-size": true, "alias": true, "metrics": true,
+	"ctx-size": true, "max-model-len": true, "context-length": true,
+	"alias": true, "served-model-name": true, "metrics": true,
 	// MTPLX's own spellings of the settings the destination computes from the
 	// deploy config: the served name, the context window, and the slot count.
 	// Keyed by canonical name like the rest, so a preset's raw values do not
 	// double-define the computed flags. They collide with no llama.cpp or vLLM
 	// key, so the cloud path is untouched.
 	"model-id": true, "context-window": true, "max-active-requests": true,
+	// MTPLX reconstructs --download from the deploy config just as it does
+	// from a Spinloop, so a preset must not pass a second copy through.
+	"download": true,
 	// Companion weights: the cloud syncs these from S3 and names them at its
 	// own paths, so the preset's local paths must not travel. Only the
 	// location is cloud-owned — how the engine is asked to use a drafter
@@ -978,25 +982,18 @@ var cloudOwnedFlags = map[string]bool{
 	"parallel": true, "max-num-seqs": true, "max-concurrent-requests": true,
 }
 
-// companionRoleForFlag maps a preset flag naming a companion weight to the
-// deploy-config role the cloud knows it by. Keyed by canonical name, so every
-// spelling the preset dialect accepts (`md`, `model-draft`, `mm`) resolves
-// here too.
-var companionRoleForFlag = map[string]string{
-	"spec-draft-model": "draft",
-	"mmproj":           "mmproj",
-}
-
-// isCloudOwned reports whether the cloud sets this preset key itself.
+// isCloudOwned reports whether the cloud sets this canonical preset key
+// itself. The shared derivation canonicalises with the selected runner's
+// dialect before calling this, so vLLM and MTPLX keys are not interpreted as
+// llama.cpp aliases.
 func isCloudOwned(key string) bool {
-	return cloudOwnedFlags[preset.CanonicalKey(key)]
+	return cloudOwnedFlags[key]
 }
 
 // parallelPresetKey names the preset key holding a runner's slot count, in
-// that engine's own vocabulary — the same split the *ServeParams functions
-// make when they render it. It is what a deploy reads back out of a preset,
-// so the value survives cloudOwnedFlags dropping it from the passthrough args.
-// A runner with no parallelism key yields "", which reads as "not set".
+// that engine's own vocabulary. The shared derivation keeps this information
+// in its engine table; this small helper remains for the command-level vocabulary
+// test. A runner with no parallelism key yields "", which reads as "not set".
 func parallelPresetKey(runner string) string {
 	switch runner {
 	case "llamacpp":
@@ -1007,20 +1004,6 @@ func parallelPresetKey(runner string) string {
 		return "max-concurrent-requests"
 	case "mtplx":
 		return "max-active-requests"
-	default:
-		return ""
-	}
-}
-
-// modelPresetKey names the preset key holding the model, in that runner's own
-// vocabulary — the same split the *ServeParams functions make when they read
-// it. A runner with no preset model key yields "", which reads as "not set".
-func modelPresetKey(runner string) string {
-	switch runner {
-	case "mtplx":
-		return "model"
-	case "llamacpp", "vllm":
-		return "hf"
 	default:
 		return ""
 	}
@@ -1042,19 +1025,6 @@ func modelSourceFlags(runner string) []string {
 	}
 }
 
-// contextPresetKey names the preset key holding the context window, in that
-// runner's own vocabulary.
-func contextPresetKey(runner string) string {
-	switch runner {
-	case "mtplx":
-		return "context-window"
-	case "llamacpp", "vllm":
-		return "ctx-size"
-	default:
-		return ""
-	}
-}
-
 // isNodeOwned reports whether a fleet node's daemon sets this preset key
 // itself. It is the cloud's set minus the bind and the companion paths: a node
 // is a machine the operator owns, so where its engine listens is their choice
@@ -1067,22 +1037,11 @@ func contextPresetKey(runner string) string {
 // a node has the files already, at the path its preset names, so dropping them
 // would lose the drafter with nothing to replace it.
 func isNodeOwned(key string) bool {
-	switch preset.CanonicalKey(key) {
+	switch key {
 	case "host", "port", "spec-draft-model", "mmproj":
 		return false
 	}
 	return isCloudOwned(key)
-}
-
-// dropOwned returns the params the destination does not set for itself.
-func dropOwned(owned func(string) bool, params []preset.Param) []preset.Param {
-	var kept []preset.Param
-	for _, p := range params {
-		if !owned(p.Key) {
-			kept = append(kept, p)
-		}
-	}
-	return kept
 }
 
 // deployConfigFor turns a Spinloop (plus its preset, if any) into the config the
@@ -1136,197 +1095,14 @@ type deployTarget struct {
 }
 
 func deployConfig(sel spinloop.Selection, spinloopPath string, target deployTarget) (inference.DeployConfig, error) {
-	var dc inference.DeployConfig
-
-	runner, err := target.runner(sel.Provider)
-	if err != nil {
-		return dc, err
-	}
-	dc.Runner = runner
-
-	// The preset and the PARAMs supply the model and the runner flags when the
-	// Spinloop does not state them, so a single Spinloop can drive both serve
-	// and deploy. The [*] globals are a separate layer that the chosen section
-	// overrides, and the PARAMs stand over the preset — the same layering a
-	// local serve gives them — so settings written there (commonly ngl and
-	// jinja) are not lost.
-	var global, params, paramLayer []preset.Param
-	if sel.Preset != "" {
-		presetPath, err := resolvePresetPath(sel.Preset, spinloopPath)
-		if err != nil {
-			return dc, err
-		}
-		data, err := spinloopsrc.Fetch(presetPath)
-		if err != nil {
-			return dc, fmt.Errorf("reading preset %s: %w", presetPath, err)
-		}
-		pre, err := preset.Parse(data)
-		if err != nil {
-			return dc, fmt.Errorf("%s: %w", presetPath, err)
-		}
-		sec, err := pre.Select(sel.Alias)
-		if err != nil {
-			return dc, fmt.Errorf("%s: %w", presetPath, err)
-		}
-		global, params = pre.Global, sec.Params
-	}
-
-	// The Spinloop's own PARAMs are the layer between the preset and its typed
-	// instructions: they supply the model, the context window, and the slot
-	// count the preset's keys do, and ride into ServeArgs with the preset's
-	// own layers, with the same owned-flag dropping. Their values are resolved
-	// here — before the model, window and slot count are read from them — so
-	// the deployment carries resolved text and nothing raw reaches the
-	// instance.
-	paramLayer, err = selectionParams(sel)
-	if err != nil {
-		return dc, err
-	}
-
-	// The model falls back in the Spinloop's own order: MODEL, then a PARAM
-	// naming the model for a runner that takes it as a flag, then the preset's
-	// model key — a PARAM standing over the preset, exactly as one does for a
-	// local serve. The PARAM is read in the runner's own dialect, through the
-	// engine: its spelling of the model key is not the preset's (an MTPLX
-	// preset's `m` is not a model key, for instance).
-	model := sel.Model
-	if model == "" {
-		engine, err := engineFor(dc.Runner)
-		if err != nil {
-			return dc, err
-		}
-		model, _ = paramModel(engine, paramLayer)
-	}
-	if model == "" {
-		model = presetValue(modelPresetKey(dc.Runner), global, params)
-	}
-	if model == "" {
-		fix := fmt.Sprintf("set MODEL in %s, or %s in its preset", spinloopPath, modelPresetKey(dc.Runner))
-		if len(modelSourceFlags(dc.Runner)) > 0 {
-			fix += ", or a PARAM naming the model"
-		}
-		return dc, fmt.Errorf("nothing to deploy: %s", fix)
-	}
-	// A local model path is refused only where the destination fetches the
-	// weights itself — the cloud, which cannot ship a file. A node has the file
-	// the Spinloop points at, so the node path carries the path as the model to
-	// load; today's unconditional check also blocked llamacpp and vllm node
-	// wakes with local weights, which moving it unblocks too.
-	if target.seedsWeights && isModelPath(model) {
-		return dc, fmt.Errorf(
-			"cannot deploy the local model file %q: the cloud downloads weights from Hugging Face, so name a repo (org/model:QUANT)",
-			model)
-	}
-	dc.ModelID, dc.Quant = splitModelQuant(model)
-
-	context := sel.Context
-	if context == "" {
-		context = presetValue(contextPresetKey(dc.Runner), global, params, paramLayer)
-	}
-	if context == "" && target.requireContext {
-		return dc, fmt.Errorf("no context size: set CONTEXT in %s, or %s in its preset, or a PARAM naming it", spinloopPath, contextPresetKey(dc.Runner))
-	}
-	if context != "" {
-		n, err := contextsize.Parse(context)
-		if err != nil {
-			return dc, err
-		}
-		dc.ContextSize = n
-	}
-
-	// Parallel falls back to the preset's and PARAMs' own parallelism key the
-	// same way context falls back to ctx-size, since that value is about to be
-	// dropped from serveArgs below (it is cloud-owned) — capturing it here is
-	// what keeps it from being silently lost rather than re-emitted as the
-	// deployment's own computed flag. The key is the runner's own spelling:
-	// reading only llama.cpp's would drop a vLLM preset's max-num-seqs on the
-	// floor, since dropOwned removes it either way.
-	parallel := sel.Parallel
-	if key := parallelPresetKey(dc.Runner); parallel == "" && key != "" {
-		parallel = presetValue(key, global, params, paramLayer)
-	}
-	if parallel != "" {
-		n, err := parseParallel(parallel)
-		if err != nil {
-			return dc, err
-		}
-		dc.Parallel = n
-	}
-
-	// The served name is what a coding agent asks for. ALIAS is the friendly
-	// name; without one the repo id is served under its own name.
-	dc.ServedModelName = sel.Alias
-	if dc.ServedModelName == "" {
-		dc.ServedModelName = dc.ModelID
-	}
-
-	// Companion weights are read from the same preset and PARAM keys that
-	// drive a local serve, so one Spinloop still works both ways. Only where
-	// the destination fetches the weights itself: it pulls them from the
-	// model's own repo, so only the filename travels and the local path the
-	// user downloaded to is meaningless there. A node already has its files,
-	// and keeps its own path.
-	if target.seedsWeights {
-		dc.Companions = companionsFrom(global, params, paramLayer)
-	}
-
-	// The Spinloop's own bind is the final layer, where it travels at all: it
-	// wins over the preset's and PARAMs' host and port exactly as it does for
-	// a local serve, so a woken engine listens wherever the Spinloop says
-	// rather than on the engine's default.
-	layers := [][]preset.Param{
-		dropOwned(target.owns, global),
-		dropOwned(target.owns, params),
-		dropOwned(target.owns, paramLayer),
-	}
-	if target.carriesBaseURL {
-		bind, err := bindAddressParams(sel)
-		if err != nil {
-			return dc, err
-		}
-		layers = append(layers, bind)
-	}
-	dc.ServeArgs = preset.Flags(layers...)
-	if dc.ServeArgs == nil {
-		dc.ServeArgs = []string{}
-	}
-	return dc, nil
-}
-
-// companionsFrom collects the companion weights a preset names, as role ->
-// filename. The value is reduced to its base name: a companion ships in the
-// model's own repo, so the basename is what the seed asks Hugging Face for.
-func companionsFrom(layers ...[]preset.Param) map[string]string {
-	companions := map[string]string{}
-	for _, layer := range layers {
-		for _, p := range layer {
-			role, ok := companionRoleForFlag[preset.CanonicalKey(p.Key)]
-			if !ok || strings.TrimSpace(p.Value) == "" {
-				continue
-			}
-			companions[role] = filepath.Base(strings.TrimSpace(p.Value))
-		}
-	}
-	if len(companions) == 0 {
-		return nil
-	}
-	return companions
-}
-
-// presetValue returns a preset param's value across layers, or "" when it is
-// not set. Later layers win, matching preset.Flags — so a section overrides the
-// [*] globals.
-func presetValue(key string, layers ...[]preset.Param) string {
-	want := preset.CanonicalKey(key)
-	value := ""
-	for _, layer := range layers {
-		for _, p := range layer {
-			if preset.CanonicalKey(p.Key) == want {
-				value = p.Value
-			}
-		}
-	}
-	return value
+	return resolver.DeriveDeployment(sel, spinloopPath, resolver.DeploymentOptions{
+		Runner:         target.runner,
+		RequireContext: target.requireContext,
+		SeedsWeights:   target.seedsWeights,
+		Owns:           target.owns,
+		DropBaseURL:    !target.carriesBaseURL,
+		Fetch:          spinloopsrc.Fetch,
+	})
 }
 
 // Seams for the deploy flow, so tests drive it without AWS or a network.

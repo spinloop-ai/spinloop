@@ -94,33 +94,6 @@ fleet file the way every other fleet client does.
 - **THEN** the node is reached with the node's own credentials from the fleet
   file, and the caller's token is not sent to it
 
-### Requirement: Listing the fleet's models
-
-The gateway SHALL serve `GET /v1/models` returning, in the OpenAI list
-shape, the union of the models a request can reach. For each node whose
-state is `running`, the list SHALL carry the name it reports serving — the
-served name when it reports one, otherwise the model id — and, where the
-node reports one, the context size the node reports for that model.
-
-#### Scenario: Running models are listed
-
-- **WHEN** two nodes are running, one serving a model under an alias and one
-  under its id, and a models request is made
-- **THEN** the response lists the alias and the id, each once
-
-#### Scenario: A running node's context size is listed
-
-- **WHEN** a node is running, reporting a model and its context size, and a
-  models request is made
-- **THEN** the response lists that model with its context size
-
-#### Scenario: A stopped node's wakeable model is listed
-
-- **WHEN** a node is stopped, its own source describes a model, and waking is
-  allowed for it, and a models request is made
-- **THEN** the response lists the model the source describes, beside what the
-  running nodes serve
-
 ### Requirement: For each node that is not
 
 For each node that is not running and is a wake candidate — waking is
@@ -200,30 +173,6 @@ not re-read every node's source or re-fetch every cloud node's stats.
   describes a model, or waking is not allowed for any of them — and a models
   request is made
 - **THEN** the response is an empty list, not an error
-
-### Requirement: Routing a request to a node
-
-The gateway SHALL serve `POST /v1/chat/completions` and `POST
-/v1/completions` by choosing a node and reverse-proxying the request to that
-node's engine. The choice SHALL be the fleet's own selection: every node's
-state is considered, a node matches when what it reports serving — its model
-id or its served name — equals the model the request names, and matching
-nodes are ranked by the fleet file's activity preference, ties broken by
-fleet-file order.
-
-#### Scenario: A request goes to the node serving its model
-
-- **WHEN** one node is running the model a request names and another is
-  running a different model
-- **THEN** the request is proxied to the first node and the engine's reply
-  reaches the caller unmodified
-
-#### Scenario: The engine key is swapped, not the caller's token
-
-- **WHEN** a request is routed to a node whose engine is gated, and the node's
-  fleet entry names the key
-- **THEN** the engine receives the key's value as its authorisation, and the
-  caller's token is not sent to the engine
 
 ### Requirement: A request naming
 
@@ -523,23 +472,6 @@ the node's kind.
   request names, and no node is serving it
 - **THEN** nothing is started, and the request fails naming the node whose
   source describes the model and the command that would start it
-
-### Requirement: A daemon node's own control API refuses
-
-A daemon node's own control API refuses a second concurrent start on its
-own, but a cloud node's control plane does not, so the gateway SHALL NOT
-rely on that alone: two requests racing to wake the same node SHALL be
-coalesced before either reaches the node, not just reconciled after one of
-them answers. A node another request woke first SHALL be used the same way,
-and only once its engine answers.
-
-#### Scenario: A cloud node opted out is not woken though the fleet wakes
-
-- **WHEN** the fleet file's wake policy is `on`, a stopped cloud node
-  declares its own `wake: off`, and it is the only node that names the
-  model a request asks for
-- **THEN** it is not started, and the failure names it and says waking is
-  disabled for that node
 
 ### Requirement: A request for a model nothing is
 
@@ -885,3 +817,28 @@ and a stable fleet is never marked.
 
 - **WHEN** consecutive readings report every node in the standing it held
 - **THEN** no change line is logged
+
+### Requirement: Gateway matches every instance
+The gateway SHALL consider every engine instance on every node when listing reachable models and routing requests. Matching SHALL use each instance's model id or served name and readiness, while wake candidates remain node-centric and are considered only when no engine is running on that node.
+
+#### Scenario: A second instance adds a reachable model
+- **WHEN** one node has two running instances serving different models
+- **THEN** both models are listed and either can be routed to its own instance
+
+### Requirement: Gateway selects one deterministic instance
+For each matching node, the gateway SHALL select exactly one instance using the fleet activity preference and then lexicographic `instanceId` tie-break. It SHALL proxy the request to that one engine and SHALL NOT retry at another instance or node after proxying starts.
+
+#### Scenario: Equal activity uses instance ID order
+- **WHEN** two matching instances on one node have equal activity
+- **THEN** the lexicographically smaller instance ID is selected deterministically
+
+#### Scenario: A proxy failure is not retried elsewhere
+- **WHEN** the selected instance refuses or fails the proxied request
+- **THEN** that response or failure reaches the caller and no other instance is tried
+
+### Requirement: Gateway wakes coalesce by workload
+Concurrent cold requests SHALL coalesce wakes by node plus model and deploy config, or the daemon SHALL make the equivalent start idempotent. Every joined request SHALL wait for and proxy to the single returned instance.
+
+#### Scenario: A cold burst creates one daemon instance
+- **WHEN** concurrent requests ask for the same unserved model and config on one node
+- **THEN** one engine instance is created and both requests use it

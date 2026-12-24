@@ -193,7 +193,7 @@ func TestCloudStatus_PrintsState(t *testing.T) {
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"state":"running","healthy":true,"base_url":"http://198.51.100.1:8000/v1"}`))
+		w.Write([]byte(legacyCloudFixture(t, `{"state":"running","healthy":true,"base_url":"http://198.51.100.1:8000/v1"}`, true)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -223,9 +223,9 @@ func TestCloudStatus_PrintsVersion(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/start":
-			w.Write([]byte(`{"state":"running","healthy":true,"base_url":"http://198.51.100.1:8000/v1"}`))
+			w.Write([]byte(legacyCloudFixture(t, `{"state":"running","healthy":true,"base_url":"http://198.51.100.1:8000/v1"}`, true)))
 		default:
-			w.Write([]byte(`{"state":"running","version":"1.18.0"}`))
+			w.Write([]byte(legacyCloudFixture(t, `{"state":"running","version":"1.18.0"}`, true)))
 		}
 	}))
 	defer server.Close()
@@ -519,7 +519,7 @@ func TestCloud_SpinloopDiscovery(t *testing.T) {
 			}})
 			return
 		}
-		w.Write([]byte(`{"state":"running","healthy":true,"base_url":"http://198.51.100.1:8000/v1"}`))
+		w.Write([]byte(legacyCloudFixture(t, `{"state":"running","healthy":true,"base_url":"http://198.51.100.1:8000/v1"}`, true)))
 	}))
 	defer server.Close()
 
@@ -564,7 +564,7 @@ func TestCloud_SpinloopFallsBackToTheUserConfig(t *testing.T) {
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"state":"stopped","healthy":false,"base_url":"http://198.51.100.1:8000/v1"}`))
+		w.Write([]byte(legacyCloudFixture(t, `{"state":"stopped","healthy":false,"base_url":"http://198.51.100.1:8000/v1"}`, false)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -591,7 +591,7 @@ func TestCloud_IgnoresLowercaseSpinloopFile(t *testing.T) {
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"state":"stopped","healthy":false,"base_url":"http://198.51.100.1:8000/v1"}`))
+		w.Write([]byte(legacyCloudFixture(t, `{"state":"stopped","healthy":false,"base_url":"http://198.51.100.1:8000/v1"}`, false)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -615,7 +615,7 @@ func TestCloudMetrics_Running(t *testing.T) {
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{
+		w.Write([]byte(legacyCloudFixture(t, `{
 			"environment": "dev",
 			"state": "running",
 			"instanceId": "i-abc123",
@@ -639,7 +639,7 @@ func TestCloudMetrics_Running(t *testing.T) {
 			}],
 			"cpu": {"utilization": 23.5},
 			"memory": {"total": 17179869184, "used": 4294967296}
-		}`))
+		}`, true)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -678,12 +678,12 @@ func TestCloudMetrics_Stopped(t *testing.T) {
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{
+		w.Write([]byte(legacyCloudFixture(t, `{
 			"environment": "dev",
 			"state": "stopped",
 			"runner": "llamacpp",
 			"modelId": "unsloth/Qwen3.6-27B"
-		}`))
+		}`, false)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -707,12 +707,12 @@ func TestCloudMetrics_WithErrors(t *testing.T) {
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{
+		w.Write([]byte(legacyCloudFixture(t, `{
 			"environment": "dev",
 			"state": "running",
 			"uptimeSeconds": 60,
 			"errors": ["nvidia-smi failed", "vmstat timeout"]
-		}`))
+		}`, true)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -735,7 +735,7 @@ func TestCloudMetrics_DefaultFormat(t *testing.T) {
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{
+		w.Write([]byte(legacyCloudFixture(t, `{
 			"environment": "dev",
 			"state": "running",
 			"instanceId": "i-abc123",
@@ -747,7 +747,7 @@ func TestCloudMetrics_DefaultFormat(t *testing.T) {
 				{"t": 1786276800, "c": 20.0, "m": 25.0},
 				{"t": 1786276815, "c": 45.5, "m": 30.0}
 			]
-		}`))
+		}`, true)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -776,7 +776,7 @@ func TestCloudMetrics_JsonFormat(t *testing.T) {
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{
+		w.Write([]byte(legacyCloudFixture(t, `{
 			"environment": "dev",
 			"state": "running",
 			"instanceId": "i-abc123",
@@ -784,7 +784,7 @@ func TestCloudMetrics_JsonFormat(t *testing.T) {
 			"runner": "llamacpp",
 			"modelId": "test/model",
 			"uptimeSeconds": 300
-		}`))
+		}`, true)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -820,13 +820,13 @@ func TestCloudMetrics_JsonFormatWithCost(t *testing.T) {
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{
+		w.Write([]byte(legacyCloudFixture(t, `{
 			"environment": "dev",
 			"state": "running",
 			"instanceId": "i-abc123",
 			"instanceType": "g6e.xlarge",
 			"uptimeSeconds": 300
-		}`))
+		}`, true)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -865,7 +865,7 @@ func TestCloudMetrics_BarFormat(t *testing.T) {
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{
+		w.Write([]byte(legacyCloudFixture(t, `{
 			"environment": "dev",
 			"state": "running",
 			"instanceType": "g5.2xlarge",
@@ -877,7 +877,7 @@ func TestCloudMetrics_BarFormat(t *testing.T) {
 			"cpu": {"utilization": 45.5},
 			"memory": {"total": 33145275904, "used": 12884901888},
 			"tokens": {"running": 2, "promptTokens": 1500, "generationTokens": 8200, "requests": 120}
-		}`))
+		}`, true)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -918,11 +918,11 @@ func TestCloudMetrics_BarFormatStopped(t *testing.T) {
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{
+		w.Write([]byte(legacyCloudFixture(t, `{
 			"environment": "dev",
 			"state": "stopped",
 			"instanceType": "g5.2xlarge"
-		}`))
+		}`, false)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -993,7 +993,7 @@ func TestCloudMetrics_WatchMode(t *testing.T) {
 			w.Write([]byte(`{"message": "server error"}`))
 			return
 		}
-		w.Write([]byte(`{"environment": "dev", "state": "running", "uptimeSeconds": 100}`))
+		w.Write([]byte(legacyCloudFixture(t, `{"environment": "dev", "state": "running", "uptimeSeconds": 100}`, true)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -1034,7 +1034,7 @@ func TestCloudMetrics_WatchShortFlag(t *testing.T) {
 			w.Write([]byte(`{"message": "server error"}`))
 			return
 		}
-		w.Write([]byte(`{"environment": "dev", "state": "stopped"}`))
+		w.Write([]byte(legacyCloudFixture(t, `{"environment": "dev", "state": "stopped"}`, false)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -1063,14 +1063,14 @@ func TestCloudMetrics_MultiGPU(t *testing.T) {
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{
+		w.Write([]byte(legacyCloudFixture(t, `{
 			"environment": "dev",
 			"state": "running",
 			"gpus": [
 				{"index": 0, "name": "GPU A", "utilization": 50, "memoryUsed": 1073741824, "memoryTotal": 2147483648, "temperature": 60},
 				{"index": 1, "name": "GPU B", "utilization": 70, "memoryUsed": 2147483648, "memoryTotal": 2147483648, "temperature": 75}
 			]
-		}`))
+		}`, true)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -1093,7 +1093,7 @@ func TestCloudMetrics_JsonStopped(t *testing.T) {
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"environment": "dev", "state": "stopped"}`))
+		w.Write([]byte(legacyCloudFixture(t, `{"environment": "dev", "state": "stopped"}`, false)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -1122,12 +1122,12 @@ func TestCloudMetrics_JsonWithErrors(t *testing.T) {
 	stubAWSEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{
+		w.Write([]byte(legacyCloudFixture(t, `{
 			"environment": "dev",
 			"state": "running",
 			"uptimeSeconds": 100,
 			"errors": ["nvidia-smi failed"]
-		}`))
+		}`, true)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)
@@ -1282,7 +1282,7 @@ func TestCloudMetrics_WatchBuffersBeforeClear(t *testing.T) {
 			w.Write([]byte(`{"message": "stop"}`))
 			return
 		}
-		w.Write([]byte(`{"environment": "dev", "state": "running", "uptimeSeconds": 10}`))
+		w.Write([]byte(legacyCloudFixture(t, `{"environment": "dev", "state": "running", "uptimeSeconds": 10}`, true)))
 	}))
 	defer server.Close()
 	writeCloudConfig(t, server.URL)

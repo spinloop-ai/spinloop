@@ -49,6 +49,13 @@ type cloudNode struct {
 	// for this node, from the last reply that carried one — what Lifecycle
 	// answers from, the same way Instance answers from the replies above.
 	lifecycle Lifecycle
+
+	// The latest relay reply's daemon instances and their metrics. Known is
+	// separate from the slice so a successful empty list is not confused with
+	// an older control plane that has no instance relay at all.
+	engineInstances      []daemon.StatusResponse
+	engineMetrics        map[string]metrics.Stats
+	engineInstancesKnown bool
 }
 
 // NewCloudNode builds the live node for a named cloud node. The config
@@ -66,11 +73,7 @@ func NewCloudNode(name string, cfg cloud.Config) (Node, error) {
 
 func (n *cloudNode) Name() string { return n.name }
 
-func (n *cloudNode) Status(ctx context.Context) (daemon.StatusResponse, error) {
-	resp, err := cloud.Status(ctx, n.cfg)
-	if err != nil {
-		return daemon.StatusResponse{}, err
-	}
+func (n *cloudNode) rememberStatus(resp *cloud.Response) {
 	n.mu.Lock()
 	n.instance.BaseURL = resp.BaseURL
 	n.instance.RetainUntil = resp.RetainUntil
@@ -82,6 +85,14 @@ func (n *cloudNode) Status(ctx context.Context) (daemon.StatusResponse, error) {
 		SeedID:            resp.LifecycleSeedID,
 	}
 	n.mu.Unlock()
+}
+
+func (n *cloudNode) Status(ctx context.Context) (daemon.StatusResponse, error) {
+	resp, err := cloud.Status(ctx, n.cfg)
+	if err != nil {
+		return daemon.StatusResponse{}, err
+	}
+	n.rememberStatus(resp)
 	// The release is not in this reply — the stats one carries it, read from
 	// the daemon on the box — so a running node is asked for it, as the
 	// cloud-only status command asked. A stopped one has no daemon to
@@ -96,7 +107,157 @@ func (n *cloudNode) Status(ctx context.Context) (daemon.StatusResponse, error) {
 			n.mu.Unlock()
 		}
 	}
+	// Cache the status reply's list after the optional stats read, so the
+	// stats relay cannot overwrite its host-enriched endpoint with a bare one.
+	instances := cloudEngineInstances(resp)
+	n.mu.Lock()
+	n.engineInstances = instances
+	n.engineInstancesKnown = resp.EngineInstances != nil
+	n.mu.Unlock()
 	return statusFromCloud(*resp), nil
+}
+
+// cloudEngineInstances copies the daemon statuses out of a control-plane
+// reply and attaches only the host addressing facts the control plane knows.
+// It never uses resp.InstanceID (the EC2 ID) as a daemon engine ID.
+func cloudEngineInstances(resp *cloud.Response) []daemon.StatusResponse {
+	if resp.EngineInstances == nil {
+		return nil
+	}
+	base := statusFromCloud(*resp)
+	out := append([]daemon.StatusResponse(nil), resp.EngineInstances...)
+	for i := range out {
+		if out[i].PrivateIP == "" {
+			out[i].PrivateIP = base.PrivateIP
+		}
+		if out[i].Engine != nil && out[i].Engine.Host == "" && base.Engine != nil {
+			endpoint := *out[i].Engine
+			endpoint.Host = base.Engine.Host
+			out[i].Engine = &endpoint
+		}
+	}
+	return out
+}
+
+// ListInstances reads the daemon engines through the control plane's relay.
+// The relay must name every daemon engine; an absent relay is an unknown
+// reading, never permission to invent one implicit engine.
+func (n *cloudNode) ListInstances(ctx context.Context) ([]daemon.StatusResponse, error) {
+	resp, err := cloud.Status(ctx, n.cfg)
+	if err != nil {
+		return nil, err
+	}
+	n.rememberStatus(resp)
+	if resp.EngineInstances == nil {
+		return nil, fmt.Errorf("cloud control plane returned no daemon engine instance list")
+	}
+	instances := cloudEngineInstances(resp)
+	n.mu.Lock()
+	n.engineInstances = instances
+	n.engineInstancesKnown = true
+	n.mu.Unlock()
+	return instances, nil
+}
+
+// StatusWithInstances returns the node status and the instance list from the
+// same control-plane reply. A known-empty list retains the EC2 lifecycle state;
+// one or more engines are selected explicitly or reported as ambiguous.
+func (n *cloudNode) StatusWithInstances(ctx context.Context) (daemon.StatusResponse, []daemon.StatusResponse, bool, error) {
+	status, err := n.Status(ctx)
+	if err != nil {
+		return daemon.StatusResponse{}, nil, false, err
+	}
+	n.mu.Lock()
+	instances := append([]daemon.StatusResponse(nil), n.engineInstances...)
+	known := n.engineInstancesKnown
+	n.mu.Unlock()
+	if !known {
+		return daemon.StatusResponse{}, nil, false, fmt.Errorf("cloud control plane returned no daemon engine instance list")
+	}
+	switch len(instances) {
+	case 0:
+		// Keep the EC2 lifecycle state beside a known-empty engine list.
+	case 1:
+		status = instances[0]
+	default:
+		status = daemon.StatusResponse{State: "ambiguous"}
+	}
+	return status, instances, true, nil
+}
+
+// StatusInstance selects one daemon engine by its own ID.
+func (n *cloudNode) StatusInstance(ctx context.Context, instanceID string) (daemon.StatusResponse, error) {
+	if strings.TrimSpace(instanceID) == "" {
+		return daemon.StatusResponse{}, fmt.Errorf("a daemon engine instanceId is required")
+	}
+	resp, err := cloud.Status(ctx, n.cfg)
+	if err != nil {
+		return daemon.StatusResponse{}, err
+	}
+	if resp.EngineInstances == nil {
+		return daemon.StatusResponse{}, fmt.Errorf("cloud control plane returned no daemon engine instance list")
+	}
+	for _, inst := range cloudEngineInstances(resp) {
+		if inst.InstanceID == instanceID {
+			return inst, nil
+		}
+	}
+	return daemon.StatusResponse{}, fmt.Errorf("unknown daemon engine instance %q on cloud node %q", instanceID, n.name)
+}
+
+// MetricsInstance returns only the selected engine's metrics. EC2 facts stay
+// on cloudNode.instance and are never copied into the engine reading.
+func (n *cloudNode) MetricsInstance(ctx context.Context, instanceID string) (metrics.Stats, error) {
+	if strings.TrimSpace(instanceID) == "" {
+		return metrics.Stats{}, fmt.Errorf("a daemon engine instanceId is required")
+	}
+	resp, err := cloud.Stats(ctx, n.cfg)
+	if err != nil {
+		return metrics.Stats{}, err
+	}
+	for _, inst := range resp.EngineInstances {
+		if inst.InstanceID == instanceID {
+			if inst.Metrics == nil {
+				return metrics.Stats{}, fmt.Errorf("daemon engine %q has no metrics reading", instanceID)
+			}
+			out := *inst.Metrics
+			out.InstanceID = instanceID
+			return out, nil
+		}
+	}
+	return metrics.Stats{}, fmt.Errorf("unknown daemon engine instance %q on cloud node %q", instanceID, n.name)
+}
+
+// LogsInstance relays one daemon engine's log through the stats Lambda.
+func (n *cloudNode) LogsInstance(ctx context.Context, instanceID string, offset int64, limit int) (daemon.LogsResponse, error) {
+	resp, err := cloud.DaemonLogs(ctx, n.cfg, instanceID, offset, limit)
+	if err != nil {
+		return daemon.LogsResponse{}, err
+	}
+	if resp.Logs == nil {
+		return daemon.LogsResponse{}, fmt.Errorf("daemon engine %q returned no log reading", instanceID)
+	}
+	return *resp.Logs, nil
+}
+
+// StopInstance stops one daemon engine without stopping the EC2 host.
+func (n *cloudNode) StopInstance(ctx context.Context, instanceID string) (daemon.StatusResponse, error) {
+	if strings.TrimSpace(instanceID) == "" {
+		return daemon.StatusResponse{}, fmt.Errorf("a daemon engine instanceId is required")
+	}
+	if _, err := cloud.StopDaemon(ctx, n.cfg, instanceID, false); err != nil {
+		return daemon.StatusResponse{}, err
+	}
+	return n.StatusInstance(ctx, instanceID)
+}
+
+// StopAll explicitly stops every daemon engine without stopping EC2. The
+// node-level Stop method below remains the EC2 lifecycle operation.
+func (n *cloudNode) StopAll(ctx context.Context) ([]daemon.StatusResponse, error) {
+	if _, err := cloud.StopDaemon(ctx, n.cfg, "", true); err != nil {
+		return nil, err
+	}
+	return n.ListInstances(ctx)
 }
 
 func (n *cloudNode) Metrics(ctx context.Context) (metrics.Stats, error) {
@@ -104,10 +265,23 @@ func (n *cloudNode) Metrics(ctx context.Context) (metrics.Stats, error) {
 	if err != nil {
 		return metrics.Stats{}, err
 	}
+	var instances []daemon.StatusResponse
+	engineMetrics := make(map[string]metrics.Stats)
+	for _, reading := range resp.EngineInstances {
+		instances = append(instances, reading.StatusResponse)
+		if reading.Metrics != nil {
+			stats := *reading.Metrics
+			stats.InstanceID = reading.InstanceID
+			engineMetrics[reading.InstanceID] = stats
+		}
+	}
 	// The reply carries three facts the shared stats shape has no room for.
 	// Retaining them here is what lets Cost and Version answer without a
 	// second call for a reading already in hand.
 	n.mu.Lock()
+	n.engineInstances = instances
+	n.engineMetrics = engineMetrics
+	n.engineInstancesKnown = resp.EngineInstances != nil
 	n.uptime = resp.UptimeSeconds
 	n.instance.ID = resp.InstanceID
 	n.instance.Type = resp.InstanceType
@@ -121,6 +295,39 @@ func (n *cloudNode) Metrics(ctx context.Context) (metrics.Stats, error) {
 	}
 	n.mu.Unlock()
 	return statsFromCloud(*resp), nil
+}
+
+// MetricsWithInstances returns metrics and the instance list from one stats
+// reply. A single engine uses its own reading; multiple engines return an
+// ambiguity instead of the legacy aggregate-shaped top-level metrics.
+func (n *cloudNode) MetricsWithInstances(ctx context.Context) (metrics.Stats, []daemon.StatusResponse, bool, error) {
+	stats, err := n.Metrics(ctx)
+	if err != nil {
+		return metrics.Stats{}, nil, false, err
+	}
+	n.mu.Lock()
+	instances := append([]daemon.StatusResponse(nil), n.engineInstances...)
+	engineMetrics := make(map[string]metrics.Stats, len(n.engineMetrics))
+	for id, reading := range n.engineMetrics {
+		engineMetrics[id] = reading
+	}
+	known := n.engineInstancesKnown
+	n.mu.Unlock()
+	if !known {
+		return metrics.Stats{}, nil, false, fmt.Errorf("cloud control plane returned no daemon engine instance list")
+	}
+	if len(instances) == 0 {
+		// The EC2 state is host metadata, not an aggregate engine reading.
+		return metrics.Stats{State: stats.State, RetainUntil: stats.RetainUntil}, instances, true, nil
+	}
+	if len(instances) > 1 {
+		return metrics.Stats{State: "ambiguous"}, instances, true, instanceAmbiguity(instances)
+	}
+	id := instances[0].InstanceID
+	if reading, ok := engineMetrics[id]; ok {
+		return reading, instances, true, nil
+	}
+	return metrics.Stats{}, instances, true, fmt.Errorf("daemon engine %q has no metrics reading", id)
 }
 
 // Cost prices the session this node has been running, from the instance
@@ -230,6 +437,55 @@ func (n *cloudNode) Start(ctx context.Context) (daemon.StatusResponse, error) {
 // connection. Each phase replaces the one before it. Callers may render or
 // discard them.
 func (n *cloudNode) StartWithProgress(ctx context.Context, report func(StartPhase)) (daemon.StatusResponse, error) {
+	status, err := n.runningStartStatus(ctx, nil)
+	if err != nil {
+		return daemon.StatusResponse{}, err
+	}
+	if status != nil {
+		return *status, nil
+	}
+	return n.startWithProgress(ctx, report)
+}
+
+// runningStartStatus applies the node-level no-displacement rule before a
+// cloud boot. A matching single engine is returned as an idempotent result;
+// any other running engine is a conflict or an explicit ambiguity.
+func (n *cloudNode) runningStartStatus(ctx context.Context, dc *inference.DeployConfig) (*daemon.StatusResponse, error) {
+	instances, err := n.ListInstances(ctx)
+	if err != nil {
+		// Starting blindly could displace an engine that the control plane
+		// could not describe. Fail closed instead.
+		return nil, err
+	}
+	var running []daemon.StatusResponse
+	for _, inst := range instances {
+		if inst.State == string(daemon.StateRunning) {
+			running = append(running, inst)
+		}
+	}
+	if len(running) == 0 {
+		return nil, nil
+	}
+	if dc == nil {
+		if len(running) == 1 {
+			return &running[0], nil
+		}
+		ids := make([]string, 0, len(running))
+		for _, inst := range running {
+			ids = append(ids, inst.InstanceID)
+		}
+		return nil, &AmbiguityError{InstanceIDs: ids}
+	}
+	if len(running) == 1 {
+		want := Want{Model: dc.ModelID, Alias: dc.ServedModelName, ModelID: dc.ModelID}
+		if want.matches(servingNames(running[0])...) {
+			return &running[0], nil
+		}
+	}
+	return nil, conflictError(fmt.Sprintf("an engine is already running on cloud node %q; node-level start will not displace it", n.name))
+}
+
+func (n *cloudNode) startWithProgress(ctx context.Context, report func(StartPhase)) (daemon.StatusResponse, error) {
 	if report == nil {
 		// cloud.Start invokes its callbacks on every retry path, so nil is
 		// substituted with a no-op here rather than left to whichever paths a
@@ -245,11 +501,11 @@ func (n *cloudNode) StartWithProgress(ctx context.Context, report func(StartPhas
 }
 
 // StartWith is how a router wakes a node to serve something. A cloud
-// node's engine is not configured by a start: what it serves and the
+// node's engine is not reconfigured by a start: what it serves and the
 // key that gates it are fixed by `spinloop cloud deploy`, a heavier flow
 // (provisioning, weight seeding, ingress) that a node start must not
-// conflate — so dc and engineKey are ignored, and this boots the instance
-// exactly as Start does.
+// conflate. The config is used only to recognize an already matching engine;
+// a different running engine is refused rather than displaced.
 //
 // Whether the node exists at all is settled by the plane's inventory,
 // where a fleet's membership is built (see Config.NewNode) and where the
@@ -260,9 +516,15 @@ func (n *cloudNode) StartWithProgress(ctx context.Context, report func(StartPhas
 // straight to StartWith gets the boot call's own answer instead, whatever that
 // turns out to be.
 func (n *cloudNode) StartWith(ctx context.Context, dc *inference.DeployConfig, engineKey string) (daemon.StatusResponse, error) {
-	_ = dc
 	_ = engineKey
-	return n.StartWithProgress(ctx, func(StartPhase) {})
+	status, err := n.runningStartStatus(ctx, dc)
+	if err != nil {
+		return daemon.StatusResponse{}, err
+	}
+	if status != nil {
+		return *status, nil
+	}
+	return n.startWithProgress(ctx, func(StartPhase) {})
 }
 
 func (n *cloudNode) Stop(ctx context.Context) (daemon.StatusResponse, error) {

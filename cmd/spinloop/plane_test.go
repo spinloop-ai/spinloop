@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/spinloop-ai/spinloop/internal/cloud"
@@ -207,4 +208,94 @@ func planeControlAnswers(body string, code int) http.Handler {
 		}
 		w.Write([]byte(body))
 	})
+}
+
+// legacyCloudFixture upgrades an old single-engine status/stats JSON fixture
+// to the multi-engine wire shape without changing its legacy top-level facts.
+// Callers choose whether the fixture has no engine (an explicit empty list) or
+// one daemon engine. A fixture that already states engineInstances is left
+// alone, and tests for an absent or unknown list simply do not call this helper.
+func legacyCloudFixture(t *testing.T, body string, withEngine bool) string {
+	t.Helper()
+	var fixture map[string]any
+	if err := json.Unmarshal([]byte(body), &fixture); err != nil {
+		t.Errorf("invalid cloud fixture JSON: %v", err)
+		return body
+	}
+	if _, ok := fixture["engineInstances"]; ok {
+		return body
+	}
+	if !withEngine {
+		fixture["engineInstances"] = []any{}
+		encoded, err := json.Marshal(fixture)
+		if err != nil {
+			t.Errorf("encoding cloud fixture: %v", err)
+			return body
+		}
+		return string(encoded)
+	}
+
+	state, _ := fixture["state"].(string)
+	instance := map[string]any{
+		"instanceId": "engine-1",
+		"state":      state,
+	}
+	for _, key := range []string{
+		"runner", "servedName", "contextSize", "uptimeSeconds", "lastActiveAt",
+		"idleSeconds", "privateIp", "ready", "version",
+	} {
+		if value, ok := fixture[key]; ok {
+			instance[key] = value
+		}
+	}
+	if model, ok := fixture["model"]; ok {
+		instance["model"] = model
+	} else if modelID, ok := fixture["modelId"]; ok {
+		instance["model"] = modelID
+	}
+	if healthy, ok := fixture["healthy"].(bool); ok {
+		if _, hasReady := instance["ready"]; !hasReady {
+			if healthy {
+				instance["ready"] = "ready"
+			} else {
+				instance["ready"] = "not-ready"
+			}
+		}
+	}
+	if state == "running" || state == "ready" {
+		if baseURL, ok := fixture["base_url"].(string); ok && baseURL != "" {
+			if u, err := url.Parse(baseURL); err == nil && u.Host != "" {
+				port, _ := strconv.Atoi(u.Port())
+				instance["engine"] = map[string]any{
+					"host": u.Hostname(),
+					"port": port,
+					"path": u.Path,
+				}
+			}
+		}
+	}
+
+	// The stats relay keeps each engine's metrics beside its status. Copy the
+	// legacy aggregate fields into that nested reading so the fixture exercises
+	// the same renderer rather than a missing-metrics error.
+	metrics := make(map[string]any)
+	for _, key := range []string{
+		"state", "runner", "modelId", "servedName", "contextSize", "uptimeSeconds",
+		"tokens", "gpus", "cpu", "memory", "errors", "speed", "promptProgress",
+		"promptEtaSeconds", "history", "lastActiveAt", "idleSeconds", "ready", "retainUntil",
+	} {
+		if value, ok := fixture[key]; ok {
+			metrics[key] = value
+		}
+	}
+	if len(metrics) > 0 {
+		instance["metrics"] = metrics
+	}
+	fixture["engineInstances"] = []any{instance}
+	encoded, err := json.Marshal(fixture)
+	if err != nil {
+		t.Errorf("encoding cloud fixture: %v", err)
+		return body
+	}
+	return string(encoded)
 }

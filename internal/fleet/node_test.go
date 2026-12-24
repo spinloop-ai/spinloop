@@ -12,12 +12,20 @@ import (
 	"testing"
 
 	"github.com/spinloop-ai/spinloop/internal/daemon"
+	"github.com/spinloop-ai/spinloop/internal/inference"
 )
 
-// stubDaemon serves the control API endpoints a node exposes. token is the
-// bearer it requires ("" = none); state is what its status reports.
+// stubDaemon serves the instance-aware control API endpoints a node exposes.
+// token is the bearer it requires ("" = none); state is what its status reports.
 func stubDaemon(t *testing.T, token, state string) *httptest.Server {
 	t.Helper()
+	const instanceID = "engine-1"
+	status := func() daemon.StatusResponse {
+		return daemon.StatusResponse{
+			InstanceID: instanceID, State: state, Runner: "llamacpp",
+			Model: "org/model", UptimeSeconds: 42,
+		}
+	}
 	mux := http.NewServeMux()
 	auth := func(w http.ResponseWriter, r *http.Request) bool {
 		if token == "" {
@@ -31,20 +39,24 @@ func stubDaemon(t *testing.T, token, state string) *httptest.Server {
 		}
 		return true
 	}
-	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/engines", func(w http.ResponseWriter, r *http.Request) {
 		if !auth(w, r) {
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{
-			"state": state, "runner": "llamacpp", "model": "org/model", "uptimeSeconds": 42,
-		})
+		json.NewEncoder(w).Encode(daemon.EngineListResponse{Instances: []daemon.StatusResponse{status()}})
 	})
-	mux.HandleFunc("GET /v1/metrics", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/engines/"+instanceID, func(w http.ResponseWriter, r *http.Request) {
+		if !auth(w, r) {
+			return
+		}
+		json.NewEncoder(w).Encode(status())
+	})
+	mux.HandleFunc("GET /v1/engines/"+instanceID+"/metrics", func(w http.ResponseWriter, r *http.Request) {
 		if !auth(w, r) {
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]any{
-			"state": state, "runner": "llamacpp", "modelId": "org/model",
+			"instanceId": instanceID, "state": state, "runner": "llamacpp", "modelId": "org/model",
 			"cpu":    map[string]any{"utilization": 30.0},
 			"memory": map[string]any{"total": 1000, "used": 400},
 		})
@@ -59,13 +71,23 @@ func stubDaemon(t *testing.T, token, state string) *httptest.Server {
 			json.NewEncoder(w).Encode(map[string]string{"error": "an engine is already running (llama-server); stop it first"})
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"state": "running"})
+		json.NewEncoder(w).Encode(daemon.StatusResponse{InstanceID: instanceID, State: "running"})
 	})
 	mux.HandleFunc("POST /v1/stop", func(w http.ResponseWriter, r *http.Request) {
 		if !auth(w, r) {
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"state": "stopped"})
+		var req daemon.StopRequest
+		json.NewDecoder(r.Body).Decode(&req)
+		if req.All {
+			json.NewEncoder(w).Encode(daemon.StopResponse{
+				All: true, Instances: []daemon.StatusResponse{{InstanceID: instanceID, State: "stopped"}},
+			})
+			return
+		}
+		json.NewEncoder(w).Encode(daemon.StopResponse{StatusResponse: daemon.StatusResponse{
+			InstanceID: req.InstanceID, State: "stopped",
+		}})
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -109,7 +131,7 @@ func TestNodeCallsSucceed(t *testing.T) {
 	if err != nil || stats.CPU == nil || stats.Memory == nil {
 		t.Fatalf("Metrics = %+v, %v", stats, err)
 	}
-	started, err := node.Start(ctx)
+	started, err := node.StartWith(ctx, &inference.DeployConfig{Runner: "llamacpp", ModelID: "org/model"}, "")
 	if err != nil || started.State != "running" {
 		t.Fatalf("Start = %+v, %v", started, err)
 	}
@@ -189,7 +211,7 @@ func TestOutcomeFailedOnDaemonRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = node.Start(context.Background())
+	_, err = node.StartWith(context.Background(), &inference.DeployConfig{Runner: "llamacpp", ModelID: "org/model"}, "")
 	if err == nil {
 		t.Fatal("start against a running engine did not error")
 	}

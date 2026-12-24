@@ -414,7 +414,7 @@ func readSpinloop(usage, path string) (spinloop.Selection, string, error) {
 		if info, err := os.Stat(path); err == nil && info.IsDir() {
 			path = filepath.Join(path, spinloop.DefaultFile)
 		}
-		read, err := os.ReadFile(path)
+		read, err := spinloopsrc.Fetch(path)
 		if err != nil {
 			if os.IsNotExist(err) && path == spinloop.DefaultFile {
 				return spinloop.Selection{}, path, fmt.Errorf("no %s found in the current directory (pass a path or an alias: %s; or set %s; see `spinloop alias --list`)", spinloop.DefaultFile, usage, spinloopAliasEnv)
