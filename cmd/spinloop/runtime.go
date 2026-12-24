@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -450,6 +451,14 @@ func resolveDeployGateway(fleetPath, endpoint, tokenEnv string) (string, string,
 }
 
 // resolveRuntimeDeploy resolves and validates everything before provisioning.
+func validateRuntimeHTTPURL(raw, label string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("%s must be an absolute HTTP(S) URL without userinfo, query or fragment", label)
+	}
+	return nil
+}
+
 func resolveRuntimeDeploy(f runtimeDeployFlags) (runtime.DeployOptions, string, error) {
 	hc, fields, err := loadRuntimeFactoryConfig(f.factoryConfig)
 	if err != nil {
@@ -497,6 +506,7 @@ func resolveRuntimeDeploy(f runtimeDeployFlags) (runtime.DeployOptions, string, 
 	workspaceConfig := runtime.WorkspaceConfig{
 		Bucket: hc.Workspace.Bucket, Prefix: prefix,
 		LogsBucket: logsBucket, LogsPrefix: logsPrefix,
+		Excludes:          hc.Workspace.Excludes,
 		CreateIfNotExists: hc.Workspace.CreateIfNotExists,
 	}
 	gateway := f.gateway
@@ -512,6 +522,9 @@ func resolveRuntimeDeploy(f runtimeDeployFlags) (runtime.DeployOptions, string, 
 		return runtime.DeployOptions{}, "", err
 	}
 	gatewayURL = fleet.EndpointBaseURL(gatewayURL)
+	if err := validateRuntimeHTTPURL(gatewayURL, "the gateway URL"); err != nil {
+		return runtime.DeployOptions{}, "", err
+	}
 	instructions := f.instructions
 	if instructions == "" {
 		instructions = hc.Instructions
@@ -519,6 +532,11 @@ func resolveRuntimeDeploy(f runtimeDeployFlags) (runtime.DeployOptions, string, 
 	factoryAPIURL := f.factoryAPIURL
 	if factoryAPIURL == "" {
 		factoryAPIURL = fields.FactoryAPIURL
+	}
+	if factoryAPIURL != "" {
+		if err := validateRuntimeHTTPURL(factoryAPIURL, "the factory API URL"); err != nil {
+			return runtime.DeployOptions{}, "", err
+		}
 	}
 	region := f.region
 	if region == "" {
@@ -567,6 +585,15 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 		previous = &existing
 	} else if !os.IsNotExist(readErr) {
 		return fmt.Errorf("reading the existing custom runtime deployment: %v", readErr)
+	}
+	if previous != nil && opts.FactoryAPIURL == "" && previous.FactoryAPIURL != "" {
+		// Redeployment must not silently remove the completion endpoint when the
+		// current factory.yaml omits it. The previous non-secret metadata is the
+		// fallback, just as it is for the factory API secret reference.
+		opts.FactoryAPIURL = previous.FactoryAPIURL
+		if err := validateRuntimeHTTPURL(opts.FactoryAPIURL, "the factory API URL"); err != nil {
+			return err
+		}
 	}
 	// This is deliberately before add runtime, build, deploy, or secret
 	// creation. A missing bucket and no creation permission costs no resources.

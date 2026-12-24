@@ -2,7 +2,7 @@
 
 ## Purpose
 
-How the factory runs an admitted item's harness process: the backend
+How the factory runs an admitted item's harness process or custom AgentCore Runtime V2 agent: the backend
 it chooses, and what each backend guarantees the agent and its isolation
 from the host. A bare process on the factory's own host is one
 backend; a docker container is another, with a stronger sandbox and a
@@ -14,9 +14,9 @@ remote host as later additions behind the same choice.
 
 `spinloop factory` SHALL take a `--dispatch` flag naming the backend
 every launch the run makes uses, one of `bare`, `docker`, `fargate` or
-`agentcore`. Where the flag is not given, factory.yaml's own `dispatch` (see
-"Configuring the factory with factory.yaml") SHALL be the run's choice where it
-names one; where neither says anything, the run SHALL use `bare`.
+`agentcore`. Where the flag is not given, factory.yaml's own `dispatch`
+(see "Configuring the factory with factory.yaml") SHALL be the run's choice
+where it names one; where neither says anything, the run SHALL use `bare`.
 
 #### Scenario: The default is the bare backend
 
@@ -37,14 +37,13 @@ names one; where neither says anything, the run SHALL use `bare`.
 #### Scenario: Agentcore is named
 
 - **WHEN** the operator runs the command with `--dispatch agentcore`
-- **THEN** every item it admits runs through the agentcore backend
+- **THEN** every item it admits runs through the custom AgentCore Runtime V2 backend
 
 #### Scenario: factory.yaml names the backend
 
 - **WHEN** the operator runs the command with no `--dispatch` flag, and
   factory.yaml carries a `dispatch`
-- **THEN** every item it admits runs through the backend factory.yaml
-  names
+- **THEN** every item it admits runs through the backend factory.yaml names
 
 ### Requirement: A name neither the flag
 
@@ -191,132 +190,6 @@ and the gateway routes.
 - **THEN** the second gateway's block is written alongside the first's,
   and neither overwrites the other
 
-### Requirement: The agentcore backend
-
-The agentcore backend SHALL run an admitted item's harness on a deployed
-Bedrock AgentCore harness, invoked through the AgentCore data plane
-(`InvokeHarness`) — the same admission and matching as any other backend, the
-gateway the run's only view of the fleet, and the item's own directory holding
-the kept log. No AgentCore CLI SHALL be needed to run an item: the CLI deploys
-the project — as `spinloop runtime deploy` drives it — and the data plane runs
-it.
-
-#### Scenario: An item runs without the AgentCore CLI
-
-- **WHEN** the run admits an item under the agentcore backend and the AgentCore
-  CLI is not installed
-- **THEN** the item still runs: the invocation goes through the data plane
-
-### Requirement: A missing project, harness, or deployment fails the command
-
-The agentcore backend's project, harness name, recorded deployment, and
-model are checked before the run works an item: a missing project, a
-missing harness name, a project with no recorded deployment, or a run
-whose factory.yaml sets no `model:` SHALL fail the command. The model is
-required because the deployed harness asks for the one model it was
-deployed with, and factory.yaml's `model:` is the run's only word on
-which that is.
-
-#### Scenario: A missing project, harness, or deployment fails the command before an item is worked
-
-- **WHEN** the operator runs the command with `--dispatch agentcore` and no
-  project configured, or a project directory that does not exist, or no
-  harness name configured, or a project with no recorded deployment, or a
-  factory.yaml that sets no `model:`
-- **THEN** the command fails before it works an item, naming the project
-  directory, the harness name, the deployment, the model, and the fix
-
-### Requirement: The agentcore backend resolves the deployed harness
-
-The backend SHALL resolve the deployed harness's ARN from the project's own
-record of its deployment — the stack the project deployed to exports the
-harness's ARN, the way the AgentCore CLI's own invoke finds it — once per
-run, caching it for every item, and sign with the region the project's
-deployment targets record.
-
-#### Scenario: The harness ARN is resolved once per run
-
-- **WHEN** the run admits items one after another
-- **THEN** the ARN is resolved from the project's deployment record for the
-  first item, and every later item reuses the cached ARN
-
-### Requirement: An agentcore item runs as one invocation
-
-Each admitted item SHALL run as one `InvokeHarness` on the data plane per
-step it runs: the step's instructions as the prompt — the item's, where it
-names no workflow — under a fresh session, under the harness's deployed
-configuration. The session's working directory is the attempt's scratch,
-provisioned from the workspace store and synced back per that
-capability's contract, and the step's prompt SHALL name it. Startup and
-shutdown scripts and factory.yaml `env` SHALL NOT apply.
-
-#### Scenario: An item runs on the deployed harness
-
-- **WHEN** the run admits an item under the agentcore backend
-- **THEN** the item runs as one `InvokeHarness` with the item's instructions
-  as the prompt, under a fresh session, and the invocation's transcript is
-  the item's kept log
-
-#### Scenario: A workflow item's steps each invoke the harness
-
-- **WHEN** the run admits a workflow item under the agentcore backend
-- **THEN** each step runs as its own invocation, in order, with that
-  step's instructions as its prompt
-
-#### Scenario: The step names its directory
-
-- **WHEN** an agentcore step's session mirrors a scratch to
-  `/workspace/add-retry`
-- **THEN** the step's prompt names `/workspace/add-retry` as the place to
-  work
-
-### Requirement: The agentcore item's log is the invocation's JSON
-
-Each step's kept output SHALL be the invocation's JSON — the session, how
-the agent's turn ended, its usage and latency, and the turn's transcript —
-the shape the AgentCore CLI's own invoke renders. The item's kept log — the
-one the work list API answers, as the work-workflows capability requires —
-shows the steps' invocations' JSON in step order, where the item names a
-workflow.
-
-#### Scenario: The kept log is the invocation's JSON
-
-- **WHEN** an item's invocation completes
-- **THEN** the item's kept log carries the invocation's JSON: the session,
-  how the agent's turn ended, its usage and latency, and the turn's
-  transcript
-
-#### Scenario: A workflow item's log shows each step's JSON in order
-
-- **WHEN** a workflow item has run two steps under the agentcore backend
-- **THEN** the item's kept log carries the first step's invocation's JSON
-  followed by the second's
-
-### Requirement: Stopping an agentcore item ends the local invocation
-
-Stopping the item SHALL end the local invocation; the agent's turn, once the
-service holds it, is not interrupted by it.
-
-#### Scenario: Stopping an item ends the local invocation, not the harness's turn
-
-- **WHEN** a running item is aborted under the agentcore backend
-- **THEN** the local invocation is ended — the polite stop and the hard end
-  alike — and the agent's turn, once the service holds it, is not interrupted
-  by it
-
-### Requirement: An agentcore failure fails the item alone
-
-A resolution or invocation failure — the harness ARN unresolvable, the harness
-unreachable, the project misconfigured — SHALL fail the item alone, naming the
-item and the cause, the rest of the backlog going on.
-
-#### Scenario: An invocation failure fails the item alone
-
-- **WHEN** the harness ARN cannot be resolved, the harness is unreachable, or
-  the invocation fails
-- **THEN** the item is failed, naming the item and the cause, and the rest
-  of the backlog goes on
-
 ### Requirement: The official agent image
 
 Spinloop SHALL publish an image the docker backend's containers run from,
@@ -415,32 +288,6 @@ The file MAY also carry `startup` and `shutdown`, each a multiline shell script 
 - **WHEN** factory.yaml's `env` names the same variable the resolved
   token is presented under
 - **THEN** the command fails before it works an item, naming the variable
-
-### Requirement: factory.yaml configures the agentcore backend
-
-factory.yaml MAY carry a `dispatch-agentcore-project` field naming the
-project directory the agentcore backend invokes, and a
-`dispatch-agentcore-harness` field naming the harness to invoke — the way
-`dispatch-image` configures the docker backend. An explicit
-`--dispatch-agentcore-project` flag SHALL win over the file, and an explicit
-`--dispatch-agentcore-harness` flag SHALL win over the file. The file MAY
-carry `dispatch` naming the backend, exactly the way it does for `bare` and
-`docker`.
-
-#### Scenario: factory.yaml names the project and the harness
-
-- **WHEN** the operator runs the command with no
-  `--dispatch-agentcore-project` flag and no `--dispatch-agentcore-harness`
-  flag, and factory.yaml carries both
-- **THEN** every item it admits runs through the agentcore backend,
-  invoking the harness factory.yaml names
-
-#### Scenario: An explicit flag wins over the file
-
-- **WHEN** the operator runs the command with
-  `--dispatch-agentcore-project` or `--dispatch-agentcore-harness`, and
-  factory.yaml also carries the same field
-- **THEN** the flag's value is used
 
 ### Requirement: The startup and shutdown scripts
 
@@ -571,26 +418,6 @@ SHALL admit without a declared bound.
   tag key that is not a `key=value` pair
 - **THEN** the command fails, naming the entry, before it works an item
 
-### Requirement: The deployed harness speaks only its deployed model
-
-Under the agentcore backend the deployed harness asks the gateway for the
-model `runtime deploy` baked into it, and no item changes what the
-session requests. Where the run's default stands, an item naming another
-model SHALL be run under the default with a warning naming both models;
-an item naming the same model SHALL pass unheard.
-
-#### Scenario: An item's different model is warned over, not followed
-
-- **WHEN** an agentcore run whose factory.yaml sets `model: qwen3-27b`
-  admits an item naming `llama-70b`
-- **THEN** the item runs on `qwen3-27b` — the harness's name — and the
-  run warns naming the item, both models, and factory.yaml
-
-#### Scenario: Agreement needs no words
-
-- **WHEN** the same run admits an item naming `qwen3-27b`
-- **THEN** the item runs and the run says nothing of models
-
 ### Requirement: The Fargate backend
 
 The Fargate backend SHALL run an admitted item's harness as an ECS Fargate
@@ -634,3 +461,93 @@ fallback when no attempt index exists.
 #### Scenario: An unconfirmed foreground stop remains fenced
 - **WHEN** ECS remains `RUNNING` past the stop-confirmation deadline
 - **THEN** the foreground abort returns an error, retains its admission fence and any abort marker, and does not admit a replacement; a later retry can complete after `STOPPED` is observed
+### Requirement: The custom AgentCore runtime backend
+
+`agentcore` SHALL run each admitted item on the spinloop-deployed
+AgentCore Runtime V2 using the custom agent and its own tools. It SHALL use the
+runtime ARN and region recorded by `spinloop runtime deploy`, not a managed
+harness ARN.
+
+#### Scenario: An item runs on the custom runtime
+- **WHEN** the run admits an item under `agentcore`
+- **THEN** the item runs on the deployed custom AgentCore Runtime V2 with its own agent loop and tools
+
+#### Scenario: A missing runtime deployment fails before admission
+- **WHEN** the custom runtime project has no recorded deployment
+- **THEN** the command fails naming the project and the deploy fix before working an item
+
+### Requirement: Asynchronous admission and completion
+
+The backend SHALL acknowledge admission after recording the attempt and
+dispatch intent, without waiting for the agent's final response. The runtime
+SHALL report completion, result and log location through the factory API; the
+factory API SHALL commit the shared state. The factory SHALL observe that state
+rather than relying on `InvokeHarness` or `after_invocation`.
+
+#### Scenario: Admission returns before the agent finishes
+- **WHEN** the custom runtime accepts an item
+- **THEN** the factory records the attempt and returns admission while the agent continues
+
+#### Scenario: Completion advances the durable item
+- **WHEN** the runtime finishes an item or workflow step
+- **THEN** the durable record carries the result and log location and the next workflow step can be admitted
+
+#### Scenario: Late completion cannot revive a removed item
+- **WHEN** a completion arrives after the item's removal fence
+- **THEN** the completion is ignored and the removed state remains authoritative
+
+### Requirement: Runtime attempt fencing and recovery
+
+Each attempt SHALL carry a unique attempt ID, invocation state and bounded
+lease/claim. The factory API SHALL accept completion, heartbeat and abort reports
+only when that identity and the current claim match; the runtime SHALL NOT write
+state directly. A duplicate delivery or stale attempt SHALL not start or
+overwrite work. Recovery SHALL watch an ambiguous invocation, recover its final
+transcript when present, or fail an expired or never-invoked claim without
+starting a duplicate.
+
+#### Scenario: A duplicate completion is ignored
+- **WHEN** two completions arrive for one attempt
+- **THEN** only the completion matching the active attempt identity changes the record
+
+#### Scenario: An abort fences late completion
+- **WHEN** an abort or removal precedes a runtime completion
+- **THEN** the late completion cannot overwrite the aborted or removed state
+
+#### Scenario: An interrupted attempt is recovered once
+- **WHEN** a runtime attempt is interrupted before completion
+- **THEN** recovery resumes or fails that attempt without starting a duplicate agent
+
+### Requirement: Custom runtime configuration
+
+`factory.yaml` and its flags SHALL configure the custom runtime project,
+runtime name, model and gateway endpoint, instructions, workspace and
+per-invocation limits. Managed harness configuration, including
+`dispatch-agentcore-harness`, SHALL be refused as unknown rather than aliased;
+`dispatch: agentcore` selects the custom runtime.
+
+#### Scenario: Custom runtime configuration is resolved
+- **WHEN** the operator supplies the custom runtime project, name, model and gateway settings
+- **THEN** deployment and dispatch use those values field by field
+
+#### Scenario: Managed configuration is not silently accepted
+- **WHEN** factory.yaml carries removed managed harness configuration such as `dispatch-agentcore-harness`
+- **THEN** the command fails naming the custom runtime configuration instead of invoking a managed harness
+
+### Requirement: Runtime logs and stop behaviour
+
+The runtime SHALL write the attempt transcript and result to the durable log
+store, using a relative key beneath the configured prefix and recording the
+exact S3 location in the final transcript. The exact location SHALL be used for
+subsequent reads and recovery, and the logs SHALL be exposed through the existing
+work-list log API. Stopping an item SHALL cancel the runtime invocation where
+supported and fence any late completion; it SHALL NOT assume the remote agent
+has stopped.
+
+#### Scenario: The runtime log remains available
+- **WHEN** the custom runtime attempt ends
+- **THEN** its transcript and result are available through the durable log API
+
+#### Scenario: A local stop does not claim remote termination
+- **WHEN** the factory stops an item while the runtime is still active
+- **THEN** the stop is fenced and any later completion is handled by the attempt contract

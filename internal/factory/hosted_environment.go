@@ -101,27 +101,38 @@ func NewHostedHandlerFromEnvironment() (http.Handler, error) {
 	if err := ValidateHostedConfig(hc); err != nil {
 		return nil, err
 	}
-	// Keep construction side-effect-free with respect to AWS. The first
-	// authenticated request opens the table and seeds only missing staged
-	// rows; an unauthenticated cold start cannot probe, write or dispatch.
-	return newLazyHostedHandler(token, func(ctx context.Context) (DurableState, error) {
-		state, err := OpenDurableState(ctx, hc.State, DurableStateOptions{
+	// Keep construction side-effect-free with respect to AWS. Normal
+	// authenticated routes open the table and seed only missing staged rows.
+	// Attempt credential checks use a separate read-only opener so an invalid
+	// credential cannot probe-write or seed the backlog.
+	openState := func(ctx context.Context, seed bool) (DurableState, error) {
+		opts := DurableStateOptions{
 			ModelRules: ModelRules{Default: hc.Model},
 			Workflows:  workflows,
 			BaseDir:    hc.BaseDir,
 			Log:        slog.Default(),
-		})
+		}
+		if !seed {
+			state, err := openDurableStateReadOnly(ctx, hc.State, opts)
+			if err != nil {
+				return nil, fmt.Errorf("opening hosted factory state read-only: %v", err)
+			}
+			return state, nil
+		}
+		state, err := OpenDurableState(ctx, hc.State, opts)
 		if err != nil {
 			return nil, fmt.Errorf("opening hosted factory durable state: %v", err)
 		}
-		// A newly deployed table has no rows yet. Seed only missing staged
-		// backlog/dispatch rows; existing durable state is never rewritten on a
-		// cold start, and no foreground lease is taken.
 		if err := state.EnsureBacklog(ctx, items); err != nil {
 			return nil, fmt.Errorf("seeding the staged factory backlog: %v", err)
 		}
 		return state, nil
-	}, slog.Default()), nil
+	}
+	return newLazyHostedHandler(token, func(ctx context.Context) (DurableState, error) {
+		return openState(ctx, true)
+	}, slog.Default()).withAttemptStateFactory(func(ctx context.Context) (DurableState, error) {
+		return openState(ctx, false)
+	}), nil
 }
 
 // hostedConfigPaths is the single staged-config resolver shared by the API

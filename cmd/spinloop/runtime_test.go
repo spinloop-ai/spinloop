@@ -138,6 +138,17 @@ func writeRuntimeFactory(t *testing.T, project, extra string) {
 	mustWrite(t, "factory.yaml", body)
 }
 
+func TestValidateRuntimeHTTPURL(t *testing.T) {
+	if err := validateRuntimeHTTPURL("https://factory.example/v1", "factory"); err != nil {
+		t.Fatalf("valid URL refused: %v", err)
+	}
+	for _, raw := range []string{"not-a-url", "ftp://factory.example", "https://user:pass@factory.example", "https://factory.example?x=1"} {
+		if err := validateRuntimeHTTPURL(raw, "factory"); err == nil {
+			t.Errorf("invalid URL %q was accepted", raw)
+		}
+	}
+}
+
 func TestRuntimeDeploy_CustomHappyPath(t *testing.T) {
 	calls := stubRuntimeSeams(t)
 	project := runtimeProject(t)
@@ -177,6 +188,32 @@ func TestRuntimeDeploy_CustomHappyPath(t *testing.T) {
 	}
 	if deployment.State != runtime.DeployedState || !strings.Contains(deployment.RuntimeArn, ":runtime/") || deployment.Region != "us-east-1" || deployment.Target != "default" {
 		t.Errorf("deployment metadata = %+v", deployment)
+	}
+}
+
+func TestRuntimeDeploy_RedeployInheritsFactoryAPIURL(t *testing.T) {
+	stubRuntimeSeams(t)
+	project := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	writeRuntimeFactory(t, project, "dispatch-agentcore-factory-api-url: https://factory.example\n")
+	captureStdout(t, func() {
+		if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err != nil {
+			t.Fatalf("first deploy: %v", err)
+		}
+	})
+	writeRuntimeFactory(t, project, "")
+	captureStdout(t, func() {
+		if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err != nil {
+			t.Fatalf("redeploy: %v", err)
+		}
+	})
+	deployment, err := runtime.ReadDeployment(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deployment.FactoryAPIURL != "https://factory.example" {
+		t.Fatalf("redeploy lost the factory API URL: %+v", deployment)
 	}
 }
 

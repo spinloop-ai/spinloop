@@ -12,6 +12,34 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
+func TestDynamoDurableStateCommitRejectsOversizedTransaction(t *testing.T) {
+	tbl := newHostedMemTable()
+	state := NewDynamoDurableState(tbl, "ns", nil, DurableStateOptions{})
+	writes := make([]durableWrite, maxDynamoTransactionWrites+1)
+	if err := state.commit(context.Background(), writes); err == nil {
+		t.Fatal("an oversized hosted transaction was accepted")
+	}
+	if len(tbl.transactions) != 0 {
+		t.Fatalf("oversized hosted transaction reached the table: %+v", tbl.transactions)
+	}
+}
+
+func TestOpenDurableStateReadOnlyDoesNotWrite(t *testing.T) {
+	tbl := newHostedMemTable()
+	oldTable := newDynamoTable
+	newDynamoTable = func(context.Context, string) (dynamoTable, error) { return tbl, nil }
+	t.Cleanup(func() { newDynamoTable = oldTable })
+	_, err := openDurableStateReadOnly(context.Background(), &StateConfig{
+		Store: StateDynamoDB, Table: "factory-state", Namespace: "ns",
+	}, DurableStateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tbl.rows) != 0 {
+		t.Fatalf("read-only attempt state wrote rows: %+v", tbl.rows)
+	}
+}
+
 // hostedMemTable extends the existing shared-state fake with the transaction
 // capability required by the hosted API. It applies a transaction only after
 // the whole request succeeds, which also makes partial-write failures visible.
@@ -80,6 +108,14 @@ func hostedConditionMet(row map[string]types.AttributeValue, exists bool, condit
 		if part == "attribute_exists(#attempt)" {
 			if !exists || attrStr(row, "attemptId") == "" {
 				return false, nil
+			}
+			continue
+		}
+		if part == "(attribute_not_exists(#revision) OR #revision = :revision)" {
+			if exists {
+				if _, present := row["revision"]; present && attrNum(row, "revision") != attrNum(values, ":revision") {
+					return false, nil
+				}
 			}
 			continue
 		}

@@ -141,6 +141,44 @@ func TestAgentcoreLaunchAttemptWaitsForDurableCompletion(t *testing.T) {
 	}
 }
 
+func TestAgentcoreLaunchAttemptReplayWatchesWithoutInvokingAgain(t *testing.T) {
+	launcher, store := testCustomAgentcoreLauncher(t)
+	item := Item{ID: "a", Instructions: "do", Dir: t.TempDir()}
+	req := AttemptRequest{
+		Item: item, Launch: item, SessionID: "ses_replay", FactoryAPIURL: "http://factory.test", LogKey: item.ID + ".log",
+	}
+	first, err := store.BeginAttempt(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkAttemptInvoking(context.Background(), first.AttemptID, first.ClaimID); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := store.BeginAttempt(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !replayed.Reused {
+		t.Fatal("the repeated admission was not marked as a replay")
+	}
+	launcher.invoke = func(context.Context, agentcoreRuntimeInvocation) (agentcoreRuntimeAcceptance, error) {
+		t.Fatal("a replay invoked the runtime a second time")
+		return agentcoreRuntimeAcceptance{}, nil
+	}
+	child, _, err := launcher.LaunchAttempt(item, filepath.Join(t.TempDir(), "a.log"), replayed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CompleteAttempt(context.Background(), replayed.AttemptID, replayed.Credential, AttemptCompletion{
+		ClaimID: replayed.ClaimID, Status: "done", Result: "finished",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAgentcoreInvokeFailureLeavesRecoverableAttempt(t *testing.T) {
 	launcher, store := testCustomAgentcoreLauncher(t)
 	launcher.invoke = func(context.Context, agentcoreRuntimeInvocation) (agentcoreRuntimeAcceptance, error) {

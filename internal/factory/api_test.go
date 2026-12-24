@@ -1212,6 +1212,8 @@ func TestAPI_TheRunsChangesReachTheRun(t *testing.T) {
 	if code != http.StatusConflict || !strings.Contains(raw, "abort") {
 		t.Fatalf("a running item's removal is refused, naming the abort, got %d: %s", code, raw)
 	}
+	// Capture the baseline before the abort: the replacement may be launched
+	// as soon as the abort response returns.
 	mu.Lock()
 	firstHold := len(holds)
 	mu.Unlock()

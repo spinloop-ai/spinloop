@@ -29,10 +29,11 @@ type agentcoreDeploymentMetadata struct {
 	FactoryAPIURL       string `json:"factoryApiUrl"`
 	FactoryAPISecretArn string `json:"factoryApiSecretArn,omitempty"`
 	Workspace           struct {
-		Bucket     string `json:"bucket"`
-		Prefix     string `json:"prefix"`
-		LogsBucket string `json:"logsBucket"`
-		LogsPrefix string `json:"logsPrefix"`
+		Bucket     string   `json:"bucket"`
+		Prefix     string   `json:"prefix"`
+		LogsBucket string   `json:"logsBucket"`
+		LogsPrefix string   `json:"logsPrefix"`
+		Excludes   []string `json:"excludes"`
 	} `json:"workspace"`
 }
 
@@ -189,6 +190,13 @@ func (l *agentcoreLauncher) LaunchAttempt(item Item, logPath string, attempt Att
 	if l.attempts == nil {
 		return nil, "", fmt.Errorf("item %q: the agentcore backend needs a durable attempt store", item.ID)
 	}
+	if attempt.Reused || attempt.InvocationState == AttemptInvocationInvoking || attempt.InvocationState == AttemptInvocationAccepted {
+		// A replayed admission may already have reached the runtime. Watch the
+		// durable attempt instead of invoking a second agent; recovery will
+		// reconcile an ambiguous invocation without starting a duplicate.
+		child := newAgentcoreAttemptChild(attempt.AttemptRecord, l.attempts)
+		return withItemLogCopy(child, logPath, ItemLogFile(ResolveItemDir(l.baseDir, item.Dir))), attempt.SessionID, nil
+	}
 	if attempt.CredentialRef == "" {
 		return nil, "", fmt.Errorf("item %q: the asynchronous attempt has no secret reference for its scoped credential", item.ID)
 	}
@@ -254,6 +262,7 @@ func (l *agentcoreLauncher) resolveDeployment(ctx context.Context) (string, stri
 	if l.factoryConfig.Workspace == nil && deployment.Workspace.Bucket != "" {
 		l.factoryConfig.Workspace = &WorkspaceConfig{
 			Store: "s3", Bucket: deployment.Workspace.Bucket, Prefix: deployment.Workspace.Prefix,
+			Excludes: deployment.Workspace.Excludes,
 		}
 	}
 	if l.factoryConfig.State == nil && deployment.Workspace.LogsBucket != "" {
@@ -272,22 +281,22 @@ func (l *agentcoreLauncher) resolveDeployment(ctx context.Context) (string, stri
 // payload; the derived bearer value stays in the runtime's memory and is never
 // written to the project, deployment package, or durable attempt row.
 type agentcoreRuntimeInput struct {
-	AttemptID           string   `json:"attemptId"`
-	Claim               string   `json:"claim"`
-	Prompt              string   `json:"prompt"`
-	FactoryAPIURL       string   `json:"factoryApiUrl"`
-	FactoryAPISecretArn string   `json:"factoryApiSecretArn"`
-	ItemID              string   `json:"itemId,omitempty"`
-	LogKey              string   `json:"logKey,omitempty"`
-	WorkspaceBucket     string   `json:"workspaceBucket,omitempty"`
-	WorkspacePrefix     string   `json:"workspacePrefix,omitempty"`
-	WorkspaceExcludes   []string `json:"workspaceExcludes,omitempty"`
-	LogBucket           string   `json:"logBucket,omitempty"`
-	LogPrefix           string   `json:"logPrefix,omitempty"`
-	MaxIterations       int      `json:"maxIterations,omitempty"`
-	MaxTokens           int      `json:"maxTokens,omitempty"`
-	TimeoutSeconds      int      `json:"timeoutSeconds,omitempty"`
-	SessionID           string   `json:"sessionId,omitempty"`
+	AttemptID           string    `json:"attemptId"`
+	Claim               string    `json:"claim"`
+	Prompt              string    `json:"prompt"`
+	FactoryAPIURL       string    `json:"factoryApiUrl"`
+	FactoryAPISecretArn string    `json:"factoryApiSecretArn"`
+	ItemID              string    `json:"itemId,omitempty"`
+	LogKey              string    `json:"logKey,omitempty"`
+	WorkspaceBucket     string    `json:"workspaceBucket,omitempty"`
+	WorkspacePrefix     string    `json:"workspacePrefix,omitempty"`
+	WorkspaceExcludes   *[]string `json:"workspaceExcludes,omitempty"`
+	LogBucket           string    `json:"logBucket,omitempty"`
+	LogPrefix           string    `json:"logPrefix,omitempty"`
+	MaxIterations       int       `json:"maxIterations,omitempty"`
+	MaxTokens           int       `json:"maxTokens,omitempty"`
+	TimeoutSeconds      int       `json:"timeoutSeconds,omitempty"`
+	SessionID           string    `json:"sessionId,omitempty"`
 }
 
 func (l *agentcoreLauncher) runtimePayload(item Item, attempt Attempt) ([]byte, error) {
@@ -321,7 +330,10 @@ func (l *agentcoreLauncher) runtimePayload(item Item, attempt Attempt) ([]byte, 
 		if input.WorkspacePrefix == "" {
 			input.WorkspacePrefix = "workspaces"
 		}
-		input.WorkspaceExcludes = append([]string(nil), l.factoryConfig.Workspace.Excludes...)
+		if l.factoryConfig.Workspace.Excludes != nil {
+			excludes := append([]string{}, l.factoryConfig.Workspace.Excludes...)
+			input.WorkspaceExcludes = &excludes
+		}
 	}
 	if l.factoryConfig.State != nil && l.factoryConfig.State.LogsBucket != "" {
 		input.LogBucket = l.factoryConfig.State.LogsBucket

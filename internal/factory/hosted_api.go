@@ -30,8 +30,10 @@ type HostedHandler struct {
 	// stateFactory is used by the Lambda environment entrypoint. It is invoked
 	// only after authenticate has accepted the request, so a cold start cannot
 	// open or mutate durable state for an unauthenticated caller.
-	stateFactory hostedStateFactory
-	stateMu      sync.Mutex
+	stateFactory        hostedStateFactory
+	attemptStateFactory hostedStateFactory
+	stateMu             sync.Mutex
+	attemptState        DurableState
 }
 
 type hostedStateFactory func(context.Context) (DurableState, error)
@@ -64,6 +66,11 @@ func newLazyHostedHandler(token string, factory hostedStateFactory, log *slog.Lo
 	return &HostedHandler{token: token, log: log, stateFactory: factory}
 }
 
+func (h *HostedHandler) withAttemptStateFactory(factory hostedStateFactory) *HostedHandler {
+	h.attemptStateFactory = factory
+	return h
+}
+
 func (h *HostedHandler) stateForRequest(ctx context.Context) (DurableState, error) {
 	h.stateMu.Lock()
 	defer h.stateMu.Unlock()
@@ -81,6 +88,30 @@ func (h *HostedHandler) stateForRequest(ctx context.Context) (DurableState, erro
 	}
 	h.state = state
 	return h.state, nil
+}
+
+func (h *HostedHandler) attemptStateForRequest(ctx context.Context) (DurableState, error) {
+	h.stateMu.Lock()
+	defer h.stateMu.Unlock()
+	if h.state != nil {
+		return h.state, nil
+	}
+	if h.attemptState != nil {
+		return h.attemptState, nil
+	}
+	factory := h.attemptStateFactory
+	if factory == nil {
+		factory = h.stateFactory
+	}
+	if factory == nil {
+		return nil, fmt.Errorf("the hosted factory state is not configured")
+	}
+	state, err := factory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	h.attemptState = state
+	return state, nil
 }
 
 // withState resolves lazy state inside the authenticated handler, never while

@@ -4,12 +4,13 @@
 
 ### Requirement: Asynchronous attempts have durable identities
 
-An asynchronous runtime dispatch SHALL record its item or workflow step, unique
-attempt ID, runtime session, invocation state, claim/lease expiry, dispatch state
-and timestamps in the shared state before admission is acknowledged. The record
-SHALL be sufficient to recover the attempt after the factory or runtime process
-ends. An active durable attempt SHALL fence every later admission for its item,
-even if the item state row is missing or names another attempt.
+Before admission, an asynchronous dispatch SHALL record its item/step, attempt
+ID, session, invocation state, claim/lease, dispatch state and timestamps in
+shared state. The record SHALL support recovery after either process ends. An
+active attempt SHALL fence later admission even if item state is missing or
+names another attempt. Repeating the same session and work SHALL return the
+existing active attempt for a watch; different work with that session SHALL be
+refused.
 
 #### Scenario: Admission is durable before acknowledgement
 - **WHEN** the custom runtime accepts an item
@@ -22,6 +23,10 @@ even if the item state row is missing or names another attempt.
 #### Scenario: A missing item state cannot hide an active claim
 - **WHEN** an active attempt row exists but its item state row is missing or names a newer attempt
 - **THEN** admission refuses a second invocation and recovery surfaces the inconsistency
+
+#### Scenario: An admission retry reattaches to its attempt
+- **WHEN** the same session and work are admitted again while the attempt is active
+- **THEN** the existing attempt and claim are returned for watching without another invocation
 
 ### Requirement: Asynchronous completion is conditional and fenced
 
@@ -41,23 +46,42 @@ changing the authoritative state.
 
 ### Requirement: Final attempt logs have an exact durable location
 
-The runtime SHALL write a relative attempt log key beneath the configured log
-prefix and include the exact S3 location in its final transcript. When both the
-relative key and exact location are present, reads SHALL use the exact location;
-a stale original object SHALL NOT win. Recovery SHALL be able to submit the
-recorded result and location without invoking the agent again.
+The runtime SHALL write a relative log key beneath the configured prefix and an
+exact S3 location in its final transcript. The transcript SHALL carry the exact
+attempt ID and claim; mismatches SHALL be refused. Successful status aliases
+SHALL require `workspaceCommitted: true`. Reads SHALL prefer the exact location
+over a stale relative key. Recovery SHALL submit that result/location without
+invoking the agent again.
 
 #### Scenario: The final object is read exactly
 - **WHEN** an attempt record carries both an original log key and a final S3 location
 - **THEN** the final object is returned and the original object is not substituted
+
+### Requirement: A successful recovery transcript follows the workspace commit
+
+The runtime SHALL write a staged transcript before uploading the workspace and
+SHALL write the final successful transcript only after that upload succeeds. A
+staged transcript, or a successful transcript without `workspaceCommitted: true`,
+SHALL NOT be treated as a completed workspace/result by recovery. Failed attempt
+transcripts remain recoverable as failures.
+
+#### Scenario: A staged transcript is not final evidence
+- **WHEN** recovery reads a transcript written before the workspace upload
+- **THEN** it does not complete the attempt as a successful result
+
+#### Scenario: A post-commit transcript is final evidence
+- **WHEN** recovery reads the successful transcript written after the workspace upload
+- **THEN** it can submit the recorded result and exact log location
 
 ### Requirement: Asynchronous recovery avoids duplicate execution
 
 Recovery SHALL resume an interrupted attempt, recover a final transcript, or
 mark an expired or never-invoked claim failed according to the durable record,
 and SHALL NOT start a second agent while the original attempt or its claim
-remains active. Retry and stale-dispatch handling SHALL preserve the same
-attempt fencing as foreground dispatch.
+remains active. Expiry failure SHALL be conditional on the observed claim expiry
+and attempt revision so a concurrent heartbeat makes recovery retry. Retry and
+stale-dispatch handling SHALL preserve the same attempt fencing as foreground
+dispatch.
 
 #### Scenario: An interrupted attempt is recovered once
 - **WHEN** an asynchronous attempt is interrupted before completion
@@ -70,3 +94,7 @@ attempt fencing as foreground dispatch.
 #### Scenario: An expired claim is reconciled before failure
 - **WHEN** an accepted attempt's lease expires and its final transcript exists
 - **THEN** recovery completes that transcript before considering a stale-claim failure
+
+#### Scenario: A heartbeat wins the expiry race
+- **WHEN** recovery has observed an expired claim but a heartbeat renews it before the failure transaction
+- **THEN** the stale failure is refused and recovery retries with the renewed record

@@ -155,7 +155,29 @@ type dynamoTransactor interface {
 // transact sends all writes as one TransactWriteItems call. Conditional
 // failures are returned unwrapped so the durable state can turn them into an
 // API conflict; other table faults retain the usual table diagnostic.
+const maxDynamoTransactionWrites = 100
+
+func validateDynamoTransactionWrites(writes []durableWrite) error {
+	if len(writes) > maxDynamoTransactionWrites {
+		return fmt.Errorf("durable transaction has %d actions; DynamoDB allows %d, and no writes were applied", len(writes), maxDynamoTransactionWrites)
+	}
+	return nil
+}
+
+// transactDurableWrites preserves the all-or-nothing contract of a logical
+// durable transition. Oversized transitions are refused before the first write
+// rather than being split into independently committed batches.
+func transactDurableWrites(ctx context.Context, tx dynamoTransactor, ns string, writes []durableWrite) error {
+	if err := validateDynamoTransactionWrites(writes); err != nil {
+		return err
+	}
+	return tx.transact(ctx, ns, writes)
+}
+
 func (t *awsTable) transact(ctx context.Context, ns string, writes []durableWrite) error {
+	if err := validateDynamoTransactionWrites(writes); err != nil {
+		return err
+	}
 	if len(writes) == 0 {
 		return nil
 	}

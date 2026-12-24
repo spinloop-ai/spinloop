@@ -63,7 +63,7 @@ NOT mark the attempt complete or change its invocation state.
 
 ### Requirement: Completion delivery is idempotent and recoverable
 
-The API SHALL treat a repeated completion for the same attempt and result as an already-recorded success rather than applying it twice, unless a newer attempt owns the item. A transient API failure SHALL leave the durable attempt available for the runtime or factory to retry; recovery SHALL use the attempt's final durable transcript when present and SHALL NOT start a duplicate agent.
+Repeated completion for the same attempt and result SHALL be idempotent unless a newer dispatch attempt owns the item. Priority and abort-control intents are not replacements. Transient API or secret-read failures SHALL leave the attempt retryable with the same body and idempotency key within a bounded deadline. Recovery SHALL use the final durable transcript and SHALL NOT start a duplicate agent.
 
 #### Scenario: A duplicate completion is safe
 - **WHEN** the runtime retries the same completion after a lost response
