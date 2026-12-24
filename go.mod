@@ -6,7 +6,7 @@ require github.com/tailscale/hujson v0.0.0-20260302212456-ecc657c15afd
 
 require (
 	github.com/aws/aws-lambda-go v1.55.1
-	github.com/aws/aws-sdk-go-v2 v1.51.0
+	github.com/aws/aws-sdk-go-v2 v1.51.1
 	github.com/aws/aws-sdk-go-v2/config v1.34.1
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.1
 	github.com/aws/aws-sdk-go-v2/service/bedrockagentcore v1.65.0
@@ -14,12 +14,15 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs v1.95.0
 	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.76.0
 	github.com/aws/aws-sdk-go-v2/service/ec2 v1.356.0
+	github.com/aws/aws-sdk-go-v2/service/ecs v1.100.0
 	github.com/aws/aws-sdk-go-v2/service/iam v1.72.1
 	github.com/aws/aws-sdk-go-v2/service/lambda v1.122.0
+	github.com/aws/aws-sdk-go-v2/service/pipes v1.28.0
 	github.com/aws/aws-sdk-go-v2/service/pricing v1.53.1
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.1
+	github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.53.2
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.1
-	github.com/aws/smithy-go v1.31.0
+	github.com/aws/smithy-go v1.31.2
 	github.com/charmbracelet/bubbles v1.0.1
 	github.com/charmbracelet/bubbletea v1.3.11
 	github.com/charmbracelet/lipgloss v1.1.1
@@ -41,8 +44,8 @@ require (
 	github.com/atotto/clipboard v0.1.4 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.8.0 // indirect
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.15 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.18 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.18 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.19 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.19 // indirect
 	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.18 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.30 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.19 // indirect

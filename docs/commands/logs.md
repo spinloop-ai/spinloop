@@ -40,7 +40,7 @@ One name is not a node: `--node gateway` reads the fleet's own gateway — see
 `--node gateway` reads the fleet's gateway's own output: the deployed gateway
 function's log group, the same log the [dashboard](dashboard.md)'s gateway
 card streams. Every completion leaves one line there — routed or refused —
-and [the fields it carries](gateway.md#reading-the-gateway-s-logs) describe
+and [the fields it carries](gateway.md#reading-the-gateways-logs) describe
 each request without ever quoting it. Each cold start of the function also
 announces the fleet it serves, so a stream of `starting` lines is the sound
 of a scale-to-zero gateway waking.

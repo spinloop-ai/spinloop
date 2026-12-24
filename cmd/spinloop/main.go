@@ -49,6 +49,7 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/config"
 	"github.com/spinloop-ai/spinloop/internal/contextsize"
 	"github.com/spinloop-ai/spinloop/internal/discovery"
+	"github.com/spinloop-ai/spinloop/internal/factory"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/gateway"
 	"github.com/spinloop-ai/spinloop/internal/harness"
@@ -92,11 +93,17 @@ func main() {
 
 func run(args []string) error {
 	// The Lambda runtime invokes the binary with no arguments and no command
-	// name: the gateway serves in Lambda mode exactly when the function carries
-	// the marker, before the command tree is built. The marker is detected
-	// here, not in the gateway subcommand — the runtime never names a command,
-	// so the subcommand would never run and the gateway would print the help
-	// text instead of serving.
+	// name: each hosted function serves in Lambda mode exactly when its own
+	// function carries the marker, before the command tree is built. The factory
+	// marker is checked first so the two functions never share a handler by
+	// accident. The markers are detected here, not in subcommands — the runtime
+	// never names a command, so a subcommand would print help instead of serving.
+	if os.Getenv(factory.FargateSupervisorEnvVar) == "1" {
+		return factory.RunFargateSupervisorFromEnvironment()
+	}
+	if isFactoryLambda() {
+		return runFactoryLambda()
+	}
 	if isLambda() {
 		return runGatewayLambda("", "", "", 0, gateway.DefaultMaxRequestBytes)
 	}

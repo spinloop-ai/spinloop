@@ -31,6 +31,19 @@ type ModelRules struct {
 // come from the item's own words, and an error is an item the run
 // cannot work for want of a name — one the operator can fix at either
 // of the two places it might have been written.
+// ValidateHostedModels applies the same intake rule as the foreground run to
+// every staged item. It is used by hosted deployment and supervisor startup so
+// a model-less item cannot deploy successfully and fail only on a cold start.
+func ValidateHostedModels(items []Item, defaultModel string) error {
+	for i := range items {
+		item := items[i]
+		if _, err := (ModelRules{Default: defaultModel}).resolve(&item); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r ModelRules) resolve(it *Item) (warn string, err error) {
 	if r.IgnoresItemModels && r.Default == "" {
 		// The harness asks for the one name it was deployed with, and

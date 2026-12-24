@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/spinloop-ai/spinloop/internal/workspace"
@@ -85,9 +86,16 @@ func (l *workspaceLauncher) Launch(item Item, logPath string) (Child, string, er
 		return nil, "", fmt.Errorf("item %q's workspace marker: %v", item.ID, err)
 	}
 
-	has, err := l.store.HasSnapshot(ctx, scope)
-	if err != nil {
-		return nil, "", fmt.Errorf("item %q: workspace: %v", item.ID, err)
+	has := false
+	if !l.sessionSynced {
+		// A session-synchronised backend owns the snapshot read as well as the
+		// mirror and sync-back. Do not make a host-side AWS call which can fail
+		// an attempt before the remote supervisor gets a chance to run.
+		var err error
+		has, err = l.store.HasSnapshot(ctx, scope)
+		if err != nil {
+			return nil, "", fmt.Errorf("item %q: workspace: %v", item.ID, err)
+		}
 	}
 	var notes []string
 	if first {
@@ -225,6 +233,7 @@ func pluralise(n int) string {
 // the timestamp of the start the log lost.
 type workspaceChild struct {
 	Child
+	mu         sync.Mutex
 	l          *workspaceLauncher
 	item       Item
 	logPath    string
@@ -233,7 +242,11 @@ type workspaceChild struct {
 	startNotes []string
 }
 
+func (c *workspaceChild) Unwrap() Child { return c.Child }
+
 func (c *workspaceChild) Wait() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	err := c.Child.Wait()
 	for _, note := range c.startNotes {
 		c.note(note)

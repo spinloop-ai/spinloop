@@ -17,6 +17,7 @@
 /examples/factory-state/.spinloop-test-bin
 /examples/factory-state/.provision-bin
 /examples/factory-state/.stubgateway-bin
+/examples/factory-state/.hostedstub-bin
 /examples/factory-state/.state-sandbox/
 
 # Coverage artefacts

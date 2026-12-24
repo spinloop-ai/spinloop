@@ -59,6 +59,18 @@ var newLogObjects = func(ctx context.Context, bucket, prefix string) (logObjectS
 	return m, nil
 }
 
+// VerifyHostedLogBucket checks an existing hosted log bucket with the
+// supplied regional AWS configuration. It is used by deploy before an
+// existing bucket is imported; a missing bucket remains a stack create case.
+func VerifyHostedLogBucket(ctx context.Context, cfg aws.Config, bucket, prefix string) error {
+	store := &s3LogStore{bucket: bucket, prefix: prefix, client: s3.NewFromConfig(cfg, func(o *s3.Options) {
+		if cfg.BaseEndpoint != nil && *cfg.BaseEndpoint != "" {
+			o.UsePathStyle = true
+		}
+	})}
+	return store.verify(ctx)
+}
+
 const logProbeKey = ".spinloop-probe"
 
 type s3LogStore struct {
@@ -105,6 +117,17 @@ func (m *s3LogStore) put(ctx context.Context, k, body string) error {
 	return nil
 }
 
+func (m *s3LogStore) delete(ctx context.Context, key string) error {
+	_, err := m.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: aws.String(m.bucket),
+		Key:    aws.String(m.key(key)),
+	})
+	if err != nil {
+		return fmt.Errorf("removing the probe log %s from bucket %s: %v", key, m.bucket, err)
+	}
+	return nil
+}
+
 func (m *s3LogStore) deletePrefix(ctx context.Context, prefix string) error {
 	var cont *string
 	for {
@@ -138,7 +161,12 @@ func (m *s3LogStore) deletePrefix(ctx context.Context, prefix string) error {
 // grant, no way to reach S3 from here — because only the first two are
 // the operator's file or policy at fault.
 func (m *s3LogStore) verify(ctx context.Context) error {
-	if err := m.put(ctx, logProbeKey, ""); err != nil {
+	probeID, err := newDurableAttemptID()
+	if err != nil {
+		return fmt.Errorf("naming the logs probe: %v", err)
+	}
+	probeKey := logProbeKey + "-" + probeID
+	if err := m.put(ctx, probeKey, ""); err != nil {
 		var ae smithy.APIError
 		if errors.As(err, &ae) && (ae.ErrorCode() == "NoSuchBucket" || ae.ErrorCode() == "NotFound") {
 			return fmt.Errorf("the logs bucket %q does not exist — stand it up (a lifecycle rule retiring old logs is the point of the mirror) or fix state.logs-bucket in factory.yaml; the factory never creates it: %v", m.bucket, err)
@@ -148,7 +176,16 @@ func (m *s3LogStore) verify(ctx context.Context) error {
 		}
 		return fmt.Errorf("the logs bucket %q cannot be worked from this machine: check the run's AWS credentials and its route to S3, or fix state.logs-bucket in factory.yaml: %v", m.bucket, err)
 	}
-	_ = m.deletePrefix(ctx, logProbeKey)
+	if _, ok, err := m.fetch(ctx, probeKey); err != nil {
+		_ = m.delete(context.Background(), probeKey)
+		return fmt.Errorf("reading the logs probe: %v", err)
+	} else if !ok {
+		_ = m.delete(context.Background(), probeKey)
+		return fmt.Errorf("reading the logs probe: the object was not visible after writing")
+	}
+	if err := m.delete(ctx, probeKey); err != nil {
+		return err
+	}
 	return nil
 }
 

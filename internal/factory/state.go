@@ -98,6 +98,14 @@ func syncStep(st *ItemState) {
 	}
 }
 
+// cloneItemState keeps a record transition from mutating the step backing
+// array shared with the snapshot or an outbox intent. StepState contains only
+// strings, so copying the slice is a deep copy of the record's mutable data.
+func cloneItemState(st ItemState) ItemState {
+	st.Steps = append([]StepState(nil), st.Steps...)
+	return st
+}
+
 // stateFile is the state as written beside the items file.
 type stateFile struct {
 	Items map[string]ItemState `json:"items"`
@@ -222,6 +230,8 @@ type logCopyChild struct {
 	logPath     string
 	itemLogPath string
 }
+
+func (c logCopyChild) Unwrap() Child { return c.Child }
 
 func (c logCopyChild) Wait() error {
 	err := c.Child.Wait()

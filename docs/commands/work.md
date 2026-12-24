@@ -154,13 +154,19 @@ API states it.
 spinloop work remove --url http://127.0.0.1:4010 docs-refresh
 ```
 
-Takes an item out of the work list through the API's remove path: the item out
-of the items file, its record out of the state beside it, and its kept output
-from the logs beside it — the file a valid items file after the removal.
+Takes an item out of the work list through the API's remove path. The
+foreground API takes the item out of the items file, its record out of the state
+beside it, and its kept output from the logs beside it — the file a valid items
+file after the removal. The hosted API instead removes the durable item and
+record and its S3 output, and commits a removal fence so a late dispatch cannot
+start a harness; it does not delete machine-local files. Its accepted removal
+returns `202 Accepted`, meaning the durable change was committed, not that an
+agent has finished.
 
 A running item cannot be removed: the refusal names it and the abort that goes
-first. An id the file does not carry is refused, naming it. The API answers
-once the item is out, and the command reports its answer.
+first. An id the items file or durable backlog does not carry is refused,
+naming it. The API answers once the item is out, and the command reports its
+answer.
 
 ## Setting an item's priority
 

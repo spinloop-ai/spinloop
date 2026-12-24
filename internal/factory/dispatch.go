@@ -120,6 +120,30 @@ type Child interface {
 	Kill()
 }
 
+// stopConfirmingChild is implemented by backends whose stop request is only
+// a remote lifecycle operation. WorkList uses it to keep an abort fence until
+// the backend confirms that the old process or task has actually ended.
+type stopConfirmingChild interface {
+	WaitForStop() error
+}
+
+// findStopConfirmingChild looks through the log-copy and lifecycle decorators
+// without making those decorators implement an optional backend capability
+// themselves.
+func findStopConfirmingChild(child Child) (stopConfirmingChild, bool) {
+	for child != nil {
+		if waiter, ok := child.(stopConfirmingChild); ok {
+			return waiter, true
+		}
+		unwrap, ok := child.(interface{ Unwrap() Child })
+		if !ok {
+			return nil, false
+		}
+		child = unwrap.Unwrap()
+	}
+	return nil, false
+}
+
 // Launcher starts an admitted item's harness and returns the Child that
 // tracks it: what the loop holds on to, reaps, and stops — and the session
 // ID the launch ran under, where the harness's form runs under one, empty

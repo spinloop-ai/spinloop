@@ -285,13 +285,13 @@ Routing, waking, the dashboard and the
 factory's items name the model they run against, and the gateway routes
 by model. The factory's own pacing labels live on its items file, and
 the limits that count them in
-[`factory.yaml`](commands/factory.md#harnessyaml-environment-and-lifecycle-scripts).
+[`factory.yaml`](commands/factory.md#factoryyaml-environment-and-lifecycle-scripts).
 
 ## Concurrency
 
 The fleet file no longer carries a `concurrency` key — a file that declares
 one is refused, naming where the limits live now: the run's own
-[`factory.yaml`](commands/factory.md#harnessyaml-environment-and-lifecycle-scripts)
+[`factory.yaml`](commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
 (`concurrency.total` and `concurrency.tags`), with `--concurrency` winning
 over the total. The factory knows nothing of the fleet's topology; the
 gateway routes each request by the model the item names.

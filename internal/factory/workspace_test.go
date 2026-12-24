@@ -55,11 +55,20 @@ type countingStore struct {
 	mu       sync.Mutex
 	mirrors  int
 	syncs    int
+	hasCalls int
 	syncErr  error
 	mirrorEr error
+	hasErr   error
 }
 
 func (c *countingStore) HasSnapshot(ctx context.Context, s workspace.Scope) (bool, error) {
+	c.mu.Lock()
+	c.hasCalls++
+	err := c.hasErr
+	c.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
 	return c.Store.HasSnapshot(ctx, s)
 }
 

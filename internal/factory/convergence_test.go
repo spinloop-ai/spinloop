@@ -2,7 +2,10 @@ package factory
 
 import (
 	"context"
+	"errors"
 	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -95,6 +98,38 @@ func (c *stubbornChild) Stop() { c.stopped = true }
 func (c *stubbornChild) Kill() {
 	c.killed = true
 	close(c.release)
+}
+
+// unconfirmedStopChild models a remote child whose wait can finish with an
+// error before its stop is confirmed. WaitForStop is the optional confirmation
+// contract used by the Fargate backend.
+type unconfirmedStopChild struct {
+	release   chan struct{}
+	once      sync.Once
+	mu        sync.Mutex
+	confirmed bool
+}
+
+func (c *unconfirmedStopChild) Wait() error {
+	<-c.release
+	return errors.New("wait ended before stop confirmation")
+}
+func (c *unconfirmedStopChild) Stop() {
+	c.once.Do(func() { close(c.release) })
+}
+func (c *unconfirmedStopChild) Kill() { c.Stop() }
+func (c *unconfirmedStopChild) WaitForStop() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.confirmed {
+		return errors.New("the remote task is still running")
+	}
+	return nil
+}
+func (c *unconfirmedStopChild) confirm() {
+	c.mu.Lock()
+	c.confirmed = true
+	c.mu.Unlock()
 }
 
 // TestConsumeAborts_TheGraceRunsOutAndTheHardEndComes is the take-up where
@@ -190,6 +225,120 @@ func TestAPIAbort_APassMidStopDoesNotRelaunch(t *testing.T) {
 	wl.mu.Unlock()
 	if fl == nil {
 		t.Fatal("the relaunch does not hold the item in flight")
+	}
+	<-fl.done
+	wl.reap()
+}
+
+func TestAPIAbortUnconfirmedStopKeepsFenceAndCanRetry(t *testing.T) {
+	h := &fakeHarness{name: "opencode", bin: "unused"}
+	first := &unconfirmedStopChild{release: make(chan struct{})}
+	launches := 0
+	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
+		launches++
+		if launches == 1 {
+			// Exercise the workspace decorator as well as the log-copy and
+			// lifecycle decorators around the confirmation hook.
+			return &workspaceChild{Child: first}, nil
+		}
+		release := make(chan struct{})
+		close(release)
+		return newFakeChild(nil, release), nil
+	}}
+	wl, _ := workListWithLoop(t, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+	wl.pass(nil)
+	if rec.launchCount() != 1 {
+		t.Fatalf("the item is in flight before the abort: %d launches", rec.launchCount())
+	}
+
+	if err := wl.Abort("a"); err == nil || !strings.Contains(err.Error(), "has not stopped") {
+		t.Fatalf("an unconfirmed stop was reported as a completed abort: %v", err)
+	}
+	wl.mu.Lock()
+	_, fenced := wl.stopping["a"]
+	wl.mu.Unlock()
+	if !fenced {
+		t.Fatal("an unconfirmed stop released the admission fence")
+	}
+	wl.pass(nil)
+	if rec.launchCount() != 1 {
+		t.Fatalf("a pass re-admitted the item behind the unconfirmed stop: %d launches", rec.launchCount())
+	}
+
+	first.confirm()
+	if err := wl.Abort("a"); err != nil {
+		t.Fatalf("retrying the confirmed abort failed: %v", err)
+	}
+	wl.pass(nil)
+	if rec.launchCount() != 2 {
+		t.Fatalf("the confirmed abort did not release the item for a later pass: %d launches", rec.launchCount())
+	}
+	wl.mu.Lock()
+	fl := wl.inflight["a"]
+	wl.mu.Unlock()
+	if fl == nil {
+		t.Fatal("the retry did not launch the replacement")
+	}
+	<-fl.done
+	wl.reap()
+}
+
+func TestConsumeAbortsUnconfirmedStopRetainsMarkerAndFence(t *testing.T) {
+	h := &fakeHarness{name: "opencode", bin: "unused"}
+	first := &unconfirmedStopChild{release: make(chan struct{})}
+	launches := 0
+	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
+		launches++
+		if launches == 1 {
+			return first, nil
+		}
+		release := make(chan struct{})
+		close(release)
+		return newFakeChild(nil, release), nil
+	}}
+	wl, path := workListWithLoop(t, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+	wl.pass(nil)
+	if err := RequestAbort(path, "a"); err != nil {
+		t.Fatal(err)
+	}
+
+	if suppressed := wl.consumeAborts(); !suppressed["a"] {
+		t.Fatal("the pass taking up an unconfirmed abort was not suppressed")
+	}
+	if ids, err := AbortsPending(path); err != nil || len(ids) != 1 {
+		t.Fatalf("an unconfirmed stop consumed its marker: ids=%v err=%v", ids, err)
+	}
+	wl.mu.Lock()
+	_, fenced := wl.stopping["a"]
+	wl.mu.Unlock()
+	if !fenced {
+		t.Fatal("an unconfirmed marker abort released the admission fence")
+	}
+	wl.pass(nil)
+	if rec.launchCount() != 1 {
+		t.Fatalf("a pass re-admitted behind an unconfirmed marker abort: %d launches", rec.launchCount())
+	}
+
+	first.confirm()
+	wl.consumeAborts()
+	if ids, err := AbortsPending(path); err != nil || len(ids) != 0 {
+		t.Fatalf("the confirmed marker was not consumed: ids=%v err=%v", ids, err)
+	}
+	wl.mu.Lock()
+	_, fenced = wl.stopping["a"]
+	wl.mu.Unlock()
+	if fenced {
+		t.Fatal("the confirmed marker abort retained its fence")
+	}
+	wl.pass(nil)
+	if rec.launchCount() != 2 {
+		t.Fatalf("the confirmed marker did not release the item: %d launches", rec.launchCount())
+	}
+	wl.mu.Lock()
+	fl := wl.inflight["a"]
+	wl.mu.Unlock()
+	if fl == nil {
+		t.Fatal("the marker retry did not launch the replacement")
 	}
 	<-fl.done
 	wl.reap()

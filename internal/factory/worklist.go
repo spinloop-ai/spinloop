@@ -34,7 +34,8 @@ type flight struct {
 // store are the state's seams: the run works the same list whether it
 // stands beside the items file or in one namespace of a table.
 type WorkList struct {
-	mu sync.Mutex
+	mu      sync.Mutex
+	abortMu sync.Mutex
 
 	backlog  Backlog
 	store    Store
@@ -75,16 +76,13 @@ type WorkList struct {
 	// nil means no declared limit.
 	limits *Concurrency
 
-	// stopping holds the id of an item the API's Abort has detached and is
-	// waiting on: the agent is asked to stop, and stopping it can outlast
-	// the request. Detaching drops the item from inflight and records
-	// immediately (finish must not overwrite the abort's outcome once the
-	// old agent's wait resolves), which would otherwise leave it looking
-	// like free backlog to a pass mid-stop. stopping holds the id out of
-	// admission until the wait Abort is already doing resolves, so a pass
-	// cannot launch a second agent into the same directory while the first
-	// is still exiting.
-	stopping map[string]bool
+	// stopping holds the detached flight of an item the API's Abort or the
+	// abort-marker path is waiting on. Detaching drops the item from inflight
+	// and records immediately (finish must not overwrite the abort's outcome
+	// once the old agent's wait resolves), while stopping keeps the id out of
+	// admission until the old agent has actually ended. The flight is retained
+	// so a later abort request can retry an unconfirmed remote stop.
+	stopping map[string]*flight
 }
 
 // NewWorkList reads the work a run works from: the backlog's items, the
@@ -114,7 +112,7 @@ func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string
 		records:   records,
 		inflight:  map[string]*flight{},
 		results:   make(chan result),
-		stopping:  map[string]bool{},
+		stopping:  map[string]*flight{},
 	}, nil
 }
 
@@ -277,14 +275,46 @@ func (w *WorkList) refreshItems() error {
 	return nil
 }
 
+// stopFlightAndWait asks for a stop and waits for the flight's waiter. A
+// stop-confirming backend gets a second, explicit confirmation step: its
+// Wait may return a stop error before ECS has actually reached STOPPED.
+func stopFlightAndWait(fl *flight) error {
+	fl.child.Stop()
+	if waiter, ok := findStopConfirmingChild(fl.child); ok {
+		select {
+		case <-fl.done:
+		case <-time.After(stopGrace):
+			fl.child.Kill()
+		}
+		if err := waiter.WaitForStop(); err != nil {
+			return err
+		}
+		// WaitForStop can observe STOPPED before the original Wait has finished
+		// its log copy. Join that waiter so the abort note follows final output
+		// and a replacement cannot race the old flight's writes.
+		<-fl.done
+		return nil
+	}
+	select {
+	case <-fl.done:
+	case <-time.After(stopGrace):
+		fl.child.Kill()
+		<-fl.done
+	}
+	return nil
+}
+
 // consumeAborts takes up every abort ask standing on the state: the
 // marked item's agent stopped the way a clean interrupt stops it — the
 // record and the flight gone, the state saved, the stop, the grace, the
-// hard end — and the ask consumed when the child has ended, the id
-// returned so the pass that took it up does not re-admit it. A marker for
-// an item not in flight is taken up alone: the ask is consumed, and
-// nothing else changes.
+// hard end — and the ask consumed only when the child has actually ended.
+// An unconfirmed remote stop retains both the marker and the admission fence
+// for a later retry. The id is returned so the pass that took it up does not
+// re-admit it. A marker for an item not in flight is taken up alone: the ask
+// is consumed, and nothing else changes.
 func (w *WorkList) consumeAborts() map[string]bool {
+	w.abortMu.Lock()
+	defer w.abortMu.Unlock()
 	ids, err := w.backlog.PendingAborts()
 	if err != nil {
 		w.log.Error("reading the abort asks", slog.String("error", err.Error()))
@@ -294,23 +324,32 @@ func (w *WorkList) consumeAborts() map[string]bool {
 	for _, id := range ids {
 		w.mu.Lock()
 		fl, ok := w.detachLocked(id)
-		w.mu.Unlock()
 		if ok {
-			fl.child.Stop()
-			select {
-			case <-fl.done:
-			case <-time.After(stopGrace):
-				fl.child.Kill()
-				<-fl.done
-			}
-			// The child has ended, so the note follows its final output.
-			w.mu.Lock()
-			w.note(fl.item, "aborted, back in the backlog")
-			w.mu.Unlock()
+			w.stopping[id] = fl
+		} else {
+			fl = w.stopping[id]
+		}
+		w.mu.Unlock()
+		if fl != nil {
 			suppressed[id] = true
+			if err := stopFlightAndWait(fl); err != nil {
+				// Keep both the marker and the admission fence. A later pass can
+				// retry the stop instead of admitting a second harness.
+				w.log.Error("confirming the aborted child", slog.String("item", id), slog.String("error", err.Error()))
+				continue
+			}
 		}
 		if err := w.backlog.TakeAbort(id); err != nil {
 			w.log.Error("consuming the abort ask", slog.String("item", id), slog.String("error", err.Error()))
+			continue
+		}
+		if fl != nil {
+			// The child has ended and the marker is consumed, so the note
+			// follows its final output and the admission fence can be released.
+			w.mu.Lock()
+			delete(w.stopping, id)
+			w.note(fl.item, "aborted, back in the backlog")
+			w.mu.Unlock()
 		}
 	}
 	return suppressed
@@ -357,7 +396,7 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 		if _, running := w.inflight[item.ID]; running {
 			continue
 		}
-		if w.stopping[item.ID] {
+		if w.stopping[item.ID] != nil {
 			continue // an abort detached this item, and its old agent has not exited yet
 		}
 		// The work to admit: a plain item's own instructions on its own
@@ -1014,35 +1053,44 @@ func (w *WorkList) Remove(id string) error {
 // Abort stops a running item's agent the way a clean interrupt stops it —
 // the polite signal, the grace, then the hard end — and puts the item back in
 // the backlog: its record is gone from the state, and the run admits it
-// again on a later pass. An item that is not running is refused, naming the
-// item and its state.
+// again on a later pass. A backend that cannot confirm remote termination
+// leaves the item fenced and returns an error so a repeated Abort can retry;
+// it never admits a replacement behind a possibly live agent. An item that
+// is not running is refused, naming the item and its state.
 func (w *WorkList) Abort(id string) error {
+	w.abortMu.Lock()
+	defer w.abortMu.Unlock()
 	w.mu.Lock()
 	fl, ok := w.detachLocked(id)
-	if !ok {
-		state := ""
-		if r, recorded := w.records[id]; recorded {
-			state = r.State
-		}
-		if state == "" && !w.carries(id) {
+	if ok {
+		w.stopping[id] = fl
+	} else {
+		// A previous attempt may have detached the flight but could not confirm
+		// the remote stop. Retrying Abort resumes that same flight rather than
+		// treating the item as an unrelated backlog entry.
+		fl = w.stopping[id]
+		if fl == nil {
+			state := ""
+			if r, recorded := w.records[id]; recorded {
+				state = r.State
+			}
+			if state == "" && !w.carries(id) {
+				w.mu.Unlock()
+				return &errMissing{msg: fmt.Sprintf("the items file carries no item with id %q", id)}
+			}
+			if state == "" {
+				state = StateBacklog
+			}
 			w.mu.Unlock()
-			return &errMissing{msg: fmt.Sprintf("the items file carries no item with id %q", id)}
+			return &errConflict{msg: fmt.Sprintf("item %q is not running: it is %s", id, state)}
 		}
-		if state == "" {
-			state = StateBacklog
-		}
-		w.mu.Unlock()
-		return &errConflict{msg: fmt.Sprintf("item %q is not running: it is %s", id, state)}
 	}
-	w.stopping[id] = true
 	w.mu.Unlock()
 
-	fl.child.Stop()
-	select {
-	case <-fl.done:
-	case <-time.After(stopGrace):
-		fl.child.Kill()
-		<-fl.done
+	if err := stopFlightAndWait(fl); err != nil {
+		// The flight remains in stopping, so a pass cannot admit a replacement
+		// while the old agent may still be running. A repeated Abort retries it.
+		return &errConflict{msg: fmt.Sprintf("item %q has not stopped; retry the abort after the old agent confirms termination: %v", id, err)}
 	}
 
 	w.mu.Lock()
@@ -1142,6 +1190,7 @@ func (w *WorkList) detachLocked(id string) (*flight, bool) {
 // the item's state back in the backlog. The record stands: the step
 // progress is the workflow's, and the item resumes at it.
 func backToBacklogLocked(st ItemState, stepName string) ItemState {
+	st = cloneItemState(st)
 	for i := range st.Steps {
 		if st.Steps[i].Name == stepName || st.Steps[i].State == StepRunning {
 			st.Steps[i] = StepState{Name: st.Steps[i].Name, State: StepPending}

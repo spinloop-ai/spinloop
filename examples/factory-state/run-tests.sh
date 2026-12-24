@@ -12,7 +12,9 @@
 # from the mirror and appends continue the durable copy after words it
 # never held; and a fresh attempt then writes its words onto that mirror,
 # over the failed attempt's output the way `work retry` has always done.
-# This is both the CI integration test
+# A hosted scene then checks bearer-authenticated 202 adds/removes, 404/409
+# refusals and a polling outbox/Fargate-stub dispatch without taking a lease. This is both the CI
+# integration test
 # and something a maintainer can run locally — there is no CI-only path
 # that can drift from what you run by hand.
 #
@@ -29,13 +31,18 @@ readonly REPO_ROOT
 readonly SPINLOOP_BIN="${HERE}/.spinloop-test-bin"
 readonly PROVISION_BIN="${HERE}/.provision-bin"
 readonly STUBGW_BIN="${HERE}/.stubgateway-bin"
+readonly HOSTEDSTUB_BIN="${HERE}/.hostedstub-bin"
 readonly SANDBOX="${HERE}/.state-sandbox"
 readonly MINISTACK_URL=http://127.0.0.1:4566
 readonly STUB_URL=http://127.0.0.1:4111
 readonly WORK_URL=http://127.0.0.1:4010
+readonly HOSTED_URL=http://127.0.0.1:4012
 readonly TABLE=spinloop-state
 readonly BUCKET=spinloop-logs
+readonly WORKSPACE_BUCKET=spinloop-workspaces
 readonly NAMESPACE=e2e
+readonly HOSTED_NAMESPACE=hosted-e2e
+readonly HOSTED_TOKEN=hosted-token
 readonly READY_TIMEOUT_SECS=90
 
 keep_stack=0
@@ -43,6 +50,7 @@ failures=0
 stub_pid=""
 factory_pid=""
 factory_rc=0
+hosted_pid=""
 
 # Every AWS call in the run — the factory's and the helper's — goes to
 # ministack under fake credentials. The endpoints are the SDK's own
@@ -208,6 +216,89 @@ wait_state() {
 }
 
 #######################################
+# `spinloop work` against the hosted API, including its mandatory bearer.
+# Globals:
+#   SPINLOOP_BIN, HOSTED_URL, HOSTED_TOKEN
+# Arguments:
+#   Arguments to `spinloop work`.
+#######################################
+hosted_work() {
+  "${SPINLOOP_BIN}" work "$@" --url "${HOSTED_URL}" --api-token "${HOSTED_TOKEN}"
+}
+
+#######################################
+# The hosted API's state column for one item, or "" when it is absent.
+# Arguments:
+#   Item id.
+#######################################
+hosted_item_state() {
+  hosted_work list 2>/dev/null | awk -v id="$1" '$1 == id {print $2}'
+}
+
+#######################################
+# Wait until a hosted item reaches a state.
+# Arguments:
+#   Item id, expected state, timeout in seconds.
+#######################################
+hosted_wait_state() {
+  local id="$1" want="$2" timeout="${3:-60}"
+  local deadline=$((SECONDS + timeout))
+  while (( SECONDS < deadline )); do
+    if [[ "$(hosted_item_state "${id}")" == "${want}" ]]; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+#######################################
+# Start the hosted API and its polling outbox/Fargate supervisor stand-in.
+# Globals:
+#   HOSTEDSTUB_BIN, SANDBOX, STUB_URL, hosted_pid
+# Arguments:
+#   The hosted stub's logfile.
+#######################################
+hosted_start() {
+  local logfile="$1"
+  (
+    PATH="${SANDBOX}/bin:${PATH}" \
+      HOME="${SANDBOX}/home" \
+      XDG_CONFIG_HOME="${SANDBOX}/home/.config" \
+      "${HOSTEDSTUB_BIN}" \
+        -addr 127.0.0.1:4012 \
+        -config-dir "${SANDBOX}/hosted" \
+        -metadata-addr 127.0.0.1:4113 \
+        -gateway-url "${STUB_URL}" >"${logfile}" 2>&1
+  ) &
+  hosted_pid=$!
+}
+
+#######################################
+# Wait for authenticated hosted health, or for the stub to exit first.
+# Globals:
+#   HOSTED_URL, HOSTED_TOKEN, hosted_pid
+# Arguments:
+#   Timeout in seconds.
+#######################################
+hosted_wait_up() {
+  local timeout="${1:-45}"
+  local deadline=$((SECONDS + timeout))
+  while (( SECONDS < deadline )); do
+    if [[ "$(curl -sS -o /dev/null -w '%{http_code}' \
+      -H "Authorization: Bearer ${HOSTED_TOKEN}" \
+      "${HOSTED_URL}/health" 2>/dev/null || true)" == "200" ]]; then
+      return 0
+    fi
+    if ! kill -0 "${hosted_pid}" 2>/dev/null; then
+      return 1
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+
+#######################################
 # Start a factory run against the shared state, in the background. The
 # harness is the sandbox's stub agent, and HOME/XDG stand in the sandbox so
 # the dispatch writes nothing real. The pid is left in factory_pid.
@@ -287,9 +378,17 @@ factory_stop() {
 #######################################
 # Tear the stack, the helpers and the sandbox down unless --keep.
 # Globals:
-#   keep_stack, HERE, stub_pid, factory_pid
+#   keep_stack, HERE, HOSTEDSTUB_BIN, stub_pid, factory_pid, hosted_pid
 #######################################
 cleanup() {
+  # The hosted stub is scene-local even with --keep: stop it and remove its
+  # binary so a later run cannot inherit a live API or an old executable.
+  if [[ -n "${hosted_pid}" ]]; then
+    kill -KILL "${hosted_pid}" 2>/dev/null || true
+    wait "${hosted_pid}" 2>/dev/null || true
+    hosted_pid=""
+  fi
+  rm -f "${HOSTEDSTUB_BIN}"
   [[ -n "${factory_pid}" ]] && kill -KILL "${factory_pid}" 2>/dev/null || true
   [[ -n "${stub_pid}" ]] && kill "${stub_pid}" 2>/dev/null || true
   if (( keep_stack )); then
@@ -598,6 +697,167 @@ test_clean_end_returns_the_lease() {
 }
 
 #######################################
+# The hosted scene: a complete hosted configuration, bearer-authenticated
+# health, add/remove (202), removal refusals, then the polling outbox stand-in
+# invokes the real Fargate supervisor locally. There are no streams, pipe or
+# ECS tasks here.
+# Globals:
+#   SANDBOX, TABLE, BUCKET, WORKSPACE_BUCKET, HOSTED_NAMESPACE, HOSTED_TOKEN
+#######################################
+test_hosted_api_dispatches_through_the_outbox() {
+  echo "A hosted API item is dispatched by the polling outbox stand-in"
+  local dir="${SANDBOX}/hosted"
+  rm -rf "${dir}"
+  mkdir -p "${dir}/work/hosted"
+  cat > "${dir}/factory.yaml" <<EOF
+dispatch: fargate
+harness: opencode
+model: durable-model
+baseDir: ${dir}
+state:
+  store: dynamodb
+  table: ${TABLE}
+  namespace: ${HOSTED_NAMESPACE}
+  logs-bucket: ${BUCKET}
+  logs-prefix: hosted-logs
+  scratch: ${dir}/.scratch
+workspace:
+  store: s3
+  bucket: ${WORKSPACE_BUCKET}
+  prefix: hosted-workspaces
+EOF
+  # hostedstub calls EnsureBacklog on startup. Keep the staged items file
+  # empty so this scene's item enters through the API, not through seeding.
+  : > "${dir}/work.yaml"
+
+  # The workspace bucket is operator-provisioned just like the logs bucket.
+  "${PROVISION_BIN}" -table "${TABLE}" -bucket "${WORKSPACE_BUCKET}" up >/dev/null
+  hosted_start "${dir}/hosted.log"
+  if ! hosted_wait_up 45; then
+    fail "the hosted API starts" "authenticated health" "$(cat "${dir}/hosted.log")"
+    return
+  fi
+  pass "the hosted API starts with the complete hosted configuration"
+
+  local code
+  code="$(curl -sS -o /dev/null -w '%{http_code}' \
+    "${HOSTED_URL}/health" 2>/dev/null || true)"
+  assert_equals "the hosted health refuses a missing bearer" "${code}" "401"
+  code="$(curl -sS -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer ${HOSTED_TOKEN}" \
+    "${HOSTED_URL}/health" 2>/dev/null || true)"
+  assert_equals "the hosted health accepts the bearer" "${code}" "200"
+
+  cat > "${dir}/add.json" <<EOF
+{"id":"hosted","instructions":"hosted API work","dir":"${dir}/work/hosted","model":"durable-model"}
+EOF
+  code="$(curl -sS -o "${dir}/add-response.json" -w '%{http_code}' \
+    -X POST \
+    -H "Authorization: Bearer ${HOSTED_TOKEN}" \
+    -H 'Content-Type: application/json' \
+    --data-binary "@${dir}/add.json" \
+    "${HOSTED_URL}/v1/items" 2>/dev/null || true)"
+  assert_equals "the hosted add returns 202 Accepted" "${code}" "202"
+  if [[ "${code}" != "202" ]]; then
+    return
+  fi
+
+  local rows
+  rows="$(provision rows "${HOSTED_NAMESPACE}")"
+  assert_contains "the hosted add commits the item row" "${rows}" "item#hosted"
+  assert_contains "the hosted add commits the outbox row" "${rows}" "outbox#"
+  assert_contains "the outbox intent names the hosted item" "${rows}" '"itemId":"hosted"'
+
+  if hosted_wait_state hosted done 90; then
+    pass "the polling outbox stand-in runs the hosted item to done"
+  else
+    fail "the polling outbox stand-in runs the hosted item to done" \
+      "done" "$(hosted_item_state hosted)"
+    return
+  fi
+
+  rows="$(provision rows "${HOSTED_NAMESPACE}")"
+  assert_contains "the hosted item remains a durable row" "${rows}" "item#hosted"
+  assert_contains "the hosted record stands as a row" "${rows}" "state#hosted"
+  assert_contains "the hosted record is done" "${rows}" '"state":"done"'
+  assert_contains "the hosted outbox row remains durable" "${rows}" "outbox#"
+  assert_not_contains "the hosted API takes no foreground lease" "${rows}" "lease"
+
+  # The supervisor uploads before it commits done; poll briefly for the
+  # object rather than assuming the two writes are simultaneously visible.
+  local mirrored=""
+  local deadline=$((SECONDS + 30))
+  while (( SECONDS < deadline )); do
+    mirrored="$(provision object hosted-logs/hosted.log 2>/dev/null || true)"
+    [[ "${mirrored}" == *"stub agent output"* ]] && break
+    sleep 1
+  done
+  assert_contains "the hosted S3 log carries the agent output" \
+    "${mirrored}" "stub agent output"
+  assert_contains "and the hosted done note" "${mirrored}" "done"
+
+  # A second item proves the real CLI remove path, while the first item is
+  # removed with a raw request so the 202 response itself is observable.
+  hosted_work add --id cli-item --instructions "hosted CLI removal" \
+    --dir "${dir}/work/hosted" --model durable-model >/dev/null
+  if ! hosted_wait_state cli-item done 90; then
+    fail "the second hosted item reaches done before CLI removal" \
+      "done" "$(hosted_item_state cli-item)"
+    return
+  fi
+
+  code="$(curl -sS -o "${dir}/remove-response.json" -w '%{http_code}' \
+    -X DELETE -H "Authorization: Bearer ${HOSTED_TOKEN}" \
+    "${HOSTED_URL}/v1/items/hosted" 2>/dev/null || true)"
+  assert_equals "the hosted remove returns 202 Accepted" "${code}" "202"
+  assert_contains "the hosted remove response names the item" \
+    "$(cat "${dir}/remove-response.json")" '"id":"hosted"'
+  assert_equals "the hosted list forgets the removed item" \
+    "$(hosted_item_state hosted)" ""
+  rows="$(provision rows "${HOSTED_NAMESPACE}")"
+  assert_not_contains "hosted removal takes the item row" "${rows}" "item#hosted"
+  assert_not_contains "hosted removal takes the record row" "${rows}" "state#hosted"
+  assert_contains "hosted removal commits its durable fence" "${rows}" "removal#hosted"
+  objects="$(provision objects)"
+  assert_not_contains "hosted removal takes the S3 log" "${objects}" "hosted-logs/hosted.log"
+
+  local cli_out cli_rc=0
+  cli_out="$(hosted_work remove cli-item 2>&1)" || cli_rc=$?
+  assert_equals "spinloop work remove accepts the hosted 202" "${cli_rc}" "0"
+  assert_contains "spinloop work remove reports the hosted item" "${cli_out}" 'item "cli-item" removed'
+  rows="$(provision rows "${HOSTED_NAMESPACE}")"
+  assert_not_contains "CLI removal takes the durable item" "${rows}" "item#cli-item"
+  assert_not_contains "CLI removal takes the durable record" "${rows}" "state#cli-item"
+  assert_contains "CLI removal commits its durable fence" "${rows}" "removal#cli-item"
+  objects="$(provision objects)"
+  assert_not_contains "CLI removal takes the S3 log" "${objects}" "hosted-logs/cli-item.log"
+
+  code="$(curl -sS -o "${dir}/missing-response.json" -w '%{http_code}' \
+    -X DELETE -H "Authorization: Bearer ${HOSTED_TOKEN}" \
+    "${HOSTED_URL}/v1/items/missing-item" 2>/dev/null || true)"
+  assert_equals "a missing hosted removal returns 404" "${code}" "404"
+  assert_contains "the missing hosted refusal names the id" \
+    "$(cat "${dir}/missing-response.json")" "missing-item"
+
+  # Plant a running record rather than starting another agent. Removal must
+  # refuse it before changing the item, record or fence.
+  provision add-item "${HOSTED_NAMESPACE}" running-item "${dir}/work/hosted" \
+    durable-model "-" "running removal fixture" >/dev/null
+  provision put-state "${HOSTED_NAMESPACE}" running-item \
+    '{"state":"running","startedAt":"2026-12-20T00:00:00Z"}' >/dev/null
+  code="$(curl -sS -o "${dir}/running-response.json" -w '%{http_code}' \
+    -X DELETE -H "Authorization: Bearer ${HOSTED_TOKEN}" \
+    "${HOSTED_URL}/v1/items/running-item" 2>/dev/null || true)"
+  assert_equals "a running hosted removal returns 409" "${code}" "409"
+  assert_contains "the running hosted refusal names the abort" \
+    "$(cat "${dir}/running-response.json")" "abort it first"
+  rows="$(provision rows "${HOSTED_NAMESPACE}")"
+  assert_contains "the running item row remains" "${rows}" "item#running-item"
+  assert_contains "the running record remains" "${rows}" "state#running-item"
+  assert_not_contains "the running removal writes no fence" "${rows}" "removal#running-item"
+}
+
+#######################################
 # Wait until ministack answers a DynamoDB call. The probe is the real
 # shape — a ListTables POST — so the emulator is not merely listening but
 # serving the service the factory needs first.
@@ -658,7 +918,8 @@ done
 echo "Building the binary and helpers..."
 (cd "${REPO_ROOT}" && go build -o "${SPINLOOP_BIN}" ./cmd/spinloop \
   && go build -o "${PROVISION_BIN}" ./examples/factory-state/provision \
-  && go build -o "${STUBGW_BIN}" ./examples/factory-state/stubgateway)
+  && go build -o "${STUBGW_BIN}" ./examples/factory-state/stubgateway \
+  && go build -o "${HOSTEDSTUB_BIN}" ./examples/factory-state/hostedstub)
 
 rm -rf "${SANDBOX}"
 mkdir -p "${SANDBOX}/home" "${SANDBOX}/work/alpha" "${SANDBOX}/work/hold" \
@@ -696,6 +957,7 @@ test_killed_lease_lapses_and_the_next_takes_it
 test_cold_host_restores_the_truth
 test_retry_writes_onto_the_durable_log
 test_clean_end_returns_the_lease
+test_hosted_api_dispatches_through_the_outbox
 
 echo
 if (( failures > 0 )); then

@@ -467,13 +467,14 @@ func workRemoveCmd() *cobra.Command {
 		Use:   "remove <id>",
 		Short: "remove an item from the factory's work list",
 		Long: `removes an item, through the work list API the factory
-serves: the item out of the work list — the items file, its record, and its
-kept output — the file a valid items file after the removal.
+serves. The foreground API removes the items file entry, its record and its
+kept output. The hosted API removes the durable item, record and S3 output and
+commits a removal fence, without deleting machine-local files.
 
 A running item cannot be removed: the refusal names it and the abort that
-goes first, and an id the file does not carry is refused, naming it. The API
-answers once the item is out, and the command reports its answer: a refusal
-reads the way the API states it.`,
+goes first, and an id the items file or durable backlog does not carry is
+refused, naming it. The API answers once the item is out, and the command
+reports its answer: a refusal reads the way the API states it.`,
 		Args:          cobra.ExactArgs(1),
 		SilenceErrors: true,
 		SilenceUsage:  true,
