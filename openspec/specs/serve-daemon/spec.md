@@ -158,17 +158,6 @@ The daemon SHALL supervise multiple engine instances concurrently, each with its
 - **WHEN** concurrent start requests for the same node, model, and config race
 - **THEN** at most one equivalent engine instance is created
 
-### Requirement: Foreground serve exposes one existing instance
-`spinloop serve --api` SHALL expose its pre-existing foreground engine through the instance routes with one stable instance ID. API start SHALL be rejected because serve owns the engine; stop SHALL accept only that ID or explicit `all: true` and SHALL end the foreground engine.
-
-#### Scenario: Foreground start is refused
-- **WHEN** `spinloop serve --api` receives a start request
-- **THEN** it returns a conflict explaining that the foreground engine is already managed by serve
-
-#### Scenario: Foreground stop is targeted
-- **WHEN** the foreground engine's ID or explicit `all: true` is stopped
-- **THEN** only that foreground engine is stopped and serve exits according to its normal lifecycle
-
 ### Requirement: Alias start is an explicit daemon operation
 The daemon SHALL start an alias-derived engine only when `POST /v1/aliases/{alias}/start` is received. The presence of a daemon-local alias registry or Spinloop SHALL NOT cause an engine to start on boot, and `spinloop daemon` SHALL continue to reject a positional Spinloop path.
 
@@ -191,17 +180,16 @@ Alias-derived starts SHALL allocate through the daemon's instance manager, retur
 - **WHEN** the caller stops the returned instance ID
 - **THEN** only that alias-derived instance stops
 
-### Requirement: Foreground serve and up dispatch are unchanged
+### Requirement: Foreground serve and up dispatch remain separate
+
 Top-level `spinloop serve` SHALL remain a foreground engine launcher, and `spinloop up` SHALL retain fleet-first dispatch when a `fleet.yaml` is present. Alias API start SHALL NOT turn either command into a daemon supervisor or bypass fleet selection.
 
 #### Scenario: Foreground serve stays foreground
+
 - **WHEN** a user runs `spinloop serve` with a Spinloop
 - **THEN** the engine runs in the foreground and no daemon-only alias start is implied
 
 #### Scenario: Fleet up still chooses the fleet
+
 - **WHEN** `spinloop up` runs in a directory containing both `fleet.yaml` and a Spinloop
 - **THEN** the fleet is started and the local Spinloop is not used for dispatch
-
-#### Scenario: Foreground API start remains refused
-- **WHEN** `spinloop serve --api` receives an alias start request
-- **THEN** it returns a conflict because the foreground engine is owned by serve
