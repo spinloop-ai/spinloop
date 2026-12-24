@@ -1,5 +1,23 @@
 # Spec Delta
 
+## ADDED Requirements
+
+### Requirement: Alias list route
+
+The daemon SHALL expose `GET /v1/aliases` for safe alias listing. It SHALL return an `aliases` array in deterministic alias-name order, with an empty array when no aliases are registered, and SHALL NOT return a partial list when any alias cannot be resolved.
+
+#### Scenario: List aliases
+- **WHEN** a caller requests `GET /v1/aliases` with registered aliases
+- **THEN** the response contains allow-listed alias metadata and no credentials or source contents
+
+#### Scenario: Empty alias registry
+- **WHEN** the daemon has no registered aliases
+- **THEN** the response contains an empty `aliases` array
+
+#### Scenario: Resolution failure is sanitised
+- **WHEN** any registered alias cannot be resolved
+- **THEN** the response is a sanitised error and contains no partial alias list
+
 ## MODIFIED Requirements
 
 ### Requirement: API exposure

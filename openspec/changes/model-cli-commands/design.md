@@ -48,6 +48,12 @@ Daemon authentication is selected explicitly with mutually exclusive `--api-toke
 
 Use a narrow model client or raw request methods rather than `fleet.daemonNode.StartWith`, which adds discovery and no-displacement policy that direct explicit starts do not have. Reuse fleet client code only where its behaviour matches: validate and join the base URL safely, disable redirects, allow enough time for the daemon's stop grace period, detect oversized responses, and preserve the raw daemon JSON for stdout. Do not revive the broader paused `daemon-client` design. The CLI persists no resolved environment, deployment snapshot, token, or engine key; existing daemon-side per-instance key handling is unchanged.
 
+### Status and alias listing
+
+`model status` is read-only. Without `--instance-id` it calls `GET /v1/engines`; with an explicit ID it calls `GET /v1/engines/{instanceId}` and requires the response to identify that instance. `model ls` is also read-only and calls the new daemon `GET /v1/aliases` route rather than reading the client's registry.
+
+The alias-list route returns `{"aliases":[...]}` in deterministic alias-name order. Each entry uses the existing allow-listed metadata: `alias`, `sourceKind`, `provider`, `model`, and optional `servedName` and `contextSize`. It contains no credentials, source contents, serve arguments, or credential-bearing URLs. If any registered alias cannot be resolved, the route returns a sanitised error and no partial list. The route uses the same loopback/remote transport and bearer-authentication rules as the other alias routes.
+
 ### Explicit stop and confirmation
 
 `model stop` requires exactly one of `--instance-id` or `--all` before any request and maps the choice to `daemon.StopRequest`. It never defaults to stop-all and never directly stops a foreground process. Stopping is a destructive action: the command asks for confirmation on stderr and defaults to declining. `--yes` skips the prompt for unattended use; a declined or abandoned prompt sends no request.
@@ -65,4 +71,4 @@ Successful model commands write only the raw daemon JSON result to stdout; progr
 
 ## Migration Plan
 
-This is an additive model CLI change plus removal of the alpha `serve --api` mode. There is no compatibility path for the removed flags and no stored configuration or credential migration. Users who need the control API run `spinloop daemon`. Rollback removes the model command group; no stored configuration or credential migration is needed.
+This is an additive model CLI and daemon alias-list change plus removal of the alpha `serve --api` mode. There is no compatibility path for the removed flags and no stored configuration or credential migration. Users who need the control API run `spinloop daemon`. Rollback removes the model command group and alias-list route; no stored configuration or credential migration is needed.

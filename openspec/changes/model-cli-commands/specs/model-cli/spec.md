@@ -7,7 +7,7 @@ Defines the detailed `spinloop model` command family for explicit daemon operati
 ## ADDED Requirements
 
 ### Requirement: The model command group is daemon-only
-`spinloop model` SHALL provide `serve` and `stop` subcommands for daemon operations. `model serve` SHALL NOT run an engine in the foreground, and neither subcommand SHALL directly stop a foreground process.
+`spinloop model` SHALL provide `serve`, `stop`, `status`, and `ls` subcommands for daemon operations. `model serve` SHALL NOT run an engine in the foreground, and no subcommand SHALL directly stop a foreground process.
 
 #### Scenario: Model serve never runs foreground
 - **WHEN** a user invokes `spinloop model serve` with valid explicit deployment parameters
@@ -31,6 +31,32 @@ Model commands SHALL resolve the daemon URL from `--daemon`, then `SPINLOOP_DAEM
 #### Scenario: Loopback is the final default
 - **WHEN** neither `--daemon` nor `SPINLOOP_DAEMON_URL` is supplied
 - **THEN** the command uses `http://127.0.0.1:4242`
+
+### Requirement: Model status reads daemon instances
+`model status` SHALL be read-only and SHALL accept an optional `--instance-id`. Without an ID it SHALL list all daemon instances; with an ID it SHALL return only that instance.
+
+#### Scenario: List all instances
+- **WHEN** a user runs `spinloop model status` without an instance ID
+- **THEN** the command reads the daemon's instance list and returns its raw JSON
+
+#### Scenario: Read one instance
+- **WHEN** a user supplies `--instance-id`
+- **THEN** the command reads that instance and requires the response to identify it
+
+#### Scenario: Blank instance ID is refused
+- **WHEN** a user supplies a blank instance ID
+- **THEN** the command fails before making a request
+
+### Requirement: Model ls lists daemon aliases
+`model ls` SHALL be read-only and SHALL use the daemon's alias-list route rather than reading the client's alias registry. It SHALL return the daemon's raw JSON alias list with safe deployment metadata.
+
+#### Scenario: List aliases
+- **WHEN** a user runs `spinloop model ls`
+- **THEN** the command reads the daemon's alias list and returns its raw JSON
+
+#### Scenario: Client registry is not read
+- **WHEN** the client has a different alias registry or Spinloop files
+- **THEN** only the daemon's registered aliases and metadata are returned
 
 ### Requirement: Model serve accepts an explicit deployment
 `model serve` SHALL accept `--runner`, `--model`, `--context`, `--parallel`, `--served-name`, `--base-url`, repeatable `--param`, and `--engine-key-env`, and translate them into the existing explicit start request.
