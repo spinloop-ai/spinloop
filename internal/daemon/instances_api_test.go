@@ -45,6 +45,32 @@ func apiRequest(t *testing.T, srv *httptest.Server, method, path, body string) (
 	return resp.StatusCode, decoded
 }
 
+func newCrashedInstanceAPI(t *testing.T) (*httptest.Server, string) {
+	t.Helper()
+	d := testDaemon(t, "echo crash-output; exit 3")
+	d.Sup = nil
+	srv := httptest.NewServer(d.Handler(""))
+	t.Cleanup(func() {
+		_, _ = d.StopAllForShutdown()
+		srv.Close()
+	})
+
+	code, body := apiRequest(t, srv, http.MethodPost, "/v1/start", `{"runner":"llamacpp","modelId":"org/model","serveArgs":[]}`)
+	if code != http.StatusOK {
+		t.Fatalf("start = %d %v", code, body)
+	}
+	id, ok := body["instanceId"].(string)
+	if !ok || id == "" {
+		t.Fatalf("start response has no instance ID: %v", body)
+	}
+	inst, ok := d.instance(id)
+	if !ok {
+		t.Fatalf("started instance %q is missing", id)
+	}
+	waitForState(t, inst.daemon.Sup, StateCrashed)
+	return srv, id
+}
+
 func TestMultiEngineAPIValidationAndInstances(t *testing.T) {
 	d := multiEngineTestDaemon(t)
 	srv := httptest.NewServer(d.Handler(""))
@@ -102,6 +128,79 @@ func TestMultiEngineAPIValidationAndInstances(t *testing.T) {
 	if code != http.StatusOK || body["all"] != true || len(body["instances"].([]any)) != 2 {
 		t.Fatalf("stop all = %d %v", code, body)
 	}
+}
+
+func TestStopCrashedInstanceAcknowledgesAndRetainsLog(t *testing.T) {
+	srv, id := newCrashedInstanceAPI(t)
+
+	code, body := apiRequest(t, srv, http.MethodPost, "/v1/stop", `{"instanceId":"`+id+`"}`)
+	if code != http.StatusOK || body["state"] != string(StateStopped) {
+		t.Fatalf("single stop = %d %v, want stopped", code, body)
+	}
+	code, status := apiRequest(t, srv, http.MethodGet, "/v1/engines/"+id, "")
+	if code != http.StatusOK || status["state"] != string(StateStopped) {
+		t.Fatalf("status after stop = %d %v", code, status)
+	}
+	code, logs := apiRequest(t, srv, http.MethodGet, "/v1/engines/"+id+"/logs", "")
+	if code != http.StatusOK {
+		t.Fatalf("logs after stop = %d %v", code, logs)
+	}
+	content, _ := logs["content"].(string)
+	if !strings.Contains(content, "crash-output") {
+		t.Fatalf("captured crash output was not retained: %v", logs)
+	}
+
+	code, started := apiRequest(t, srv, http.MethodPost, "/v1/start", `{"runner":"llamacpp","modelId":"org/model","serveArgs":[]}`)
+	if code != http.StatusOK {
+		t.Fatalf("explicit start after stop = %d %v", code, started)
+	}
+	newID, _ := started["instanceId"].(string)
+	if newID == "" || newID == id {
+		t.Fatalf("explicit start did not allocate a new instance: %v", started)
+	}
+	code, oldStatus := apiRequest(t, srv, http.MethodGet, "/v1/engines/"+id, "")
+	if code != http.StatusOK || oldStatus["state"] != string(StateStopped) {
+		t.Fatalf("old instance changed after explicit start = %d %v", code, oldStatus)
+	}
+}
+
+func TestStopAllAcknowledgesCrashedInstance(t *testing.T) {
+	srv, id := newCrashedInstanceAPI(t)
+
+	code, body := apiRequest(t, srv, http.MethodPost, "/v1/stop", `{"all":true}`)
+	if code != http.StatusOK {
+		t.Fatalf("stop all = %d %v", code, body)
+	}
+	instances, ok := body["instances"].([]any)
+	if !ok {
+		t.Fatalf("stop-all response has no instances array: %v", body)
+	}
+	found := false
+	for _, raw := range instances {
+		instance, ok := raw.(map[string]any)
+		if ok && instance["instanceId"] == id && instance["state"] == string(StateStopped) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("stop-all did not acknowledge %s as stopped: %v", id, body)
+	}
+
+	code, list := apiRequest(t, srv, http.MethodGet, "/v1/engines", "")
+	if code != http.StatusOK {
+		t.Fatalf("list after stop-all = %d %v", code, list)
+	}
+	listed, ok := list["instances"].([]any)
+	if !ok {
+		t.Fatalf("list response has no instances array: %v", list)
+	}
+	for _, raw := range listed {
+		instance, ok := raw.(map[string]any)
+		if ok && instance["instanceId"] == id && instance["state"] == string(StateStopped) {
+			return
+		}
+	}
+	t.Fatalf("instance list did not report %s as stopped: %v", id, list)
 }
 
 func TestRetiredRoutes(t *testing.T) {

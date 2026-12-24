@@ -363,7 +363,10 @@ paths:
         The body must contain exactly one non-empty instanceId or {all: true}.
         Empty and ambiguous requests are rejected; stop is never all by default.
         The body is limited to 1 MiB; oversized bodies and trailing JSON values
-        are rejected before any instance is stopped.
+        are rejected before any instance is stopped. An explicit stop of an
+        already-crashed instance acknowledges it as stopped, for both a single
+        instanceId and all:true, without restarting it or discarding its
+        captured log or activity history.
       requestBody:
         required: true
         content:

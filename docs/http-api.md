@@ -149,6 +149,8 @@ or, to stop every engine on the node explicitly:
 
 Empty bodies, `{}`, an empty ID, requests containing both targets, bodies over 1 MiB, and trailing JSON values return `400`. Stop is never all by default. A single stop returns that instance's status; stop-all returns `all: true` and the resulting `instances` array, including an explicit `[]` when there were no instances. An empty stop-all has `state: "stopped"` and no `instanceId`. Unknown IDs return `404`; stop failures return `500`.
 
+An explicit stop of an already-crashed instance returns `200` with that instance's state set to `stopped`, for both a named `instanceId` and `{ "all": true }`. It does not restart the engine or discard its captured log or activity history.
+
 ## Retired routes
 
 This alpha revision does not serve `GET /v1/status`, `GET /v1/metrics`, `GET /v1/logs`, or `PUT /v1/deploy-config`. They return `404` with guidance to use `/v1/engines` and the instance routes. Global deploy-config persistence and stored-key reuse are retired.

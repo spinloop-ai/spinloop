@@ -231,7 +231,30 @@ func (s *Supervisor) Start(argv []string) error {
 // kill after the grace window. Stopping when nothing runs is a no-op — stop
 // is idempotent.
 func (s *Supervisor) Stop() error {
+	return s.stop(false)
+}
+
+// stopForRequest acknowledges a crashed engine as stopped when a caller
+// explicitly requests a stop. Ordinary Stop remains a no-op for that state so
+// foreground callers cannot accidentally hide a crash.
+func (s *Supervisor) stopForRequest() error {
+	return s.stop(true)
+}
+
+func (s *Supervisor) stop(explicit bool) error {
 	s.mu.Lock()
+	if explicit && s.state == StateCrashed {
+		engine := ""
+		if len(s.argv) > 0 {
+			engine = s.argv[0]
+		}
+		s.state = StateStopped
+		s.mu.Unlock()
+		s.log().Info("engine stopped",
+			slog.String("engine", engine),
+			slog.String("previousState", string(StateCrashed)))
+		return nil
+	}
 	if s.state != StateRunning {
 		s.mu.Unlock()
 		return nil

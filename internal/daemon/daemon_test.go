@@ -115,6 +115,50 @@ func TestSupervisorCrashIsReportedNotRestarted(t *testing.T) {
 	}
 }
 
+func TestStopAllDistinguishesExplicitStopFromShutdown(t *testing.T) {
+	tests := []struct {
+		name     string
+		shutdown bool
+		want     State
+	}{
+		{name: "explicit stop acknowledges crash", want: StateStopped},
+		{name: "shutdown preserves crash", shutdown: true, want: StateCrashed},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testDaemon(t, "exit 3")
+			d.Sup = nil
+			started, err := d.StartInstance(StartRequest{DeployConfig: inference.DeployConfig{
+				Runner: "llamacpp", ModelID: "org/model",
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			inst, ok := d.instance(started.InstanceID)
+			if !ok {
+				t.Fatalf("started instance %q is missing", started.InstanceID)
+			}
+			waitForState(t, inst.daemon.Sup, StateCrashed)
+
+			if tc.shutdown {
+				_, err = d.StopAllForShutdown()
+			} else {
+				_, err = d.StopAll()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, err := d.StatusFor(started.InstanceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status.State != string(tc.want) {
+				t.Fatalf("state = %s, want %s", status.State, tc.want)
+			}
+		})
+	}
+}
+
 func TestSupervisorCleanExitIsStopped(t *testing.T) {
 	s := NewSupervisor(filepath.Join(t.TempDir(), "engine.log"))
 	if err := s.Start([]string{stubEngine(t, "exit 0")}); err != nil {

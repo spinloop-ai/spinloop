@@ -698,6 +698,59 @@ func TestCrashIsRecordedAtErrorSeverity(t *testing.T) {
 	}
 }
 
+func TestExplicitStopAcknowledgesCrash(t *testing.T) {
+	var buf syncBuffer
+	s := NewSupervisor(filepath.Join(t.TempDir(), "engine.log"))
+	s.Logger = captureLogger(&buf, slog.LevelInfo)
+	engine := stubEngine(t, "echo crash-output; exit 3")
+	if err := s.Start([]string{engine}); err != nil {
+		t.Fatal(err)
+	}
+	waitForState(t, s, StateCrashed)
+
+	// The ordinary foreground path still leaves the crash visible.
+	if err := s.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, _ := s.Status(); state != StateCrashed {
+		t.Fatalf("ordinary stop changed state to %s", state)
+	}
+
+	if err := s.stopForRequest(); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, _ := s.Status(); state != StateStopped {
+		t.Fatalf("explicit stop state = %s, want stopped", state)
+	}
+	if err := s.Wait(); err == nil {
+		t.Error("explicit stop erased the original crash error")
+	}
+	data, err := os.ReadFile(s.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "crash-output") {
+		t.Fatalf("engine log was not retained: %s", data)
+	}
+
+	var found bool
+	for _, r := range parseRecords(t, buf.String()) {
+		if r.fields["msg"] != "engine stopped" {
+			continue
+		}
+		found = true
+		if r.level != "INFO" {
+			t.Errorf("explicit stop recorded at %s, want INFO", r.level)
+		}
+		if r.fields["previousState"] != "crashed" {
+			t.Errorf("previousState = %q, want crashed", r.fields["previousState"])
+		}
+	}
+	if !found {
+		t.Errorf("explicit stop lifecycle record missing: %s", buf.String())
+	}
+}
+
 func TestFailedStartRecordsTheReason(t *testing.T) {
 	var buf syncBuffer
 	d := testDaemon(t, "exit 0") // BuildArgv fails with nothing stored

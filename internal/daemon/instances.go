@@ -274,7 +274,7 @@ func (d *Daemon) StopInstance(id string) (StatusResponse, error) {
 	if !ok {
 		return StatusResponse{}, fmt.Errorf("unknown engine instance %q; list instances with GET /v1/engines", id)
 	}
-	if err := inst.daemon.Sup.Stop(); err != nil {
+	if err := inst.daemon.Sup.stopForRequest(); err != nil {
 		return StatusResponse{}, err
 	}
 	status := inst.daemon.Status()
@@ -285,6 +285,16 @@ func (d *Daemon) StopInstance(id string) (StatusResponse, error) {
 // StopAll stops every instance on the node. The caller must have explicitly
 // requested all:true; this method is never used as a default.
 func (d *Daemon) StopAll() ([]StatusResponse, error) {
+	return d.stopAll(true)
+}
+
+// StopAllForShutdown stops running engines during daemon cleanup without
+// acknowledging crashed instances as explicit client stop requests.
+func (d *Daemon) StopAllForShutdown() ([]StatusResponse, error) {
+	return d.stopAll(false)
+}
+
+func (d *Daemon) stopAll(explicit bool) ([]StatusResponse, error) {
 	d.startMu.Lock()
 	defer d.startMu.Unlock()
 	d.ensureInstances()
@@ -297,7 +307,13 @@ func (d *Daemon) StopAll() ([]StatusResponse, error) {
 	sort.Slice(items, func(i, j int) bool { return items[i].id < items[j].id })
 	out := make([]StatusResponse, 0, len(items))
 	for _, inst := range items {
-		if err := inst.daemon.Sup.Stop(); err != nil {
+		var err error
+		if explicit {
+			err = inst.daemon.Sup.stopForRequest()
+		} else {
+			err = inst.daemon.Sup.Stop()
+		}
+		if err != nil {
 			return nil, err
 		}
 		status := inst.daemon.Status()

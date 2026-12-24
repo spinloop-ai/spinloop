@@ -197,7 +197,7 @@ func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel s
 	// launchd).
 	<-sigCh
 	stopSampling()
-	_, _ = d.StopAll()
+	_, _ = d.StopAllForShutdown()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	srv.Shutdown(shutdownCtx)
 	cancel()
