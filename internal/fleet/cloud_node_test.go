@@ -315,6 +315,62 @@ func TestCloudNodeStartWithBootsADeployedNode(t *testing.T) {
 	}
 }
 
+func TestCloudNodeStartBootsStoppedNodeWithoutInstanceRelay(t *testing.T) {
+	stubAWSCreds(t)
+	posts := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// The stats Lambda omits engineInstances when there is no EC2 instance.
+		w.Write([]byte(`{"state":"stopped"}`))
+	})
+	mux.HandleFunc("POST /", func(w http.ResponseWriter, r *http.Request) {
+		posts++
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"state":"ready","healthy":true}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	node, err := NewCloudNode("env", cloud.Config{StartURL: srv.URL, StopURL: srv.URL, Region: "us-east-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := node.Start(context.Background())
+	if err != nil {
+		t.Fatalf("a stopped node without a daemon relay should start: %v", err)
+	}
+	if status.State != "ready" || posts != 1 {
+		t.Errorf("status = %+v, start posts = %d; want ready and one start request", status, posts)
+	}
+}
+
+func TestCloudNodeStartFailsClosedWithoutInstanceRelayWhileRunning(t *testing.T) {
+	stubAWSCreds(t)
+	posts := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"state":"running"}`))
+	})
+	mux.HandleFunc("POST /", func(w http.ResponseWriter, r *http.Request) {
+		posts++
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"state":"ready","healthy":true}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	node, err := NewCloudNode("env", cloud.Config{StartURL: srv.URL, StopURL: srv.URL, Region: "us-east-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := node.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "no daemon engine instance list") {
+		t.Fatalf("running node with an unknown instance list should fail closed: %v", err)
+	}
+	if posts != 0 {
+		t.Errorf("start request was sent despite the unknown running state: %d", posts)
+	}
+}
+
 // StartWith does not itself tell a deployed node from an undeployed
 // one by reading status: the control plane's status reply carries no deploy
 // facts for a stopped node either way (only a running one's does), so

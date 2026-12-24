@@ -836,3 +836,8 @@ A node-level wake SHALL start only when no engine is already running on that nod
 #### Scenario: A running different-model instance blocks wake
 - **WHEN** a node has a running instance serving another model and the requested model is absent
 - **THEN** no new engine is started and the running instance is untouched
+
+#### Scenario: A stopped cloud node has no daemon relay
+- **WHEN** a stopped cloud node's control-plane reply omits `engineInstances` because there is no running EC2 instance
+- **THEN** the client treats the instance list as known empty and allows the cloud start API to boot the node
+- **AND** a running or unknown state with no instance list still fails closed without sending a start request

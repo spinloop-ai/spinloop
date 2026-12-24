@@ -149,6 +149,17 @@ func (n *cloudNode) ListInstances(ctx context.Context) ([]daemon.StatusResponse,
 	}
 	n.rememberStatus(resp)
 	if resp.EngineInstances == nil {
+		// The stats Lambda omits the relay when there is no running EC2
+		// instance. That is an explicit known-empty reading, not an unknown
+		// daemon relay: a stopped node must be able to start. Running and
+		// unknown states still fail closed before any start request.
+		if resp.State == "stopped" || resp.State == "undeployed" {
+			n.mu.Lock()
+			n.engineInstances = nil
+			n.engineInstancesKnown = true
+			n.mu.Unlock()
+			return nil, nil
+		}
 		return nil, fmt.Errorf("cloud control plane returned no daemon engine instance list")
 	}
 	instances := cloudEngineInstances(resp)
