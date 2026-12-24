@@ -12,7 +12,7 @@ import (
 // logsGet calls the logs endpoint on a test server and decodes the reply.
 func logsGet(t *testing.T, srv *httptest.Server, query, token string) (int, LogsResponse) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, srv.URL+"/v1/engines/"+ForegroundInstanceID+"/logs"+query, nil)
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/v1/engines/engine-1/logs"+query, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func logsServer(t *testing.T, content, token string) *httptest.Server {
 			t.Fatal(err)
 		}
 	}
-	d.RegisterForeground()
+	registerTestInstance(d, "engine-1")
 	srv := httptest.NewServer(d.Handler(token))
 	t.Cleanup(srv.Close)
 	return srv
@@ -138,7 +138,7 @@ func TestLogsEndpointReportsAnUnreadableLog(t *testing.T) {
 	d := testDaemon(t, "")
 	// Point the log at a directory, which opens but cannot be read.
 	d.Sup.LogPath = t.TempDir()
-	d.RegisterForeground()
+	registerTestInstance(d, "engine-1")
 	srv := httptest.NewServer(d.Handler(""))
 	t.Cleanup(srv.Close)
 

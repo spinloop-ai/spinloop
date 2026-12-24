@@ -1,6 +1,5 @@
 // The daemon side of the CLI: `spinloop daemon` hosts internal/daemon's
-// supervisor and control API (never starting an engine on boot), and
-// `spinloop serve --api` exposes the same API over a foreground engine. The
+// supervisor and control API (never starting an engine on boot). The
 // engine-specific knowledge stays in serve.go's engine table; this file only
 // wires it into the daemon.
 
@@ -71,8 +70,7 @@ func daemonCmd() *cobra.Command {
 		Long: `supervises engine instances behind the control API (list, status,
 start, stop, metrics, logs): explicit starts carry a deploy config, while alias
 starts resolve the daemon's own registry and return an instance ID. The daemon
-takes no Spinloop path. spinloop serve --api runs the same API around its one
-foreground engine.`,
+takes no Spinloop path.`,
 		Args:          cobra.ArbitraryArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -207,52 +205,32 @@ func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel s
 }
 
 // supervisedForeground is one foreground engine serve supervises — the view
-// run and the --api run alike: the daemon and supervisor it runs under, the
-// stop that ends it gracefully, and the wait that reports its exit as the
-// run's result.
+// run's daemon and supervisor, the stop that ends it gracefully, and the wait
+// that reports its exit as the run's result.
 type supervisedForeground struct {
 	d    *daemon.Daemon
 	stop func()       // stop the engine gracefully, escalating as a stop does elsewhere; blocks until it is down
 	wait func() error // block until the engine exits and the run is wound down; nil where a stop on request or a clean exit counts as success
 }
 
-// startSupervisedForeground is the supervised-foreground construction a
-// `spinloop serve` run shares whatever its foreground behaviour is: the
-// supervisor, the daemon with its served name, scrape target, engine
-// endpoint and refusing start stub, the metrics switch for an engine that
-// has one, the sampler for the run's life, the signal relay, the graceful
-// stop, and the exit-status rule. It is parameterised only by the
-// supervisor's log target — the state-dir engine log for a view run, empty
-// for a run that forwards stdio — and whether the control API listener comes
-// up, which is --api's own say. Nothing else differs, so the paths cannot
-// drift: served, scraped and probed the same way, stopped the same way,
-// exited the same way.
-func startSupervisedForeground(sel spinloop.Selection, spinloopPath string, engine serveEngine, argv []string, apiOn bool, apiAddr, logLevel, logPath string) (*supervisedForeground, error) {
+// startSupervisedForeground is the supervised-foreground construction shared
+// by the serve view: the supervisor, daemon observation state, metrics switch,
+// sampler, signal relay, graceful stop, and exit-status rule. The control API
+// belongs to `spinloop daemon`, not to this foreground path.
+func startSupervisedForeground(sel spinloop.Selection, spinloopPath string, engine serveEngine, argv []string, logLevel, logPath string) (*supervisedForeground, error) {
 	if err := applySpinloopEnv(sel, spinloopPath); err != nil {
 		return nil, err
 	}
-	token := os.Getenv(daemon.TokenEnvVar)
-	// Resolved after the Spinloop's environment is in place, so unlike the
-	// daemon's startup configuration, SPINLOOP_LOG_LEVEL can be set in the .env
-	// beside the foreground Spinloop, exactly as the API token is. A level that
-	// does not parse fails before anything listens.
+	// Resolve the log level after the Spinloop's environment is in place, so a
+	// level set in the adjacent .env is honoured. Invalid values fail before the
+	// engine starts.
 	logger, err := commandLogger(logLevel)
 	if err != nil {
 		return nil, err
 	}
-	var ln net.Listener
-	if apiOn {
-		ln, err = daemon.Listen(apiAddr, token)
-		if err != nil {
-			return nil, err
-		}
-	}
 
 	stateDir, err := daemon.StateDir()
 	if err != nil {
-		if ln != nil {
-			ln.Close()
-		}
 		return nil, err
 	}
 	sup := daemon.NewSupervisor(logPath)
@@ -307,9 +285,6 @@ func startSupervisedForeground(sel spinloop.Selection, spinloopPath string, engi
 	}()
 
 	if err := sup.Start(argv); err != nil {
-		if ln != nil {
-			ln.Close()
-		}
 		signal.Stop(sigCh)
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("%s not found — %s", argv[0], engine.installHint)
@@ -319,15 +294,6 @@ func startSupervisedForeground(sel spinloop.Selection, spinloopPath string, engi
 	// The engine started through the supervisor directly rather than through
 	// StartEngine, so the activity record is stamped here instead.
 	d.MarkActive()
-	// The foreground engine is the sole pre-existing instance exposed by
-	// serve --api. It cannot be created or replaced through the API.
-	d.RegisterForeground()
-	var srv *http.Server
-	if apiOn {
-		srv = &http.Server{Handler: d.Handler(token)}
-		logger.Info("control API listening", slog.String("api", ln.Addr().String()))
-		go srv.Serve(ln)
-	}
 	sampleCtx, stopSampling := context.WithCancel(context.Background())
 	go d.SampleActivity(sampleCtx)
 
@@ -335,14 +301,8 @@ func startSupervisedForeground(sel spinloop.Selection, spinloopPath string, engi
 		waitErr := sup.Wait()
 		stopSampling()
 		signal.Stop(sigCh)
-		// Graceful shutdown: a stop requested over the API lands here while
-		// its response is still in flight — let it finish rather than cutting
-		// the connection.
-		if srv != nil {
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			srv.Shutdown(shutdownCtx)
-			cancel()
-		}
+		// A stop requested by the view or a signal lands here while the
+		// supervisor is winding down.
 		if state, _, _ := sup.Status(); state == daemon.StateStopped {
 			// Stopped on request (signal or API) or exited cleanly: not an error.
 			return nil
@@ -350,19 +310,6 @@ func startSupervisedForeground(sel spinloop.Selection, spinloopPath string, engi
 		return waitErr
 	}
 	return &supervisedForeground{d: d, stop: stop, wait: wait}, nil
-}
-
-// runServeForegroundAPI is `spinloop serve --api` off the terminal: the
-// engine runs in the foreground with stdio forwarded as ever, with the
-// control API alongside it. Start over the API always fails — the engine is
-// foreground-managed and already running — and stop terminates it, after
-// which serve exits exactly as it does when the engine exits on its own.
-func runServeForegroundAPI(sel spinloop.Selection, spinloopPath string, engine serveEngine, argv []string, apiAddr string, logLevel string) error {
-	run, err := startSupervisedForeground(sel, spinloopPath, engine, argv, true, apiAddr, logLevel, "")
-	if err != nil {
-		return err
-	}
-	return run.wait()
 }
 
 // daemonAPIAddr resolves the daemon's listen address from its two flags.

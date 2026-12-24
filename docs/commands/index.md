@@ -13,6 +13,7 @@ help` the usage summary.
 | [`spinloop harness`](harness.md) | Configure the agent (add, remove, apply, unapply, show, export), launch it (open), and set the default (config) |
 | [`spinloop provider`](provider.md) | Work with the provider catalogue (list, init) |
 | [`spinloop serve`](serve.md) | Run the inference server for the model a `Spinloop` names |
+| [`spinloop model`](model.md) | Start, stop, inspect, and list daemon model instances and aliases |
 | [`spinloop daemon`](serve.md#the-control-api-api-and-spinloop-daemon) | Supervise an engine over the [control API](../http-api.md), so anything that can reach the machine can start, stop, and watch it |
 | [`spinloop up`](up.md) | Start the engine this directory holds: the fleet, or the `Spinloop`'s server |
 | [`spinloop fleet`](fleet.md) | Drive the engines on every machine you run: start, stop, deploy, route |

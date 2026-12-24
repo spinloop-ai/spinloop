@@ -506,13 +506,13 @@ func reportEngineLogTail(w io.Writer, logPath string) {
 // operator's q or the engine's own exit. An engine that died on its own also
 // gets its captured log's tail on stderr, since the view that showed it is
 // gone and those lines are the diagnosis.
-func runServeView(sel spinloop.Selection, spinloopPath string, engine serveEngine, argv []string, apiOn bool, apiAddr, logLevel string) error {
+func runServeView(sel spinloop.Selection, spinloopPath string, engine serveEngine, argv []string, logLevel string) error {
 	stateDir, err := daemon.StateDir()
 	if err != nil {
 		return err
 	}
 	logPath := filepath.Join(stateDir, "engine.log")
-	run, err := startSupervisedForeground(sel, spinloopPath, engine, argv, apiOn, apiAddr, logLevel, logPath)
+	run, err := startSupervisedForeground(sel, spinloopPath, engine, argv, logLevel, logPath)
 	if err != nil {
 		return err
 	}

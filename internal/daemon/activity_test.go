@@ -326,13 +326,13 @@ func TestStatusAPIReportsActivity(t *testing.T) {
 while true; do sleep 0.05; done`)
 	now := baseTime
 	d.Now = func() time.Time { return now }
-	d.RegisterForeground()
+	registerTestInstance(d, "engine-1")
 	srv := httptest.NewServer(d.Handler(""))
 	defer srv.Close()
 
 	status := func() map[string]any {
 		t.Helper()
-		resp, err := srv.Client().Get(srv.URL + "/v1/engines/" + ForegroundInstanceID)
+		resp, err := srv.Client().Get(srv.URL + "/v1/engines/engine-1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -371,9 +371,9 @@ while true; do sleep 0.05; done`)
 	d.Sup.Stop()
 }
 
-// TestMarkActiveExported covers the wrapper `spinloop serve --api` uses: it
-// starts its engine through the supervisor directly, so it stamps the activity
-// record itself rather than going through StartEngine.
+// TestMarkActiveExported covers the serve view, which starts its engine through
+// the supervisor directly and therefore stamps the activity record itself
+// rather than going through StartEngine.
 func TestMarkActiveExported(t *testing.T) {
 	d := testDaemon(t, "exit 0")
 	d.Now = func() time.Time { return baseTime }

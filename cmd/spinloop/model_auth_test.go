@@ -29,6 +29,9 @@ func TestModelTokenSources(t *testing.T) {
 		t.Fatalf("ambient token was used implicitly: %q, %v", token, err)
 	}
 
+	if _, err := modelToken("", "BAD-NAME"); err == nil {
+		t.Fatal("invalid token environment name was accepted")
+	}
 	if _, err := modelToken(file, "MODEL_DAEMON_TOKEN"); err == nil {
 		t.Fatal("conflicting token sources were accepted")
 	}
@@ -41,6 +44,22 @@ func TestModelTokenSources(t *testing.T) {
 	t.Setenv("MODEL_DAEMON_TOKEN", "")
 	if _, err := modelToken("", "MODEL_DAEMON_TOKEN"); err == nil {
 		t.Fatal("empty token environment variable was accepted")
+	}
+}
+
+func TestModelClientConfigReadsTokenFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "daemon-token")
+	if err := os.WriteFile(file, []byte("file-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := modelStopCmd()
+	if err := c.Flags().Set("daemon", "https://example.com"); err != nil {
+		t.Fatal(err)
+	}
+	resolve(c)
+	_, token, err := modelClientConfig(c, file, "")
+	if err != nil || token != "file-token" {
+		t.Fatalf("file token config = %q, %v", token, err)
 	}
 }
 

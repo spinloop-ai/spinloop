@@ -52,7 +52,7 @@ func runUp(args []string) error {
 		// and picking one node out of several would be a guess.
 		return runFleetDrive("start", cfg, len(args) == 0, args, "", fleetStartCall(cfg))
 	}
-	return runServe(args, false, false, "", "")
+	return runServe(args, false, "")
 }
 
 // upSlot is up's completion: the fleet's node names while a fleet file is in

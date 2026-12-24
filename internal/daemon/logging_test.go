@@ -245,7 +245,7 @@ func loggingDaemon(t *testing.T, buf *syncBuffer, level slog.Level) *Daemon {
 	d := testDaemon(t, "exit 0")
 	d.Logger = captureLogger(buf, level)
 	d.Sup.Logger = d.Logger
-	d.RegisterForeground()
+	registerTestInstance(d, "engine-1")
 	return d
 }
 
@@ -255,7 +255,7 @@ func TestRequestSummaryFields(t *testing.T) {
 	srv := httptest.NewServer(d.Handler("sekrit"))
 	defer srv.Close()
 
-	req, err := http.NewRequest("GET", srv.URL+"/v1/engines/foreground/logs?offset=0&limit=10", nil)
+	req, err := http.NewRequest("GET", srv.URL+"/v1/engines/engine-1/logs?offset=0&limit=10", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,10 +314,10 @@ func TestRequestSummaryGradesBySeverity(t *testing.T) {
 		resp.Body.Close()
 	}
 
-	do("GET", "/v1/engines/foreground", "sekrit")               // 200 -> DEBUG
-	do("GET", "/v1/engines/foreground", "")                     // 401 -> WARN, from outside the auth layer
-	do("GET", "/v1/nope", "sekrit")                             // 404 from the mux -> WARN
-	do("GET", "/v1/engines/foreground/logs?offset=x", "sekrit") // 400 bad input -> WARN
+	do("GET", "/v1/engines/engine-1", "sekrit")               // 200 -> DEBUG
+	do("GET", "/v1/engines/engine-1", "")                     // 401 -> WARN, from outside the auth layer
+	do("GET", "/v1/nope", "sekrit")                           // 404 from the mux -> WARN
+	do("GET", "/v1/engines/engine-1/logs?offset=x", "sekrit") // 400 bad input -> WARN
 
 	recs := requestRecords(parseRecords(t, buf.String()))
 	if len(recs) != 4 {
@@ -343,7 +343,7 @@ func TestRequestSummaryNeverCarriesTheToken(t *testing.T) {
 	srv := httptest.NewServer(d.Handler("sekrit"))
 	defer srv.Close()
 
-	req, err := http.NewRequest("GET", srv.URL+"/v1/engines/foreground", nil)
+	req, err := http.NewRequest("GET", srv.URL+"/v1/engines/engine-1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +413,7 @@ func TestRequestSummaryUsesTemplatesAndNeverLogsRawURIs(t *testing.T) {
 	defer srv.Close()
 
 	paths := []string{
-		"/v1/engines/foreground/logs?offset=0&token=canary-query",
+		"/v1/engines/engine-1/logs?offset=0&token=canary-query",
 		"/v1/engines/user:canary-path@example.com",
 		"/v1/start?engineApiKey=canary-start-query",
 		"/v1/not-a-route/https://user:canary-unmatched@example.com/Spinloop?token=canary-unmatched-query",
@@ -481,12 +481,14 @@ func TestRequestSummaryNeverCarriesABody(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	out := buf.String()
-	if strings.Contains(out, "not-in-the-log") {
-		t.Errorf("log carries the request body: %s", out)
-	}
-	if strings.Contains(out, "org/model") {
-		t.Errorf("log carries the request body: %s", out)
+	// Lifecycle records may legitimately name the requested model. Only the
+	// request summary is subject to the body-redaction assertion here.
+	for _, rec := range requestRecords(parseRecords(t, buf.String())) {
+		for _, value := range rec.fields {
+			if strings.Contains(value, "not-in-the-log") || strings.Contains(value, "org/model") {
+				t.Errorf("request summary carries the body: %v", rec.fields)
+			}
+		}
 	}
 }
 
@@ -505,7 +507,7 @@ func TestEveryRouteIsSummarised(t *testing.T) {
 			t.Fatalf("route pattern %q is not \"METHOD /path\"", route.Pattern)
 		}
 		requestPath := strings.NewReplacer(
-			"{instanceId}", ForegroundInstanceID,
+			"{instanceId}", "engine-1",
 			"{alias}", "friendly",
 		).Replace(path)
 		req, err := http.NewRequest(method, srv.URL+requestPath, strings.NewReader(""))
@@ -548,7 +550,7 @@ func TestSummariesAreSilencedAtWarnButFailuresAreNot(t *testing.T) {
 
 			// The fleet-poll case: many successful status reads, one bad token.
 			for range 5 {
-				req, _ := http.NewRequest("GET", srv.URL+"/v1/engines/foreground", nil)
+				req, _ := http.NewRequest("GET", srv.URL+"/v1/engines/engine-1", nil)
 				req.Header.Set("Authorization", "Bearer sekrit")
 				resp, err := srv.Client().Do(req)
 				if err != nil {
@@ -556,7 +558,7 @@ func TestSummariesAreSilencedAtWarnButFailuresAreNot(t *testing.T) {
 				}
 				resp.Body.Close()
 			}
-			resp, err := srv.Client().Get(srv.URL + "/v1/engines/foreground")
+			resp, err := srv.Client().Get(srv.URL + "/v1/engines/engine-1")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -579,7 +581,7 @@ func TestLoggingDoesNotChangeTheResponse(t *testing.T) {
 		t.Helper()
 		srv := httptest.NewServer(d.Handler(""))
 		defer srv.Close()
-		resp, err := srv.Client().Get(srv.URL + "/v1/engines/foreground")
+		resp, err := srv.Client().Get(srv.URL + "/v1/engines/engine-1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -595,6 +597,7 @@ func TestLoggingDoesNotChangeTheResponse(t *testing.T) {
 	// is the logger's doing rather than two temp directories'.
 	var buf syncBuffer
 	d := testDaemon(t, "exit 0")
+	registerTestInstance(d, "engine-1")
 	qStatus, qType, qBody := read(d)
 	d.Logger = captureLogger(&buf, slog.LevelDebug)
 	d.Sup.Logger = d.Logger
@@ -723,7 +726,7 @@ func TestServerErrorIsRecordedAtErrorSeverity(t *testing.T) {
 	srv := httptest.NewServer(d.Handler(""))
 	defer srv.Close()
 
-	resp, err := srv.Client().Get(srv.URL + "/v1/engines/foreground/logs")
+	resp, err := srv.Client().Get(srv.URL + "/v1/engines/engine-1/logs")
 	if err != nil {
 		t.Fatal(err)
 	}

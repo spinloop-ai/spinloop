@@ -44,7 +44,7 @@ type Supervisor struct {
 	// Grace is the SIGTERM-to-SIGKILL window; zero means DefaultGrace.
 	Grace time.Duration
 	// LogPath receives the engine's stdout+stderr. Empty forwards both to
-	// this process's own stdio — the foreground `serve --api` case.
+	// this process's own stdio — an off-terminal foreground serve.
 	LogPath string
 	// Logger receives the lifecycle records: started, stopped, exited. Nil
 	// discards. Note what this is not: the engine's own output, which goes to

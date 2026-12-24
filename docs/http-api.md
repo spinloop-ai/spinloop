@@ -1,18 +1,37 @@
 # HTTP Control API
 
-When running `spinloop daemon` (always) or `spinloop serve --api` (opt-in), a control API is exposed on `:4242` (or `--api-addr`; on the daemon, `--loopback` binds `127.0.0.1:4242`). It manages daemon engine instances through JSON requests.
+When running `spinloop daemon`, a control API is exposed on `:4242` (or `--api-addr`; `--loopback` binds `127.0.0.1:4242`). It manages daemon engine instances through JSON requests. Top-level `spinloop serve` remains foreground-only and does not expose this API.
 
 > **The machine-readable contract is [`openapi.yaml`](openapi.yaml)**. Use it for routes, authentication, request bodies, and response schemas. `internal/daemon/openapi_test.go` checks that contract against the handler and Go JSON types.
 
-All requests must include `Authorization: Bearer $SPINLOOP_API_TOKEN` when a token is configured. Under `spinloop daemon`, the token comes from `--api-token`, `--api-token-file`, or `SPINLOOP_API_TOKEN`; obtaining that token does not read a Spinloop or adjacent `.env`. Alias resolution separately uses the daemon-local Spinloop configuration described below. Under `serve --api`, the token comes from the environment, including the `.env` beside the Spinloop. A non-loopback listen without a token is refused; loopback may be tokenless. Remote alias routes additionally require bearer authentication.
+All requests must include `Authorization: Bearer $SPINLOOP_API_TOKEN` when a token is configured. The daemon token comes from `--api-token`, `--api-token-file`, or `SPINLOOP_API_TOKEN`; obtaining that token does not read a Spinloop or adjacent `.env`. Alias resolution separately uses the daemon-local Spinloop configuration described below. A non-loopback listen without a token is refused; loopback may be tokenless. Remote alias routes additionally require bearer authentication.
 
 Remote access to the alias routes requires HTTPS. TLS must be terminated at a reverse proxy or provided by a TLS listener; the daemon's plain HTTP listener must not be exposed directly to remote alias clients. Loopback HTTP remains available for local clients and for a reverse proxy that forwards to the daemon over loopback. For remote alias access, the proxy must terminate TLS and either forward the bearer token or, with a tokenless loopback daemon, enforce authentication itself. Other control API routes retain the `daemon-multi-engine` transport and authentication behaviour; optional daemon TLS is tracked in [spinloop#368](https://github.com/spinloop-ai/spinloop/issues/368).
 
-Under `spinloop daemon`, nothing runs until a start request asks. Stopping an engine never ends the daemon. Under `serve --api`, the one foreground engine is exposed as the stable instance ID `foreground`; API start is rejected because serve owns that engine, and stopping it ends serve.
+Under `spinloop daemon`, nothing runs until a start request asks. Stopping an engine never ends the daemon.
 
 ## Daemon-local aliases
 
 Alias routes resolve only aliases registered in the daemon's own Spinloop configuration. They do not read a client's working-directory Spinloop or a fleet file. Metadata is read-only and allow-listed: responses omit source URLs, raw `.env`/`ENV`/preset contents, serve arguments, and engine credentials. The examples assume `SPINLOOP_API_TOKEN` is set; omit the authorization header for a tokenless loopback daemon.
+
+### GET `/v1/aliases`
+
+Lists aliases from the daemon machine's own registry in deterministic alias-name order. The response is an `aliases` array, including an explicit empty array when no aliases are registered. Each entry uses the same allow-listed metadata as single-alias reads: `alias`, `sourceKind`, `provider`, `model`, and optional `servedName` and `contextSize`. Source contents, serve arguments, credentials, and credential-bearing URLs are omitted. If any alias cannot be resolved, the route returns a sanitised error and no partial list.
+
+```json
+{
+  "aliases": [
+    {
+      "alias": "friendly",
+      "sourceKind": "local",
+      "provider": "llamacpp",
+      "model": "org/model",
+      "servedName": "friendly",
+      "contextSize": 32768
+    }
+  ]
+}
+```
 
 ### GET `/v1/aliases/{alias}`
 
@@ -38,7 +57,7 @@ A successful response has this shape (optional fields are omitted when unknown):
 
 ### POST `/v1/aliases/{alias}/start`
 
-Resolves the alias, its daemon-local Spinloop, environment, and preset in one snapshot, then starts a new instance through the same instance manager as explicit start. The body is optional; when present it must be an empty JSON object. Deploy configs, credentials, unknown fields, arrays, `null`, and trailing JSON values return `400` before alias resolution or allocation. A successful response contains the new `instanceId`, initial `state`, and optional `runner`, `model`, `servedName`, and `contextSize` fields. Alias start uses that resolved daemon-local snapshot, including any resolved engine credential; it does not use the legacy stored deploy-config/key fallback. Use `POST /v1/start` for a complete explicit deploy config. Under `serve --api`, alias start returns `409` because the foreground engine is owned by serve.
+Resolves the alias, its daemon-local Spinloop, environment, and preset in one snapshot, then starts a new instance through the same instance manager as explicit start. The body is optional; when present it must be an empty JSON object. Deploy configs, credentials, unknown fields, arrays, `null`, and trailing JSON values return `400` before alias resolution or allocation. A successful response contains the new `instanceId`, initial `state`, and optional `runner`, `model`, `servedName`, and `contextSize` fields. Alias start uses that resolved daemon-local snapshot, including any resolved engine credential; it does not use the legacy stored deploy-config/key fallback. Use `POST /v1/start` for a complete explicit deploy config.
 
 ```sh
 curl -fsS -X POST http://127.0.0.1:4242/v1/aliases/friendly/start \

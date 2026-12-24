@@ -18,6 +18,15 @@ while true; do sleep 0.05; done`)
 	return d
 }
 
+// registerTestInstance gives route tests a daemon-owned instance without
+// starting an engine. It is test setup only, not a foreground API hook.
+func registerTestInstance(d *Daemon, id string) {
+	d.ensureInstances()
+	d.instanceMu.Lock()
+	d.instances[id] = &engineInstance{id: id, daemon: d}
+	d.instanceMu.Unlock()
+}
+
 func apiRequest(t *testing.T, srv *httptest.Server, method, path, body string) (int, map[string]any) {
 	t.Helper()
 	req, err := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
@@ -95,7 +104,7 @@ func TestMultiEngineAPIValidationAndInstances(t *testing.T) {
 	}
 }
 
-func TestRetiredRoutesAndForegroundStart(t *testing.T) {
+func TestRetiredRoutes(t *testing.T) {
 	d := multiEngineTestDaemon(t)
 	srv := httptest.NewServer(d.Handler(""))
 	defer srv.Close()
@@ -103,13 +112,5 @@ func TestRetiredRoutesAndForegroundStart(t *testing.T) {
 		if code, _ := apiRequest(t, srv, http.MethodGet, path, ""); code != http.StatusNotFound {
 			t.Errorf("retired %s = %d", path, code)
 		}
-	}
-
-	d.RegisterForeground()
-	if code, body := apiRequest(t, srv, http.MethodPost, "/v1/start", `{"runner":"llamacpp","modelId":"org/model"}`); code != http.StatusConflict || !strings.Contains(body["error"].(string), "foreground") {
-		t.Fatalf("foreground start = %d %v", code, body)
-	}
-	if code, body := apiRequest(t, srv, http.MethodGet, "/v1/engines/"+ForegroundInstanceID, ""); code != http.StatusOK || body["instanceId"] != ForegroundInstanceID {
-		t.Fatalf("foreground status = %d %v", code, body)
 	}
 }

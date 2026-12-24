@@ -275,26 +275,6 @@ func TestAliasStartRouteReturnsAllowListedInitialStatus(t *testing.T) {
 	}
 }
 
-func TestAliasStartForegroundConflictDoesNotResolve(t *testing.T) {
-	d := multiEngineTestDaemon(t)
-	d.RegisterForeground()
-	calls := 0
-	d.ResolveAlias = func(name string) (resolver.Snapshot, error) {
-		calls++
-		return aliasSnapshot(name), nil
-	}
-	srv := httptest.NewServer(d.Handler("sekrit"))
-	defer srv.Close()
-
-	code, _, raw := aliasRouteRequest(t, srv, http.MethodPost, "/v1/aliases/friendly/start", "sekrit", "{}")
-	if code != http.StatusConflict || !strings.Contains(raw, "foreground") {
-		t.Fatalf("foreground alias start = %d %s, want 409", code, raw)
-	}
-	if calls != 0 {
-		t.Fatalf("foreground alias start reached resolver %d times", calls)
-	}
-}
-
 func TestAliasRoutesRefuseRemotePlaintextBeforeResolution(t *testing.T) {
 	d := multiEngineTestDaemon(t)
 	calls := 0

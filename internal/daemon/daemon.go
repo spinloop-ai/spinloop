@@ -95,11 +95,10 @@ type Daemon struct {
 	endpoint    *EngineEndpoint
 
 	// Instance manager state is used by the control API. A per-engine Daemon
-	// has a nil instances map; the manager and its foreground wrapper have one.
+	// has a nil instances map; the manager has one.
 	instanceMu   sync.RWMutex
 	instances    map[string]*engineInstance
 	nextInstance uint64
-	foreground   bool
 	sampleCtx    context.Context
 	startMu      sync.Mutex
 }

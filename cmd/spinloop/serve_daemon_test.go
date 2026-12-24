@@ -168,32 +168,26 @@ func TestCmdServe_DaemonFlagRemoved(t *testing.T) {
 	})
 }
 
-// TestCmdServe_HasNoLoopbackFlag pins the shorthand's scope: the spec gives
-// --loopback to the daemon alone, so serve's API must still keep --api-addr
-// rather than growing a second bind source.
-func TestCmdServe_HasNoLoopbackFlag(t *testing.T) {
-	spinloopPath := writePresetSpinloop(t, "PROVIDER llamacpp\nPRESET ./preset.ini\nALIAS qwen\n")
-	captureStderr(t, func() {
-		if err := cmdServe([]string{"-a", "--loopback", spinloopPath}); err == nil ||
-			!strings.Contains(err.Error(), "unknown") {
-			t.Errorf("serve --loopback = %v, want unknown-flag error", err)
-		}
-		if err := cmdServe([]string{"-a", "-l", spinloopPath}); err == nil ||
-			!strings.Contains(err.Error(), "unknown") {
-			t.Errorf("serve -l = %v, want unknown-flag error", err)
-		}
-	})
-}
-
-func TestCmdServe_APIDryRunAddsMetricsFlag(t *testing.T) {
-	spinloopPath := writePresetSpinloop(t, "PROVIDER llamacpp\nPRESET ./preset.ini\nALIAS qwen\n")
-	out := captureStdout(t, func() {
-		if err := cmdServe([]string{"-a", "--dry-run", spinloopPath}); err != nil {
-			t.Error(err)
-		}
-	})
-	if !strings.Contains(out, "--metrics") {
-		t.Errorf("api dry run missing --metrics:\n%s", out)
+func TestCmdServe_APIFlagsAreUnknown(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+	}{
+		{name: "short API", args: []string{"-a"}},
+		{name: "long API", args: []string{"--api"}},
+		{name: "API address", args: []string{"--api-addr", "127.0.0.1:0"}},
+		{name: "short loopback", args: []string{"-l"}},
+		{name: "long loopback", args: []string{"--loopback"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			spinloopPath := writePresetSpinloop(t, "PROVIDER llamacpp\nPRESET ./preset.ini\nALIAS qwen\n")
+			captureStderr(t, func() {
+				err := cmdServe(append(tt.args, spinloopPath))
+				if err == nil || !strings.Contains(err.Error(), "unknown") {
+					t.Errorf("serve %v = %v, want unknown-flag error", tt.args, err)
+				}
+			})
+		})
 	}
 }
 
@@ -808,90 +802,6 @@ func TestCmdServe_ViewRunMissingBinaryFailsAroundNoView(t *testing.T) {
 	}
 }
 
-// TestCmdServe_SupervisedRunRefusesAnInsecureListen covers the control API's
-// listen guard on the supervised path: a non-loopback address without a token
-// is refused before the engine starts — nothing listens, nothing runs.
-func TestCmdServe_SupervisedRunRefusesAnInsecureListen(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv(daemon.TokenEnvVar, "")
-	argsFile := filepath.Join(t.TempDir(), "args")
-	stubEngineView(t, argsFile, "'engine up'", "exit 0")
-
-	dir := t.TempDir()
-	spinloopPath := filepath.Join(dir, "Spinloop")
-	mustWrite(t, spinloopPath, "PROVIDER llamacpp\nMODEL org/model:Q4_K_M\n")
-
-	err := cmdServe([]string{"-a", "--api-addr", "0.0.0.0:0", spinloopPath})
-	if err == nil {
-		t.Fatal("a non-loopback listen without a token must be refused")
-	}
-	if !strings.Contains(err.Error(), "refusing to serve the control API on non-loopback") {
-		t.Errorf("the refusal must name what it refuses and the fix: %v", err)
-	}
-	if _, statErr := os.Stat(argsFile); !os.IsNotExist(statErr) {
-		t.Error("the engine must not start when the listen is refused")
-	}
-}
-
-// TestCmdServe_ViewRunAPILogServesTheCapture covers serve --api under the
-// view: the control API listens beside the run, and its log endpoint serves
-// the captured engine log rather than reporting the log missing.
-func TestCmdServe_ViewRunAPILogServesTheCapture(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv(daemon.TokenEnvVar, "tok")
-	argsFile := filepath.Join(t.TempDir(), "args")
-	stubEngineView(t, argsFile, "'boot line'", "")
-	fakeTerminal(t)
-	fakeViewProgram(t)
-	dir := t.TempDir()
-	spinloopPath := filepath.Join(dir, "Spinloop")
-	mustWrite(t, spinloopPath, "PROVIDER llamacpp\nMODEL org/model:Q4_K_M\n")
-
-	waitAddr := apiAddrFromStderr(t)
-	done := make(chan error, 1)
-	go func() {
-		var serveErr error
-		captureStdout(t, func() {
-			serveErr = cmdServe([]string{"-a", "--api-addr", "127.0.0.1:0", spinloopPath})
-		})
-		done <- serveErr
-	}()
-	base := "http://" + waitAddr()
-
-	// The engine's output reaches the log the API serves, not its stdio.
-	deadline := time.Now().Add(10 * time.Second)
-	var code int
-	var body map[string]any
-	for {
-		code, body = apiDo(t, "GET", base+"/v1/engines/foreground/logs", "tok", "")
-		content, _ := body["content"].(string)
-		if code == 200 && strings.Contains(content, "boot line") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the log endpoint never carried the engine's output: %d %v", code, body)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	// Stop over the API; the stop on request exits serve as success.
-	if code, body := apiDo(t, "POST", base+"/v1/stop", "tok", `{"all":true}`); code != 200 || body["state"] != "stopped" {
-		t.Fatalf("stop = %d %v", code, body)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("serve exited with %v after an API stop", err)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("serve did not exit after the foreground engine stopped")
-	}
-}
-
-// TestCmdServe_ForegroundAPIStopExitsServe covers the non-terminal --api run
-// against the same shared construction: the engine runs in the foreground
-// with stdio forwarded, the API listens beside it, and a stop over the API
-// exits serve as success.
 // TestCmdServe_OffTerminalCapturesNothing covers the other side of the gate:
 // off the terminal the run forwards the engine's output to serve's stdio and
 // writes no engine log file — the capture is the view's own.
@@ -912,42 +822,6 @@ func TestCmdServe_OffTerminalCapturesNothing(t *testing.T) {
 	})
 	if _, err := os.Stat(filepath.Join(stateDir, "engine.log")); !os.IsNotExist(err) {
 		t.Errorf("a run off the terminal must write no engine log (stat = %v)", err)
-	}
-}
-
-func TestCmdServe_ForegroundAPIStopExitsServe(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv(daemon.TokenEnvVar, "tok")
-	argsFile := filepath.Join(t.TempDir(), "args")
-	stubEngineDaemon(t, argsFile)
-	dir := t.TempDir()
-	spinloopPath := filepath.Join(dir, "Spinloop")
-	mustWrite(t, spinloopPath, "PROVIDER llamacpp\nMODEL org/model:Q4_K_M\n")
-
-	waitAddr := apiAddrFromStderr(t)
-	done := make(chan error, 1)
-	go func() { done <- cmdServe([]string{"-a", "--api-addr", "127.0.0.1:0", spinloopPath}) }()
-	base := "http://" + waitAddr()
-
-	code, body := apiDo(t, "GET", base+"/v1/engines/foreground", "tok", "")
-	if code != 200 || body["state"] != "running" {
-		t.Fatalf("status = %d %v", code, body)
-	}
-	// The engine is foreground-managed: start cannot replace it.
-	if code, _ := apiDo(t, "POST", base+"/v1/start", "tok", `{"runner":"llamacpp","modelId":"org/model"}`); code != http.StatusConflict {
-		t.Fatalf("start over foreground = %d, want 409", code)
-	}
-	// Stop terminates the engine and serve exits cleanly.
-	if code, body := apiDo(t, "POST", base+"/v1/stop", "tok", `{"all":true}`); code != 200 || body["state"] != "stopped" {
-		t.Fatalf("stop = %d %v", code, body)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("serve exited with %v after API stop", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("serve did not exit after the foreground engine stopped")
 	}
 }
 
@@ -1752,7 +1626,7 @@ func TestStartSupervisedForeground_BadContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = startSupervisedForeground(sel, spinloopPath, engine, []string{"llama-server"}, false, "", "", "")
+	_, err = startSupervisedForeground(sel, spinloopPath, engine, []string{"llama-server"}, "", "")
 	if err == nil {
 		t.Fatal("expected an error for an unparseable CONTEXT")
 	}

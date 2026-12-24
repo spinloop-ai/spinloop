@@ -112,6 +112,19 @@ func TestModelStartRequestEngineKeyEnvironment(t *testing.T) {
 	}
 }
 
+func TestValidModelEnvName(t *testing.T) {
+	for _, name := range []string{"VALID", "_PRIVATE", "A1"} {
+		if !validModelEnvName(name) {
+			t.Errorf("valid environment name %q was rejected", name)
+		}
+	}
+	for _, name := range []string{"", "1BAD", "BAD-NAME", "BAD NAME"} {
+		if validModelEnvName(name) {
+			t.Errorf("invalid environment name %q was accepted", name)
+		}
+	}
+}
+
 func TestModelStartRequestDoesNotReadSourceFiles(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)

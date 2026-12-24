@@ -156,6 +156,32 @@ func TestModelStopRejectsInvalidTargets(t *testing.T) {
 	}
 }
 
+type modelFailingWriter struct{}
+
+func (modelFailingWriter) Write([]byte) (int, error) {
+	return 0, fmt.Errorf("write failed")
+}
+
+func TestWriteModelResultAddsNewline(t *testing.T) {
+	c := modelStatusCmd()
+	var out bytes.Buffer
+	c.SetOut(&out)
+	if err := writeModelResult(c, []byte(`{"ok":true}`)); err != nil {
+		t.Fatalf("writeModelResult: %v", err)
+	}
+	if out.String() != "{\"ok\":true}\n" {
+		t.Errorf("output = %q", out.String())
+	}
+}
+
+func TestWriteModelResultReportsWriteError(t *testing.T) {
+	c := modelStatusCmd()
+	c.SetOut(modelFailingWriter{})
+	if err := writeModelResult(c, []byte(`{}`)); err == nil {
+		t.Fatal("write error was ignored")
+	}
+}
+
 func TestModelRequestErrorUncertain(t *testing.T) {
 	err := modelRequestError(context.DeadlineExceeded)
 	if err == nil || !strings.Contains(err.Error(), "outcome is uncertain") {

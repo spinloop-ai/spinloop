@@ -12,10 +12,9 @@ import (
 	"strings"
 )
 
-// TokenEnvVar names the environment variable carrying the control API's
-// bearer token. It is read from the environment — reached by the Spinloop's
-// adjacent .env — never from a flag, so the secret stays off the command line
-// and out of the process table.
+// TokenEnvVar names the environment variable carrying the daemon control API's
+// bearer token. The daemon reads it from its service environment, never from a
+// client Spinloop or an adjacent .env.
 const TokenEnvVar = "SPINLOOP_API_TOKEN"
 
 // DefaultAPIPort is the control API's port. A fleet client reaching a node
@@ -214,7 +213,7 @@ func (d *Daemon) handleStart(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		statusCode := http.StatusBadRequest
 		message := err.Error()
-		if d.isForeground() || strings.Contains(strings.ToLower(message), "already running") || strings.Contains(strings.ToLower(message), "foreground engine") {
+		if strings.Contains(strings.ToLower(message), "already running") {
 			statusCode = http.StatusConflict
 		}
 		writeError(w, statusCode, fmt.Errorf("%s", message))

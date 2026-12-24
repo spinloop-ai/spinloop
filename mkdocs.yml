@@ -79,6 +79,7 @@ nav:
       - spinloop harness: commands/harness.md
       - spinloop provider: commands/provider.md
       - spinloop serve: commands/serve.md
+      - spinloop model: commands/model.md
       - spinloop up: commands/up.md
       - spinloop hf: commands/hf.md
       - spinloop alias: commands/alias.md

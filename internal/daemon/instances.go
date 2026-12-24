@@ -13,16 +13,11 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/metrics"
 )
 
-// ForegroundInstanceID is the stable ID used for the one engine owned by
-// `spinloop serve --api`.
-const ForegroundInstanceID = "foreground"
-
 // engineInstance is one daemon-owned engine and all of its observation state.
 type engineInstance struct {
-	id         string
-	daemon     *Daemon
-	configKey  string
-	foreground bool
+	id        string
+	daemon    *Daemon
+	configKey string
 }
 
 // EngineListResponse is the list endpoint's envelope. Instances are sorted by
@@ -59,24 +54,6 @@ func (d *Daemon) instance(id string) (*engineInstance, bool) {
 	defer d.instanceMu.RUnlock()
 	inst, ok := d.instances[id]
 	return inst, ok
-}
-
-// RegisterForeground exposes an already-running foreground supervisor as one
-// instance. It is called only by serve --api after sup.Start succeeds.
-func (d *Daemon) RegisterForeground() {
-	d.ensureInstances()
-	d.instanceMu.Lock()
-	d.foreground = true
-	d.instances[ForegroundInstanceID] = &engineInstance{
-		id: ForegroundInstanceID, daemon: d, foreground: true,
-	}
-	d.instanceMu.Unlock()
-}
-
-func (d *Daemon) isForeground() bool {
-	d.instanceMu.RLock()
-	defer d.instanceMu.RUnlock()
-	return d.foreground
 }
 
 // ListInstances returns independent status snapshots in deterministic order.
@@ -202,9 +179,6 @@ func (d *Daemon) StartInstance(req StartRequest) (StatusResponse, error) {
 	// instance to exist, then stops it instead of returning a no-op.
 	d.startMu.Lock()
 	defer d.startMu.Unlock()
-	if d.isForeground() {
-		return StatusResponse{}, fmt.Errorf("the foreground engine is managed by spinloop serve; API start is not allowed")
-	}
 	if strings.TrimSpace(req.DeployConfig.Runner) == "" {
 		return StatusResponse{}, fmt.Errorf("deploy config requires a runner")
 	}
@@ -237,7 +211,7 @@ func (d *Daemon) StartInstance(req StartRequest) (StatusResponse, error) {
 	d.ensureInstances()
 	d.instanceMu.RLock()
 	for _, inst := range d.instances {
-		if inst.configKey == key && !inst.foreground {
+		if inst.configKey == key {
 			state, _, _ := inst.daemon.Sup.Status()
 			if state == StateRunning {
 				d.instanceMu.RUnlock()

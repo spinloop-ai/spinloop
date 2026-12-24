@@ -137,10 +137,6 @@ func (d *Daemon) handleAliasStart(w http.ResponseWriter, r *http.Request) {
 			"alias start request must be empty or an empty JSON object; deploy configs and credentials are not accepted"))
 		return
 	}
-	if d.isForeground() {
-		writeAliasStartError(w, d, nil)
-		return
-	}
 	snapshot, err := d.resolveAlias(name)
 	if err != nil {
 		writeAliasResolutionError(w, name, err)
@@ -370,12 +366,7 @@ func writeAliasResolutionError(w http.ResponseWriter, name string, err error) {
 	}
 }
 
-func writeAliasStartError(w http.ResponseWriter, d *Daemon, _ error) {
-	if d.isForeground() {
-		writeError(w, http.StatusConflict, fmt.Errorf(
-			"alias start is not allowed while spinloop serve owns the foreground engine"))
-		return
-	}
+func writeAliasStartError(w http.ResponseWriter, _ *Daemon, _ error) {
 	// StartInstance errors can include engine arguments or local paths. Keep
 	// alias diagnostics sanitised; the explicit /v1/start route retains its
 	// existing error behaviour.
