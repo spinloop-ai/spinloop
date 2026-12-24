@@ -372,46 +372,114 @@ func (b *dynamoBacklog) Load() ([]Item, error) {
 }
 
 func (b *dynamoBacklog) PutAll(items []fileItem) error {
+	return b.putAll(items, nil)
+}
+
+// PutAllWithReadds is PutAll with an explicit set of ids being added again.
+// Only those ids may clear a removal tombstone; an ordinary stale write must
+// never resurrect an item removed through the hosted API.
+func (b *dynamoBacklog) PutAllWithReadds(items []fileItem, readds map[string]bool) error {
+	return b.putAll(items, readds)
+}
+
+func (b *dynamoBacklog) putAll(items []fileItem, readds map[string]bool) error {
 	ctx := context.Background()
 	have, err := b.rows(ctx)
 	if err != nil {
 		return err
 	}
+	current := make(map[string]map[string]types.AttributeValue, len(have))
+	for _, row := range have {
+		current[attrStr(row, "id")] = row
+	}
 	keep := map[string]bool{}
 	now := stampClock()
-	for i, f := range items {
-		keep[f.ID] = true
-		attrs := map[string]types.AttributeValue{
-			"id":           sAttr(f.ID),
-			"instructions": sAttr(f.Instructions),
-			"dir":          sAttr(f.Dir),
-			"pos":          nAttr(int64(i)),
-			"priority":     nAttr(int64(derefInt(f.Priority))),
-			"updatedAt":    sAttr(now),
-		}
-		if f.Workflow != "" {
-			attrs["workflow"] = sAttr(f.Workflow)
-		}
-		if f.Model != "" {
-			attrs["model"] = sAttr(f.Model)
-		}
-		if len(f.Tags) > 0 {
-			attrs["tags"] = &types.AttributeValueMemberSS{Value: f.Tags}
-		}
-		if err := b.w.tbl.put(ctx, b.w.ns, dynamoRowItem+f.ID, attrs); err != nil {
+	attrsFor := func(i int, f fileItem) map[string]types.AttributeValue {
+		return durableItemAttrs(f, i, now)
+	}
+	tx, transactional := b.w.tbl.(dynamoTransactor)
+	if transactional {
+		removalRows, err := b.w.tbl.queryPrefix(ctx, b.w.ns, dynamoRowRemoval)
+		if err != nil {
 			return err
 		}
-	}
-	for _, r := range have {
-		if id := attrStr(r, "id"); !keep[id] {
-			if err := b.w.tbl.del(ctx, b.w.ns, dynamoRowItem+id); err != nil {
+		removals := make(map[string]map[string]types.AttributeValue, len(removalRows))
+		for _, row := range removalRows {
+			removals[attrStr(row, "id")] = row
+		}
+		writes := make([]durableWrite, 0, len(items)+len(have)*2)
+		for i, f := range items {
+			keep[f.ID] = true
+			row := current[f.ID]
+			var write durableWrite
+			if row != nil {
+				write = durablePutWrite(dynamoRowItem+f.ID, attrsFor(i, f), row, true)
+			} else {
+				condition, names, values := durablePutIfAbsent()
+				write = durableWrite{kind: dynamoRowItem + f.ID, attrs: attrsFor(i, f), condition: condition, names: names, values: values}
+			}
+			writes = append(writes, write)
+			if readds[f.ID] {
+				removal := removals[f.ID]
+				if removal != nil {
+					writes = append(writes, durableDeleteWrite(dynamoRowRemoval+f.ID, removal, true))
+				} else {
+					condition, names, _ := durablePutIfAbsent()
+					writes = append(writes, durableWrite{delete: true, kind: dynamoRowRemoval + f.ID, condition: condition, names: names})
+				}
+			} else {
+				writes = append(writes, durableRemovalGuard(f.ID))
+			}
+		}
+		for _, row := range have {
+			id := attrStr(row, "id")
+			if keep[id] {
+				continue
+			}
+			writes = append(writes, durableDeleteWrite(dynamoRowItem+id, row, true))
+			condition, names, values := durablePutIfAbsent()
+			writes = append(writes, durableWrite{
+				kind: dynamoRowRemoval + id,
+				attrs: map[string]types.AttributeValue{
+					"id": sAttr(id), "removedAt": sAttr(now), "updatedAt": sAttr(now),
+					"itemUpdatedAt": sAttr(attrStr(row, "updatedAt")),
+				},
+				condition: condition, names: names, values: values,
+			})
+		}
+		if err := tx.transact(ctx, b.w.ns, writes); err != nil {
+			return durableConditionalConflict(err)
+		}
+	} else {
+		// Lightweight table fakes may not implement transactions. Production
+		// DynamoDB always takes the transactional path above.
+		for i, f := range items {
+			keep[f.ID] = true
+			if err := b.w.tbl.put(ctx, b.w.ns, dynamoRowItem+f.ID, attrsFor(i, f)); err != nil {
 				return err
 			}
 		}
+		for _, row := range have {
+			if id := attrStr(row, "id"); !keep[id] {
+				if err := b.w.tbl.del(ctx, b.w.ns, dynamoRowItem+id); err != nil {
+					return err
+				}
+				if err := b.w.tbl.put(ctx, b.w.ns, dynamoRowRemoval+id, map[string]types.AttributeValue{
+					"id": sAttr(id), "removedAt": sAttr(now), "updatedAt": sAttr(now),
+					"itemUpdatedAt": sAttr(attrStr(row, "updatedAt")),
+				}); err != nil {
+					return err
+				}
+			}
+		}
+		for id := range readds {
+			if readds[id] {
+				if err := b.w.tbl.del(ctx, b.w.ns, dynamoRowRemoval+id); err != nil {
+					return err
+				}
+			}
+		}
 	}
-	// The rows we just wrote are the backlog the next Changed compares
-	// against: the fingerprint refreshes so the run's pass does not
-	// re-read its own write.
 	fresh, err := b.rows(ctx)
 	if err != nil {
 		return err
@@ -462,7 +530,8 @@ type dynamoStore struct {
 	scratch string
 	mirror  logObjectStore // nil where the logs stand only in scratch
 
-	holder string
+	holder   string
+	attempts *DynamoAttemptStore
 
 	mu     sync.Mutex
 	synced map[string]string // scratch path -> size@modtime the last Sync pushed
@@ -486,6 +555,10 @@ func (s *dynamoStore) StepLogPath(id, step string) string {
 	return filepath.Join(s.scratch, id, step+".log")
 }
 
+// AttemptStore returns the durable asynchronous attempt boundary. The store
+// owns no separate in-memory attempt view: every call goes to the table.
+func (s *dynamoStore) AttemptStore() AttemptStore { return s.attempts }
+
 func (s *dynamoStore) Load() (map[string]ItemState, error) {
 	rows, err := s.w.tbl.queryPrefix(context.Background(), s.w.ns, dynamoRowState)
 	if err != nil {
@@ -496,6 +569,12 @@ func (s *dynamoStore) Load() (map[string]ItemState, error) {
 		var st ItemState
 		if err := json.Unmarshal([]byte(attrStr(r, "doc")), &st); err != nil {
 			return nil, fmt.Errorf("the record for item %q in namespace %q is not a record: %v", attrStr(r, "id"), s.w.ns, err)
+		}
+		if st.AttemptID == "" {
+			st.AttemptID = attrStr(r, "attemptId")
+		}
+		if st.ClaimID == "" {
+			st.ClaimID = attrStr(r, "claimId")
 		}
 		out[attrStr(r, "id")] = st
 	}
@@ -511,26 +590,140 @@ func (s *dynamoStore) Save(items map[string]ItemState) error {
 	if err != nil {
 		return err
 	}
+	current := make(map[string]map[string]types.AttributeValue, len(have))
+	for _, row := range have {
+		current[attrStr(row, "id")] = row
+	}
+	now := stampClock()
+	attrsFor := func(id string, st ItemState) (map[string]types.AttributeValue, error) {
+		return durableStateAttrsForAttempt(id, st, now, st.AttemptID)
+	}
+	canWrite := func(id string, st ItemState, row map[string]types.AttributeValue) (bool, error) {
+		if s.attempts == nil {
+			return true, nil
+		}
+		currentAttempt := attrStr(row, "attemptId")
+		if st.State == StateRunning && currentAttempt != "" {
+			if st.AttemptID != "" && st.AttemptID != currentAttempt {
+				return false, nil
+			}
+			_, found, err := s.w.tbl.get(ctx, s.w.ns, dynamoRowAttempt+currentAttempt)
+			if err != nil {
+				return false, err
+			}
+			if found {
+				// The API owns this record after the claim. In particular, an
+				// older running snapshot must not overwrite its completion.
+				return false, nil
+			}
+		}
+		if row == nil && st.AttemptID != "" {
+			// Do not recreate an asynchronous record after a retry or removal
+			// deleted it; only BeginAttempt may create that identity.
+			return false, nil
+		}
+		if row != nil && currentAttempt != "" && st.AttemptID != "" && currentAttempt != st.AttemptID {
+			return false, nil
+		}
+		return true, nil
+	}
+	tx, transactional := s.w.tbl.(dynamoTransactor)
+	if !transactional {
+		for id, st := range items {
+			allowed, err := canWrite(id, st, current[id])
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				continue
+			}
+			attrs, err := attrsFor(id, st)
+			if err != nil {
+				return err
+			}
+			if err := s.w.tbl.put(ctx, s.w.ns, dynamoRowState+id, attrs); err != nil {
+				return err
+			}
+		}
+		for _, row := range have {
+			id := attrStr(row, "id")
+			if id == "" {
+				continue
+			}
+			if _, ok := items[id]; ok {
+				continue
+			}
+			if s.attempts != nil && attrStr(row, "attemptId") != "" {
+				attempt, found, err := s.w.tbl.get(ctx, s.w.ns, dynamoRowAttempt+attrStr(row, "attemptId"))
+				if err != nil {
+					return err
+				}
+				if found {
+					var record AttemptRecord
+					if json.Unmarshal([]byte(attrStr(attempt, "doc")), &record) == nil && record.Status == AttemptStatusActive {
+						continue
+					}
+				}
+			}
+			if err := s.w.tbl.del(ctx, s.w.ns, dynamoRowState+id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	writes := make([]durableWrite, 0, len(items)+len(have))
 	for id, st := range items {
-		doc, err := json.Marshal(st)
+		row := current[id]
+		allowed, err := canWrite(id, st, row)
+		if err != nil || !allowed {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		attrs, err := attrsFor(id, st)
 		if err != nil {
 			return err
 		}
-		if err := s.w.tbl.put(ctx, s.w.ns, dynamoRowState+id, map[string]types.AttributeValue{
-			"id":        sAttr(id),
-			"doc":       sAttr(string(doc)),
-			"updatedAt": sAttr(stampClock()),
-		}); err != nil {
-			return err
+		var write durableWrite
+		if row != nil {
+			write = durablePutWrite(dynamoRowState+id, attrs, row, true)
+		} else {
+			condition, names, values := durablePutIfAbsent()
+			write = durableWrite{kind: dynamoRowState + id, attrs: attrs, condition: condition, names: names, values: values}
 		}
+		durableAttemptCondition(&write, attrStr(row, "attemptId"))
+		writes = append(writes, write, durableRemovalGuard(id))
 	}
-	for _, r := range have {
-		if id := attrStr(r, "id"); id != "" {
-			if _, ok := items[id]; !ok {
-				if err := s.w.tbl.del(ctx, s.w.ns, dynamoRowState+id); err != nil {
-					return err
+	for _, row := range have {
+		id := attrStr(row, "id")
+		if id == "" {
+			continue
+		}
+		if _, ok := items[id]; ok {
+			continue
+		}
+		currentAttempt := attrStr(row, "attemptId")
+		if s.attempts != nil && currentAttempt != "" {
+			attempt, found, err := s.w.tbl.get(ctx, s.w.ns, dynamoRowAttempt+currentAttempt)
+			if err != nil {
+				return err
+			}
+			if found {
+				var record AttemptRecord
+				if json.Unmarshal([]byte(attrStr(attempt, "doc")), &record) == nil && record.Status == AttemptStatusActive {
+					continue
 				}
 			}
+		}
+		write := durableDeleteWrite(dynamoRowState+id, row, true)
+		durableAttemptCondition(&write, currentAttempt)
+		writes = append(writes, write)
+	}
+	if len(writes) > 0 {
+		if err := tx.transact(ctx, s.w.ns, writes); err != nil {
+			return durableConditionalConflict(err)
 		}
 	}
 	return nil
@@ -706,7 +899,8 @@ func openDynamoState(ctx context.Context, itemsPath string, cfg *StateConfig) (*
 		}
 	}
 
-	store := &dynamoStore{w: w, scratch: scratch, mirror: mirror, holder: holder, synced: map[string]string{}}
+	attempts := NewDynamoAttemptStore(tbl, cfg.Namespace, mirror, nil)
+	store := &dynamoStore{w: w, scratch: scratch, mirror: mirror, holder: holder, attempts: attempts, synced: map[string]string{}}
 	if err := recoverStore(store); err != nil {
 		store.Close()
 		return nil, err

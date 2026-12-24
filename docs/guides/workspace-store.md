@@ -45,7 +45,7 @@ clean end, or the reason the attempt stored nothing.
 | Store | Where the files live | Needs |
 | --- | --- | --- |
 | `local` (the default) | `workspace-store/` beside the scratch, on the factory host | nothing |
-| `s3` | one snapshot per item at `<prefix>/items/<item-id>.tar.gz` in your bucket | a bucket, and AWS credentials on the factory host (`AWS_REGION` pins the region the bucket lives in) |
+| `s3` | one snapshot per item at `<prefix>/items/<item-id>.tar.gz` in your bucket | a bucket, and AWS credentials on the factory host and, for `agentcore`, its runtime execution role (`AWS_REGION` pins the region the bucket lives in) |
 
 ```yaml
 # factory.yaml
@@ -60,12 +60,14 @@ workspace:
 
 `local` is right when the factory host *is* where work happens — the bare
 and docker backends. `s3` is mandatory under
-[`--dispatch agentcore`](../commands/factory.md#where-an-items-agent-runs-dispatch):
-the agent runs on a session microVM that cannot see the factory's disk,
-and the combination is refused at startup rather than silently losing
-files. It is also simply the right choice for a backlog you want to be
-durable beyond one machine: the bucket keeps a snapshot per item, and if
-you turn on versioning, every step boundary becomes a restore point.
+[`--dispatch agentcore`](../commands/factory.md#where-an-items-agent-runs-dispatch)
+and for hosted `fargate`: neither the custom Runtime V2 agent nor a hosted
+Fargate task can use the factory host's local store, and the combination is
+refused at startup rather than silently losing files. The custom runtime's
+execution role has scoped S3 access to the workspace objects. It is
+also simply the right choice for a backlog you want to be durable beyond one
+machine: the bucket keeps a snapshot per item, and if you turn on versioning,
+every step boundary becomes a restore point.
 
 The snapshot omits `node_modules` and `.venv` by default — installed
 trees are not state, and the next attempt installs what it needs — while
@@ -78,17 +80,18 @@ own job:
 
 | Identity | Touches it | Needs |
 | --- | --- | --- |
-| `spinloop runtime deploy` | checks the bucket stands; creates it only where `create-if-not-exists: true` | `s3:ListBucket` (the check), plus `s3:CreateBucket` to honour the option |
-| `spinloop factory` | reads and writes item snapshots | `s3:GetObject` and `s3:PutObject` on `<prefix>/*` — nothing else |
-| the AgentCore execution role | nothing | nothing — sessions transfer through presigned URLs signed by the factory's own identity |
+| `spinloop runtime deploy` | checks the bucket and workspace access; creates the bucket only where `create-if-not-exists: true` | the bucket/workspace checks, plus `s3:CreateBucket` to honour the option |
+| `spinloop factory` | reads and writes item snapshots and mirrors durable logs | `s3:GetObject` and `s3:PutObject` on the relevant prefixes |
+| the custom AgentCore runtime execution role | reads and writes workspace snapshots and writes transcript, result and log objects; calls the factory completion API | scoped S3 access to those objects and factory API access — no direct DynamoDB state-table permission |
 
 **Creation is the deploy's, alone.** The factory never creates a
 bucket; `create-if-not-exists` is its permission *alone*, and a
 backlog that finds its bucket missing fails rather than quietly
-provisioning cloud resources. The deploy asks once, before any IAM
-secrets or harnesses exist, so a refusal costs nothing; a created
+provisioning cloud resources. The deploy asks once, before runtime
+resources or credentials are created, so a refusal costs nothing; a created
 bucket is narrated with the versioning hint, and versioning stays the
-operator's choice.
+operator's choice. Custom runtime deployment validates the configured
+workspace before provisioning its resources.
 
 **The factory's check is the work item's, not more.** At startup —
 before admitting an item — it proves the bucket stands and that its
@@ -157,18 +160,17 @@ silently:
 - **docker** — the container mounts the scratch exactly as always and
   never sees the store; the sync-back is the factory host's, run only
   after the container exits clean.
-- **agentcore** — the session moves its own files. Before the invoke, a
-  command runs *in the session* (`InvokeAgentRuntimeCommand`) that
-  fetches the snapshot from a presigned URL and unpacks it into
-  `/workspace/<item-id>`; after a clean turn, one more command packs the
-  directory and uploads it. Both ride short-lived presigned URLs — the
-  execution role is asked for nothing, no mounts, no AWS CLI in the
-  image, no VPC plumbing. The step's prompt names the directory, and the
-  deployed harness's system prompt carries the contract that tells the
-  agent to work there ([`runtime deploy`](../commands/runtime.md)).
+- **agentcore** — the custom AgentCore Runtime V2 agent owns the workspace
+  contract. Its execution role has scoped S3 access to the item snapshot and
+  to transcript, result and log objects, and the runtime reports completion
+  through the authenticated factory API. The runtime has no direct DynamoDB
+  state-table access. Mirror-in and sync-back follow the same clean-attempt
+  rules as the other backends: a failed, aborted or interrupted attempt stores
+  nothing, and a sync failure fails the step rather than losing the last good
+  snapshot. There is no managed harness prompt or invocation flow.
 
-Presigned URLs are credentials while they live: they are masked out of
-every log line and error message, on every backend.
+Where a backend uses presigned URLs, they are credentials while they live:
+they are masked out of every log line and error message.
 
 ## When a sync fails
 
@@ -198,6 +200,6 @@ exchange for never silently losing an item's output.
   per-backend startup semantics
 - [Working a backlog](work-items.md) — items as self-contained jobs
 - [Workflows](workflows.md) — the store as the handoff between steps
-- [`spinloop runtime`](../commands/runtime.md) — the prompt contract and
-  the `runtime init` scaffold, which carries the store from the first
-  draft of your factory.yaml
+- [`spinloop runtime`](../commands/runtime.md) — the custom Runtime V2
+  scaffold and deployment, which carry the store from the first draft of your
+  factory.yaml

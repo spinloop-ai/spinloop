@@ -58,11 +58,13 @@ type FactoryConfig struct {
 	// deploy` deploys into — the way dispatch-image configures the docker
 	// backend. An explicit --dispatch-agentcore-project flag wins over it.
 	DispatchAgentcoreProject string `yaml:"dispatch-agentcore-project"`
-	// DispatchAgentcoreHarness is the harness the agentcore backend
-	// invokes — the name `spinloop runtime deploy` deploys under — the
-	// way dispatch-image configures the docker backend. An explicit
-	// --dispatch-agentcore-harness flag wins over it.
-	DispatchAgentcoreHarness string `yaml:"dispatch-agentcore-harness"`
+	// DispatchAgentcoreRuntime is the custom AgentCore Runtime V2 name the
+	// agentcore backend invokes. An explicit --dispatch-agentcore-runtime flag
+	// wins over it.
+	DispatchAgentcoreRuntime string `yaml:"dispatch-agentcore-runtime"`
+	// DispatchAgentcoreFactoryAPIURL optionally overrides the per-attempt
+	// factory completion API address. Credentials are still attempt-scoped.
+	DispatchAgentcoreFactoryAPIURL string `yaml:"dispatch-agentcore-factory-api-url"`
 	// Workspace names the durable workspace store every attempt mirrors
 	// from and syncs back to — an axis chosen independently of the
 	// dispatch. Absent, the store is the local one: the item's
@@ -81,9 +83,7 @@ type FactoryConfig struct {
 	// they live in the same file, so one factory.yaml drives the deploy
 	// and the dispatch. An explicit flag of the same name wins over each.
 	Model          string `yaml:"model"`
-	Memory         string `yaml:"memory"`
 	Instructions   string `yaml:"instructions"`
-	Skills         string `yaml:"skills"`
 	MaxIterations  int    `yaml:"max-iterations"`
 	MaxTokens      int    `yaml:"max-tokens"`
 	TimeoutSeconds int    `yaml:"timeout-seconds"`
@@ -337,6 +337,11 @@ func LoadFactoryConfig(flagPath, itemsPath string) (FactoryConfig, error) {
 	if err := yaml.Unmarshal(data, &doc); err == nil {
 		if _, stale := doc["workflows"]; stale {
 			return FactoryConfig{}, fmt.Errorf("%s carries a workflows section: move it to workflows.yaml, beside this file or named by --workflows", path)
+		}
+		for _, key := range []string{"dispatch-agentcore-harness", "memory", "skills"} {
+			if _, stale := doc[key]; stale {
+				return FactoryConfig{}, fmt.Errorf("%s carries removed managed AgentCore configuration %q: use dispatch-agentcore-runtime and the custom runtime settings", path, key)
+			}
 		}
 	}
 	if cfg.Concurrency != nil {

@@ -3,11 +3,13 @@
 Work a backlog of items against a [fleet](fleet.md) at a pace the run
 declares. The factory holds the backlog, admits an item while its
 [concurrency](#factoryyaml-environment-and-lifecycle-scripts) limits allow,
-and runs each admitted item as a one-shot agent of the [active
+and dispatches each admitted item through one backend. Bare, Docker and
+Fargate run a one-shot agent of the [active
 harness](harness.md) in the item's own workspace directory — the agent's
 inference going through the fleet's [gateway](gateway.md), which routes each
-request by the model the item names. The run knows no node: the gateway is
-its whole view of the fleet.
+request by the model the item names. Under `agentcore`, the spinloop-deployed
+custom AgentCore Runtime V2 agent runs instead, with its own agent loop and
+tools. The run knows no node: the gateway is its whole view of the fleet.
 
 ```sh
 spinloop factory
@@ -17,9 +19,16 @@ spinloop factory --fleet ./fleet.yaml -H pi
 ```
 
 It runs in the foreground, the way [`spinloop gateway`](gateway.md) does: the
-signal is the only exit, and a clean interrupt stops its agents and puts their
-items back in the backlog — none lost, none run twice. An item that has ended
-is not run again on a restart.
+signal is the only exit. For bare, Docker and Fargate, a clean interrupt stops
+its agents and puts their items back in the backlog — none lost, none run
+twice. An item that has ended is not run again on a restart.
+
+The `agentcore` backend is asynchronous. The factory records a durable attempt,
+its claim or lease and its dispatch intent before acknowledging admission. The
+custom runtime accepts the invocation and continues in the background while the
+factory waits for the attempt's durable completion. A clean interrupt cancels
+the local wait and writes an abort intent through the factory API; it does not
+claim that the remote agent has terminated, and late completion is fenced.
 
 While it works, it serves the [work list API](#the-work-list-api) on its own
 listener, the gateway's server pattern: an address and a token, and loopback
@@ -27,15 +36,17 @@ the bind that needs neither beyond the machine.
 
 Where no `--gateway` is given, it reads the [fleet file](fleet.md) — the one
 `--fleet` or `SPINLOOP_FLEET` names, or `./fleet.yaml` — for the gateway's
-address and the
-section's token variable, and nothing else: the gateway is the run's only view
-of the fleet, and it holds no node token and no engine key. What it holds is
-one credential — the gateway's bearer token, from the environment variable
-`--token-env` names, or the section's `tokenEnv` where the gateway comes from
-the file and no flag is given (`OPENAI_API_KEY` by default); where the
-gateway comes from the file, the value is read the way the file reads its
-secrets — the environment first, then the `.env` beside it — and that token
-reaches each agent as its key.
+address and the section's token variable, and nothing else: the gateway is the
+run's only view of the fleet, and it holds no node token and no engine key. For
+bare, Docker and Fargate, what the run holds is one credential — the gateway's
+bearer token, from the environment variable `--token-env` names, or the
+section's `tokenEnv` where the gateway comes from the file and no flag is given
+(`OPENAI_API_KEY` by default); where the gateway comes from the file, the value
+is read the way the file reads its secrets — the environment first, then the
+`.env` beside it — and that token reaches each agent as its key. The custom
+AgentCore runtime receives its gateway endpoint and credential configuration
+through the custom runtime deployment; its execution role has scoped gateway
+access, and no credential is written into the project or deployment package.
 
 ## The items file
 
@@ -140,10 +151,13 @@ A failed step fails the item, naming the step and the reason; the steps
 after it never run, and the failure is noted in the item's log.
 [`work retry`](work.md#retrying-a-failed-item) resumes at the failed step:
 the steps before it stand done, and the completed steps are not run twice.
-A clean interrupt — Ctrl-C, `work abort` — puts the item back in the
-backlog at its in-flight step; a restart finding a workflow item recorded
-`running` resumes it at its first step not done, noting the resumption in
-the item's log, rather than recording it failed.
+For bare, Docker and Fargate, a clean interrupt — Ctrl-C, `work abort` — puts
+the item back in the backlog at its in-flight step; a restart finding a
+workflow item recorded `running` resumes it at its first step not done, noting
+the resumption in the item's log, rather than recording it failed. For
+`agentcore`, the interrupt or abort writes an abort intent and cancels the
+local wait; durable recovery resumes or fails the recorded attempt without a
+duplicate agent, and late completion cannot overwrite the aborted state.
 
 The definitions are read once when the command starts and held for the run:
 an item naming a workflow workflows.yaml does not define fails the command
@@ -174,18 +188,20 @@ as the item's own even where only a copy of the log survives: `running
 against <model>` (where a launch that runs under a session also carries the
 session ID it ran under — see [How an item runs](#how-an-item-runs)),
 `failed to launch: <cause>`, `done` or `failed: <why>`,
-`aborted`/`retried`/`interrupted, back in the backlog`,
-and the recovery's own line where a crashed run's left-running item is
-recorded failed — or, for a workflow item, resumed: `resumed at step
-<step>: <the interruption>`. A workflow item's notes name the step they are
-about: `step "<name>" running against <model>`, `step "<name>" done`, `step
-"<name>" failed: <why>`. The notes are best-effort: one that cannot be
-written is carried in the run's own log and changes nothing about the item.
+`aborted`/`retried`/`interrupted, back in the backlog`. For bare, Docker and
+Fargate, the recovery's own line records where a crashed run's left-running
+item is recorded failed — or, for a workflow item, resumed: `resumed at step
+<step>: <the interruption>`. For `agentcore`, the notes also carry the attempt
+ID and the durable completion or failure, with its S3 log location. A workflow
+item's notes name the step they are about: `step "<name>" running against
+<model>`, `step "<name>" done`, `step "<name>" failed: <why>`. The notes are
+best-effort: one that cannot be written is carried in the run's own log and
+changes nothing about the item.
 
 And inside each item's own directory (`dir` in the items file):
 
 ```
-<dir>/workspace/        the attempt's scratch: the harness's own working directory
+<dir>/workspace/        the attempt's local scratch; the custom runtime uses its own workspace
 <dir>/workspace-store/  under the local workspace store: the durable half, while it stands
 <dir>/relocated-<stamp>/ where a clean start's pre-existing files were moved aside
 <dir>/config/           under --dispatch docker/fargate: one item's scoped config, while it runs
@@ -198,41 +214,59 @@ begins by wiping it and mirroring the item's durable
 left comes back into it, what a failed attempt littered does not. The agent
 (and the docker container, which mounts it) works that scratch; only an
 attempt that ends cleanly syncs it back. Under `--dispatch agentcore` the
-agent works the session's own copy of the scratch, not this directory, but
-it is created locally too so the item's directory always holds the same
+agent works the custom runtime's own workspace, not this directory, but the
+local scratch is created too so the item's directory always holds the same
 shape; the operator's own files elsewhere in `dir` are left alone.
 `config/` only appears under the docker and fargate backends, and only while
-the item runs. `log` is a static copy, not a live one: `work logs`/the work list API
-read the canonical copy beside the items file, which streams while the
-agent runs; `<dir>/log` is written once the agent ends, so the item's own
-directory carries everything about its launch on its own. The run's
-state-change notes go to the canonical copy always, and to `<dir>/log` too
-where it already stands, so the two stay in step. `work remove`
-takes `config/`, `log` and the local store's `workspace-store/` out with
-the item's kept output — `workspace/` and the `relocated-` directories are
-left alone, since they can hold real output an operator wants to keep.
+the item runs. For bare, Docker and Fargate, `log` is a static copy, not a live
+one: `work logs`/the work list API read the canonical copy beside the items
+file, which streams while the agent runs; `<dir>/log` is written once the agent
+ends, so the item's own directory carries everything about its launch on its
+own. For `agentcore`, the canonical transcript, result and log location are in
+S3, and the work-list log API reads those durable objects; any local `<dir>/log`
+is a static copy, not a live stream. The run's state-change notes go to the
+canonical durable log always, and to `<dir>/log` too where it already stands,
+so the two stay in step. `work remove` takes `config/`, `log` and the local
+store's `workspace-store/` out with the item's kept output — `workspace/` and
+the `relocated-` directories are left alone, since they can hold real output an
+operator wants to keep.
 
 The state holds each item's `running`/`done`/`failed` record — the reason a
-failed one failed — and an item with no entry
-is in the backlog. A workflow item's record also carries its steps: the step
-it is on, and each step's state and times. A run that ends in a crash leaves
-its in-flight items recorded `running`; the next start for the same file
-records plain items `failed`, naming the interruption, and does not run them
-again — and resumes a workflow item at its first step not done, noting the
-resumption in the item's log. A plain item whose record names the session it
-launched under names it too: *the factory stopped while it was running —
-its agent may still be working session `<id>`* — so you know where an
-agent may be working unwatched. A clean interrupt does the re-queueing itself:
-a plain item simply loses its record, and a workflow item goes back to the
-backlog at its in-flight step, the steps before it standing done.
+failed one failed — and an item with no entry is in the backlog. A workflow
+item's record also carries its steps: the step it is on, and each step's state
+and times. For `agentcore`, each item or workflow step also carries a unique
+attempt ID, runtime session, claim or lease, dispatch state and timestamps.
+
+For bare, Docker and Fargate, a run that ends in a crash leaves its in-flight
+items recorded `running`; the next start for the same file records plain items
+`failed`, naming the interruption, and does not run them again — and resumes a
+workflow item at its first step not done, noting the resumption in the item's
+log. A plain item whose record names the session it launched under names it
+too: *the factory stopped while it was running — its agent may still be working
+session `<id>`* — so you know where an agent may be working unwatched. A clean
+interrupt does the re-queueing itself: a plain item simply loses its record,
+and a workflow item goes back to the backlog at its in-flight step, the steps
+before it standing done.
+
+For `agentcore`, recovery reads the durable attempt identity after a factory or
+runtime process ends. It resumes or fails the recorded attempt according to
+that record, without starting a second agent while the original attempt or its
+claim remains active. Completion is conditional on the attempt ID and current
+claim; a duplicate, stale or late completion cannot revive a removed item or
+overwrite an aborted or newer attempt. Abort reports use the same identity and
+claim checks, and a delayed dispatch for an attempt already running or
+completed cannot start a second agent.
 
 One factory per items file: a second one for the same file is refused,
 naming the holder.
 
 Where the [state](#where-the-work-stands-the-state-section) is
 shared, none of these files exist: the backlog, the record, the abort
-asks and the single-writer contract stand in one namespace of a
-DynamoDB table, and the logs are mirrored to S3 as they are written.
+asks, asynchronous attempt records and the single-writer contract stand in one
+namespace of a DynamoDB table, and the logs are mirrored to S3 as they are
+written. The custom runtime writes its transcript, result and log location to
+S3 and reports completion through the factory API; it never writes DynamoDB
+state directly.
 
 ## Where the work stands: the `state:` section
 
@@ -258,16 +292,25 @@ With `store: dynamodb` the backlog, the per-item records, the abort asks
 and the single-writer lease all stand in one namespace of one table:
 items as rows the items-file grammar governs, in `pos` order; records as
 whole JSON documents, session id included; aborts as rows the run
-consumes. The lease replaces the pid lock as the thing a second factory
-is refused by: the run heartbeats it every pass (30 seconds at a time),
-a second opener is refused naming its holder, and a run that loses the
-lease stops admitting work and ends, naming whoever took it. A lease its
-holder crashed away lapses in those 30 seconds and is simply taken by
-the next open; a clean end gives it back at once.
+consumes. For `agentcore`, the records also carry the attempt ID, runtime
+session, claim or lease, dispatch state and timestamps. The lease replaces
+the pid lock as the thing a second factory is refused by: the run heartbeats
+it every pass (30 seconds at a time), a second opener is refused naming its
+holder, and a run that loses the lease stops admitting work and ends, naming
+whoever took it. A lease its holder crashed away lapses in those 30 seconds
+and is simply taken by the next open; a clean end gives it back at once.
 
 The `namespace` names the work, not the machine: the same namespace
 opened from any machine that can reach the table is the same backlog —
 its items, its records, its logs. The items-file path stays machine-local.
+For `agentcore`, this shared DynamoDB namespace is the durable attempt store:
+the factory commits the attempt identity, claim or lease and dispatch intent
+before acknowledging admission. The runtime receives the factory API address
+and an attempt-scoped credential at launch, and reports completion through
+`POST /v1/attempts/{attemptID}/completion`. The API authenticates the caller,
+checks the attempt identity and active claim, and commits the result and log
+location in a conditional transaction. The runtime has no direct DynamoDB
+state-table access.
 
 The logs stay files for the agent's launcher, under `scratch`; every
 state save mirrors to `s3://logs-bucket/logs-prefix/` the logs whose
@@ -275,18 +318,24 @@ size or mtime moved, one object per log. Reads fall back to the mirror
 where the local scratch never held the log, and appends pull the
 durable copy down before writing onto it — so a fresh host continues an
 item's log, notes and all, rather than replacing words it never saw.
-Without `logs-bucket` the logs live in scratch alone.
+For bare, Docker and Fargate, without `logs-bucket` the logs live in scratch
+alone. The custom AgentCore runtime writes its transcript, result and durable
+log location to S3; the existing work-list log API exposes that output.
 
 The foreground factory creates nothing. The table — partition key `ns`, sort key
 `k`, both strings — and the bucket, with read-write grants for the
 run's identity, are the operator's to stand up; a startup that cannot
-reach either fails naming it and the fix. `spinloop factory deploy` is the
-exception: it provisions the hosted stack's shared resources before the
-stateless API and Fargate supervisors start. An interrupted item's recovery
-works the same either way, and names the session its agent may still be
-working where the record carries one: the contract is that nothing is
-lost and the work resumes at its durable boundaries — the workflow
-steps — not that a dead process's agent gets watched again.
+reach either fails naming it and the fix. The custom runtime's execution role
+receives only the S3, factory API and gateway access it needs, not direct
+DynamoDB state-table access. `spinloop factory deploy` is the exception: it
+provisions the hosted stack's shared resources before the stateless API and
+Fargate supervisors start. An interrupted local item's recovery works the same
+either way, and names the session its agent may still be working where the
+record carries one: the contract is that nothing is lost and the work resumes
+at its durable boundaries — the workflow steps — not that a dead process's
+agent gets watched again. An interrupted `agentcore` attempt instead follows
+its durable attempt record and is recovered once, without a duplicate agent
+while its claim remains active.
 
 The banner says what you are running: `Working
 dynamodb://<table>/<namespace> against <gateway>`, with `Logs mirror to
@@ -297,8 +346,10 @@ work stands is the run's own affair.
 ## Hosted factory on AWS
 
 `spinloop factory deploy`, `spinloop factory status` and `spinloop factory
-destroy` manage the hosted form without changing the foreground command. The
-hosted configuration is deliberately explicit:
+destroy` manage the hosted form without changing the foreground command.
+Hosted deployment remains restricted to `dispatch: fargate`; `agentcore` is a
+foreground custom-runtime backend, not a hosted dispatch option. The hosted
+configuration is deliberately explicit:
 
 ```yaml
 dispatch: fargate
@@ -402,21 +453,29 @@ shows in that state, not `backlog`.
 | ---- | ------- |
 | `GET /health` | That the factory is up. It touches no file and no work on purpose — it is how you tell the factory down from the fleet down. |
 | `GET /v1/items` | The work list: every item the file carries, in the file's order, each with its record — the item's fields, its `backlog`/`running`/`done`/`failed` state, the model it runs against, when it started and ended, and the reason a failed one failed. A workflow item's view also carries its `workflow`, the `step` it is on, and its `steps` — each one's name, state and times. An item with no record is `backlog`. |
-| `GET /v1/items/{id}/log` | The item's kept output, as it was kept — the agent's own, plus the run's `spinloop: `-prefixed state notes. An item that wrote none is answered as having none (`"log": null`), not as a fault. |
+| `GET /v1/items/{id}/log` | The item's kept output, as it was kept — the agent's own, plus the run's `spinloop: `-prefixed state notes. An item that wrote none is answered as having none (`"log": null`), not as a fault. For `agentcore`, this includes the custom runtime's durable S3 transcript and result. |
+| `POST /v1/attempts/{attemptID}/completion` | The custom runtime's terminal attempt status, result and durable log location. The API authenticates an attempt-scoped credential and checks the attempt ID and active claim: a valid completion returns `202 Accepted`; a stale or replaced attempt returns `409` without changing state; an unknown attempt returns `404`. Repeating the same completion is idempotent. |
 | `POST /v1/items` | Add an item to the file and the backlog: the file's validation on its fields, and the file stays a valid items file after the write. An add naming a workflow is refused a `400`: workflow items enter through the items file — the add path carries plain items. |
-| `DELETE /v1/items/{id}` | Take an item out of the work list. Foreground removal takes the items file, its record and its kept output; hosted removal takes the durable item/record and S3 output and commits a removal fence. |
-| `POST /v1/items/{id}/abort` | Stop a running item's agent the way a clean interrupt stops it — the polite signal, the grace, then the hard end — and put the item back in the backlog, where the run admits it again on a later pass. |
+| `DELETE /v1/items/{id}` | Take an item out of the work list. Foreground removal takes the items file, its record and its kept output; hosted removal takes the durable item/record and S3 output and commits a removal fence. A removal fence prevents a late runtime completion from reviving the item. |
+| `POST /v1/items/{id}/abort` | Stop a running item and put it back in the backlog where the run admits it again on a later pass. Bare, Docker and Fargate use the polite signal, grace and hard end. `agentcore` writes an abort intent through the factory API, cancels the local wait and fences late completion without assuming the remote agent has stopped. |
 | `POST /v1/items/{id}/retry` | Put a failed item back in the backlog: its record is removed, so the run admits it again on a later pass. A workflow item's record stands instead, its failed step pending again and the steps before it standing done — the retry resumes at the failed step. The items file is unchanged and the failed attempt's output stays until the new attempt writes over it. |
 | `POST /v1/items/{id}/priority` | Set the item's priority: the number the request carries, re-written into the items file with the run's view of every other item unchanged, and carried by the view too, so the loop's next admission pass reads the item at the rank the request set. |
 | Any other path or method | A `404` naming the paths the API serves. |
 
-The hosted Function URL serves the same operations above, including
+The hosted Function URL serves the item operations above, including
 `DELETE /v1/items/{id}`. Its accepted add, remove, abort, retry and priority
 mutations return `202 Accepted` after the durable item/state change and its
 outbox record or removal fence commit; the response does not mean an agent has
 started or finished. Hosted removal changes DynamoDB and S3 durable state and
 does not delete machine-local files. The foreground listener keeps its existing
-`201`/`200` responses and `DELETE` behaviour.
+`201`/`200` responses and `DELETE` behaviour. The custom runtime's attempt
+completion endpoint is the factory-API boundary for `agentcore` dispatch; it
+does not make hosted `agentcore` dispatch available, which remains Fargate-only.
+
+A transient completion API failure leaves the durable attempt available for the
+runtime or factory to retry. The runtime retries the same completion after a
+lost response without starting the agent again; recovery likewise does not
+duplicate an active attempt.
 
 The mutations refuse rather than force:
 
@@ -462,41 +521,51 @@ the ways to supply one; a loopback listen (`-l`, or `--listen
 127.0.0.1:4010`) needs none. The default, `:4010`, binds every interface.
 
 The API's token is a separate credential from the
-[gateway's](gateway.md#the-gateways-token): the gateway's token — the one
-`--token-env` names — is what the factory presents *to* the gateway, and
-what each agent holds as its key; the API's token is what a caller presents *to
-the factory*. One machine can run the two with different values, and the
-API's token never reaches a node or an agent.
+[gateway's](gateway.md#the-gateways-token): for bare, Docker and Fargate, the
+gateway's token — the one `--token-env` names — is what the factory presents
+*to* the gateway, and what each agent holds as its key; the API's token is what
+a caller presents *to the factory*. One machine can run the two with different
+values, and the API's token never reaches a node or an agent.
+
+For `agentcore`, the factory supplies the custom runtime with the factory API
+address and an attempt-scoped credential at launch. The credential is delivered
+by secret reference, not written into the project, deployment package, command
+arguments or output. The API rejects a credential for another attempt with
+`401` or `403` and changes no state. The runtime uses this credential only for
+its authenticated completion reports; it does not receive direct DynamoDB
+state-table access.
 
 ## How an item runs
 
-An admitted item is launched as the harness's non-interactive single-task
-form — `opencode run`, `pi --print`, or `strands --print` — in the item's workspace directory
-(`<dir>/workspace/`, see [What it keeps](#what-it-keeps)). The model it
-runs against is the one the item names: the gateway, under a provider the
-factory writes into the harness config for the run, keyed
-and named by the gateway — "Gateway (<label>)", the fleet file's `gateway`
-`name` where it gives one, the gateway's address otherwise, the same shape a
-gateway-routed launch configures — with the gateway's OpenAI-compatible
-address as the base URL, its address plus `/v1` where it names none. Which
-node serves the request is the gateway's decision, made when the request
-arrives: the run never learns of it. The
-gateway's token is the key, delivered as a managed token file: the
-factory writes it owner-only (`0600`) under spinloop's config directory
-and the provider block references it by path, so the harness reads the token
-itself when it loads its config, whatever the environment of the process
-doing the loading — opencode's background service, typically, was started
-without the token, and an environment reference would resolve to nothing.
-The file's life is the block's: rewritten whenever the block is written,
-removed when `spinloop harness remove` takes the block with it. The docker
-backend reaches the token differently — through the container's own
+Under bare, Docker and Fargate, an admitted item is launched as the harness's
+non-interactive single-task form — `opencode run`, `pi --print`, or
+`strands --print` — in the item's workspace directory (`<dir>/workspace/`, see
+[What it keeps](#what-it-keeps)). The model it runs against is the one the item
+names: the gateway, under a provider the factory writes into the harness config
+for the run, keyed and named by the gateway — "Gateway (<label>)", the fleet
+file's `gateway` `name` where it gives one, the gateway's address otherwise, the
+same shape a gateway-routed launch configures — with the gateway's
+OpenAI-compatible address as the base URL, its address plus `/v1` where it names
+none. Which node serves the request is the gateway's decision, made when the
+request arrives: the run never learns of it. The gateway's token is the key,
+delivered as a managed token file: the factory writes it owner-only (`0600`)
+under spinloop's config directory and the provider block references it by path,
+so the harness reads the token itself when it loads its config, whatever the
+environment of the process doing the loading — opencode's background service,
+typically, was started without the token, and an environment reference would
+resolve to nothing. The file's life is the block's: rewritten whenever the block
+is written, removed when `spinloop harness remove` takes the block with it. The
+docker backend reaches the token differently — through the container's own
 environment, which its config resolves there — and the Pi harness, which
 resolves its key in the launched agent's own process, keeps the environment
-reference and the variable in the agent's environment. Under `--dispatch
-agentcore` the item is not launched at all: it is invoked on the deployed
-AgentCore harness (see [Where an item's agent runs](#where-an-items-agent-runs-dispatch)).
-A harness with no single-task form — lucinate — is refused at startup,
-naming it.
+reference and the variable in the agent's environment. A harness with no
+single-task form — lucinate — is refused at startup for these backends, naming
+it.
+
+Under `--dispatch agentcore` the item is not launched as a local harness at all:
+it is dispatched to the deployed custom AgentCore Runtime V2, whose own agent
+loop and tools use the configured model and gateway endpoint (see [Where an
+item's agent runs](#where-an-items-agent-runs-dispatch)).
 
 opencode's launch carries `--auto`: with no terminal for a permission prompt
 to reach, one otherwise blocks the item forever, or is auto-rejected off a
@@ -504,8 +573,8 @@ terminal, silently stopping the agent from doing the item's own work. Every
 one-shot launch trusts every tool the item's instructions call for — there is
 no way, at dispatch time, to know which ones it will need.
 
-A launch that runs under a session carries the session ID the run mints for
-it, and the item's log notes the ID beside the model the item runs against,
+A local launch that runs under a session carries the session ID the run mints
+for it, and the item's log notes the ID beside the model the item runs against,
 so the session an item's agent ran as is readable from the kept output.
 opencode's launch carries `--session` (the run mints `ses_` plus random hex,
 matching opencode's own session schema, and opencode creates the session if
@@ -514,9 +583,9 @@ fresh session, which the harness persists under it); a retry runs as a new
 session either way. The mechanism is harness-agnostic: a harness that runs
 under a session opts into it in the dispatch's one-shot table; Pi, which has
 no way to take a session ID, carries none and notes none. The `agentcore`
-backend mints its own session per invocation — a v4 UUID, the shape the
-service gives — and its launch line notes it the same way, beside the session
-its kept log already carries.
+backend instead records a unique attempt ID and runtime session with the
+attempt's claim or lease; its durable attempt record, not a streaming
+invocation response, is the completion boundary.
 
 The run's only view of the fleet is the gateway: it reads no topology, holds
 no node token, and routes nothing itself. A stopped node is the gateway's
@@ -552,52 +621,65 @@ whole run — not per node, not per item:
   launch, workspace and log contract with `docker`, but needs no local Docker
   daemon. Hosted deployment requires this backend together with DynamoDB state
   and an S3 workspace store.
-- **`agentcore`** — a deployed Bedrock AgentCore harness, invoked through
-  the AgentCore data plane — the same `InvokeHarness` call the AgentCore
-  CLI's own invoke makes — so running items needs no AgentCore CLI at all.
-  It needs two things: the project — `--dispatch-agentcore-project` or
-  `dispatch-agentcore-project` in
-  [`factory.yaml`](#factoryyaml-environment-and-lifecycle-scripts) — and
-  the harness to invoke — `--dispatch-agentcore-harness` or
-  `dispatch-agentcore-harness` in the same file. The project must already be
-  deployed (`spinloop runtime deploy` drives the CLI for that): the project's
-  own record of its deployment (`agentcore/.cli/deployed-state.json`) is
-  checked at startup, before any item is worked, and a project that was never
-  deployed stops the command, naming the fix. The harness's ARN is resolved
-  from the deployed stack on the first item, in the region the project's
-  deployment targets record.
+- **`agentcore`** — a spinloop-deployed Node.js 22 TypeScript Strands agent on
+  AgentCore Runtime V2, with custom agent-loop and tool code. It uses the
+  runtime ARN, region and deployment target recorded by `spinloop runtime
+  deploy`, not a managed harness ARN. It needs the project —
+  `--dispatch-agentcore-project` or `dispatch-agentcore-project` in
+  [`factory.yaml`](#factoryyaml-environment-and-lifecycle-scripts) — and the
+  runtime name — `--dispatch-agentcore-runtime` or
+  `dispatch-agentcore-runtime` in the same file. The removed managed field
+  `dispatch-agentcore-harness` and its flag are refused as unknown rather than
+  aliased. `dispatch: agentcore` always selects this custom runtime; no managed
+  compatibility path is retained. The project must already have a recorded
+  custom runtime deployment:
+  that record is checked before any item is admitted, and a missing deployment
+  stops the command, naming the project and the `runtime deploy` fix.
 
-  The deployed harness carries the fleet's gateway as its model endpoint —
-  deployed with [`spinloop runtime deploy`](runtime.md), which configures it
-  with the `lite_llm` provider, pointing at the gateway the fleet file's
-  `gateway` section names. The harness carries its own model endpoint and
-  tools, so the model the item names is never applied to the deployed
-  harness — which is why an agentcore run needs `model` in factory.yaml:
-  it is the harness's own name, and an item naming another is warned
-  over, the run taking the default. The lifecycle wrapper and
-  `factory.yaml`'s `env` never apply — there is no local process to wrap.
-  Every item runs under a fresh session, and its kept log is the invocation's
-  JSON — the session, how the agent's turn ended, its usage and latency, and
-  the turn's transcript — the shape the AgentCore CLI's own invoke renders.
-  The item's files ride in and out of the session around the turn, from the
-  S3 [workspace store](#the-workspace-store) the run names: the step's
-  prompt tells the agent to work in `/workspace/<item-id>`, and the store
-  must be `s3` — the factory host's local store is out of the session's
-  reach, and the combination is refused at startup.
-  Stopping an item ends the local invocation; the agent's turn, once the
-  service holds it, is not interrupted by it.
+  Admission is durable and asynchronous. Before `InvokeAgentRuntime`, the
+  factory commits a unique attempt ID, its claim or lease and the dispatch
+  intent. The runtime's `/invocations` handler returns an acceptance response
+  immediately and starts the agent as a background task; the factory then waits
+  for the durable attempt record rather than the agent's final response. The
+  runtime writes the transcript, result and log location to S3 and calls
+  `POST /v1/attempts/{attemptID}/completion` with an attempt-scoped credential.
+  The factory API authenticates that credential, checks the attempt ID and
+  active claim, and commits completion to DynamoDB in a conditional
+  transaction. The runtime never writes DynamoDB state directly. Async-task
+  health tracking only drives the runtime's health protocol; it is not a
+  completion signal, and `after_invocation` does not mean the background agent
+  has finished.
+
+  The custom runtime's model, gateway endpoint, instructions, workspace and
+  per-invocation limits are configured explicitly through the custom runtime
+  configuration. There is no managed harness whose deployed model silently
+  overrides the item's configuration. The lifecycle wrapper and
+  `factory.yaml`'s `env` never apply — there is no local process to wrap. Each
+  attempt has its own attempt ID and runtime session, and its kept log is the
+  durable S3 transcript and result exposed through the work-list log API, not
+  an invocation JSON stream.
+
+  The item's files use the S3 [workspace store](#the-workspace-store) through
+  the runtime execution role's scoped S3 access. The store must be `s3` — the
+  factory host's local store is out of the custom runtime's reach, and the
+  combination is refused at startup. Stopping an item writes an abort intent
+  through the factory, cancels the local wait and requests runtime cancellation
+  where supported; any late completion is fenced. It does not assume that the
+  remote agent has terminated.
 
 [`factory.yaml`](#factoryyaml-environment-and-lifecycle-scripts) can also
 name the backend, with `dispatch:` — useful for keeping the choice with
 the rest of an item's environment rather than in a wrapper script that
 adds the flag. An explicit `--dispatch` on the command line wins over it.
-The agentcore backend's project and harness flags behave the same way: an
-explicit `--dispatch-agentcore-project`/`--dispatch-agentcore-harness` wins
+The agentcore backend's project and runtime flags behave the same way: an
+explicit `--dispatch-agentcore-project`/`--dispatch-agentcore-runtime` wins
 over the file's own fields.
 
-Stopping an item — an abort, or the run's own clean interrupt — stops
-either the same way: the polite signal first, then, where the grace runs
-out, the hard end. See [`images/agent/README.md`](https://github.com/spinloop-ai/spinloop/blob/main/images/agent/README.md)
+For bare, Docker and Fargate, stopping an item — an abort, or the run's own
+clean interrupt — stops it the same way: the polite signal first, then, where
+the grace runs out, the hard end. For `agentcore`, the stop and completion
+fencing described above applies instead; a local stop is not proof of remote
+termination. See [`images/agent/README.md`](https://github.com/spinloop-ai/spinloop/blob/main/images/agent/README.md)
 for what the official image carries.
 
 ## The workspace store
@@ -648,32 +730,40 @@ The store itself is one of two kinds:
 - **`s3`** — one snapshot per item at `<prefix>/items/<item-id>.tar.gz`
   in the bucket you name, `prefix` defaulting to `workspaces`. The
   snapshot skips `node_modules` and `.venv` by default (overridable with
-  `excludes`); `.git` rides along. The factory signs short-lived URLs;
-  they are masked out of every log and error. The factory never creates
-  the bucket and proves it can work it at startup: a missing bucket, or
-  a missing `s3:GetObject` or `s3:PutObject` on `<prefix>/*`, refuses
-  the run before an item is admitted, naming the grant and its
-  resources; a bucket that only refuses *inspection* passes, so an
-  identity scoped to objects alone runs unchanged. Standing a missing
-  bucket up is [`spinloop runtime deploy`](runtime.md), and it does so
-  only where the file says `create-if-not-exists: true` — the default is
-  false.
+  `excludes`); `.git` rides along. The factory signs short-lived URLs where
+  a backend uses them; they are masked out of every log and error. The custom
+  AgentCore runtime instead uses its execution role's scoped S3 access for
+  workspace, transcript and result objects. The factory never creates the
+  bucket and proves it can work it at startup: a missing bucket, or a missing
+  `s3:GetObject` or `s3:PutObject` on `<prefix>/*`, refuses the run before an
+  item is admitted, naming the grant and its resources; a bucket that only
+  refuses *inspection* passes, so an identity scoped to objects alone runs
+  unchanged. Standing a missing bucket up is [`spinloop runtime
+  deploy`](runtime.md), and it does so only where the file says
+  `create-if-not-exists: true` — the default is false. Custom runtime
+  deployment validates the workspace before creating runtime resources.
 
-Under `--dispatch agentcore` the agent runs on a session microVM, and the
-only store it can reach is `s3`: the factory presigns, and the session
-itself pulls and pushes its workspace (`/workspace/<item-id>`, named in
-the step's prompt) with plain `curl` and one packer — `tar`, `python3`
-or `node`, whichever the image carries, probed once per run — before and
-after the
-turn — no extra IAM, no AWS CLI in the image. A `local` store with that
-backend is refused at startup, naming `workspace.store` and the fix. The
-failure matrix is the same on the container and managed backends: mirror failure fails
-the attempt before the agent runs; sync-back failure fails the step; a
-stopped or failing attempt stores nothing.
+Under `--dispatch agentcore` the agent runs in the custom Runtime V2
+environment, and the only store it can reach is `s3`. Its execution role has
+scoped access to the item's workspace and log objects; the custom agent owns
+the workspace contract, with mirror-in and sync-back following the same clean
+attempt rules as the other backends. A `local` store with that backend is
+refused at startup, naming `workspace.store` and the fix. The failure matrix
+is the same on the container and custom runtime backends: mirror failure fails
+the attempt before the agent runs; sync-back failure fails the step; a stopped
+or failing attempt stores nothing.
 
 ```yaml
-# factory.yaml — items' files live in a bucket, and the agentcore backend works
+# factory.yaml — durable state, logs and items' files for the custom runtime
 dispatch: agentcore
+dispatch-agentcore-project: ./agentcore
+dispatch-agentcore-runtime: factory_agent
+model: qwen3-27b
+state:
+  store: dynamodb
+  table: spinloop-state
+  namespace: nightly-sweep
+  logs-bucket: my-factory-logs
 workspace:
   store: s3
   bucket: my-fleet-workspaces
@@ -715,23 +805,23 @@ shutdown: |
 - **`dispatch`** — the backend the run uses, `bare`, `docker`, `fargate` or `agentcore`,
   the way `--dispatch` does. An explicit `--dispatch` wins over it; where
   the flag is not given, this is the run's choice.
-- **`dispatch-agentcore-project`** — the AgentCore project the `agentcore` backend
-   invokes, the way `--dispatch-agentcore-project` does. An explicit
-   `--dispatch-agentcore-project` wins over it. The same field names the
-   project [`spinloop runtime`](runtime.md) deploys into — one file drives
-   the deploy and the dispatch.
-- **`dispatch-agentcore-harness`** — the harness the `agentcore` backend
-   invokes (the name it was deployed under), the way
-   `--dispatch-agentcore-harness` does. An explicit
-   `--dispatch-agentcore-harness` wins over it. The same field names the
-   harness `spinloop runtime deploy` deploys under.
+- **`dispatch-agentcore-project`** — the AgentCore project the custom
+  `agentcore` runtime backend uses, the way `--dispatch-agentcore-project`
+  does. An explicit `--dispatch-agentcore-project` wins over it. The same field
+  names the project [`spinloop runtime`](runtime.md) deploys the custom runtime
+  into — one file drives the deploy and the dispatch.
+- **`dispatch-agentcore-runtime`** — the name of the custom AgentCore Runtime
+  V2 agent the `agentcore` backend dispatches to, the way
+  `--dispatch-agentcore-runtime` does. An explicit
+  `--dispatch-agentcore-runtime` wins over it. The removed managed field
+  `dispatch-agentcore-harness` is refused as unknown, not treated as an alias.
 - **`model`** — the run's default model: items naming none run under it,
   and the file rewrites of an item authored model-less keep it silent, so
-  a later run's default still takes it. Under `agentcore` it is required
-  and has the second, sharper meaning: it is the model the deployed
-  harness asks the gateway for, so an item naming another is warned over
-  and run under the default — the harness speaks only the name it was
-  deployed with ([`runtime`](runtime.md) deploys the two together).
+  a later run's default still takes it. Under `agentcore`, the custom runtime
+  requires its model and gateway endpoint, resolved explicitly from the custom
+  runtime configuration; missing required settings fail before deployment or
+  admission. There is no managed harness whose deployed model silently
+  overrides the item's configuration.
 - **`workspace`** — the durable [workspace store](#the-workspace-store)
   every attempt mirrors from and syncs back to, an axis chosen
   independently of the backend: `store` is `local` (the default) or
@@ -740,18 +830,21 @@ shutdown: |
   `.venv`); each refusal names the field that fixes it. The `agentcore` and
   `fargate` backends require `store: s3` — the combination is refused at
   startup, before any item is worked, naming the fix.
-- **`state`** — where the run's backlog, records, abort asks, lease
-  and logs stand, an axis independent of the backend: `store` is `file`
-  (the default — the files beside the items file, unchanged) or
-  `dynamodb`, with `table` and `namespace` both required; `logs-bucket`
-  and `logs-prefix` mirror the logs to S3 (with `dynamodb` only);
-  `scratch` is the local log directory launchers write. See [Where the
-  work stands](#where-the-work-stands-the-state-section); every
+- **`state`** — where the run's backlog, records, abort asks, asynchronous
+  attempt records, lease and logs stand, an axis independent of the backend:
+  `store` is `file` (the default — the files beside the items file, unchanged)
+  or `dynamodb`, with `table` and `namespace` both required; `logs-bucket` and
+  `logs-prefix` mirror the logs to S3 (with `dynamodb` only); `scratch` is the
+  local log directory launchers write. The `agentcore` backend uses the shared
+  DynamoDB namespace for durable attempt and completion state and S3 for its
+  transcript, result and log location; the runtime has no direct table access.
+  See [Where the work stands](#where-the-work-stands-the-state-section); every
   refusal names the field that fixes it.
-- **`harness`** — the harness the run uses, the way `--harness`/`-H` does.
-  An explicit `--harness` wins over it; where the flag is not given, this
-  is tried before the `HARNESS` environment variable and the stored
-  preference (`spinloop harness use`).
+- **`harness`** — the harness the bare, Docker and Fargate backends use, the
+  way `--harness`/`-H` does. An explicit `--harness` wins over it; where the
+  flag is not given, this is tried before the `HARNESS` environment variable
+  and the stored preference (`spinloop harness use`). The custom `agentcore`
+  runtime uses its own agent and tools instead.
 - **`concurrency`** — the pace the run works its backlog at: `total`, the
   most items in flight at once, and `tags`, a per-tag limit counting the
   items whose `tags` carry the pair. `--concurrency` on the command line
@@ -792,12 +885,16 @@ lifecycle contract as Docker.
   same as any other gateway request would.
 - The run holds no fleet file and no node credential: the file, where read,
   gives the gateway's address and nothing else. A gateway that stops
-  answering ends the run, naming the gateway — the items are safe in the
-  file and the state, and a restarted run picks them up.
-- It never re-runs an ended item. `done` stands, and a `failed` one —
-  including the ones a crash left in flight — stands, except a workflow
-  item a crash left `running`, which a restart resumes at its first step
-  not done rather than recording failed.
+  answering ends the local run, naming the gateway — the items are safe in the
+  file and the state, and a restarted run picks them up. An active `agentcore`
+  attempt remains recoverable from its durable record; the gateway outage does
+  not make a late completion valid.
+- It never re-runs an ended item. For bare, Docker and Fargate, `done` stands,
+  and a `failed` one — including the ones a crash left in flight — stands,
+  except a workflow item a crash left `running`, which a restart resumes at its
+  first step not done rather than recording failed. For `agentcore`, an
+  interrupted attempt is recovered according to its durable record without
+  starting a duplicate agent while its claim remains active.
 - It is not the fleet's scheduler. The pace it works to is the run's own
   declared [concurrency](#factoryyaml-environment-and-lifecycle-scripts); it
   measures nothing and estimates no load.
@@ -816,12 +913,12 @@ lifecycle contract as Docker.
 | `-l`, `--loopback` | Serve the work list API on loopback on the default port (`127.0.0.1:4010`); needs no token |
 | `--api-token-file <path>` | Read the work list API's bearer token from this file |
 | `--api-token <value>` | The work list API's bearer token |
-| `-H`, `--harness <name>` | Which harness to run the agents with (default the resolved one) |
+| `-H`, `--harness <name>` | Which harness to run the agents with for bare, Docker and Fargate (default the resolved one) |
 | `--log-level` | `debug`, `info`, `warn`, or `error` — overrides `SPINLOOP_LOG_LEVEL` (default `info`) |
 | `--dispatch <backend>` | How an admitted item's agent runs: `bare` (default), `docker`, `fargate` or `agentcore` |
 | `--dispatch-image <ref>` | The agent image the docker backend runs (default `ghcr.io/spinloop-ai/agent:<spinloop's version>`); only meaningful with `--dispatch docker` |
-| `--dispatch-agentcore-project <dir>` | The AgentCore project the `agentcore` backend invokes; only meaningful with `--dispatch agentcore` |
-| `--dispatch-agentcore-harness <name>` | The harness the `agentcore` backend invokes (the name it was deployed under); only meaningful with `--dispatch agentcore` |
+| `--dispatch-agentcore-project <dir>` | The AgentCore project containing the custom runtime the `agentcore` backend dispatches to; only meaningful with `--dispatch agentcore` |
+| `--dispatch-agentcore-runtime <name>` | The custom AgentCore Runtime V2 agent name; only meaningful with `--dispatch agentcore` |
 | `--factory-config <path>` | The `factory.yaml` to read (default: one beside the items file, where it exists) |
 | `--workflows <path>` | The `workflows.yaml` to read (default: one beside `factory.yaml`, where one exists) |
 | `--supervisor-image <ref>` | Existing ECS supervisor image for `factory deploy` (default: stage one from this binary) |
@@ -835,4 +932,4 @@ lifecycle contract as Docker.
 - [Work a backlog](../guides/work-items.md) — the feature this command drives, and how to work the items file
 - [`spinloop gateway`](gateway.md) — the endpoint the factory works through, and the one its agents call
 - [`spinloop fleet`](fleet.md) — the file whose gateway section the run reads its address from
-- [`spinloop harness`](harness.md) — the single-task form each item runs as
+- [`spinloop harness`](harness.md) — the single-task form used by the bare, Docker and Fargate backends

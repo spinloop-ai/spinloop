@@ -36,7 +36,7 @@ A custom runtime SHALL report attempt completion through the factory API and SHA
 
 ### Requirement: Runtime API credentials are scoped
 
-The factory SHALL provide the runtime with its API address and an attempt-scoped credential at launch, using a secret reference rather than writing the credential into the project or deployment package. The API SHALL reject a credential that does not match the attempt or an invalid caller.
+The factory SHALL provide the runtime with its API address and a deployment secret reference at launch, using a secret reference rather than writing the credential into the project or deployment package. The runtime SHALL derive an attempt-scoped credential in memory. The API SHALL reject a credential that does not match the attempt or an invalid caller.
 
 #### Scenario: The credential is not persisted in the project
 - **WHEN** the custom runtime is deployed
@@ -46,9 +46,24 @@ The factory SHALL provide the runtime with its API address and an attempt-scoped
 - **WHEN** a runtime presents a valid credential for a different attempt
 - **THEN** the API returns `401` or `403` and changes no state
 
+### Requirement: Attempt heartbeats extend the claim
+
+`POST /v1/attempts/{attemptID}/heartbeat` SHALL authenticate the attempt-scoped
+credential and require the current claim in the request body. A valid heartbeat
+SHALL extend only the active attempt's lease and return `202 Accepted`; it SHALL
+NOT mark the attempt complete or change its invocation state.
+
+#### Scenario: A live runtime keeps its claim
+- **WHEN** the runtime heartbeats with its attempt credential and current claim
+- **THEN** the lease is extended and the attempt remains active
+
+#### Scenario: A stale heartbeat is refused
+- **WHEN** the heartbeat names another claim or an unknown attempt
+- **THEN** the API returns `409` or `404` and changes no state
+
 ### Requirement: Completion delivery is idempotent and recoverable
 
-The API SHALL treat a repeated completion for the same attempt and result as an already-recorded success rather than applying it twice. A transient API failure SHALL leave the durable attempt available for the runtime or factory to retry; recovery SHALL NOT start a duplicate agent.
+The API SHALL treat a repeated completion for the same attempt and result as an already-recorded success rather than applying it twice, unless a newer attempt owns the item. A transient API failure SHALL leave the durable attempt available for the runtime or factory to retry; recovery SHALL use the attempt's final durable transcript when present and SHALL NOT start a duplicate agent.
 
 #### Scenario: A duplicate completion is safe
 - **WHEN** the runtime retries the same completion after a lost response
@@ -57,3 +72,7 @@ The API SHALL treat a repeated completion for the same attempt and result as an 
 #### Scenario: An API outage does not lose the attempt
 - **WHEN** the completion API is unavailable when the runtime finishes
 - **THEN** the durable attempt remains recoverable and a later retry can complete it without duplicate execution
+
+#### Scenario: A lost completion is recovered from the transcript
+- **WHEN** the runtime wrote its final S3 transcript but disappeared before completion committed
+- **THEN** factory recovery submits the recorded result and exact log location with the same attempt identity

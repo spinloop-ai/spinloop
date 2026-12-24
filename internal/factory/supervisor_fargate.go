@@ -726,6 +726,12 @@ func runHostedFargateIntent(ctx context.Context, intent DispatchIntent) error {
 	if err := validateDurableIntentNamespace(intent, hc.State.Namespace); err != nil {
 		return err
 	}
+	// Custom asynchronous attempts are invoked and fenced by their own
+	// factory path. A delayed pipe delivery must never start an ECS supervisor
+	// for one (or try to stop it as an ECS task).
+	if intent.Async {
+		return nil
+	}
 	if fenced, err := hostedRemovalFenceExists(ctx, tbl, hc.State.Namespace, intent.ItemID); err != nil {
 		return err
 	} else if fenced {
@@ -992,6 +998,11 @@ type hostedFargateRun struct {
 	stepIndex int
 	startedAt string
 	workflows map[string][]WorkflowStep
+
+	// attemptRecord is non-nil only for a custom asynchronous runtime attempt.
+	// Hosted Fargate runs leave it nil and retain their original transaction.
+	attemptRecord *AttemptRecord
+	completion    *AttemptCompletion
 }
 
 // hostedNextDispatch builds the next durable dispatch without writing it.
@@ -1070,6 +1081,24 @@ func beginHostedFargateRun(ctx context.Context, tx dynamoTransactor, tbl dynamoT
 	stateRow, hasState, err := tbl.get(ctx, ns, dynamoRowState+intent.ItemID)
 	if err != nil {
 		return nil, &hostedFargateTableError{err: err}
+	}
+	if spec.AttemptRecord != nil {
+		// The item state is only a secondary fence. If its row was lost or a
+		// newer attempt owns it, an active attempt row still forbids a second
+		// invocation for this item.
+		attemptRows, queryErr := tbl.queryPrefix(ctx, ns, dynamoRowAttempt)
+		if queryErr != nil {
+			return nil, &hostedFargateTableError{err: queryErr}
+		}
+		for _, row := range attemptRows {
+			record, decodeErr := attemptRecordFromRow(row)
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
+			if record.ItemID == intent.ItemID && record.Status == AttemptStatusActive && record.AttemptID != intent.AttemptID {
+				return nil, &errConflict{msg: fmt.Sprintf("item %q is still running under attempt %s; attempt %s was refused", intent.ItemID, record.AttemptID, intent.AttemptID)}
+			}
+		}
 	}
 	if err := validateHostedItemIntent(ctx, tbl, ns, intent); err != nil {
 		return nil, err
@@ -1164,8 +1193,11 @@ func beginHostedFargateRun(ctx context.Context, tx dynamoTransactor, tbl dynamoT
 		st.Steps[index].EndedAt = ""
 		st.Steps[index].Why = ""
 	} else {
-		if intent.Launch != nil {
+		if intent.Launch != nil && !intent.Async {
 			return nil, &errInvalid{msg: fmt.Sprintf("item %q is not a workflow item but its intent carries a launch", intent.ItemID)}
+		}
+		if intent.Launch != nil && (intent.Launch.ID != "" && intent.Launch.ID != intent.ItemID || intent.Launch.Workflow != "" && intent.Launch.Workflow != intent.Item.Workflow) {
+			return nil, &errInvalid{msg: fmt.Sprintf("item %q attempt %s carries a mismatched plain launch", intent.ItemID, intent.AttemptID)}
 		}
 		if len(st.Steps) > 0 {
 			return nil, &errConflict{msg: fmt.Sprintf("item %q has workflow progress but its intent is not for a workflow", intent.ItemID)}
@@ -1182,12 +1214,19 @@ func beginHostedFargateRun(ctx context.Context, tx dynamoTransactor, tbl dynamoT
 	}
 	st.State = StateRunning
 	st.Session = spec.SessionID
+	st.AttemptID = intent.AttemptID
 	st.EndedAt = ""
 	if st.StartedAt == "" {
 		st.StartedAt = now
 	}
 	syncStep(&st)
+	claimID, err := newDurableAttemptID()
+	if err != nil {
+		return nil, err
+	}
+	st.ClaimID = claimID
 	run.state = st
+	run.claimID = claimID
 	stateAttrs, err := durableStateAttrsForAttempt(intent.ItemID, st, now, intent.AttemptID)
 	if err != nil {
 		return nil, err
@@ -1201,11 +1240,6 @@ func beginHostedFargateRun(ctx context.Context, tx dynamoTransactor, tbl dynamoT
 		stateWrite.condition, stateWrite.names, stateWrite.values = condition, names, values
 	}
 	durableAttemptCondition(&stateWrite, currentAttempt)
-	claimID, err := newDurableAttemptID()
-	if err != nil {
-		return nil, err
-	}
-	run.claimID = claimID
 	outboxAttrs, err := durableIntentRow(intent, OutboxStatusRunning)
 	if err != nil {
 		return nil, err
@@ -1217,7 +1251,37 @@ func beginHostedFargateRun(ctx context.Context, tx dynamoTransactor, tbl dynamoT
 		condition: "#s = :pending", names: map[string]string{"#s": "status"},
 		values: map[string]types.AttributeValue{":pending": sAttr(OutboxStatusPending)},
 	}
-	if err := tx.transact(ctx, ns, []durableWrite{stateWrite, outboxWrite, durableRemovalGuard(intent.ItemID)}); err != nil {
+	if spec.CreateIntent {
+		// Custom asynchronous admission has no separately visible pending row:
+		// the running intent, claim, item state and attempt record commit once.
+		// Accept an old pending row as well so a retry of the same begin can
+		// reconcile it; a different running claim still fails the condition.
+		outboxWrite.condition = "(attribute_not_exists(#k) OR #s = :pending)"
+		outboxWrite.names["#k"] = "k"
+	}
+	writes := []durableWrite{stateWrite, outboxWrite, durableRemovalGuard(intent.ItemID)}
+	if spec.AttemptRecord != nil {
+		writes = append(writes, durableAbortAbsentGuard(intent.ItemID))
+		record := *spec.AttemptRecord
+		record.Version = 1
+		record.Namespace = ns
+		record.ItemID = intent.ItemID
+		record.AttemptID = intent.AttemptID
+		record.ClaimID = claimID
+		record.Dispatch = intent
+		record.Status = AttemptStatusActive
+		record.State = st
+		attrs, err := attemptRecordRow(record)
+		if err != nil {
+			return nil, err
+		}
+		condition, names, values := durablePutIfAbsent()
+		writes = append(writes, durableWrite{
+			kind: dynamoRowAttempt + intent.AttemptID, attrs: attrs,
+			condition: condition, names: names, values: values,
+		})
+	}
+	if err := tx.transact(ctx, ns, writes); err != nil {
 		// A transaction can commit and still have its response lost. The
 		// per-claim token lets this invocation resume without mistaking another
 		// delivery's running row for its own and executing twice.
@@ -1307,12 +1371,26 @@ func finishHostedFargateRun(ctx context.Context, tx dynamoTransactor, run *hoste
 		outboxWrite.values[":claim"] = sAttr(run.claimID)
 	}
 	writes := []durableWrite{stateWrite, outboxWrite, durableRemovalGuard(run.intent.ItemID)}
-	if runErr == nil && run.intent.Item.Workflow != "" {
+	if run.attemptRecord != nil {
+		// The removal and abort guards make the fences part of the completion
+		// transaction itself. A pre-transaction read alone would let an abort
+		// commit between that read and this write.
+		writes = append(writes, durableAbortAbsentGuard(run.intent.ItemID))
+	}
+	if runErr == nil && run.intent.Item.Workflow != "" && run.attemptRecord == nil {
+		// A custom asynchronous attempt is completed by the factory API and
+		// resumed by WorkList. It must not pre-create a pending next-step
+		// intent that has no attempt record or invocation credential; WorkList
+		// admits that step through BeginAttempt on its next pass. Hosted
+		// Fargate retains its original supervisor-driven chain.
 		next, err := hostedNextDispatch(run.intent.Namespace, run.intent.Item.item(), statePointer(st, true), run.workflows)
 		if err != nil {
 			return err
 		}
 		if next != nil {
+			if run.attemptRecord != nil {
+				next.Async = true
+			}
 			if next.AttemptID == "" || next.AttemptID == run.intent.AttemptID {
 				return fmt.Errorf("the next workflow step for item %q did not receive a fresh attempt identity", run.intent.ItemID)
 			}
@@ -1329,6 +1407,34 @@ func finishHostedFargateRun(ctx context.Context, tx dynamoTransactor, run *hoste
 				condition: condition, names: names, values: values,
 			})
 		}
+	}
+	if run.attemptRecord != nil {
+		record := *run.attemptRecord
+		record.Status = status
+		record.State = st
+		record.UpdatedAt = now
+		record.CompletedAt = now
+		record.Completion = run.completion
+		if run.completion != nil && run.completion.location() != "" {
+			record.LogLocation = run.completion.location()
+			// A completion may name a different durable object. Prefer that
+			// exact location for subsequent reads instead of leaving a stale
+			// default LogKey authoritative.
+			record.LogKey = ""
+		}
+		attrs, err := attemptRecordRow(record)
+		if err != nil {
+			return err
+		}
+		attemptWrite := durableWrite{
+			kind: dynamoRowAttempt + run.intent.AttemptID, attrs: attrs,
+			condition: "#s = :active AND #claim = :claim",
+			names:     map[string]string{"#s": "status", "#claim": "claimId"},
+			values: map[string]types.AttributeValue{
+				":active": sAttr(AttemptStatusActive), ":claim": sAttr(run.claimID),
+			},
+		}
+		writes = append(writes, attemptWrite)
 	}
 	if err := tx.transact(ctx, run.intent.Namespace, writes); err != nil {
 		return durableConditionalConflict(err)

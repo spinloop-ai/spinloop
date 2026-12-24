@@ -128,6 +128,14 @@ func (o *memObjects) fetch(_ context.Context, key string) (string, bool, error) 
 	return v, ok, nil
 }
 
+func (o *memObjects) fetchLocation(_ context.Context, location string) (string, bool, error) {
+	_, key, found := strings.Cut(strings.TrimPrefix(location, "s3://"), "/")
+	if !found {
+		return "", false, nil
+	}
+	return o.fetch(context.Background(), key)
+}
+
 func (o *memObjects) put(_ context.Context, key, body string) error {
 	o.objs[key] = body
 	return nil

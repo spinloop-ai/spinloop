@@ -1,392 +1,342 @@
 package runtime
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
-// The workspace contract rides the system prompt only where the run's
-// store is the S3 one: the agent must work in the directory its task
-// names, because that is where the session mirrors its files. Without
-// an existing prompt it stands alone; with one it is appended, and the
-// operator's own words lead.
-func TestWorkspaceContract(t *testing.T) {
-	got := WorkspaceContract("")
-	if got != workspaceContract {
-		t.Fatalf("with no prompt the contract should stand alone, got %q", got)
-	}
-	if !strings.Contains(got, "workspace directory") || !strings.Contains(got, "Work in that directory") {
-		t.Fatalf("the contract does not name the directory rule: %q", got)
-	}
-	got = WorkspaceContract("Be concise.")
-	if !strings.HasPrefix(got, "Be concise.\n\n") {
-		t.Fatalf("the operator's prompt should lead: %q", got)
-	}
-	if !strings.HasSuffix(got, workspaceContract) {
-		t.Fatalf("the contract should be appended whole: %q", got)
+func testRuntimeOptions(project string) DeployOptions {
+	return DeployOptions{
+		Project: project, Name: "strands", Model: "qwen3.6-27b",
+		GatewayURL:          "https://gw.example/v1",
+		GatewaySecretArn:    "arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop-runtime-strands-gateway",
+		FactoryAPISecretArn: "arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop-runtime-strands-factory-api",
+		FactoryAPIURL:       "https://factory.example", Region: "us-east-1",
+		Instructions: "Be concise.",
+		Workspace: WorkspaceConfig{
+			Bucket: "workspaces", Prefix: "workspaces",
+			LogsBucket: "logs", LogsPrefix: "logs",
+		},
+		MaxIterations: 25, MaxTokens: 4096, TimeoutSeconds: 600,
 	}
 }
 
-func TestValidateProject_RequiresDir(t *testing.T) {
-	if err := ValidateProject(""); err == nil {
-		t.Error("ValidateProject with no dir should fail")
-	}
-}
-
-func TestValidateProject_MissingDir(t *testing.T) {
-	if err := ValidateProject(filepath.Join(t.TempDir(), "nope")); err == nil {
-		t.Error("ValidateProject with a missing directory should fail")
-	}
-}
-
-func TestValidateProject_NotADirectory(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "a-file")
-	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+func writeRuntimeRegistry(t *testing.T, project, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(project, "agentcore"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateProject(file); err == nil {
-		t.Error("ValidateProject with a file should fail")
+	if err := os.WriteFile(filepath.Join(project, "agentcore", "agentcore.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestValidateProject_NotAProject(t *testing.T) {
+func TestValidateRuntimeProject(t *testing.T) {
+	if err := ValidateRuntimeProject(""); err == nil {
+		t.Fatal("an empty project should fail")
+	}
 	dir := t.TempDir()
-	err := ValidateProject(dir)
-	if err == nil {
-		t.Fatal("ValidateProject with a non-project directory should fail")
+	if err := ValidateRuntimeProject(dir); err == nil || !strings.Contains(err.Error(), "agentcore create") {
+		t.Fatalf("a directory without the CLI registry should name the create fix: %v", err)
 	}
-	if !strings.Contains(err.Error(), "agentcore/agentcore.json") {
-		t.Errorf("error should name the markers: %v", err)
+	writeRuntimeRegistry(t, dir, `{"name":"p","runtimes":[]}`)
+	if err := ValidateRuntimeProject(dir); err != nil {
+		t.Fatalf("a CLI project should pass: %v", err)
 	}
 }
 
-func TestValidateProject_RegistryMarker(t *testing.T) {
+func TestProjectRuntimeExists(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
-		t.Fatal(err)
+	if ProjectRuntimeExists(dir, "strands") {
+		t.Fatal("a missing registry is not a runtime")
 	}
-	if err := os.WriteFile(filepath.Join(dir, "agentcore", "agentcore.json"), []byte(`{"name":"p"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidateProject(dir); err != nil {
-		t.Errorf("ValidateProject: %v", err)
+	writeRuntimeRegistry(t, dir, `{"name":"p","runtimes":[{"name":"strands"}],"harnesses":[{"name":"strands"}]}`)
+	if !ProjectRuntimeExists(dir, "strands") || ProjectRuntimeExists(dir, "other") {
+		t.Fatal("runtime lookup should use runtimes, not managed harnesses")
 	}
 }
 
-func TestProjectHarnessExists(t *testing.T) {
-	dir := t.TempDir()
-	// No registry at all: no harness — the add that follows surfaces the
-	// CLI's own error where there is one.
-	if ProjectHarnessExists(dir, "strands") {
-		t.Error("a project with no registry should read as carrying no harness")
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	spec := filepath.Join(dir, "agentcore", "agentcore.json")
-	// A registry that does not parse: no harness, for the same reason.
-	if err := os.WriteFile(spec, []byte("not json"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if ProjectHarnessExists(dir, "strands") {
-		t.Error("an unparsable registry should read as carrying no harness")
-	}
-	// The registry carries the harness.
-	if err := os.WriteFile(spec, []byte(`{"name":"p","version":2,"harnesses":[{"name":"strands","path":"app/strands"}]}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if !ProjectHarnessExists(dir, "strands") {
-		t.Error("a registry carrying the harness should report it")
-	}
-	if ProjectHarnessExists(dir, "other") {
-		t.Error("a registry not carrying the name should not report it")
-	}
-}
-
-func TestValidateProject_PyprojectMarker(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "pyproject.toml"), []byte("[project]\nname = \"p\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidateProject(dir); err != nil {
-		t.Errorf("ValidateProject: %v", err)
-	}
-}
-
-func TestAddHarnessArgs_Minimal(t *testing.T) {
-	args, err := AddHarnessArgs(AddHarnessOptions{Name: "strands", Model: "qwen3.6-27b", GatewayURL: "https://abc123.lambda-url.us-east-1.on.aws", CredentialArn: "arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"})
+func TestAddRuntimeArgs_CustomV2WithoutCredentials(t *testing.T) {
+	opts := testRuntimeOptions(t.TempDir())
+	args, err := AddRuntimeArgs(opts)
 	if err != nil {
-		t.Fatalf("AddHarnessArgs: %v", err)
-	}
-	want := []string{"add", "harness", "--name", "strands", "--model", `{"provider":"lite_llm","modelId":"qwen3.6-27b","apiBase":"https://abc123.lambda-url.us-east-1.on.aws","apiKeyArn":"arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"}`, "--memory", `{"mode":"managed"}`}
-	if strings.Join(args, " ") != strings.Join(want, " ") {
-		t.Errorf("args = %v, want %v", args, want)
-	}
-}
-
-func TestAddHarnessArgs_MemoryOff(t *testing.T) {
-	args, err := AddHarnessArgs(AddHarnessOptions{Name: "strands", Model: "m", GatewayURL: "https://gateway.example", CredentialArn: "arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway", Memory: "off"})
-	if err != nil {
-		t.Fatalf("AddHarnessArgs: %v", err)
-	}
-	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, `--memory {"mode":"disabled"}`) {
-		t.Errorf("args should carry the disabled memory config: %s", joined)
-	}
-	if strings.Contains(joined, `"mode":"managed"`) {
-		t.Errorf("args should not carry the managed memory config: %s", joined)
-	}
-}
-
-func TestAddHarnessArgs_RejectsBadMemory(t *testing.T) {
-	_, err := AddHarnessArgs(AddHarnessOptions{Name: "strands", Model: "m", GatewayURL: "https://gateway.example", CredentialArn: "arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway", Memory: "maybe"})
-	if err == nil {
-		t.Error("AddHarnessArgs with an invalid memory value should fail")
-	}
-	if !strings.Contains(err.Error(), "--memory") {
-		t.Errorf("error should name the flag: %v", err)
-	}
-}
-
-func TestAddHarnessArgs_Everything(t *testing.T) {
-	args, err := AddHarnessArgs(AddHarnessOptions{
-		Name:           "strands",
-		Model:          "qwen3.6-27b",
-		GatewayURL:     "https://abc123.lambda-url.us-east-1.on.aws",
-		CredentialArn:  "arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway",
-		Memory:         "on",
-		Instructions:   "You are a helpful assistant.",
-		Skills:         `[{"url":"https://github.com/anthropics/skills.git","path":"skills/docx"}]`,
-		MaxIterations:  15,
-		MaxTokens:      20000,
-		TimeoutSeconds: 300,
-	})
-	if err != nil {
-		t.Fatalf("AddHarnessArgs: %v", err)
+		t.Fatal(err)
 	}
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
-		"--name strands",
-		"--memory {\"mode\":\"managed\"}",
-		"--system-prompt You are a helpful assistant.",
-		"--skills",
-		"--max-iterations 15",
-		"--max-tokens 20000",
-		"--timeout-seconds 300",
+		"add runtime --name strands", "--language typescript", "--protocol HTTP",
+		"--platform-version V2", "--environment-variables", "SPINLOOP_GATEWAY_SECRET_ARN",
+		"SPINLOOP_MODEL", "SPINLOOP_WORKSPACE_BUCKET", "--region us-east-1",
 	} {
 		if !strings.Contains(joined, want) {
-			t.Errorf("args missing %q:\n%s", want, joined)
+			t.Errorf("arguments missing %q: %s", want, joined)
+		}
+	}
+	for _, forbidden := range []string{"add harness", "harness.yaml", "api-key", "apiKey", "the-gateway-token"} {
+		if strings.Contains(joined, forbidden) {
+			t.Errorf("managed or credential material appeared in arguments: %s", joined)
+		}
+	}
+	var env map[string]string
+	for i, arg := range args {
+		if arg == "--environment-variables" {
+			if err := json.Unmarshal([]byte(args[i+1]), &env); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if env["SPINLOOP_MODEL"] != opts.Model || env["SPINLOOP_GATEWAY_URL"] != opts.GatewayURL {
+		t.Errorf("non-secret environment was not preserved: %+v", env)
+	}
+	if _, ok := env["SPINLOOP_GATEWAY_TOKEN"]; ok {
+		t.Error("a token environment variable must not be generated")
+	}
+}
+
+func TestAddRuntimeArgs_RequiresCustomConfiguration(t *testing.T) {
+	opts := testRuntimeOptions(t.TempDir())
+	opts.Name = ""
+	if _, err := AddRuntimeArgs(opts); err == nil {
+		t.Fatal("a missing runtime name should fail")
+	}
+	opts = testRuntimeOptions(t.TempDir())
+	opts.GatewaySecretArn = ""
+	if _, err := AddRuntimeArgs(opts); err == nil {
+		t.Fatal("a missing secret reference should fail")
+	}
+	opts = testRuntimeOptions(t.TempDir())
+	opts.Workspace.Bucket = ""
+	if _, err := AddRuntimeArgs(opts); err == nil {
+		t.Fatal("a missing workspace should fail")
+	}
+}
+
+func TestRuntimePolicy_IsScopedAndHasNoDynamoDB(t *testing.T) {
+	opts := testRuntimeOptions(t.TempDir())
+	data, err := json.Marshal(RuntimePolicy(opts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, want := range []string{"s3:GetObject", "s3:PutObject", "s3:ListBucket", "secretsmanager:GetSecretValue", opts.GatewaySecretArn} {
+		if !strings.Contains(text, want) {
+			t.Errorf("policy missing %q: %s", want, text)
+		}
+	}
+	for _, forbidden := range []string{"dynamodb", "DynamoDB", "s3:*", "\"Action\": \"*\""} {
+		if strings.Contains(text, forbidden) {
+			t.Errorf("policy contains an unscoped or state-table permission %q: %s", forbidden, text)
 		}
 	}
 }
 
-func TestMemoryConfigJSON(t *testing.T) {
-	for _, memory := range []string{"", "on"} {
-		got, err := MemoryConfigJSON(memory)
-		if err != nil {
-			t.Errorf("MemoryConfigJSON(%q): %v", memory, err)
-			continue
-		}
-		if got != `{"mode":"managed"}` {
-			t.Errorf("MemoryConfigJSON(%q) = %q", memory, got)
-		}
-	}
-	got, err := MemoryConfigJSON("off")
+func TestWritePolicyAndScaffold(t *testing.T) {
+	project := t.TempDir()
+	writeRuntimeRegistry(t, project, `{"name":"p","runtimes":[]}`)
+	opts := testRuntimeOptions(project)
+	policyPath, err := WritePolicy(project, opts)
 	if err != nil {
-		t.Errorf("MemoryConfigJSON(off): %v", err)
+		t.Fatal(err)
 	}
-	if got != `{"mode":"disabled"}` {
-		t.Errorf("MemoryConfigJSON(off) = %q", got)
+	if policyPath != "../../agentcore/spinloop-strands-policy.json" {
+		t.Fatalf("policy path = %q", policyPath)
 	}
-	if _, err := MemoryConfigJSON("maybe"); err == nil {
-		t.Error("MemoryConfigJSON with an invalid value should fail")
+	if err := WriteScaffold(project, opts); err != nil {
+		t.Fatal(err)
 	}
-}
-
-// TestHarnessYAML pins the scaffold a redeploy rewrites in place: the CLI's
-// nested API shape (model.liteLlmModelConfig with the litellm_proxy/ prefix,
-// the memory configuration in its API form), the CLI template's defaults,
-// the spinloop-managed header, and the per-invocation limits appearing only
-// when the deploy resolved them.
-func TestHarnessYAML(t *testing.T) {
-	yamlText, err := HarnessYAML(AddHarnessOptions{
-		Name:          "strands",
-		Model:         "qwen3.6-27b",
-		GatewayURL:    "https://gw.example.com/v1",
-		CredentialArn: "arn:aws:bedrock-agentcore:us-east-1:111122223333:token-vault/default/apikeycredentialprovider/strands-gateway",
-		Memory:        "on",
-		Skills:        `[{"name":"a"}]`,
-	})
+	dir := filepath.Join(project, "app", "strands")
+	main, err := os.ReadFile(filepath.Join(dir, "main.ts"))
 	if err != nil {
-		t.Fatalf("HarnessYAML: %v", err)
+		t.Fatal(err)
 	}
-	if !strings.Contains(yamlText, "managed by spinloop") {
-		t.Errorf("the scaffold should carry the spinloop-managed header:\n%s", yamlText)
-	}
-	if !strings.Contains(yamlText, "litellm_proxy/qwen3.6-27b") {
-		t.Errorf("the model id should carry the litellm proxy prefix:\n%s", yamlText)
-	}
-	if !strings.Contains(yamlText, "managedMemoryConfiguration") {
-		t.Errorf("memory on should write the managed memory configuration:\n%s", yamlText)
-	}
-	if strings.Contains(yamlText, "maxIterations") {
-		t.Errorf("limits the deploy did not resolve should not appear:\n%s", yamlText)
-	}
-	// The YAML parses back to the shape the harness API expects.
-	var doc map[string]any
-	if err := yaml.Unmarshal([]byte(yamlText), &doc); err != nil {
-		t.Fatalf("the scaffold should be valid YAML: %v\n%s", err, yamlText)
-	}
-	model, _ := doc["model"].(map[string]any)
-	lite, _ := model["liteLlmModelConfig"].(map[string]any)
-	if lite["modelId"] != "litellm_proxy/qwen3.6-27b" {
-		t.Errorf("modelId = %v", lite["modelId"])
-	}
-	if lite["apiBase"] != "https://gw.example.com/v1" {
-		t.Errorf("apiBase = %v", lite["apiBase"])
-	}
-
-	// Memory off writes the disabled form; limits appear when resolved.
-	yamlText, err = HarnessYAML(AddHarnessOptions{
-		Name:           "strands",
-		Model:          "m",
-		GatewayURL:     "https://gw.example.com/v1",
-		CredentialArn:  "arn:aws:bedrock-agentcore:us-east-1:111122223333:token-vault/default/apikeycredentialprovider/p",
-		Memory:         "off",
-		MaxIterations:  25,
-		MaxTokens:      4096,
-		TimeoutSeconds: 600,
-	})
-	if err != nil {
-		t.Fatalf("HarnessYAML: %v", err)
-	}
-	if !strings.Contains(yamlText, "disabled") {
-		t.Errorf("memory off should write the disabled memory configuration:\n%s", yamlText)
-	}
-	for _, want := range []string{"maxIterations: 25", "maxTokens: 4096", "timeoutSeconds: 600"} {
-		if !strings.Contains(yamlText, want) {
-			t.Errorf("the scaffold should carry %q:\n%s", want, yamlText)
+	for _, want := range []string{"/invocations", "/ping", "202", "addAsyncTask", "completeAsyncTask", "runAgent", "completeAttempt"} {
+		if !strings.Contains(string(main), want) {
+			t.Errorf("main.ts missing %q", want)
 		}
 	}
-}
-
-func TestAddHarnessArgs_RequiresNameAndModel(t *testing.T) {
-	if _, err := AddHarnessArgs(AddHarnessOptions{Model: "m", GatewayURL: "https://gateway.example"}); err == nil {
-		t.Error("AddHarnessArgs without a name should fail")
-	}
-	if _, err := AddHarnessArgs(AddHarnessOptions{Name: "n", GatewayURL: "https://gateway.example"}); err == nil {
-		t.Error("AddHarnessArgs without a model should fail")
-	}
-	if _, err := AddHarnessArgs(AddHarnessOptions{Name: "n", Model: "m", GatewayURL: "https://gateway.example"}); err == nil {
-		t.Error("AddHarnessArgs without a credential provider ARN should fail")
-	}
-}
-
-func TestAddHarnessArgs_RequiresGateway(t *testing.T) {
-	_, err := AddHarnessArgs(AddHarnessOptions{Name: "n", Model: "m"})
-	if err == nil {
-		t.Error("AddHarnessArgs without a gateway should fail")
-	}
-	if !strings.Contains(err.Error(), "--fleet") {
-		t.Errorf("error should name the flag: %v", err)
-	}
-}
-
-func TestAddHarnessArgs_RejectsBadSkills(t *testing.T) {
-	_, err := AddHarnessArgs(AddHarnessOptions{
-		Name:          "strands",
-		Model:         "m",
-		GatewayURL:    "https://gateway.example",
-		CredentialArn: "arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway",
-		Skills:        "not json",
-	})
-	if err == nil {
-		t.Error("AddHarnessArgs with a non-JSON skills string should fail")
-	}
-	if !strings.Contains(err.Error(), "--skills") {
-		t.Errorf("error should name the flag: %v", err)
-	}
-}
-
-func TestAddHarnessArgs_NoKeyIsAnArgument(t *testing.T) {
-	args, err := AddHarnessArgs(AddHarnessOptions{Name: "strands", Model: "m", GatewayURL: "https://gateway.example", CredentialArn: "arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway"})
+	completion, err := os.ReadFile(filepath.Join(dir, "completion.ts"))
 	if err != nil {
-		t.Fatalf("AddHarnessArgs: %v", err)
+		t.Fatal(err)
 	}
-	joined := strings.Join(args, " ")
-	// The credential is created ahead of the harness and carried as its ARN —
-	// a resource address, never a secret — so no key-shaped argument rides in
-	// the invocation at all.
-	for _, arg := range args {
-		if arg == "--api-key" || strings.Contains(arg, "api-key") {
-			t.Errorf("no api-key flag should ride in the invocation: %v", args)
+	for _, want := range []string{"idempotency-key", "factoryApiSecretArn", "GetSecretValueCommand", "PutObjectCommand", "s3://"} {
+		if !strings.Contains(string(completion), want) {
+			t.Errorf("completion.ts missing %q", want)
 		}
 	}
-	if strings.Contains(joined, `"apiKey":`) {
-		t.Errorf("the model config carries no apiKey field: %s", joined)
+	if strings.Contains(string(completion), "DynamoDBClient") {
+		t.Error("the completion client must not use DynamoDB")
 	}
-}
-
-func TestFindHarnessARN_FindsARN(t *testing.T) {
-	doc := map[string]any{
-		"harnesses": []any{
-			map[string]any{"name": "strands", "arn": "arn:aws:bedrock-agentcore:us-east-1:1:harness/strands-abc123"},
-		},
+	if strings.Contains(string(completion), "factoryApiToken") {
+		t.Error("the completion client must not carry a raw attempt credential")
 	}
-	if got := FindHarnessARN(doc, "strands"); got != "arn:aws:bedrock-agentcore:us-east-1:1:harness/strands-abc123" {
-		t.Errorf("ARN = %q", got)
-	}
-}
-
-func TestFindHarnessARN_SkipsNonMatchingHarness(t *testing.T) {
-	doc := map[string]any{
-		"harnesses": []any{
-			map[string]any{"name": "other", "arn": "arn:aws:bedrock-agentcore:us-east-1:1:harness/other-abc123"},
-		},
-	}
-	if got := FindHarnessARN(doc, "strands"); got != "" {
-		t.Errorf("ARN = %q, want empty (no matching harness)", got)
-	}
-}
-
-func TestFindHarnessARN_EmptyDocument(t *testing.T) {
-	if got := FindHarnessARN(map[string]any{}, "strands"); got != "" {
-		t.Errorf("ARN = %q, want empty", got)
-	}
-}
-
-func TestCredentialProviderName_UnderscoresBecomeHyphens(t *testing.T) {
-	if got := CredentialProviderName("strands"); got != "strands-gateway" {
-		t.Errorf("name = %q", got)
-	}
-	if got := CredentialProviderName("strands_v2"); got != "strands-v2-gateway" {
-		t.Errorf("name = %q", got)
-	}
-}
-
-func TestParseCredentialProviderArn_ReadsTheARN(t *testing.T) {
-	out := `{"name":"strands-gateway","credentialProviderArn":"arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway","apiKeySecretSource":"MANAGED"}`
-	got, err := ParseCredentialProviderArn(out)
+	model, err := os.ReadFile(filepath.Join(dir, "model", "load.ts"))
 	if err != nil {
-		t.Fatalf("ParseCredentialProviderArn: %v", err)
+		t.Fatal(err)
 	}
-	if got != "arn:aws:bedrock-agentcore:us-east-1:1:token-vault/default/apikeycredentialprovider/strands-gateway" {
-		t.Errorf("ARN = %q", got)
+	if !strings.Contains(string(model), "GetSecretValueCommand") || !strings.Contains(string(model), "apiKey: gatewayToken") {
+		t.Error("the model should refresh its gateway credential from Secrets Manager")
+	}
+	pkg, err := os.ReadFile(filepath.Join(dir, "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"\"node\": \"22.x\"", "@strands-agents/sdk", "x-spinloop-managed"} {
+		if !strings.Contains(string(pkg), want) {
+			t.Errorf("package.json missing %q", want)
+		}
+	}
+	all := string(main) + string(completion) + string(model) + string(pkg)
+	if strings.Contains(all, "the-gateway-token") {
+		t.Error("a credential appeared in the generated scaffold")
 	}
 }
 
-func TestParseCredentialProviderArn_NoARN(t *testing.T) {
-	if _, err := ParseCredentialProviderArn(`{"name":"strands-gateway"}`); err == nil {
-		t.Error("a reply naming no ARN should fail")
+func TestWriteScaffold_RefusesHandWrittenFiles(t *testing.T) {
+	project := t.TempDir()
+	opts := testRuntimeOptions(project)
+	dir := filepath.Join(project, "app", "strands")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "main.ts")
+	if err := os.WriteFile(path, []byte("// my own agent\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteScaffold(project, opts); err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
+		t.Fatalf("hand-written code should be protected: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "// my own agent\n" {
+		t.Fatalf("hand-written file was changed: %q, %v", data, err)
 	}
 }
 
-func TestParseCredentialProviderArn_NotJSON(t *testing.T) {
-	if _, err := ParseCredentialProviderArn("not json"); err == nil {
-		t.Error("a reply that is not JSON should fail")
+func TestWriteScaffold_PreservesAgentCoreReadme(t *testing.T) {
+	project := t.TempDir()
+	writeRuntimeRegistry(t, project, `{"name":"p","runtimes":[]}`)
+	opts := testRuntimeOptions(project)
+	dir := filepath.Join(project, "app", "strands")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "README.md")
+	cliDoc := "# AgentCore runtime instructions\n"
+	if err := os.WriteFile(path, []byte(cliDoc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteScaffold(project, opts); err != nil {
+		t.Fatalf("CLI-generated README blocked scaffolding: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != cliDoc {
+		t.Fatalf("CLI README was changed: %q, %v", data, err)
+	}
+}
+
+func TestConfigureRuntime_PreservesUnrelatedConfiguration(t *testing.T) {
+	project := t.TempDir()
+	writeRuntimeRegistry(t, project, `{
+  "name":"p",
+  "runtimes":[{"name":"strands","runtimeVersion":"NODE_20","envVars":[{"name":"USER_VALUE","value":"keep"},{"name":"SPINLOOP_MODEL","value":"old"}],"additionalPolicies":["user-policy.json"]}],
+  "harnesses":[{"name":"keep-me"}]
+}`)
+	opts := testRuntimeOptions(project)
+	opts.PolicyPath = "agentcore/spinloop-strands-policy.json"
+	if err := ConfigureRuntime(project, opts); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(project, "agentcore", "agentcore.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Runtimes []struct {
+			RuntimeVersion  string `json:"runtimeVersion"`
+			PlatformVersion string `json:"platformVersion"`
+			EnvVars         []struct {
+				Name  string `json:"name"`
+				Value string `json:"value"`
+			} `json:"envVars"`
+			AdditionalPolicies []string `json:"additionalPolicies"`
+		} `json:"runtimes"`
+		Harnesses []map[string]any `json:"harnesses"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Runtimes) != 1 || doc.Runtimes[0].RuntimeVersion != "NODE_22" || doc.Runtimes[0].PlatformVersion != "V2" {
+		t.Fatalf("runtime was not reconciled to Node 22 V2: %+v", doc.Runtimes)
+	}
+	values := map[string]string{}
+	for _, env := range doc.Runtimes[0].EnvVars {
+		values[env.Name] = env.Value
+	}
+	if values["USER_VALUE"] != "keep" || values["SPINLOOP_MODEL"] != opts.Model {
+		t.Errorf("environment reconciliation dropped or retained the wrong values: %+v", values)
+	}
+	if len(doc.Runtimes[0].AdditionalPolicies) != 2 || len(doc.Harnesses) != 1 {
+		t.Errorf("unrelated registry entries were lost: %+v", doc)
+	}
+}
+
+func TestDeploymentMetadataRoundTrip(t *testing.T) {
+	project := t.TempDir()
+	opts := testRuntimeOptions(project)
+	deployment := NewDeployment(opts, DeployedState)
+	deployment.RuntimeArn = "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc"
+	if err := WriteDeployment(project, deployment); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadDeployment(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Runtime != "strands" || got.RuntimeArn != deployment.RuntimeArn || got.Endpoint != opts.GatewayURL {
+		t.Errorf("metadata did not round trip: %+v", got)
+	}
+	if _, err := os.Stat(MetadataPath(project)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadDeployment(t.TempDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing metadata should wrap os.ErrNotExist: %v", err)
+	}
+}
+
+func TestResolveRegion_PrefersExplicitEnvironmentAndTarget(t *testing.T) {
+	project := t.TempDir()
+	if got, err := ResolveRegion(project, "eu-west-1"); err != nil || got != "eu-west-1" {
+		t.Fatalf("explicit region = %q, %v", got, err)
+	}
+	t.Setenv("AWS_REGION", "us-west-2")
+	t.Setenv("AWS_DEFAULT_REGION", "")
+	if got, err := ResolveRegion(project, ""); err != nil || got != "us-west-2" {
+		t.Fatalf("environment region = %q, %v", got, err)
+	}
+	t.Setenv("AWS_REGION", "")
+	if err := os.MkdirAll(filepath.Join(project, "agentcore"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "agentcore", "aws-targets.json"), []byte(`[{"name":"default","region":"ap-southeast-2"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveRegion(project, ""); err != nil || got != "ap-southeast-2" {
+		t.Fatalf("target region = %q, %v", got, err)
+	}
+}
+
+func TestRedactSecret(t *testing.T) {
+	if got := redactSecret(errors.New("bad token the-gateway-token"), "the-gateway-token"); strings.Contains(got, "the-gateway-token") {
+		t.Fatalf("secret was not redacted: %q", got)
+	}
+}
+
+func TestWorkspaceContract(t *testing.T) {
+	got := WorkspaceContract("Be concise.")
+	if !strings.HasPrefix(got, "Be concise.\n\n") || !strings.Contains(got, "workspace tools") || !strings.Contains(got, "DynamoDB") {
+		t.Fatalf("workspace contract = %q", got)
 	}
 }

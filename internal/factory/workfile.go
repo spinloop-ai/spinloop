@@ -101,6 +101,8 @@ func Join(items []Item, records map[string]ItemState) []ItemView {
 			v.StartedAt = st.StartedAt
 			v.EndedAt = st.EndedAt
 			v.Session = st.Session
+			v.AttemptID = st.AttemptID
+			v.ClaimID = st.ClaimID
 			v.Step = st.Step
 			v.Steps = st.Steps
 		}

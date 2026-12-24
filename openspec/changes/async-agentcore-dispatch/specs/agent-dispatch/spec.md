@@ -135,11 +135,13 @@ rather than relying on `InvokeHarness` or `after_invocation`.
 
 ### Requirement: Runtime attempt fencing and recovery
 
-Each attempt SHALL carry a unique attempt ID and lease or claim. The factory
-API SHALL accept completion and abort reports only when that identity and the
-current claim match; the runtime SHALL NOT write state directly. A duplicate
-delivery or stale attempt SHALL not start or overwrite work. Recovery SHALL
-resume an interrupted attempt or fail it without starting a duplicate.
+Each attempt SHALL carry a unique attempt ID, invocation state and bounded
+lease/claim. The factory API SHALL accept completion, heartbeat and abort reports
+only when that identity and the current claim match; the runtime SHALL NOT write
+state directly. A duplicate delivery or stale attempt SHALL not start or
+overwrite work. Recovery SHALL watch an ambiguous invocation, recover its final
+transcript when present, or fail an expired or never-invoked claim without
+starting a duplicate.
 
 #### Scenario: A duplicate completion is ignored
 - **WHEN** two completions arrive for one attempt
@@ -172,9 +174,12 @@ per-invocation limits. Managed harness configuration, including
 ### Requirement: Runtime logs and stop behaviour
 
 The runtime SHALL write the attempt transcript and result to the durable log
-store and expose them through the existing work-list log API. Stopping an item
-SHALL cancel the runtime invocation where supported and fence any late
-completion; it SHALL NOT assume the remote agent has stopped.
+store, using a relative key beneath the configured prefix and recording the
+exact S3 location in the final transcript. The exact location SHALL be used for
+subsequent reads and recovery, and the logs SHALL be exposed through the existing
+work-list log API. Stopping an item SHALL cancel the runtime invocation where
+supported and fence any late completion; it SHALL NOT assume the remote agent
+has stopped.
 
 #### Scenario: The runtime log remains available
 - **WHEN** the custom runtime attempt ends

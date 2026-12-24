@@ -26,17 +26,17 @@ Use `agentcore` for the custom Runtime V2 backend and remove the managed harness
 
 ### 2. Deploy a custom TypeScript runtime through spinloop
 
-Scaffold a Node.js 22 TypeScript Strands project and use the AgentCore CLI's custom-runtime deployment flow rather than `add harness`. Record the runtime ARN, region and deployment target for dispatch. The custom agent owns its loop and tools, and its execution role has scoped S3, factory API and gateway access; DynamoDB state access remains with the factory API. This reuses AgentCore's Runtime V2 lifecycle and health protocol without making the managed harness a dependency.
+Scaffold a Node.js 22 TypeScript Strands project and use the AgentCore CLI's custom-runtime deployment flow rather than `add harness`. Record the runtime ARN, region, deployment target, workspace/log destinations and secret references for dispatch. A previously deployed metadata record remains untouched until a replacement succeeds. The custom agent owns its loop and tools, and its execution role has scoped S3, factory API and gateway access; DynamoDB state access remains with the factory API. This reuses AgentCore's Runtime V2 lifecycle and health protocol without making the managed harness a dependency.
 
 ### 3. Use an acceptance response plus durable completion
 
 Before invocation, the factory commits an attempt ID, claim/lease and dispatch intent. It calls `InvokeAgentRuntime` with that identity. The custom `/invocations` handler returns an acceptance response immediately and starts the agent as a background task. The Go child then waits on the durable attempt record, preserving the existing `WorkList` wait/result model while the runtime continues independently.
 
-The runtime writes the transcript, result and log location to S3 and calls `POST /v1/attempts/{attemptID}/completion` with an attempt-scoped credential. The factory API validates the credential, attempt ID and active claim, then commits completion to DynamoDB in a conditional transaction. The runtime never writes DynamoDB state directly. `addAsyncTask`/`completeAsyncTask` only drive `/ping` between `Healthy` and `HealthyBusy`; they are not completion signals. `after_invocation` is not used because it describes invocation completion, not background-task completion.
+The runtime writes the transcript, result and exact log location to S3 and calls `POST /v1/attempts/{attemptID}/completion` with an attempt-scoped credential derived in memory from the deployment secret reference. While the agent runs it also calls `POST /v1/attempts/{attemptID}/heartbeat` with the same credential and claim to extend the lease. The factory API validates the credential, attempt ID and active claim, then commits completion to DynamoDB in a conditional transaction. The runtime never writes DynamoDB state directly. `addAsyncTask`/`completeAsyncTask` only drive `/ping` between `Healthy` and `HealthyBusy`; they are not completion signals. `after_invocation` is not used because it describes invocation completion, not background-task completion. Transient completion failures retain the same body and idempotency key. If the runtime disappears after writing its final transcript, factory recovery can submit that result and exact location without invoking the agent again.
 
 ### 4. Fence every late or duplicate transition
 
-The factory API checks attempt identity and claim in the same conditional transactions used for state changes. Removal tombstones and abort markers participate in those conditions, so late completion cannot revive an item or overwrite a newer attempt. Recovery resumes or fails the recorded attempt without starting a duplicate while its claim remains active. A local stop writes an abort intent through the factory and cancels the local wait; it does not claim that the remote agent has terminated.
+The factory API checks attempt identity and claim in the same conditional transactions used for state changes. Removal tombstones and abort markers participate in those conditions, so late completion cannot revive an item or overwrite a newer attempt. Recovery watches an ambiguous invocation until its lease expires, recovers a final transcript before failing a stale claim, and never starts a duplicate while an active durable claim exists. A local stop writes an abort intent through the factory and cancels the local wait; it does not claim that the remote agent has terminated.
 
 ### 5. Keep the other dispatch contracts unchanged
 
@@ -44,8 +44,8 @@ Bare, Docker and Fargate launchers retain their current child and state behaviou
 
 ## Risks / Trade-offs
 
-- **Acceptance followed by runtime failure before the background task starts** → the durable attempt remains recoverable; recovery fails or retries it with an idempotency identity rather than assuming success.
-- **Completion API call fails after the agent finishes** → the runtime retries the same idempotent completion request; the factory does not execute the item again merely because the response was lost.
+- **Acceptance followed by runtime failure before the background task starts** → the durable attempt remains recoverable; an ambiguous invocation is watched until its lease expires rather than assumed not to have started.
+- **Completion API call fails after the agent finishes** → the runtime retries the same idempotent completion request, and factory recovery can use the final durable transcript if the runtime disappears; the factory does not execute the item again merely because the response was lost.
 - **Runtime session expires while work is active** → report `HealthyBusy` and persist progress externally; durable recovery, rather than in-memory task state, is authoritative.
 - **Polling adds completion latency** → use outbox/stream notification where available with a bounded durable-state poll as the recovery path.
 - **Custom runtime deployment and IAM complexity** → validate configuration and workspace prerequisites before provisioning, grant least-privilege access and keep credentials out of generated files and arguments.

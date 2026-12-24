@@ -56,6 +56,22 @@ type workspaceLauncher struct {
 // backend's Launch (which runs startup scripts in the scratch, and so
 // must not begin before the mirror), and — through the returned Child —
 // the sync-back after a clean end.
+// LaunchAttempt preserves the optional asynchronous launcher capability through
+// the workspace decorator. The custom AgentCore runtime owns its remote
+// workspace mirror, so no host-side bracket is inserted between the durable
+// claim and InvokeAgentRuntime.
+// AttemptCapable reports the inner launcher's capability rather than exposing
+// LaunchAttempt on every decorated backend.
+func (l *workspaceLauncher) AttemptCapable() bool { return supportsAttemptLauncher(l.inner) }
+
+func (l *workspaceLauncher) LaunchAttempt(item Item, logPath string, attempt Attempt) (Child, string, error) {
+	launcher, ok := l.inner.(AttemptLauncher)
+	if !ok {
+		return nil, "", fmt.Errorf("the dispatch backend does not support durable asynchronous attempts")
+	}
+	return launcher.LaunchAttempt(item, logPath, attempt)
+}
+
 func (l *workspaceLauncher) Launch(item Item, logPath string) (Child, string, error) {
 	dir := ResolveItemDir(l.baseDir, item.Dir)
 	_, statErr := os.Stat(dir)

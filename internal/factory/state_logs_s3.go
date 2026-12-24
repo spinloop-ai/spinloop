@@ -86,21 +86,46 @@ func (m *s3LogStore) key(k string) string {
 	return strings.TrimSuffix(m.prefix, "/") + "/" + k
 }
 
+// logLocationObjectStore is implemented by stores that can read the exact
+// durable location reported by a runtime, including when it differs from the
+// attempt's original relative LogKey.
+type logLocationObjectStore interface {
+	fetchLocation(context.Context, string) (string, bool, error)
+}
+
 func (m *s3LogStore) fetch(ctx context.Context, k string) (string, bool, error) {
+	return m.fetchKey(ctx, m.key(k))
+}
+
+// fetchLocation reads an s3://bucket/key URI without adding the configured
+// prefix a second time. It refuses a location in another bucket rather than
+// silently reading a different object.
+func (m *s3LogStore) fetchLocation(ctx context.Context, location string) (string, bool, error) {
+	if !strings.HasPrefix(location, "s3://") {
+		return "", false, fmt.Errorf("the attempt log location %q is not an S3 URI", location)
+	}
+	bucket, key, found := strings.Cut(strings.TrimPrefix(location, "s3://"), "/")
+	if !found || bucket == "" || key == "" || bucket != m.bucket {
+		return "", false, fmt.Errorf("the attempt log location %q is outside bucket %s", location, m.bucket)
+	}
+	return m.fetchKey(ctx, key)
+}
+
+func (m *s3LogStore) fetchKey(ctx context.Context, key string) (string, bool, error) {
 	out, err := m.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(m.bucket),
-		Key:    aws.String(m.key(k)),
+		Key:    aws.String(key),
 	})
 	if err != nil {
 		if isS3Missing(err) {
 			return "", false, nil
 		}
-		return "", false, fmt.Errorf("reading the kept log %s from bucket %s: %v", k, m.bucket, err)
+		return "", false, fmt.Errorf("reading the kept log %s from bucket %s: %v", key, m.bucket, err)
 	}
 	defer out.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(out.Body, 64<<20))
 	if err != nil {
-		return "", false, fmt.Errorf("reading the kept log %s from bucket %s: %v", k, m.bucket, err)
+		return "", false, fmt.Errorf("reading the kept log %s from bucket %s: %v", key, m.bucket, err)
 	}
 	return string(data), true, nil
 }

@@ -49,6 +49,7 @@ type DynamoDurableState struct {
 	workflows map[string][]WorkflowStep
 	baseDir   string
 	log       *slog.Logger
+	attempts  *DynamoAttemptStore
 
 	now       func() time.Time
 	attemptID func() (string, error)
@@ -62,11 +63,33 @@ func NewDynamoDurableState(tbl dynamoTable, ns string, objects logObjectStore, o
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &DynamoDurableState{
+	state := &DynamoDurableState{
 		tbl: tbl, objects: objects, ns: ns,
 		models: opts.ModelRules, workflows: opts.Workflows, baseDir: opts.BaseDir, log: log,
 		now: durableClock, attemptID: newDurableAttemptID,
 	}
+	state.attempts = NewDynamoAttemptStore(tbl, ns, objects, opts.Workflows)
+	return state
+}
+
+// AttemptStore returns the asynchronous attempt boundary for this namespace.
+func (s *DynamoDurableState) AttemptStore() AttemptStore { return s.attempts }
+
+// CompleteAttempt and ValidateAttemptCredential expose the runtime completion
+// boundary without making the rest of DurableState grow attempt-specific
+// methods that existing hosted-state implementations would have to fake.
+func (s *DynamoDurableState) CompleteAttempt(ctx context.Context, id, credential string, completion AttemptCompletion) (AttemptRecord, error) {
+	if s.attempts == nil {
+		return AttemptRecord{}, fmt.Errorf("the durable factory state has no asynchronous attempt store")
+	}
+	return s.attempts.CompleteAttempt(ctx, id, credential, completion)
+}
+
+func (s *DynamoDurableState) ValidateAttemptCredential(ctx context.Context, id, credential string) error {
+	if s.attempts == nil {
+		return fmt.Errorf("the durable factory state has no asynchronous attempt store")
+	}
+	return s.attempts.ValidateAttemptCredential(ctx, id, credential)
 }
 
 // OpenDurableState resolves the real table and optional S3 log mirror from a

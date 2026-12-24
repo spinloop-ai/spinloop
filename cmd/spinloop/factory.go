@@ -13,10 +13,13 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,7 +39,7 @@ func factoryCmd() *cobra.Command {
 	var listen, apiToken, apiTokenFile string
 	var loopback bool
 	var dispatchBackend, dispatchImage, factoryConfigPath, workflowsPath string
-	var dispatchAgentcoreProject, dispatchAgentcoreHarness string
+	var dispatchAgentcoreProject, dispatchAgentcoreRuntime string
 	var concurrencyFlag int
 	c := &cobra.Command{
 		Use:   "factory",
@@ -106,7 +109,7 @@ without a separate call to spinloop work list.`,
 			if err != nil {
 				return err
 			}
-			return runFactoryCommand(gateway, gatewayLabel, itemsPath, token, harnessName, c.Flags().Changed("harness"), logLevel, createItemDirs, listenAddr, apiToken, apiTokenFile, dispatchBackend, c.Flags().Changed("dispatch"), dispatchImage, factoryConfigPath, workflowsPath, dispatchAgentcoreProject, c.Flags().Changed("dispatch-agentcore-project"), dispatchAgentcoreHarness, c.Flags().Changed("dispatch-agentcore-harness"), concurrencyFlag, c.Flags().Changed("concurrency"))
+			return runFactoryCommand(gateway, gatewayLabel, itemsPath, token, harnessName, c.Flags().Changed("harness"), logLevel, createItemDirs, listenAddr, apiToken, apiTokenFile, dispatchBackend, c.Flags().Changed("dispatch"), dispatchImage, factoryConfigPath, workflowsPath, dispatchAgentcoreProject, c.Flags().Changed("dispatch-agentcore-project"), dispatchAgentcoreRuntime, c.Flags().Changed("dispatch-agentcore-runtime"), concurrencyFlag, c.Flags().Changed("concurrency"))
 		},
 	}
 
@@ -123,10 +126,10 @@ without a separate call to spinloop work list.`,
 	fs.BoolVarP(&loopback, "loopback", "l", false, "serve the work list API on loopback on the default port ("+factory.LoopbackListen+"); needs no token")
 	fs.StringVar(&apiTokenFile, "api-token-file", "", "read the work list API's bearer token from this file")
 	fs.StringVar(&apiToken, "api-token", "", "the work list API's bearer token")
-	fs.StringVar(&dispatchBackend, "dispatch", "bare", "how an admitted item's agent runs: bare (a host process), docker (a container), fargate (an ECS task) or agentcore (a deployed AgentCore harness)")
+	fs.StringVar(&dispatchBackend, "dispatch", "bare", "how an admitted item's agent runs: bare (a host process), docker (a container), fargate (an ECS task) or agentcore (a custom AgentCore Runtime V2 agent)")
 	fs.StringVar(&dispatchImage, "dispatch-image", "", "the agent image the docker backend runs (default: ghcr.io/spinloop-ai/agent:<spinloop's version>); only meaningful with --dispatch docker")
 	fs.StringVar(&dispatchAgentcoreProject, "dispatch-agentcore-project", "", "the AgentCore project the agentcore backend invokes — the project spinloop runtime deploy deploys into; only meaningful with --dispatch agentcore")
-	fs.StringVar(&dispatchAgentcoreHarness, "dispatch-agentcore-harness", "", "the harness the agentcore backend invokes (the name it was deployed under); only meaningful with --dispatch agentcore")
+	fs.StringVar(&dispatchAgentcoreRuntime, "dispatch-agentcore-runtime", "", "the custom AgentCore Runtime V2 agent name; only meaningful with --dispatch agentcore")
 	fs.StringVar(&factoryConfigPath, "factory-config", "", "the factory.yaml to read (default: factory.yaml beside the items file, where one exists)")
 	fs.StringVar(&workflowsPath, "workflows", "", "the workflows.yaml to read (default: workflows.yaml beside factory.yaml, where one exists)")
 	fs.IntVar(&concurrencyFlag, "concurrency", 0, "the most items the run may have in flight at once, overriding factory.yaml's concurrency total (per-tag limits are factory.yaml's alone)")
@@ -199,6 +202,47 @@ func factoryListenAddr(listen string, listenExplicit, loopback bool) (string, er
 	return listen, nil
 }
 
+// factoryAPIURLForListener returns the per-attempt completion API address. An
+// explicit factory.yaml override wins; wildcard listeners use loopback for the
+// local case, while remote deployments should set a publicly reachable URL.
+func factoryAPIURLForListener(listener net.Listener, configured string) string {
+	if configured != "" {
+		return configured
+	}
+	host, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		return "http://" + listener.Addr().String()
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
+// agentcoreFactoryAPIURL resolves the remote completion endpoint. A custom
+// Runtime V2 invocation cannot use the factory host's loopback listener, so an
+// omitted URL is an error rather than a silently unusable default. Deploy-time
+// metadata is the fallback when factory.yaml does not repeat the setting.
+func agentcoreFactoryAPIURL(configured, deployed string) (string, error) {
+	candidate := configured
+	if candidate == "" {
+		candidate = deployed
+	}
+	if candidate == "" {
+		return "", fmt.Errorf("the agentcore backend needs a reachable factory API URL: set dispatch-agentcore-factory-api-url or deploy with --factory-api-url")
+	}
+	parsed, err := url.Parse(candidate)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+		return "", fmt.Errorf("the factory API URL %q is invalid: use an absolute http(s) URL", candidate)
+	}
+	hostname := parsed.Hostname()
+	ip := net.ParseIP(hostname)
+	if strings.EqualFold(hostname, "localhost") || ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
+		return "", fmt.Errorf("the factory API URL %q is not reachable from the remote AgentCore runtime: use a publicly reachable address and bind the factory listener accordingly", candidate)
+	}
+	return strings.TrimRight(candidate, "/"), nil
+}
+
 // runFactoryCommand is the body of `spinloop factory`: the checks a
 // startup owes — the gateway named, its token resolvable, the harness able to
 // run an item, the items file a list of items, the API's address bindable —
@@ -219,7 +263,7 @@ var verifyWorkspaceStore = func(store workspace.Store) error {
 	return v.VerifyAccess(ctx)
 }
 
-func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName string, harnessChanged bool, logLevel string, createItemDirs bool, listenAddr, apiToken, apiTokenFile, dispatchBackend string, dispatchChanged bool, dispatchImage, factoryConfigPath, workflowsPath, dispatchAgentcoreProject string, dispatchAgentcoreProjectChanged bool, dispatchAgentcoreHarness string, dispatchAgentcoreHarnessChanged bool, concurrencyFlag int, concurrencyChanged bool) error {
+func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName string, harnessChanged bool, logLevel string, createItemDirs bool, listenAddr, apiToken, apiTokenFile, dispatchBackend string, dispatchChanged bool, dispatchImage, factoryConfigPath, workflowsPath, dispatchAgentcoreProject string, dispatchAgentcoreProjectChanged bool, dispatchAgentcoreRuntime string, dispatchAgentcoreRuntimeChanged bool, concurrencyFlag int, concurrencyChanged bool) error {
 	hc, err := factory.LoadFactoryConfig(factoryConfigPath, itemsPath)
 	if err != nil {
 		return err
@@ -251,19 +295,27 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		return err
 	}
 
-	// --harness, given explicitly, wins outright; otherwise factory.yaml's
-	// own harness: is tried before harness.Resolve's own env-var/stored-
-	// preference/default chain.
-	resolveName := harnessName
-	if !harnessChanged && hc.Harness != "" {
-		resolveName = hc.Harness
+	// The backend is resolved before harness selection because the custom
+	// Runtime V2 agent does not use a local managed harness. Other backends
+	// retain the existing harness resolution and one-shot validation.
+	requestedBackend := dispatchBackend
+	if !dispatchChanged && hc.Dispatch != "" {
+		requestedBackend = hc.Dispatch
 	}
-	h, _, err := harness.Resolve(resolveName)
-	if err != nil {
-		return err
-	}
-	if !factory.HasOneShotForm(h.Name()) {
-		return fmt.Errorf("the %s harness has no single-task form the factory can run", h.Name())
+	var h harness.Harness
+	if requestedBackend != "agentcore" {
+		resolveName := harnessName
+		if !harnessChanged && hc.Harness != "" {
+			resolveName = hc.Harness
+		}
+		resolved, _, resolveErr := harness.Resolve(resolveName)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		if !factory.HasOneShotForm(resolved.Name()) {
+			return fmt.Errorf("the %s harness has no single-task form the factory can run", resolved.Name())
+		}
+		h = resolved
 	}
 	// The workflow definitions are checked before the run works an item —
 	// a fault fails the command naming the workflow and the fault, the
@@ -301,22 +353,23 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		backend, backendSource = hc.Dispatch, "factory.yaml's dispatch"
 	}
 
-	// --dispatch-agentcore-project, and --dispatch-agentcore-harness, win
+	// --dispatch-agentcore-project and --dispatch-agentcore-runtime win
 	// outright; factory.yaml's own fields are the run's choice where the
-	// flag is not given.
+	// flag is not given. The managed harness setting is never an alias.
 	agentcoreProject := dispatchAgentcoreProject
 	if !dispatchAgentcoreProjectChanged && hc.DispatchAgentcoreProject != "" {
 		agentcoreProject = hc.DispatchAgentcoreProject
 	}
-	agentcoreHarness := dispatchAgentcoreHarness
-	if !dispatchAgentcoreHarnessChanged && hc.DispatchAgentcoreHarness != "" {
-		agentcoreHarness = hc.DispatchAgentcoreHarness
+	agentcoreRuntime := dispatchAgentcoreRuntime
+	if !dispatchAgentcoreRuntimeChanged && hc.DispatchAgentcoreRuntime != "" {
+		agentcoreRuntime = hc.DispatchAgentcoreRuntime
 	}
 
 	// The workspace store: the durable half of every item's workspace,
 	// chosen independently of the backend. The absent section is the
 	// local store; the agentcore case refuses a combination the session
 	// cannot reach, naming the fix, before an item is worked.
+	var agentcoreDeployment *runtime.Deployment
 	wsStore, err := workspace.New(hc.WorkspaceParams())
 	if err != nil {
 		return err
@@ -348,35 +401,62 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		if agentcoreProject == "" {
 			return fmt.Errorf("the agentcore backend needs a project: set --dispatch-agentcore-project, or carry dispatch-agentcore-project in factory.yaml")
 		}
-		if err := runtime.ValidateProject(agentcoreProject); err != nil {
+		if err := runtime.ValidateRuntimeProject(agentcoreProject); err != nil {
 			return fmt.Errorf("the agentcore backend's project: %v", err)
 		}
-		if agentcoreHarness == "" {
-			return fmt.Errorf("the agentcore backend needs a harness to invoke: set --dispatch-agentcore-harness, or carry dispatch-agentcore-harness in factory.yaml")
+		if agentcoreRuntime == "" {
+			return fmt.Errorf("the agentcore backend needs a custom runtime to invoke: set --dispatch-agentcore-runtime, or carry dispatch-agentcore-runtime in factory.yaml")
 		}
-		if err := factory.CheckAgentcoreDeployment(agentcoreProject); err != nil {
+		if err := factory.CheckAgentcoreDeployment(agentcoreProject, agentcoreRuntime); err != nil {
 			return err
+		}
+		deployment, err := runtime.ReadDeployment(agentcoreProject)
+		if err != nil {
+			return err
+		}
+		agentcoreDeployment = &deployment
+		dispatch = factory.NewAgentcoreLauncher(h, gatewayAddr, token, agentcoreProject, agentcoreRuntime, createItemDirs).
+			WithFactoryConfig(hc).WithWorkflows(workflows).WithBaseDir(hc.BaseDir)
+	default:
+		return fmt.Errorf("unknown %s %q: expected bare, docker, fargate or agentcore", backendSource, backend)
+	}
+	if agentcoreDeployment != nil {
+		// Deployment metadata is a fallback, not an override: explicit
+		// factory.yaml values win. Apply missing workspace/log destinations
+		// before constructing the workspace and opening the state mirror so
+		// the runtime and every subsequent log read use the same bucket.
+		if hc.Workspace == nil && agentcoreDeployment.Workspace.Bucket != "" {
+			hc.Workspace = &factory.WorkspaceConfig{
+				Store: "s3", Bucket: agentcoreDeployment.Workspace.Bucket,
+				Prefix: agentcoreDeployment.Workspace.Prefix,
+			}
+		}
+		if hc.State != nil && hc.State.LogsBucket == "" && agentcoreDeployment.Workspace.LogsBucket != "" {
+			hc.State.LogsBucket = agentcoreDeployment.Workspace.LogsBucket
+			if hc.State.LogsPrefix == "" {
+				hc.State.LogsPrefix = agentcoreDeployment.Workspace.LogsPrefix
+			}
+		}
+		if hc.State == nil && agentcoreDeployment.Workspace.LogsBucket != "" {
+			return fmt.Errorf("the custom runtime deployment names a separate logs bucket, but factory.yaml has no DynamoDB state section; set state.store, state.table and state.namespace so the factory can read it")
 		}
 		if err := factory.CheckWorkspaceDispatch(hc, backend); err != nil {
 			return err
 		}
-		// The harness asks for the one model it was deployed with, and
-		// factory.yaml's model is the run's only word on which that is:
-		// without it the run cannot say what its items will run on, so
-		// it says nothing at startup rather than guessing per item.
+		// The custom runtime's model is configured explicitly in factory.yaml;
+		// without it the run cannot say what its items will run on.
 		if hc.Model == "" {
-			return fmt.Errorf("the agentcore backend asks for the model the harness was deployed with: set model in factory.yaml to that model (it is also the run's default for items that name none)")
+			return fmt.Errorf("the agentcore backend needs the custom runtime's model: set model in factory.yaml to that model (it is also the run's default for items that name none)")
 		}
-		s3ws, ok := wsStore.(*workspace.S3Store)
-		if !ok {
-			// CheckWorkspaceDispatch refuses this combination above; the
-			// refusal here only keeps the two in step if they ever drift
-			// apart.
+		if _, ok := wsStore.(*workspace.S3Store); !ok {
+			wsStore, err = workspace.New(hc.WorkspaceParams())
+			if err != nil {
+				return err
+			}
+		}
+		if _, ok := wsStore.(*workspace.S3Store); !ok {
 			return fmt.Errorf("the agentcore backend needs workspace.store: s3")
 		}
-		dispatch = factory.NewAgentcoreLauncher(h, gatewayAddr, token, agentcoreProject, agentcoreHarness, createItemDirs).WithBaseDir(hc.BaseDir).WithWorkspace(s3ws)
-	default:
-		return fmt.Errorf("unknown %s %q: expected bare, docker, fargate or agentcore", backendSource, backend)
 	}
 	// Every launch runs inside the workspace contract: the attempt works
 	// a scratch mirrored from the store, and only a clean end syncs it
@@ -408,6 +488,40 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	if err != nil {
 		return err
 	}
+	factoryAPIURL := factoryAPIURLForListener(ln, hc.DispatchAgentcoreFactoryAPIURL)
+	if backend == "agentcore" {
+		deployment := agentcoreDeployment
+		factoryAPIURL, err = agentcoreFactoryAPIURL(hc.DispatchAgentcoreFactoryAPIURL, deployment.FactoryAPIURL)
+		if err != nil {
+			state.Store.Close()
+			return err
+		}
+		if deployment.FactoryAPISecretArn == "" {
+			state.Store.Close()
+			return fmt.Errorf("the custom runtime deployment has no factory API secret reference; run `spinloop runtime deploy` again")
+		}
+		credentials, err := factory.NewSecretsManagerAttemptCredentialProvider(context.Background(), deployment.Region, deployment.FactoryAPISecretArn)
+		if err != nil {
+			state.Store.Close()
+			return err
+		}
+		attempts := factory.AttemptStoreFor(state.Store)
+		if attempts == nil {
+			state.Store.Close()
+			return fmt.Errorf("the agentcore backend needs durable shared state: set state.store: dynamodb with state.table and state.namespace")
+		}
+		dynamoAttempts, ok := attempts.(*factory.DynamoAttemptStore)
+		if !ok {
+			state.Store.Close()
+			return fmt.Errorf("the agentcore backend needs the DynamoDB attempt store for secret-referenced credentials")
+		}
+		dynamoAttempts.WithAttemptCredentialProvider(credentials)
+		if err := factory.ConfigureAttemptLogObjects(state.Store, hc); err != nil {
+			state.Store.Close()
+			return err
+		}
+		dispatch = factory.ConfigureAttemptDispatch(dispatch, attempts, factoryAPIURL)
+	}
 	items, err := state.Backlog.Load()
 	if err != nil {
 		state.Store.Close()
@@ -423,6 +537,9 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		return err
 	}
 	wl = wl.WithBaseDir(hc.BaseDir)
+	if backend == "agentcore" {
+		wl = wl.WithAttemptStore(factory.AttemptStoreFor(state.Store)).WithFactoryAPIURL(factoryAPIURL)
+	}
 	// The run's model rules: factory.yaml's `model:` is the default an
 	// item may leave to it, and the agentcore harness speaks only the
 	// model it was deployed with — an item naming another is warned

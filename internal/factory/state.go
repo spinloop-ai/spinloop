@@ -1,6 +1,7 @@
 package factory
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -59,6 +60,11 @@ type ItemState struct {
 	// the factory host stands. Empty for a backend with no session
 	// outside the factory host, and for an item not in flight.
 	Session string `json:"session,omitempty"`
+	// AttemptID and ClaimID identify the durable asynchronous invocation and
+	// its current ownership claim. They are empty for foreground backends and
+	// for records between workflow steps.
+	AttemptID string `json:"attemptId,omitempty"`
+	ClaimID   string `json:"claimId,omitempty"`
 	// Step is the step a workflow item is on: the step in flight where one
 	// runs, the failed step where one stands failed, the next pending step
 	// otherwise. Empty for an item that names no workflow, and synced from
@@ -408,7 +414,43 @@ func recoverStore(s Store) error {
 	if err != nil {
 		return err
 	}
+	// A custom runtime attempt may still be running after the factory host
+	// went away. Do not run the foreground recovery over those records: the
+	// attempt store owns their recovery and WorkList resumes the same claim
+	// rather than starting a second agent.
+	protected := map[string]ItemState{}
+	if provider, ok := s.(AttemptStoreProvider); ok && provider.AttemptStore() != nil {
+		if recovering, ok := provider.AttemptStore().(interface{ RecoverPending(context.Context) error }); ok {
+			if err := recovering.RecoverPending(context.Background()); err != nil {
+				return err
+			}
+		}
+		active, activeErr := provider.AttemptStore().ActiveAttempts(context.Background())
+		if activeErr != nil {
+			return activeErr
+		}
+		byItem := make(map[string][]AttemptRecord, len(active))
+		for _, record := range active {
+			byItem[record.ItemID] = append(byItem[record.ItemID], record)
+		}
+		for id, st := range items {
+			if st.State != StateRunning {
+				continue
+			}
+			for _, record := range byItem[id] {
+				if st.AttemptID != "" && st.AttemptID != record.AttemptID {
+					continue
+				}
+				protected[id] = st
+				delete(items, id)
+				break
+			}
+		}
+	}
 	changed, recovered, resumed := recoverRecords(items)
+	for id, st := range protected {
+		items[id] = st
+	}
 	if !changed {
 		return nil
 	}
