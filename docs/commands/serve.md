@@ -75,7 +75,7 @@ instead of leaving the console with a bare exit status. A stop on request and
 a clean exit print nothing extra.
 
 Under the view, the engine's stdout and stderr are captured to the same
-`daemon/engine.log` [spinloop's daemon](#the-control-api-api-and-spinloop-daemon)
+`daemon/engine.log` [spinloop's daemon](#the-control-api-and-spinloop-daemon)
 writes, from the engine's first line — so with `--api` the control API's log
 endpoint serves the engine's output rather than reporting the log missing.
 

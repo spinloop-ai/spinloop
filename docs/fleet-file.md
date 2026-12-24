@@ -1,7 +1,7 @@
 # The `fleet.yaml` file
 
 A **fleet file** is the `fleet.yaml` that names the machines you run — and how
-to reach each one's [`spinloop daemon`](commands/serve.md#the-control-api-api-and-spinloop-daemon) —
+to reach each one's [`spinloop daemon`](commands/serve.md#the-control-api-and-spinloop-daemon) —
 so [`spinloop fleet`](commands/fleet.md) can observe and drive them all from one
 place, and [`spinloop harness open`](commands/harness.md#launching-against-your-fleet)
 can pick one of them for you. Like a [Spinloop](spinloop-file.md), it is a small

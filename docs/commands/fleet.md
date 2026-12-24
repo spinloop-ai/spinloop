@@ -1,7 +1,7 @@
 # spinloop fleet
 
 Observe and drive every engine you run, from one place. Each machine runs
-[`spinloop daemon`](serve.md#the-control-api-api-and-spinloop-daemon); a
+[`spinloop daemon`](serve.md#the-control-api-and-spinloop-daemon); a
 `fleet.yaml` names them, and `spinloop fleet` fans out over their control APIs.
 
 ```sh
