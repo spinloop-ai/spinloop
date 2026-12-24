@@ -89,6 +89,6 @@ opencode merges stay idempotent and never drop unrelated config or comments; Pi 
 
 ## Workflow
 
-Warn the user if they are going to merge a branch with un-archived openspec changes.
+Before merging a branch with un-archived OpenSpec changes, warn the user, disable auto-merge, and archive each completed change with its delta specs synced into `openspec/specs/`. Do not merge with un-archived changes unless the user explicitly requests otherwise.
 
 Do not add content to `README.md` — new sections, prose, or catalogue rows — without confirmation from the user first. The README is a slim landing page that defers to [docs.spinloop.ai](https://docs.spinloop.ai); user-facing detail belongs in `docs/`, not the README.
