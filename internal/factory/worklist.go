@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,7 @@ type flight struct {
 	child   Child
 	done    chan struct{}
 	stepDef WorkflowStep
+	attempt *Attempt
 }
 
 // WorkList is the work the factory is working: the backlog's items, in
@@ -37,11 +39,13 @@ type WorkList struct {
 	mu      sync.Mutex
 	abortMu sync.Mutex
 
-	backlog  Backlog
-	store    Store
-	dispatch Launcher
-	gateway  string
-	log      *slog.Logger
+	backlog       Backlog
+	store         Store
+	dispatch      Launcher
+	attempts      AttemptStore
+	factoryAPIURL string
+	gateway       string
+	log           *slog.Logger
 
 	// The degraded state has its own lock, so the API's /health never waits
 	// on the work-list mutex — which a launch or a store write holds. Set by
@@ -108,7 +112,7 @@ func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string
 	if err != nil {
 		return nil, err
 	}
-	return &WorkList{
+	wl := &WorkList{
 		backlog:   backlog,
 		store:     store,
 		dispatch:  dispatch,
@@ -121,7 +125,19 @@ func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string
 		inflight:  map[string]*flight{},
 		results:   make(chan result),
 		stopping:  map[string]*flight{},
-	}, nil
+	}
+	if provider, ok := store.(AttemptStoreProvider); ok && provider.AttemptStore() != nil {
+		wl.attempts = provider.AttemptStore()
+		if configurable, ok := wl.attempts.(interface {
+			WithWorkflows(map[string][]WorkflowStep) *DynamoAttemptStore
+		}); ok {
+			configurable.WithWorkflows(workflows)
+		}
+	}
+	if err := wl.resumeAttempts(); err != nil {
+		return nil, err
+	}
+	return wl, nil
 }
 
 // WithBaseDir sets factory.yaml's own baseDir — see dispatchConfig's
@@ -434,7 +450,12 @@ func (w *WorkList) consumeAborts() map[string]bool {
 	suppressed := map[string]bool{}
 	for _, id := range ids {
 		w.mu.Lock()
-		fl, ok := w.detachLocked(id)
+		fl, ok, fenceErr := w.detachLocked(id)
+		if fenceErr != nil {
+			w.mu.Unlock()
+			w.log.Error("fencing the asynchronous attempt; retaining the abort marker", slog.String("item", id), slog.String("error", fenceErr.Error()))
+			continue
+		}
 		if ok {
 			w.stopping[id] = fl
 		} else {
@@ -556,6 +577,7 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 		logPath := w.store.LogPath(item.ID)
 		var child Child
 		var sessionID string
+		var attempt *Attempt
 		var launchErr error
 		if item.Workflow != "" {
 			logPath = w.store.StepLogPath(item.ID, stepDef.Name)
@@ -567,7 +589,11 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 			}
 		}
 		if launchErr == nil {
-			child, sessionID, launchErr = w.dispatch.Launch(launchItem, logPath)
+			if supportsAttemptLauncher(w.dispatch) && w.attempts != nil {
+				child, sessionID, attempt, launchErr = w.launchAttempt(item, launchItem, stepDef, stepIdx, logPath)
+			} else {
+				child, sessionID, launchErr = w.dispatch.Launch(launchItem, logPath)
+			}
 		}
 		if launchErr != nil {
 			err := launchErr
@@ -590,9 +616,12 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 				slog.String("item", item.ID),
 				slog.String("error", err.Error()))
 			w.note(item, note)
+			if attempt != nil {
+				w.saveLocked()
+			}
 			continue // the rest of the backlog goes on
 		}
-		fl := &flight{item: item, child: child, done: make(chan struct{}), stepDef: stepDef}
+		fl := &flight{item: item, child: child, done: make(chan struct{}), stepDef: stepDef, attempt: attempt}
 		w.inflight[item.ID] = fl
 		now := time.Now().UTC().Format(time.RFC3339)
 		// A workflow item's record stands between its steps: the launch
@@ -610,6 +639,10 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 		// not the session's turn, and the recovery of an interrupted item
 		// names where its agent may still be working.
 		st.Session = sessionID
+		if attempt != nil {
+			st.AttemptID = attempt.AttemptID
+			st.ClaimID = attempt.ClaimID
+		}
 		if item.Workflow != "" {
 			steps[stepIdx] = StepState{Name: stepDef.Name, State: StepRunning, StartedAt: now}
 			st.Steps = steps
@@ -618,8 +651,14 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 		w.records[item.ID] = st
 		// The record is saved with the launch, before the next thing that
 		// can go wrong: a crashed pass must never be able to leave an
-		// agent working under a record that does not say so.
-		w.saveLocked()
+		// agent working under a record that does not say so. An asynchronous
+		// attempt already committed that record in BeginAttempt; saving an
+		// older in-memory snapshot here could overwrite a fast completion.
+		if attempt == nil {
+			w.saveLocked()
+		} else if err := w.store.Sync(); err != nil {
+			w.log.Error("mirroring the kept logs", slog.String("error", err.Error()))
+		}
 		attrs := []any{slog.String("item", item.ID), slog.String("model", item.Model)}
 		if stepDef.Name != "" {
 			attrs = append(attrs, slog.String("step", stepDef.Name))
@@ -751,6 +790,7 @@ func (w *WorkList) finish(r result) {
 		return
 	}
 	delete(w.inflight, r.id)
+	w.materializeAttemptLog(fl)
 	now := time.Now().UTC().Format(time.RFC3339)
 	if fl.stepDef.Name != "" {
 		w.finishStepLocked(fl, r.err, now)
@@ -956,8 +996,17 @@ func (w *WorkList) shutdown() error {
 	w.finishEnded()
 
 	w.mu.Lock()
+	var fenceErr error
 	for _, fl := range w.inflight {
+		if err := w.fenceAttempt(fl); err != nil {
+			fenceErr = errors.Join(fenceErr, err)
+			continue
+		}
 		fl.child.Stop()
+	}
+	if fenceErr != nil {
+		w.mu.Unlock()
+		return fenceErr
 	}
 	for id, fl := range w.inflight {
 		if fl.stepDef.Name != "" {
@@ -1124,7 +1173,14 @@ func (w *WorkList) Add(item Item) error {
 		kept = append(kept, w.fileItemOf(it))
 	}
 	kept = append(kept, f)
-	if err := w.backlog.PutAll(kept); err != nil {
+	if readds, ok := w.backlog.(interface {
+		PutAllWithReadds([]fileItem, map[string]bool) error
+	}); ok {
+		err = readds.PutAllWithReadds(kept, map[string]bool{item.ID: true})
+	} else {
+		err = w.backlog.PutAll(kept)
+	}
+	if err != nil {
 		return err
 	}
 	if warn != "" {
@@ -1241,7 +1297,11 @@ func (w *WorkList) Abort(id string) error {
 	w.abortMu.Lock()
 	defer w.abortMu.Unlock()
 	w.mu.Lock()
-	fl, ok := w.detachLocked(id)
+	fl, ok, fenceErr := w.detachLocked(id)
+	if fenceErr != nil {
+		w.mu.Unlock()
+		return &errConflict{msg: fmt.Sprintf("item %q could not be fenced; retry the abort: %v", id, fenceErr)}
+	}
 	if ok {
 		w.stopping[id] = fl
 	} else {
@@ -1345,10 +1405,13 @@ func (w *WorkList) Retry(id string) error {
 // The item's log is noted once the child has ended — the abort's paths note
 // it themselves, after the wait, so the line follows the agent's final
 // output rather than splitting it.
-func (w *WorkList) detachLocked(id string) (*flight, bool) {
+func (w *WorkList) detachLocked(id string) (*flight, bool, error) {
 	fl, ok := w.inflight[id]
 	if !ok {
-		return nil, false
+		return nil, false, nil
+	}
+	if err := w.fenceAttempt(fl); err != nil {
+		return nil, false, err
 	}
 	delete(w.inflight, id)
 	if fl.stepDef.Name != "" {
@@ -1361,7 +1424,7 @@ func (w *WorkList) detachLocked(id string) (*flight, bool) {
 	w.saveLocked()
 	w.log.Info("item aborted",
 		slog.String("item", id))
-	return fl, true
+	return fl, true, nil
 }
 
 // backToBacklogLocked returns a workflow item's record to the backlog at
@@ -1476,6 +1539,10 @@ type ItemView struct {
 	// AgentCore session an in-flight item runs under. Empty for backends
 	// with no session beyond the factory host.
 	Session string `json:"session,omitempty"`
+	// AttemptID and ClaimID identify an asynchronous runtime attempt where one
+	// is active. They are empty for foreground process/container backends.
+	AttemptID string `json:"attemptId,omitempty"`
+	ClaimID   string `json:"claimId,omitempty"`
 	// Step is the step a workflow item is on: the step in flight where one
 	// runs, the next pending step otherwise. Empty where the item names no
 	// workflow.
@@ -1510,7 +1577,10 @@ func apiStatus(err error) int {
 	var inv *errInvalid
 	var conf *errConflict
 	var miss *errMissing
+	var unauth *errUnauthorized
 	switch {
+	case errors.As(err, &unauth):
+		return http.StatusUnauthorized
 	case errors.As(err, &inv):
 		return statusBadRequest
 	case errors.As(err, &conf):

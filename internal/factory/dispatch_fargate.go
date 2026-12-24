@@ -231,6 +231,14 @@ type fargateLaunchSpec struct {
 	StateTable     string `json:"stateTable,omitempty"`
 	StateNamespace string `json:"stateNamespace,omitempty"`
 
+	// AttemptRecord is set only by the custom asynchronous runtime path. It is
+	// local launcher metadata, never part of the Fargate launch document.
+	AttemptRecord *AttemptRecord `json:"-"`
+	// CreateIntent lets that path write its running outbox row in the same
+	// transaction as the claim and attempt record. Ordinary hosted Fargate
+	// intents already have a pending row and leave this false.
+	CreateIntent bool `json:"-"`
+
 	Command []string `json:"command"`
 	// Environment carries provider and lifecycle values that are not already
 	// present in the task's own environment. It contains no launch document or

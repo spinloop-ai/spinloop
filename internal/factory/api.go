@@ -47,7 +47,7 @@ const LoopbackListen = "127.0.0.1:4010"
 // pathsServed is the surface the work list API answers, for the 404 that
 // names it.
 var pathsServed = []string{
-	"/v1/items", "/v1/items/{id}", "/v1/items/{id}/log", "/v1/items/{id}/abort", "/v1/items/{id}/retry", "/v1/items/{id}/priority", "/health",
+	"/v1/items", "/v1/items/{id}", "/v1/items/{id}/log", "/v1/items/{id}/abort", "/v1/items/{id}/retry", "/v1/items/{id}/priority", "/v1/attempts/{attemptID}/completion", "/v1/attempts/{attemptID}/heartbeat", "/health",
 }
 
 // Handler is the work list API: the work list it serves, the token its
@@ -106,6 +106,7 @@ func loopbackAddr(addr string) bool {
 // call logged with its outcome once the response is complete.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var handler http.HandlerFunc
+	attemptRoute := false
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/health":
 		handler = h.handleHealth
@@ -113,6 +114,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		handler = h.handleList
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/items":
 		handler = h.handleAdd
+	case r.Method == http.MethodPost && attemptIDFromCompletionPath(r.URL.Path) != "":
+		attemptID := attemptIDFromCompletionPath(r.URL.Path)
+		handler = h.handleAttemptCompletion(attemptID)
+		attemptRoute = true
+	case r.Method == http.MethodPost && attemptIDFromHeartbeatPath(r.URL.Path) != "":
+		attemptID := attemptIDFromHeartbeatPath(r.URL.Path)
+		handler = h.handleAttemptHeartbeat(attemptID)
+		attemptRoute = true
 	default:
 		id, action, ok := itemPath(r.URL.Path)
 		switch {
@@ -133,7 +142,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	start := time.Now()
 	rec := &statusRecorder{ResponseWriter: w}
-	h.authenticate(handler)(rec, r)
+	if attemptRoute {
+		h.authenticateAttemptCompletion(handler)(rec, r)
+	} else {
+		h.authenticate(handler)(rec, r)
+	}
 	status := rec.status
 	if status == 0 {
 		// A handler that wrote nothing at all still replied 200.

@@ -16,7 +16,7 @@ import (
 // hostedPathsServed is the complete authenticated hosted surface. It mirrors
 // the foreground work-list operations, but all mutations use durable state.
 var hostedPathsServed = []string{
-	"/v1/items", "/v1/items/{id}", "/v1/items/{id}/log", "/v1/items/{id}/abort", "/v1/items/{id}/retry", "/v1/items/{id}/priority", "/health",
+	"/v1/items", "/v1/items/{id}", "/v1/items/{id}/log", "/v1/items/{id}/abort", "/v1/items/{id}/retry", "/v1/items/{id}/priority", "/v1/attempts/{attemptID}/completion", "/v1/attempts/{attemptID}/heartbeat", "/health",
 }
 
 // HostedHandler is the stateless factory API. It has no WorkList, run loop,
@@ -103,6 +103,7 @@ func (h *HostedHandler) withState(next http.HandlerFunc) http.HandlerFunc {
 func (h *HostedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var handler http.HandlerFunc
 	needsState := false
+	attemptRoute := false
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/health":
 		handler = h.handleHealth
@@ -110,6 +111,14 @@ func (h *HostedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		handler, needsState = h.handleList, true
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/items":
 		handler, needsState = h.handleAdd, true
+	case r.Method == http.MethodPost && attemptIDFromCompletionPath(r.URL.Path) != "":
+		attemptID := attemptIDFromCompletionPath(r.URL.Path)
+		handler = h.handleAttemptCompletion(attemptID)
+		attemptRoute = true
+	case r.Method == http.MethodPost && attemptIDFromHeartbeatPath(r.URL.Path) != "":
+		attemptID := attemptIDFromHeartbeatPath(r.URL.Path)
+		handler = h.handleAttemptHeartbeat(attemptID)
+		attemptRoute = true
 	default:
 		id, action, ok := itemPath(r.URL.Path)
 		switch {
@@ -133,7 +142,11 @@ func (h *HostedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	start := time.Now()
 	rec := &statusRecorder{ResponseWriter: w}
-	h.authenticate(handler)(rec, r)
+	if attemptRoute {
+		h.authenticateAttemptCompletion(handler)(rec, r)
+	} else {
+		h.authenticate(handler)(rec, r)
+	}
 	status := rec.status
 	if status == 0 {
 		status = http.StatusOK

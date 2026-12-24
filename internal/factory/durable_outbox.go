@@ -108,7 +108,10 @@ type DispatchIntent struct {
 	Operation     string `json:"operation"`
 	// Dispatch is false for the priority audit intent. Dispatch and control
 	// intents are true; the pipe can filter without interpreting ItemState.
-	Dispatch  bool          `json:"dispatch"`
+	Dispatch bool `json:"dispatch"`
+	// Async marks an intent owned by the custom asynchronous runtime path.
+	// Hosted Fargate intents leave it false and retain their supervisor contract.
+	Async     bool          `json:"async,omitempty"`
 	Item      DispatchItem  `json:"item"`
 	Launch    *DispatchItem `json:"launch,omitempty"`
 	Step      string        `json:"step,omitempty"`
@@ -232,10 +235,14 @@ func durableIntentRow(intent DispatchIntent, status string) (map[string]types.At
 		"taskArn":         sAttr(intent.TaskARN),
 		"targetTaskArn":   sAttr(intent.TargetTaskARN),
 		"dispatch":        &types.AttributeValueMemberBOOL{Value: intent.Dispatch},
-		"status":          sAttr(status),
-		"doc":             sAttr(string(doc)),
-		"createdAt":       sAttr(intent.CreatedAt),
-		"updatedAt":       sAttr(intent.CreatedAt),
+		// The stream pipe filters on this indexed attribute, not just the
+		// intent document. Keep false explicit for old Fargate rows and true
+		// for custom asynchronous attempts so they cannot start a supervisor.
+		"async":     &types.AttributeValueMemberBOOL{Value: intent.Async},
+		"status":    sAttr(status),
+		"doc":       sAttr(string(doc)),
+		"createdAt": sAttr(intent.CreatedAt),
+		"updatedAt": sAttr(intent.CreatedAt),
 	}, nil
 }
 
@@ -342,6 +349,14 @@ func durableRemovalGuard(id string) durableWrite {
 func durableRemovalAbsentDelete(id string) durableWrite {
 	condition, names, _ := durablePutIfAbsent()
 	return durableWrite{delete: true, kind: dynamoRowRemoval + id, condition: condition, names: names}
+}
+
+// durableAbortAbsentGuard keeps a replacement attempt or a late completion
+// from crossing an item-level abort fence. The marker is consumed only after
+// the stop path has finished, so while it stands no new claim is safe.
+func durableAbortAbsentGuard(id string) durableWrite {
+	condition, names, _ := durablePutIfAbsent()
+	return durableWrite{check: true, kind: dynamoRowAbort + id, condition: condition, names: names}
 }
 
 // durableUpdatedAtCondition makes a read-modify-write fail rather than

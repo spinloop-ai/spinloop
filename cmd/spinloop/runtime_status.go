@@ -1,10 +1,5 @@
-// spinloop runtime status: the deployment facts of the harness
-// `spinloop runtime deploy` put on an AgentCore project — the state the stack
-// reports, the ARN it deployed as, and the model and gateway endpoint the
-// harness carries. The live read is the AgentCore CLI's own status document;
-// what the harness carries is the scaffold the deploy wrote, so a project
-// offline still answers with what it knows.
-
+// spinloop runtime status: custom Runtime V2 deployment facts from the local
+// dispatch record and, when available, the AgentCore CLI's live status.
 package main
 
 import (
@@ -14,7 +9,7 @@ import (
 	"os/exec"
 
 	"github.com/spf13/cobra"
-	"github.com/spinloop-ai/spinloop/internal/factory"
+	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/runtime"
 )
 
@@ -28,16 +23,13 @@ func runtimeStatusCmd() *cobra.Command {
 	)
 	c := &cobra.Command{
 		Use:   "status",
-		Short: "report the deployed harness's state",
-		Long: `reports the AgentCore harness the deploy configured: the project it
-lives in, the target and region it was deployed to, whether the stack has
-published it, the ARN it deployed as, and the model and gateway endpoint it
-carries. The project and the harness are resolved the way 'spinloop runtime
-deploy' resolves them — a flag wins, then factory.yaml's field. The live
-state is the AgentCore CLI's own status answer; where the CLI cannot answer,
-what the project carries is printed and the reason noted. --verbose adds the
-harness's memory setting and per-invocation limits, the credential provider
-holding the gateway's token, and every other resource the project deploys.`,
+		Short: "report the custom runtime's state",
+		Long: `reports the custom AgentCore Runtime V2 configured by spinloop:
+project, runtime name, target, region, live state, runtime ARN, model and
+fleet gateway endpoint. The local agentcore/spinloop-runtime.json record is
+printed when the CLI cannot answer, with the reason noted on stderr.
+--verbose adds invocation limits, workspace/log locations and deployed
+resources without printing credentials.`,
 		Args:              cobra.NoArgs,
 		SilenceErrors:     true,
 		SilenceUsage:      true,
@@ -49,19 +41,17 @@ holding the gateway's token, and every other resource the project deploys.`,
 	fs := c.Flags()
 	fs.StringVar(&factoryConfig, "factory-config", "", "the factory.yaml to read (default: ./factory.yaml, where one exists)")
 	fs.StringVar(&project, "project", "", "the AgentCore project to report on; factory.yaml's dispatch-agentcore-project where not given")
-	fs.StringVar(&name, "name", "", "the harness to report on; factory.yaml's dispatch-agentcore-harness where not given")
+	fs.StringVar(&name, "name", "", "the custom runtime to report on; factory.yaml's dispatch-agentcore-runtime where not given")
 	fs.BoolVarP(&verbose, "verbose", "v", false, "print more detailed diagnostic information")
 	compRegister(c, "factory-config", compFiles)
 	compRegister(c, "project", compFiles)
 	return c
 }
 
-// runRuntimeStatus is the body of `spinloop runtime status`. The project and
-// the harness resolve in the deploy's order — the flag, then factory.yaml —
-// because the two commands must answer about the same harness; what each
-// prints is the deploy's leftover, read from the project it wrote.
+// runRuntimeStatus resolves the same project and runtime as deploy, then
+// combines the non-secret local record with the live CLI answer.
 func runRuntimeStatus(factoryConfig, project, name string, verbose bool) error {
-	hc, err := factory.LoadFactoryConfig(factoryConfig, "")
+	hc, fields, err := loadRuntimeFactoryConfig(factoryConfig)
 	if err != nil {
 		return err
 	}
@@ -71,104 +61,140 @@ func runRuntimeStatus(factoryConfig, project, name string, verbose bool) error {
 	if project == "" {
 		return fmt.Errorf("--project is required (the AgentCore project to report on), or carry dispatch-agentcore-project in factory.yaml")
 	}
-	if err := runtime.ValidateProject(project); err != nil {
+	if err := runtime.ValidateRuntimeProject(project); err != nil {
 		return err
 	}
 	if name == "" {
-		name = hc.DispatchAgentcoreHarness
+		name = fields.Runtime
 	}
 	if name == "" {
-		return fmt.Errorf("--name is required (the harness to report on), or carry dispatch-agentcore-harness in factory.yaml")
+		return fmt.Errorf("--name is required (the custom runtime to report on), or carry dispatch-agentcore-runtime in factory.yaml")
 	}
 
-	// The scaffold needs no CLI and no credentials: it is the deploy's own
-	// record of what it put on the harness. The live read is the state the
-	// stack holds today, and a read that cannot be made is noted rather than
-	// failed — the project's facts are worth printing without it.
-	scaffold, hasScaffold := runtime.ReadScaffold(project, name)
+	deployment, metadataErr := runtime.ReadDeployment(project)
+	if metadataErr != nil && !errors.Is(metadataErr, os.ErrNotExist) {
+		fmt.Fprintf(os.Stderr, "note: the local runtime record was not read (%s) — using the project configuration\n", metadataErr)
+	}
+	if deployment.Runtime == "" {
+		deployment.Runtime = name
+		deployment.Project = project
+		deployment.Model = hc.Model
+		deployment.Endpoint = fields.Gateway
+		deployment.FactoryAPIURL = fields.FactoryAPIURL
+		if hc.Workspace != nil {
+			deployment.Workspace.Bucket = hc.Workspace.Bucket
+			deployment.Workspace.Prefix = hc.Workspace.Prefix
+		}
+		deployment.MaxIterations = hc.MaxIterations
+		deployment.MaxTokens = hc.MaxTokens
+		deployment.TimeoutSeconds = hc.TimeoutSeconds
+	}
+	if deployment.Endpoint != "" {
+		deployment.Endpoint = fleet.EndpointBaseURL(deployment.Endpoint)
+	}
+
 	report, liveErr := readRuntimeStatus(project)
+	hasLocalRuntime := metadataErr == nil || runtime.ProjectRuntimeExists(project, name)
 	if liveErr != nil {
 		fmt.Fprintf(os.Stderr, "note: the deployment state was not read (%s) — showing what the project carries\n", liveErr)
-		if !runtime.ProjectHarnessExists(project, name) {
-			return noHarnessError(project, name)
+		if !hasLocalRuntime {
+			return noRuntimeError(project, name)
+		}
+	}
+
+	var liveResource runtime.StatusResource
+	liveFound := false
+	if liveErr == nil {
+		liveResource, liveFound = report.Runtime(name)
+		if !liveFound && !hasLocalRuntime {
+			return noRuntimeError(project, name)
 		}
 	}
 
 	fmt.Printf("project:     %s\n", project)
-	fmt.Printf("harness:     %s\n", name)
-	if report.Target != "" {
+	fmt.Printf("runtime:     %s\n", name)
+	if liveErr == nil && report.Target != "" {
 		fmt.Printf("target:      %s\n", report.Target)
+	} else if deployment.Target != "" {
+		fmt.Printf("target:      %s\n", deployment.Target)
 	}
-	if report.Region != "" {
+	if liveErr == nil && report.Region != "" {
 		fmt.Printf("region:      %s\n", report.Region)
+	} else if deployment.Region != "" {
+		fmt.Printf("region:      %s\n", deployment.Region)
 	}
 
-	if liveErr == nil {
-		res, ok := report.Resource(name)
-		if !ok {
-			return noHarnessError(project, name)
-		}
-		if res.Deployed() {
-			fmt.Printf("state:       %s\n", res.State)
+	switch {
+	case liveErr == nil && liveFound:
+		if liveResource.Deployed() {
+			fmt.Printf("state:       %s\n", liveResource.State)
+			arn := liveResource.Arn
+			if arn == "" {
+				arn = deployment.RuntimeArn
+			}
+			if arn != "" {
+				fmt.Printf("arn:         %s\n", arn)
+			}
 		} else {
-			fmt.Printf("state:       %s (not deployed)\n", stateWord(res))
-			fmt.Fprintf(os.Stderr, "note: harness %q is registered in the project but not deployed — run `spinloop runtime deploy`\n", name)
+			fmt.Printf("state:       %s (not deployed)\n", stateWord(liveResource))
+			fmt.Fprintf(os.Stderr, "note: runtime %q is registered but not deployed — run `spinloop runtime deploy`\n", name)
 		}
-		if res.Arn != "" {
-			fmt.Printf("arn:         %s\n", res.Arn)
-		}
+	case liveErr == nil && !liveFound:
+		fmt.Fprintf(os.Stderr, "note: the live status reply does not name runtime %q — showing the local record\n", name)
+		printLocalRuntimeState(deployment)
+	case deployment.State != "":
+		printLocalRuntimeState(deployment)
+	case runtime.ProjectRuntimeExists(project, name):
+		fmt.Println("state:       local-only (not deployed)")
 	}
 
-	printRuntimeScaffold(scaffold, hasScaffold, verbose)
+	if deployment.Model != "" {
+		fmt.Printf("model:       %s\n", deployment.Model)
+	}
+	if deployment.Endpoint != "" {
+		fmt.Printf("endpoint:    %s\n", deployment.Endpoint)
+	}
 	if verbose {
+		printRuntimeDeploymentDetails(deployment)
 		printRuntimeResources(report)
 	}
 	return nil
 }
 
-// noHarnessError is the failure every "nothing here to report" answer takes,
-// naming the command that would change it.
-func noHarnessError(project, name string) error {
-	return fmt.Errorf("the project %s carries no harness %q — run `spinloop runtime deploy` to deploy it", project, name)
+func printLocalRuntimeState(deployment runtime.Deployment) {
+	if deployment.State == "" {
+		return
+	}
+	fmt.Printf("state:       %s\n", deployment.State)
+	if deployment.State == runtime.DeployedState && deployment.RuntimeArn != "" {
+		fmt.Printf("arn:         %s\n", deployment.RuntimeArn)
+	}
 }
 
-// printRuntimeScaffold prints what the deploy left on the harness — what the
-// project asks the gateway for, and, under --verbose, the limits and the
-// credential provider holding the gateway's token. A line with nothing behind
-// it is omitted: a project spinloop never deployed carries no scaffold, and
-// a hand-written one carries what its author put in it and no more.
-func printRuntimeScaffold(scaffold runtime.Scaffold, hasScaffold, verbose bool) {
-	if !hasScaffold {
-		return
+// noRuntimeError is the failure every "nothing here to report" answer takes,
+// naming the command that would change it.
+func noRuntimeError(project, name string) error {
+	return fmt.Errorf("the project %s carries no custom runtime %q — run `spinloop runtime deploy` to deploy it", project, name)
+}
+
+func printRuntimeDeploymentDetails(deployment runtime.Deployment) {
+	if deployment.MaxIterations > 0 {
+		fmt.Printf("max iterations: %d\n", deployment.MaxIterations)
 	}
-	if scaffold.Model != "" {
-		fmt.Printf("model:       %s\n", scaffold.Model)
+	if deployment.MaxTokens > 0 {
+		fmt.Printf("max tokens:  %d\n", deployment.MaxTokens)
 	}
-	if scaffold.APIBase != "" {
-		fmt.Printf("endpoint:    %s\n", scaffold.APIBase)
+	if deployment.TimeoutSeconds > 0 {
+		fmt.Printf("timeout:     %d s\n", deployment.TimeoutSeconds)
 	}
-	if !verbose {
-		return
+	if deployment.Workspace.Bucket != "" {
+		fmt.Printf("workspace:   s3://%s/%s/\n", deployment.Workspace.Bucket, deployment.Workspace.Prefix)
 	}
-	if scaffold.Memory != "" {
-		fmt.Printf("memory:      %s\n", scaffold.Memory)
+	if deployment.Workspace.LogsBucket != "" {
+		fmt.Printf("logs:        s3://%s/%s/\n", deployment.Workspace.LogsBucket, deployment.Workspace.LogsPrefix)
 	}
-	if scaffold.MaxIterations > 0 {
-		fmt.Printf("max iterations: %d\n", scaffold.MaxIterations)
-	}
-	if scaffold.MaxTokens > 0 {
-		fmt.Printf("max tokens:  %d\n", scaffold.MaxTokens)
-	}
-	if scaffold.TimeoutSeconds > 0 {
-		fmt.Printf("timeout:     %d s\n", scaffold.TimeoutSeconds)
-	}
-	if scaffold.Skills > 0 {
-		fmt.Printf("skills:      %d\n", scaffold.Skills)
-	}
-	// The provider, never the token inside it: an address the operator can
-	// look up, not a secret to be copied out of a terminal.
-	if scaffold.CredentialArn != "" {
-		fmt.Printf("credential:  %s\n", scaffold.CredentialArn)
+	if deployment.FactoryAPIURL != "" {
+		fmt.Printf("factory API: %s\n", deployment.FactoryAPIURL)
 	}
 }
 
@@ -181,8 +207,8 @@ func stateWord(res runtime.StatusResource) string {
 	return res.State
 }
 
-// printRuntimeResources lists every resource the project deploys, so a harness
-// that will not answer can be read beside the memory or gateway it depends on.
+// printRuntimeResources lists the live resources without environment values or
+// credentials. A failed live read has no topology to list.
 func printRuntimeResources(report runtime.StatusReport) {
 	if len(report.Resources) == 0 {
 		return
@@ -193,10 +219,8 @@ func printRuntimeResources(report runtime.StatusReport) {
 	}
 }
 
-// readRuntimeStatus asks the AgentCore CLI for the project's deployed state
-// and decodes it. The error names what stopped the read — no CLI, credentials
-// that do not resolve, an answer that is not the document — so the caller can
-// note it and carry on with the project's own facts.
+// readRuntimeStatus asks the AgentCore CLI for live state and decodes it. The
+// caller notes the reason and retains the local diagnostics.
 func readRuntimeStatus(project string) (runtime.StatusReport, error) {
 	out, err := runRuntimeCapture(project, []string{"status", "--json"})
 	if err != nil {

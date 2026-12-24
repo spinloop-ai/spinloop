@@ -1,5 +1,9 @@
 # Spec Delta
 
+## Purpose
+
+Deploy and operate a spinloop-managed Node.js 22 TypeScript Strands agent as a custom AgentCore Runtime V2, with non-secret deployment metadata and scoped credentials.
+
 ## REMOVED Requirements
 
 ### Requirement: The runtime command group
@@ -142,6 +146,29 @@ deployment target for `agentcore` dispatch.
 - **WHEN** the custom runtime is deployed
 - **THEN** no managed harness, `harness.yaml` or managed credential provider is created
 
+### Requirement: Deployment metadata preserves the last good deployment
+
+A redeploy SHALL leave an existing deployed `agentcore/spinloop-runtime.json`
+record untouched until the replacement deployment succeeds. A failed redeploy
+SHALL NOT replace the last good ARN, target, workspace, log destination or factory
+API secret reference with a partial deployment record.
+
+#### Scenario: A failed redeploy preserves the recorded deployment
+- **WHEN** a previously deployed custom runtime fails its replacement deployment
+- **THEN** the recorded deployed metadata remains available for dispatch and status
+
+### Requirement: Runtime log destinations are resolved before state opens
+
+The factory SHALL apply missing workspace and log destinations from the custom
+runtime deployment before opening its state and attempt log stores. Explicit
+`factory.yaml` values SHALL win. A separate deployment logs bucket SHALL be used
+by both the runtime and the factory, and a completion's exact S3 location SHALL
+take precedence over the original relative log key.
+
+#### Scenario: Deployment supplies a separate logs destination
+- **WHEN** factory.yaml omits the logs destination but deployment metadata names one
+- **THEN** the runtime writes there and the factory reads the same durable object
+
 ### Requirement: Custom runtime configuration resolution
 
 Deployment SHALL resolve the custom runtime project, runtime name, model and
@@ -172,6 +199,16 @@ credentials into the project, deployment package, arguments or output.
 #### Scenario: Credentials are not persisted
 - **WHEN** the custom runtime is deployed
 - **THEN** no token or credential value appears in generated files, arguments or command output
+
+### Requirement: Invocation credentials use secret references
+
+Invocation payloads SHALL carry secret references, not credential values. The
+runtime SHALL derive attempt-scoped credentials in memory and SHALL NOT persist
+those values in generated files, deployment packages or logs.
+
+#### Scenario: The invocation carries only a reference
+- **WHEN** the factory invokes the custom runtime
+- **THEN** the payload names the factory API secret ARN and no credential value
 
 ### Requirement: Custom runtime workspace and status
 
