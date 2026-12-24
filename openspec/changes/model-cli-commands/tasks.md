@@ -22,7 +22,7 @@
 ## 4. Lifecycle and delivery verification
 
 - [x] 4.1 Add regression coverage proving top-level `serve` remains foreground-only and `up` retains fleet-first dispatch with a `serve` fallback, and verify the targeted lifecycle tests
-- [ ] 4.2 Run the full Go test suite, vet, strict OpenSpec validation, formatting checks, and the cloud-identifier guard, and verify all pass with total coverage at least 80%
+- [x] 4.2 Run the full Go test suite, vet, strict OpenSpec validation, formatting checks, and the cloud-identifier guard, and verify all pass with total coverage at least 80%
 
 ## Workflow follow-up
 
