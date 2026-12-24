@@ -188,3 +188,56 @@ func TestModelRequestErrorUncertain(t *testing.T) {
 		t.Fatalf("timeout error = %v", err)
 	}
 }
+
+func TestModelDiagnosticsSurviveRootErrorDiscard(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		fmt.Fprint(w, "{\"instances\":[]}\n")
+	}))
+	defer server.Close()
+
+	for _, tt := range []struct {
+		name       string
+		args       []string
+		input      string
+		wantStderr string
+		wantHits   int32
+	}{
+		{
+			name:       "status progress",
+			args:       []string{"model", "status", "--daemon", server.URL},
+			wantStderr: "reading model instances",
+			wantHits:   1,
+		},
+		{
+			name:       "stop confirmation",
+			args:       []string{"model", "stop", "--instance-id", "engine-1", "--daemon", server.URL},
+			input:      "n\n",
+			wantStderr: "nothing was done",
+			wantHits:   0,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout bytes.Buffer
+			var execErr error
+			stderr := captureStderr(t, func() {
+				root := newRootCmd()
+				root.SetOut(&stdout)
+				root.SetIn(strings.NewReader(tt.input))
+				root.SetArgs(tt.args)
+				execErr = root.Execute()
+			})
+			if execErr != nil {
+				t.Fatalf("root command: %v", execErr)
+			}
+			if !strings.Contains(stderr, tt.wantStderr) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr, tt.wantStderr)
+			}
+			if hits.Load() != tt.wantHits {
+				t.Errorf("daemon hits = %d, want %d", hits.Load(), tt.wantHits)
+			}
+			hits.Store(0)
+		})
+	}
+}

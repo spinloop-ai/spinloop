@@ -1,6 +1,10 @@
 package main
 
-import "github.com/spf13/cobra"
+import (
+	"os"
+
+	"github.com/spf13/cobra"
+)
 
 type modelStatusOptions struct {
 	daemonURL    string
@@ -29,6 +33,7 @@ func modelStatusCmd() *cobra.Command {
 			return runModelStatus(c, opts)
 		},
 	}
+	c.SetErr(os.Stderr)
 	fs := c.Flags()
 	fs.StringVar(&opts.daemonURL, "daemon", "", "daemon control API URL (overrides "+modelDaemonEnvVar+")")
 	fs.Var(&modelInstanceIDValue{target: &opts.instanceID}, "instance-id", "instance ID to read")
@@ -51,6 +56,7 @@ func modelLsCmd() *cobra.Command {
 			return runModelLs(c, opts)
 		},
 	}
+	c.SetErr(os.Stderr)
 	fs := c.Flags()
 	fs.StringVar(&opts.daemonURL, "daemon", "", "daemon control API URL (overrides "+modelDaemonEnvVar+")")
 	fs.StringVar(&opts.apiTokenFile, "api-token-file", "", "read the daemon bearer token from this file")

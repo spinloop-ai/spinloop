@@ -48,6 +48,7 @@ func modelCmd() *cobra.Command {
 		SilenceUsage:  true,
 		RunE:          groupFallback,
 	}
+	c.SetErr(os.Stderr)
 	c.AddCommand(modelServeCmd(), modelStopCmd(), modelStatusCmd(), modelLsCmd())
 	return c
 }
@@ -66,6 +67,7 @@ func modelServeCmd() *cobra.Command {
 			return runModelServe(c, opts)
 		},
 	}
+	c.SetErr(os.Stderr)
 	fs := c.Flags()
 	fs.StringVar(&opts.daemonURL, "daemon", "", "daemon control API URL (overrides "+modelDaemonEnvVar+")")
 	fs.StringVar(&opts.runner, "runner", "", "local inference runner")
@@ -95,6 +97,7 @@ func modelStopCmd() *cobra.Command {
 			return runModelStop(c, opts)
 		},
 	}
+	c.SetErr(os.Stderr)
 	fs := c.Flags()
 	fs.StringVar(&opts.daemonURL, "daemon", "", "daemon control API URL (overrides "+modelDaemonEnvVar+")")
 	fs.Var(&modelInstanceIDValue{target: &opts.instanceID}, "instance-id", "instance ID to stop")
