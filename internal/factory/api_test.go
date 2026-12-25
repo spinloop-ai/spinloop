@@ -1016,6 +1016,10 @@ func TestWorkList_TheLoopAndTheAPIShareOneState(t *testing.T) {
 			for stateOf(id) != StateDone && stateOf(id) != StateFailed && time.Now().Before(deadline) {
 				time.Sleep(time.Millisecond)
 			}
+			if state := stateOf(id); state != StateDone && state != StateFailed {
+				t.Errorf("the run did not finish the added item: %q", state)
+				return
+			}
 			if _, _, err := wl.Log(id); err != nil {
 				t.Errorf("a log read is answered while the item stands: %v", err)
 				return
@@ -1113,6 +1117,7 @@ func TestAPI_TheRunsChangesReachTheRun(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	runFinished := false
 	go func() {
 		done <- Run(ctx, Config{
 			Gateway:    "http://gateway:4000",
@@ -1122,6 +1127,14 @@ func TestAPI_TheRunsChangesReachTheRun(t *testing.T) {
 			Tick:       2 * time.Millisecond,
 			WorkList:   wl,
 		})
+	}()
+	defer func() {
+		cancel()
+		if !runFinished {
+			if err := <-done; err != nil {
+				t.Errorf("the interrupt ends the run without an error: %v", err)
+			}
+		}
 	}()
 
 	// The file's own item is worked to done.
@@ -1151,28 +1164,37 @@ func TestAPI_TheRunsChangesReachTheRun(t *testing.T) {
 	if code != http.StatusConflict || !strings.Contains(raw, "abort") {
 		t.Fatalf("a running item's removal is refused, naming the abort, got %d: %s", code, raw)
 	}
+	mu.Lock()
+	firstHold := len(holds)
+	mu.Unlock()
 	// The abort stops it, and the run admits the item again.
 	code, raw = apiDo(t, srv, "", http.MethodPost, "/v1/items/c/abort", "")
 	if code != http.StatusOK {
 		t.Fatalf("the abort is answered: %d: %s", code, raw)
 	}
-	mu.Lock()
-	firstHold := len(holds)
-	mu.Unlock()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		mu.Lock()
+		reAdmitted := len(holds) > firstHold
+		mu.Unlock()
+		if reAdmitted {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the run admits the aborted item again")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	if err := waitForState(t, path, "c", StateRunning); err != nil {
 		t.Fatal(err)
-	}
-	mu.Lock()
-	reAdmitted := len(holds) > firstHold
-	mu.Unlock()
-	if !reAdmitted {
-		t.Fatal("the run admits the aborted item again")
 	}
 	// The interrupt re-queues the held item, and the run is down when the
 	// remove goes.
 	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("the interrupt ends the run without an error: %v", err)
+	runErr := <-done
+	runFinished = true
+	if runErr != nil {
+		t.Fatalf("the interrupt ends the run without an error: %v", runErr)
 	}
 	code, raw = apiDo(t, srv, "", http.MethodDelete, "/v1/items/c", "")
 	if code != http.StatusOK {
