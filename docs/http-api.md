@@ -27,7 +27,7 @@ Alias routes resolve only aliases registered in the daemon's own Spinloop config
 
 ### GET `/v1/aliases`
 
-Lists aliases from the daemon machine's own registry in deterministic alias-name order. The response is an `aliases` array, including an explicit empty array when no aliases are registered. Each entry uses the same allow-listed metadata as single-alias reads: `alias`, `sourceKind`, `provider`, `model`, and optional `servedName` and `contextSize`. Source contents, serve arguments, credentials, and credential-bearing URLs are omitted. If any alias cannot be resolved, the route returns a sanitised error and no partial list.
+Lists aliases from the daemon machine's own registry in deterministic alias-name order. The response is an `aliases` array, including an explicit empty array when no aliases are registered. Resolved entries use the same allow-listed metadata as single-alias reads: `alias`, `sourceKind`, `provider`, `model`, and optional `servedName` and `contextSize`. If an alias cannot be resolved, its entry contains only `alias` and `status: "missing"`; the remaining aliases are still listed. Source contents, serve arguments, credentials, credential-bearing URLs, and resolver error details are omitted. A failure to read the registry itself still returns an error.
 
 ```json
 {
@@ -39,6 +39,10 @@ Lists aliases from the daemon machine's own registry in deterministic alias-name
       "model": "org/model",
       "servedName": "friendly",
       "contextSize": 32768
+    },
+    {
+      "alias": "broken",
+      "status": "missing"
     }
   ]
 }

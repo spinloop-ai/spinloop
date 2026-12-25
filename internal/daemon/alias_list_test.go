@@ -58,30 +58,53 @@ func TestAliasListRouteEmptyRegistry(t *testing.T) {
 	}
 }
 
-func TestAliasListRouteFailuresAreSanitised(t *testing.T) {
-	for _, tt := range []struct {
-		name  string
-		names func() ([]string, error)
-	}{
-		{name: "registry read", names: func() ([]string, error) { return nil, fmt.Errorf("canary-registry-path") }},
-		{name: "alias resolution", names: func() ([]string, error) { return []string{"broken"}, nil }},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			d := multiEngineTestDaemon(t)
-			d.ListAliases = tt.names
-			d.ResolveAlias = func(string) (resolver.Snapshot, error) {
-				return resolver.Snapshot{}, fmt.Errorf("canary-source")
-			}
-			srv := httptest.NewServer(d.Handler("sekrit"))
-			defer srv.Close()
-			code, _, raw := aliasRouteRequest(t, srv, http.MethodGet, "/v1/aliases", "sekrit", "")
-			if code != http.StatusBadRequest && code != http.StatusInternalServerError {
-				t.Fatalf("failure status = %d, body %s", code, raw)
-			}
-			if strings.Contains(raw, "canary") || strings.Contains(raw, "aliases") {
-				t.Errorf("failure disclosed data or a partial list: %s", raw)
-			}
-		})
+func TestAliasListRouteRegistryReadFailureIsSanitised(t *testing.T) {
+	d := multiEngineTestDaemon(t)
+	d.ListAliases = func() ([]string, error) { return nil, fmt.Errorf("canary-registry-path") }
+	srv := httptest.NewServer(d.Handler("sekrit"))
+	defer srv.Close()
+	code, _, raw := aliasRouteRequest(t, srv, http.MethodGet, "/v1/aliases", "sekrit", "")
+	if code != http.StatusInternalServerError {
+		t.Fatalf("registry failure status = %d, body %s", code, raw)
+	}
+	if strings.Contains(raw, "canary") || strings.Contains(raw, "aliases") {
+		t.Errorf("registry failure disclosed data or a partial list: %s", raw)
+	}
+}
+
+func TestAliasListRouteMarksFailedAliasesMissing(t *testing.T) {
+	d := multiEngineTestDaemon(t)
+	d.ListAliases = func() ([]string, error) { return []string{"zeta", "broken", "alpha"}, nil }
+	d.ResolveAlias = func(name string) (resolver.Snapshot, error) {
+		if name == "broken" {
+			return resolver.Snapshot{}, fmt.Errorf("canary-source")
+		}
+		return aliasSnapshot(name), nil
+	}
+	srv := httptest.NewServer(d.Handler("sekrit"))
+	defer srv.Close()
+	code, body, raw := aliasRouteRequest(t, srv, http.MethodGet, "/v1/aliases", "sekrit", "")
+	if code != http.StatusOK {
+		t.Fatalf("alias list with a failed alias = %d %s", code, raw)
+	}
+	aliases, ok := body["aliases"].([]any)
+	if !ok || len(aliases) != 3 {
+		t.Fatalf("alias list body = %v", body)
+	}
+	first := aliases[0].(map[string]any)
+	missing := aliases[1].(map[string]any)
+	last := aliases[2].(map[string]any)
+	if first["alias"] != "alpha" || missing["alias"] != "broken" || last["alias"] != "zeta" {
+		t.Fatalf("alias order = %v, %v, %v", first["alias"], missing["alias"], last["alias"])
+	}
+	if missing["status"] != AliasStatusMissing || len(missing) != 2 {
+		t.Errorf("missing alias entry = %v, want only alias and status", missing)
+	}
+	if first["status"] != nil || last["status"] != nil {
+		t.Errorf("resolved aliases unexpectedly have a status: %v, %v", first, last)
+	}
+	if strings.Contains(raw, "canary") {
+		t.Errorf("missing alias disclosed resolver data: %s", raw)
 	}
 }
 

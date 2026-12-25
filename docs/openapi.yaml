@@ -69,9 +69,11 @@ paths:
       summary: List daemon-local aliases with safe deployment metadata.
       description: |
         Lists aliases from the daemon machine's own registry in deterministic
-        alias-name order. The response contains only allow-listed metadata and
-        never source contents, serve arguments, credentials, or credential-bearing
-        URLs. Remote access requires HTTPS and bearer authentication.
+        alias-name order. Resolved entries contain only allow-listed metadata;
+        failed aliases are included with status=missing. The response never
+        contains source contents, serve arguments, credentials, credential-bearing
+        URLs, or resolver error details. Remote access requires HTTPS and bearer
+        authentication.
       security:
         - bearerAuth: []
       responses:
@@ -82,7 +84,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/AliasListResponse"
         "400":
-          description: The alias registry or one alias resolution failed; diagnostics are sanitised and no partial list is returned.
+          description: The request is invalid, such as query parameters or insecure transport; diagnostics are sanitised.
           content:
             application/json:
               schema:
@@ -432,14 +434,14 @@ components:
   schemas:
     AliasListResponse:
       type: object
-      description: Allow-listed metadata for every alias registered on the daemon.
+      description: Allow-listed metadata for every alias registered on the daemon, including entries whose resolution failed.
       additionalProperties: false
       required: [aliases]
       properties:
         aliases:
           type: array
           items:
-            $ref: "#/components/schemas/AliasMetadataResponse"
+            $ref: "#/components/schemas/AliasListEntry"
 
     AliasMetadataResponse:
       type: object
@@ -453,6 +455,39 @@ components:
         alias:
           type: string
           description: The registered alias name.
+        sourceKind:
+          type: string
+          enum: [local, remote]
+          description: Whether the resolved Spinloop source is local or remote.
+        provider:
+          type: string
+          description: The resolved provider, or the runner when no provider is named.
+        model:
+          type: string
+          description: The resolved model identifier.
+        servedName:
+          type: string
+          description: The optional name the resolved deployment serves.
+        contextSize:
+          type: integer
+          description: The optional resolved context window.
+
+    AliasListEntry:
+      type: object
+      description: |
+        One entry in an alias list. Resolved entries include the same safe metadata
+        as AliasMetadataResponse. An entry that could not be resolved contains only
+        alias and status=missing; resolver details and credentials are never exposed.
+      additionalProperties: false
+      required: [alias]
+      properties:
+        alias:
+          type: string
+          description: The registered alias name.
+        status:
+          type: string
+          enum: [missing]
+          description: Present when a list entry could not be resolved; metadata is omitted.
         sourceKind:
           type: string
           enum: [local, remote]

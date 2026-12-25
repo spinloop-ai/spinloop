@@ -19,6 +19,9 @@ import (
 // do not send a deploy config or an engine credential.
 const maxAliasStartRequestBytes = 4096
 
+// AliasStatusMissing marks a list entry whose alias could not be resolved.
+const AliasStatusMissing = "missing"
+
 // AliasMetadataResponse is the allow-listed metadata reply for an alias. It
 // deliberately contains neither the resolver snapshot nor its environment,
 // selection, source reference, serve arguments, or credentials.
@@ -31,10 +34,23 @@ type AliasMetadataResponse struct {
 	ContextSize int                 `json:"contextSize,omitempty"`
 }
 
+// AliasListEntry is one entry in GET /v1/aliases. Resolved entries carry the
+// same safe metadata as AliasMetadataResponse; failed resolutions carry only
+// Alias and Status=missing.
+type AliasListEntry struct {
+	Alias       string              `json:"alias"`
+	Status      string              `json:"status,omitempty"`
+	SourceKind  resolver.SourceKind `json:"sourceKind,omitempty"`
+	Provider    string              `json:"provider,omitempty"`
+	Model       string              `json:"model,omitempty"`
+	ServedName  string              `json:"servedName,omitempty"`
+	ContextSize int                 `json:"contextSize,omitempty"`
+}
+
 // AliasListResponse is the allow-listed envelope returned by GET /v1/aliases.
 // Aliases is always an array, including when the registry is empty.
 type AliasListResponse struct {
-	Aliases []AliasMetadataResponse `json:"aliases"`
+	Aliases []AliasListEntry `json:"aliases"`
 }
 
 // AliasStartResponse is the allow-listed initial status returned by alias
@@ -79,6 +95,18 @@ func aliasMetadata(name string, snapshot resolver.Snapshot) AliasMetadataRespons
 	}
 }
 
+func aliasListEntry(name string, snapshot resolver.Snapshot) AliasListEntry {
+	metadata := aliasMetadata(name, snapshot)
+	return AliasListEntry{
+		Alias:       metadata.Alias,
+		SourceKind:  metadata.SourceKind,
+		Provider:    metadata.Provider,
+		Model:       metadata.Model,
+		ServedName:  metadata.ServedName,
+		ContextSize: metadata.ContextSize,
+	}
+}
+
 func (d *Daemon) handleAliasList(w http.ResponseWriter, r *http.Request) {
 	if !aliasTransportSecure(r) {
 		writeAliasTransportError(w)
@@ -94,14 +122,14 @@ func (d *Daemon) handleAliasList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sort.Strings(names)
-	aliases := make([]AliasMetadataResponse, 0, len(names))
+	aliases := make([]AliasListEntry, 0, len(names))
 	for _, name := range names {
 		snapshot, err := d.resolveAlias(name)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("alias listing failed; check the daemon-local Spinloop, .env, ENV, and preset configuration"))
-			return
+			aliases = append(aliases, AliasListEntry{Alias: name, Status: AliasStatusMissing})
+			continue
 		}
-		aliases = append(aliases, aliasMetadata(name, snapshot))
+		aliases = append(aliases, aliasListEntry(name, snapshot))
 	}
 	writeJSON(w, http.StatusOK, AliasListResponse{Aliases: aliases})
 }
