@@ -2,461 +2,440 @@
 
 ## Purpose
 
-Deploy the strands harness onto an existing AWS Bedrock AgentCore project in
-an AWS account, via the AgentCore CLI's managed-harness approach, so the
-dispatcher can run items on the deployed harness.
+Deploy and operate a spinloop-managed Node.js 22 TypeScript Strands agent as a custom AgentCore Runtime V2, with non-secret deployment metadata and scoped credentials.
 
 ## Requirements
 
-### Requirement: The runtime command group
+### Requirement: The custom runtime command group
 
-`spinloop runtime` SHALL be a command group that does nothing on its own: a
-bare `spinloop runtime`, and any invocation whose first word is not one of
-its subcommands, SHALL show the group's help or fail with the
-unknown-command error naming them. Its subcommands SHALL be:
+`spinloop runtime` SHALL provide `init`, `deploy` and `status` for the custom
+AgentCore Runtime V2 agent. It SHALL NOT invoke managed harness creation or
+`InvokeHarness` deployment flows.
 
-- `init` — create factory.yaml and print the getting-started instructions.
-- `deploy` — deploy the strands harness into an existing AgentCore project.
-- `status` — report the deployed harness's state.
+#### Scenario: A bare runtime shows help
+- **WHEN** the operator runs `spinloop runtime` without a subcommand
+- **THEN** help is shown and nothing is deployed
 
-#### Scenario: A bare runtime shows help and deploys nothing
+#### Scenario: Deploy targets the custom runtime
+- **WHEN** the operator runs `spinloop runtime deploy`
+- **THEN** the command deploys the custom Runtime V2 agent rather than a managed harness
 
-- **WHEN** the user runs `spinloop runtime` with no other words
-- **THEN** the group's help is shown and nothing is deployed
+### Requirement: runtime init creates the custom runtime configuration
 
-### Requirement: runtime init
+`spinloop runtime init` SHALL create `factory.yaml` and `workflows.yaml` with
+an active `agentcore` configuration and no managed harness scaffold.
+An existing `factory.yaml` SHALL be refused unless `--force` is supplied.
 
-`spinloop runtime init` SHALL create `factory.yaml` in the working
-directory — the config both `spinloop runtime deploy` and
-`spinloop factory` read — carrying commented examples of the harness
-options, and SHALL create `workflows.yaml` beside it carrying a
-commented workflow example. The command SHALL NOT deploy anything or
-invoke the AgentCore CLI.
+#### Scenario: Init creates the custom scaffold
+- **WHEN** the operator runs `spinloop runtime init` in an empty directory
+- **THEN** both files are created with the custom runtime configuration and no managed harness configuration
 
-#### Scenario: init creates factory.yaml
+#### Scenario: An existing configuration is protected
+- **WHEN** factory.yaml already exists and `--force` is not supplied
+- **THEN** the command fails naming `--force` and leaves the file untouched
 
-- **WHEN** the user runs `spinloop runtime init` in a directory with no
-  factory.yaml
-- **THEN** factory.yaml is created — parsing as a factory.yaml, with the
-  agentcore flow active, the other harness options commented examples,
-  and no `workflows` section — and workflows.yaml is created beside it,
-  holding a commented design/implement/review workflow example the first
-  item can uncomment
+### Requirement: Custom Runtime V2 deployment
 
-#### Scenario: init deploys nothing
+`spinloop runtime deploy` SHALL build and deploy the Node.js 22 TypeScript
+Strands agent as AgentCore Runtime V2 and record its runtime ARN, region and
+deployment target for `agentcore` dispatch.
 
-- **WHEN** the user runs `spinloop runtime init`
-- **THEN** nothing is deployed and the AgentCore CLI is never invoked
+#### Scenario: The custom runtime is deployed
+- **WHEN** the operator deploys a valid custom runtime project
+- **THEN** a Runtime V2 runtime is deployed and its ARN, region and target are recorded
 
-### Requirement: runtime init prints the getting-started instructions
+#### Scenario: No managed harness is created
+- **WHEN** the custom runtime is deployed
+- **THEN** no managed harness, `harness.yaml` or managed credential provider is created
 
-The command SHALL then print the instructions for getting started with the
-runtime backend: the AgentCore CLI commands to run (install the CLI, create
-an empty project scaffold), the fleet gateway the harness carries as its
-model endpoint, the deploy that puts the harness in the project, the command
-that checks the deployment, and the factory command that runs items on the
-deployed harness.
+### Requirement: Deployment metadata preserves the last good deployment
 
-#### Scenario: init prints the getting-started instructions
+A redeploy SHALL leave an existing deployed `agentcore/spinloop-runtime.json`
+record untouched until the replacement deployment succeeds. A failed redeploy
+SHALL NOT replace the last good ARN, target, workspace, log destination or factory
+API secret reference with a partial deployment record.
 
-- **WHEN** the user runs `spinloop runtime init`
-- **THEN** the instructions are printed, naming the CLI commands to run, the
-  gateway deploy, the harness deploy, `spinloop runtime status`, and the
-  dispatch
+#### Scenario: A failed redeploy preserves the recorded deployment
+- **WHEN** a previously deployed custom runtime fails its replacement deployment
+- **THEN** the recorded deployed metadata remains available for dispatch and status
 
-### Requirement: An existing factory.yaml is refused unless --force
+### Requirement: Runtime destinations resolve before state opens
 
-A `factory.yaml` that already exists SHALL be refused, naming `--force`;
-`--force` SHALL replace it, and replacing it rewrites the
-`workflows.yaml` the command stands beside it.
+The factory SHALL apply missing workspace and log destinations from the custom
+runtime deployment before opening its state and attempt log stores. An omitted
+workspace or log prefix SHALL inherit the recorded canonical prefix. A
+completion's exact S3 location SHALL take precedence over the original relative
+log key.
 
-#### Scenario: An existing factory.yaml is refused
+#### Scenario: Matching explicit destinations are accepted
+- **WHEN** factory.yaml and deployment metadata name the same destinations
+- **THEN** the explicit factory.yaml values are used
 
-- **WHEN** the user runs `spinloop runtime init` and factory.yaml already
-  exists
-- **THEN** the command fails naming `--force`, and the existing file is
-  left untouched
+#### Scenario: An omitted prefix inherits the recorded destination
+- **WHEN** factory.yaml omits a workspace or log prefix but deployment metadata records one
+- **THEN** the factory and runtime payload use the recorded canonical prefix
 
-#### Scenario: --force replaces an existing factory.yaml
+### Requirement: Runtime destination conflicts are refused
 
-- **WHEN** the user runs `spinloop runtime init --force` and factory.yaml
-  already exists
-- **THEN** factory.yaml is replaced with the template, and workflows.yaml
-  beside it is written from its template too
+Only explicitly authored `factory.yaml` destinations SHALL be compared with the
+recorded deployment. A conflicting authored destination SHALL be refused before
+resource access rather than silently overriding either side.
 
-### Requirement: runtime deploy
+#### Scenario: A conflicting explicit destination is refused
+- **WHEN** factory.yaml and deployment metadata name different authored destinations
+- **THEN** factory startup fails before workspace, state or secret access
 
-`spinloop runtime deploy` SHALL deploy the strands harness into an
-existing AgentCore project, via the AgentCore CLI. The deployed harness
-carries the fleet's gateway as its model endpoint — the gateway serves the
-model the harness asks for and routes it to the node the fleet declares —
-not a model of its own.
+### Requirement: Runtime destinations use canonical prefixes
 
-#### Scenario: The harness is deployed into the project
+Workspace and log prefixes SHALL be normalized once, and the same canonical
+values SHALL be used in deployment metadata, runtime environment, object keys and
+IAM policies.
 
-- **WHEN** the user runs `spinloop runtime deploy --project ./MyAgent
-  --name strands --fleet ./fleet.yaml --model qwen3.6-27b` against an
-  existing AgentCore project and a fleet file naming a gateway section
-- **THEN** the credential provider is created (or refreshed) via the CLI,
-  the project's harness is added via the CLI with the lite_llm model config
-  carrying the gateway's address and the provider's ARN, and `agentcore
-  deploy` runs in the project
+#### Scenario: Prefixes are canonical everywhere
+- **WHEN** a prefix contains deployment-only leading or trailing slashes
+- **THEN** metadata, environment, object keys and IAM use the same normalized prefix
 
-### Requirement: The deploy's configuration is resolved from factory.yaml
+### Requirement: Separate logs destinations require shared state
 
-The deploy's configuration SHALL be resolved field by field from
-`factory.yaml` — the file `--factory-config` names, else `./factory.yaml` —
-a directory with no factory.yaml proceeding on the flags alone. An explicit
-flag SHALL win over the file's field.
+A separate deployment logs bucket SHALL be used by both the runtime and the
+factory only with an existing DynamoDB state section containing table and
+namespace; otherwise factory startup SHALL refuse rather than silently falling
+back to the workspace bucket.
 
-#### Scenario: The deploy reads factory.yaml where the flags do not
+#### Scenario: Deployment supplies a separate logs destination
+- **WHEN** factory.yaml omits the logs destination, deployment metadata names one,
+  and the DynamoDB state section contains table and namespace
+- **THEN** the runtime writes there and the factory reads the same durable object
 
-- **WHEN** the user runs `spinloop runtime deploy` with no project, name or
-  model given, and factory.yaml — the file `--factory-config` names, else
-  `./factory.yaml` — carries `dispatch-agentcore-project`,
-  `dispatch-agentcore-harness` and `model`
-- **THEN** the deploy runs against the file's project, under the file's
-  harness name, carrying the file's model — and the file's memory,
-  instructions, skills and limits, where it carries them
+#### Scenario: A separate logs bucket without shared state is refused
+- **WHEN** deployment metadata names a separate logs bucket but factory.yaml has
+  no DynamoDB state section with table and namespace
+- **THEN** factory startup fails naming the state requirement instead of using the
+  workspace bucket
 
-#### Scenario: An explicit flag wins over factory.yaml
+### Requirement: Custom runtime configuration resolution
 
-- **WHEN** the user runs `spinloop runtime deploy` with a flag factory.yaml
-  also carries a field for
-- **THEN** the flag's value is used, field by field
+Deployment SHALL resolve the custom runtime project, runtime name, model and
+gateway endpoint, instructions, workspace and invocation limits from flags
+and `factory.yaml`, with an explicit flag winning field by field. Missing
+required configuration SHALL fail before resources are changed.
 
-### Requirement: The deploy takes the project and the harness name
+#### Scenario: Configuration is resolved field by field
+- **WHEN** flags and factory.yaml both provide custom runtime settings
+- **THEN** each explicit flag wins and the remaining values come from the file
 
-`spinloop runtime deploy` SHALL take `--project <dir>`, the existing
-AgentCore project to deploy into, and `--name <harness-name>`, the harness
-to add to the project — each required unless factory.yaml's
-`dispatch-agentcore-project` or `dispatch-agentcore-harness` names it. The
-project SHALL exist and be an AgentCore project (carrying
-`agentcore/agentcore.json` or `pyproject.toml`); a missing or non-project
-directory SHALL fail the command before anything is written or deployed.
+#### Scenario: Missing configuration fails before deployment
+- **WHEN** the custom runtime project or required model configuration is missing
+- **THEN** the command names the missing setting and creates no resources
 
-#### Scenario: A missing project fails before anything is written
+### Requirement: Custom runtime tools use the execution role
 
-- **WHEN** `--project` names a directory that does not exist, or that is not
-  an AgentCore project
-- **THEN** the command fails naming the directory, and nothing is written
-  or deployed
+The custom agent SHALL be able to wrap its agent loop and tools with code that
+accesses S3 and the fleet gateway through its runtime execution role and calls
+the factory API for state transitions. Deployment SHALL grant only the required
+actions.
 
-### Requirement: The deploy takes the fleet file and the model
+#### Scenario: Tools use the execution role
+- **WHEN** the custom agent wraps its loop and tools
+- **THEN** S3, gateway and factory API access comes through the execution role
 
-The command SHALL take `--fleet <path>` (default `./fleet.yaml`), the fleet
-file whose gateway the harness carries — the file SHALL name a `gateway`
-section with a URL carrying a scheme, and a file that does not SHALL fail
-the command naming the fix — and `--model <alias>`, the model alias the
-harness asks the gateway for, the served name of the model the fleet serves,
-required unless factory.yaml's `model` names it.
+### Requirement: Runtime execution role has scoped S3 and secret access
 
-#### Scenario: A fleet file naming no gateway fails before anything is written
+The runtime execution role SHALL receive workspace reads, attempt staging and log
+writes, prefix-conditioned `ListBucket`, and reads of the two secret ARNs only; it
+SHALL NOT receive canonical snapshot writes, direct DynamoDB state-table access,
+or a broad AgentCore invoke grant.
 
-- **WHEN** the fleet file names no `gateway` section, or names one whose
-  URL carries no scheme
-- **THEN** the command fails naming the file and the fix, and nothing is
-  written or deployed
+#### Scenario: The runtime role has scoped access
+- **WHEN** the custom runtime needs S3, factory API or gateway access
+- **THEN** its execution role receives only those permissions and no direct DynamoDB state-table permission or broad AgentCore invoke permission
 
-### Requirement: The deploy carries the harness's prompt, skills and limits
+### Requirement: Factory host has scoped AgentCore permissions
 
-The command SHALL take `--instructions <text>` (optional), the system prompt
-the harness carries; `--skills <json>` (optional), a JSON string of skill
-sources; and `--max-iterations <n>`, `--max-tokens <n>` and
-`--timeout-seconds <n>` (optional), the per-invocation limits the harness
-carries — each resolved from factory.yaml's own field where the flag is not
-given.
+The factory host identity SHALL separately receive scoped `InvokeAgentRuntime`
+and `StopRuntimeSession` permissions for the recorded runtime ARN and qualifier.
 
-#### Scenario: The resolved prompt, skills and limits are carried
+#### Scenario: The factory host can invoke and stop the recorded runtime
+- **WHEN** the factory dispatches or stops an attempt
+- **THEN** its identity has only the scoped permissions for that runtime ARN and qualifier
 
-- **WHEN** the deploy resolves an instructions text, skills or
-  per-invocation limits, from a flag or factory.yaml
-- **THEN** the harness is added carrying them
+### Requirement: Deployment does not persist credentials
 
-### Requirement: The deploy carries the harness's memory
+Deployment SHALL NOT write credentials into the project, deployment package,
+arguments or output.
 
-`--memory on|off` (optional) sets the harness's agent memory: `on` uses the
-service-managed memory — `{"mode":"managed"}`, the configuration the CLI
-scaffolds by default; `off` disables it — `{"mode":"disabled"}`, so the
-harness runs stateless. A value other than `on` or `off` SHALL fail the
-command naming the two values. The setting is resolved from factory.yaml's
-`memory` where the flag is not given, `on` where neither says.
+#### Scenario: Credentials are not persisted
+- **WHEN** the custom runtime is deployed
+- **THEN** no token or credential value appears in generated files, arguments or command output
 
-#### Scenario: The memory setting is carried by the harness
+### Requirement: Invocation credentials use secret references
 
-- **WHEN** the user runs `spinloop runtime deploy` with `--memory off`
-- **THEN** the harness is added carrying `--memory {"mode":"disabled"}`, so it
-  runs stateless; with `--memory on` (or no `--memory`) the harness is added
-  carrying `--memory {"mode":"managed"}`
+Invocation payloads SHALL carry secret references, not credential values. The
+factory SHALL persist the attempt credential's hash and the deployment secret
+reference. The runtime SHALL read the referenced secret and derive the raw
+attempt-scoped credential in memory for `/start`, `/heartbeat` and `/completion`;
+it SHALL NOT persist that raw value in generated files, deployment packages,
+durable attempt rows or logs.
 
-#### Scenario: An invalid memory value fails before anything is written
+#### Scenario: The invocation carries only a reference
+- **WHEN** the factory invokes the custom runtime
+- **THEN** the payload names the factory API secret ARN and no credential value
 
-- **WHEN** `--memory` names a value other than `on` or `off`
-- **THEN** the command fails naming the two values, and the credential
-  provider is not created and nothing is deployed
+### Requirement: Deployment validates workspace before provisioning
 
-### Requirement: The gateway's token is resolved from the fleet file
+Deployment SHALL validate the configured S3 workspace before creating runtime
+resources and SHALL apply bucket creation permission only when explicitly
+configured. A bucket known to be missing follows that creation permission. A
+`HeadBucket` 403 SHALL NOT be treated as proof of absence or sufficient workspace
+validation; deployment SHALL perform object-level access validation and fail
+before runtime or secret resources if the workspace cannot be used.
 
-The command SHALL load the fleet file, resolve the gateway's URL and token —
-the variable the section names, read from the environment first, then the
-`.env` beside the file — and fail naming the variable where it is set
-nowhere.
+#### Scenario: Workspace validation precedes provisioning
+- **WHEN** the configured workspace bucket is missing and creation is not permitted
+- **THEN** deployment fails before creating runtime resources and names both fixes
 
-#### Scenario: A token set nowhere fails before anything is written
+#### Scenario: A bucket inspection refusal is not workspace proof
+- **WHEN** `HeadBucket` returns 403
+- **THEN** deployment requires object-level access validation and does not provision runtime or secret resources if that validation fails
 
-- **WHEN** the variable the gateway section names is set nowhere — neither
-  in the environment nor in the `.env` beside the file
-- **THEN** the command fails naming the variable, and nothing is written or
-  deployed
+### Requirement: Runtime status reports live and local facts
 
-### Requirement: The gateway's credential provider is created or refreshed
+`spinloop runtime status` SHALL report project, name, target, region, live state,
+ARN, model and endpoint; when live status is unavailable it SHALL note the reason
+and still print local facts. A successful live reply for a different requested
+runtime SHALL be refused rather than treated as an unavailable-status fallback.
 
-The command SHALL create the API key credential provider the gateway's token
-lives in — `agentcore identity api-key-credential-provider create
---name <harness>-gateway --api-key -`, with the token piped to the CLI on
-stdin — or, where one already exists, refresh its secret with
-`agentcore identity api-key-credential-provider update --name
-<harness>-gateway --api-key -`. Its name — the harness name with underscores
-replaced by hyphens, plus `-gateway` — fits the Harness resource's ARN
-pattern.
+#### Scenario: Status reports the custom runtime
+- **WHEN** the custom runtime is deployed
+- **THEN** status reports its live state, ARN, target, region, model and endpoint
 
-#### Scenario: An existing credential provider is refreshed, not created
+#### Scenario: Live status failure preserves local diagnostics
+- **WHEN** live runtime status cannot be read
+- **THEN** the reason is noted and the project's local runtime facts are still printed
 
-- **WHEN** the credential provider already exists in the project
-- **THEN** the provider is refreshed via the CLI's update, the harness is
-  added carrying its ARN, and no create is made
+#### Scenario: A different live runtime is not a status outage
+- **WHEN** a successful live reply names a different requested runtime
+- **THEN** status fails instead of falling back to local facts
 
-### Requirement: A new harness is added with the gateway as its model endpoint
+### Requirement: Verbose status omits credentials
 
-Where the project carries no harness of the same name, the command SHALL run
-`agentcore add harness` in the project with the harness name, the lite_llm
-model config (`{"provider":"lite_llm","modelId":"<alias>","apiBase":"<gateway-url>/v1",
-"apiKeyArn":"<provider-arn>"}`), the memory config, the system prompt and any
-optional skills and limits — the CLI writes `app/<name>/harness.yaml` +
-`system-prompt.md` and registers the harness in `agentcore.json`.
+Verbose status SHALL include invocation limits and deployed resources without
+printing credentials.
 
-#### Scenario: The added harness carries the gateway as its model endpoint
+#### Scenario: Verbose status excludes credentials
+- **WHEN** the operator requests verbose status
+- **THEN** limits and resources are shown without tokens, secret values or credential-provider details
 
-- **WHEN** the project carries no harness of the name and the deploy adds one
-- **THEN** the harness's lite_llm model config points at the gateway's
-  address plus `/v1`, under the credential provider's ARN
+### Requirement: Deployment target and region are coherent
 
-### Requirement: An existing harness is updated in place
+Deployment SHALL resolve one AgentCore target, region and optional account and
+pass that selection to `add runtime`, `build`, `deploy` and `status` where supported.
+A named target's region SHALL be authoritative; conflicting explicit regions and
+ambiguous targets SHALL be refused. Workspace operations SHALL use the selected
+region, and live status target, region and runtime ARN SHALL be validated before
+metadata is replaced.
 
-Where the project already carries a harness of the same name, the command
-SHALL update it in place — the flow AWS documents for changing a deployed
-project harness: the scaffold spinloop generated
-(`app/<name>/harness.yaml`, and `system-prompt.md` where the deploy resolved
-a system prompt) is rewritten from the resolved configuration, carrying a
-header marking it as managed by spinloop; the registry entry in
-`agentcore.json` is untouched; the CLI is never asked to add or remove the
-harness.
+#### Scenario: A named non-default target is used everywhere
+- **WHEN** deployment selects a recorded non-default target and region
+- **THEN** deploy and status name that target and the workspace uses the same region
 
-#### Scenario: A redeploy updates an existing harness in place
+### Requirement: Deployment verifies caller and recorded identity
 
-- **WHEN** the user runs `spinloop runtime deploy` and the project already
-  carries a harness of the same name
-- **THEN** the scaffold spinloop generated (`app/<name>/harness.yaml`, and
-  `system-prompt.md` where the deploy resolved a system prompt) is rewritten
-  from the resolved configuration, the harness's registry entry in
-  `agentcore.json` is untouched, the CLI is never asked to add or remove the
-  harness, and `agentcore deploy` reconciles the change
+Deployment SHALL verify the AWS caller account before bucket or secret mutation
+and SHALL refuse a named target in another account. Where a recorded deployment
+exists, its identity SHALL be validated before subsequent AWS calls.
 
-#### Scenario: The regenerated scaffold is marked as managed
+#### Scenario: A target in another account causes no provisioning
+- **WHEN** the selected target and ambient AWS caller name different accounts
+- **THEN** deployment fails before any bucket or secret operation
 
-- **WHEN** a redeploy rewrites `app/<name>/harness.yaml`
-- **THEN** the scaffold carries a header marking it as managed by spinloop,
-  regenerated on every deploy, and not to be edited
+### Requirement: Deployment AWS calls are bounded
 
-### Requirement: The deploy runs and reports
+Every AWS call SHALL carry an explicit bounded deadline, including STS, secret,
+workspace and deployment/status operations.
 
-The command SHALL then run `agentcore deploy` in the project. The command
-SHALL report the deployed harness's name, the gateway it carries, how the
-dispatcher invokes it, and the harness's ARN where available.
+#### Scenario: An AWS call cannot outlive its bound
+- **WHEN** an STS, secret, workspace or deployment call exceeds its explicit deadline
+- **THEN** the operation fails with that deadline and performs no unbounded follow-up
 
-#### Scenario: The deployed harness is reported
+### Requirement: Deployment identities are validated
 
-- **WHEN** the deploy succeeds
-- **THEN** the command reports the deployed harness's name, the gateway it
-  carries, how the dispatcher invokes it, and the harness's ARN where
-  available
+Live and recorded runtime ARNs SHALL be parsed as base Bedrock AgentCore Runtime
+V2 resources, never endpoint, managed-harness, wrong-service or wrong-runtime
+identities. Secret references SHALL name the selected region, account, runtime
+and gateway or factory-api kind.
 
-### Requirement: The token is never on a command line or in the arguments
+#### Scenario: An incompatible identity is refused
+- **WHEN** a runtime ARN or secret reference names another service, runtime, region or account
+- **THEN** deployment fails before replacing the last good deployment
 
-`spinloop runtime deploy` SHALL pass the gateway's token to the CLI only on
-stdin, never as an argument — the CLI reads `--api-key -` from stdin. The
-token SHALL never appear in the arguments, the output, or any file spinloop
-writes.
+### Requirement: Status uses the resolved fleet and validates live identity
 
-#### Scenario: The token is piped on stdin
+Deploy and status SHALL resolve `--fleet`, `SPINLOOP_FLEET` and the working
+directory fleet in that precedence order. Status SHALL pass the selected target
+and region to the CLI, resolve a sole project target when metadata is absent,
+and SHALL refuse live target, region, runtime or ARN mismatches rather than mix
+records from different deployments. A successful reply for a different requested
+runtime SHALL be an error; local facts SHALL be used only when live status cannot
+be obtained.
 
-- **WHEN** the credential provider is created or refreshed for deployment
-- **THEN** the CLI's invocation carries `--api-key -`, and the gateway's
-  token is piped to the CLI's stdin — never passed as a flag value
+#### Scenario: Status refuses a different live runtime identity
+- **WHEN** the live status reply names another target, region, runtime or ARN
+- **THEN** status fails instead of printing a mixture of deployment facts
 
-### Requirement: Deployment never creates a project or writes credentials
+### Requirement: Deployment subprocesses do not inherit gateway credentials
 
-`spinloop runtime deploy` SHALL NOT create a project, a harness, a
-runtime, or a resource of any kind in the AWS account — the operator
-creates the project with the AgentCore CLI first. The command SHALL NOT
-write credentials into the project or the wrapper: the managed harness uses
-the execution role the CLI provisions, and the gateway's token is piped to
-the CLI on stdin, never written by spinloop.
+AgentCore and npm subprocesses SHALL receive an explicit environment that
+removes the resolved gateway token variable and copies of its value while
+preserving required AWS and Node settings. Status SHALL use a restricted
+fallback environment when gateway resolution fails rather than passing an
+unfiltered environment.
 
-#### Scenario: A project is not created
+#### Scenario: A token loaded from the fleet file is not inherited
+- **WHEN** deployment or status starts AgentCore or npm with a token loaded from `.env`
+- **THEN** neither the token variable nor its value reaches the subprocess
 
-- **WHEN** the user runs `spinloop runtime deploy --project ./MyAgent
-  --name strands --fleet ./fleet.yaml --model ...`
-- **THEN** the command never runs `agentcore create` or any other project
-  or resource creation
+### Requirement: Deployed runtime compatibility is preserved
 
-#### Scenario: No credentials are written
+A deployed runtime SHALL NOT change its target, region, account, gateway, factory
+API endpoint or S3 destinations in place. Redeploy SHALL inherit omitted
+destinations and refuse changes before provisioning; the operator SHALL drain
+active work and use a new runtime name or project. Factory API secret ARNs SHALL
+match the runtime, factory-api kind, region and account; malformed or incompatible
+ARNs SHALL be refused.
 
-- **WHEN** the credential provider is created or refreshed for deployment
-- **THEN** the command never passes an API key, a bearer token, or a
-  credential of any kind as an argument, and the factory.yaml it produces
-  carries no key
+#### Scenario: An omitted separate logs destination is inherited
+- **WHEN** a redeploy omits the previous separate logs bucket and prefix
+- **THEN** the previous destinations are retained rather than reset to the workspace bucket
 
-### Requirement: The deploy carries the workspace contract
+#### Scenario: An in-place destination change is refused
+- **WHEN** a deployed runtime is asked to change its S3 destinations
+- **THEN** the command fails before writing policy, scaffold, registry or deployment resources
 
-Where factory.yaml's `workspace` section names the S3 store, the system
-prompt the deploy builds SHALL carry the workspace contract: the agent
-works in the directory its task names. Without the S3 store the prompt
-carries no contract.
+### Requirement: Runtime workspace writes are attempt-scoped
 
-#### Scenario: The workspace contract rides the prompt
+The generated runtime SHALL upload workspace snapshots only beneath the configured
+staging prefix using the exact attempt and claim identity. It SHALL NOT write the
+canonical per-item snapshot. The factory's conditional completion transaction SHALL
+promote the staged object and current pointer together; a late old-attempt upload
+SHALL remain unreachable.
 
-- **WHEN** the deploy resolves a factory.yaml naming an S3 workspace store
-- **THEN** the harness's system prompt carries the workspace contract, and
-  a deploy without one does not
+#### Scenario: An old attempt cannot overwrite a newer snapshot
+- **WHEN** an old attempt uploads after a newer attempt has promoted its snapshot
+- **THEN** the old staging object does not replace the current pointer
 
-### Requirement: The init scaffold carries the workspace store
+### Requirement: Runtime execution claims are atomic
 
-The factory.yaml `spinloop runtime init` creates SHALL name the workspace
-store its own active dispatch requires: with `dispatch: agentcore` active,
-an active `workspace` section of store `s3` with a bucket placeholder and
-`create-if-not-exists: true` — never the local default the command then
-refuses. The getting-started instructions SHALL lead the operator to the
-bucket the deploy stands up, and to the alternative for identities that
-must not create buckets.
+The generated runtime SHALL obtain a durable execution claim through
+`POST /v1/attempts/{attemptID}/start` before workspace or agent work, supplying
+the attempt, claim, session and idempotency key. The first eligible execution
+claim SHALL return `started: true`.
 
-#### Scenario: A fresh scaffold runs its own first command
+#### Scenario: A start claim precedes workspace work
+- **WHEN** a runtime process receives an attempt delivery
+- **THEN** it obtains the durable execution claim before workspace or agent work
 
-- **WHEN** `spinloop runtime init` creates factory.yaml and the operator
-  starts `spinloop factory` reading it
-- **THEN** the workspace combination starts: no refusal, because the
-  scaffold names `store: s3` where its agentcore dispatch requires it
+### Requirement: Runtime start retries are idempotent
 
-### Requirement: The deploy checks the workspace bucket before deploying
+A retry with the same delivery idempotency key while the original attempt remains
+active SHALL return the original decision without another execution or
+lease/revision renewal.
 
-Where the resolved store is `s3`, `spinloop runtime deploy` SHALL check
-the named bucket exists before it stands up anything else. Where the
-bucket is missing it SHALL create it in the region the credential chain
-resolved — the deploy is the only command in spinloop that creates a
-bucket — only where the `workspace` section says
-`create-if-not-exists: true`, and refuse naming both fixes where it does
-not. A bucket that refuses inspection but permits reads and writes SHALL
-pass the check.
+#### Scenario: A same-key start replay does not renew the claim
+- **WHEN** a runtime retries the original start with the same idempotency key while the original attempt remains active
+- **THEN** it receives the original decision without another execution or lease/revision renewal
 
-#### Scenario: Deploy creates where the file said
+### Requirement: Runtime start decisions fence duplicates
 
-- **WHEN** `spinloop runtime deploy` finds the bucket missing and
-  `create-if-not-exists: true`
-- **THEN** it creates the bucket in the region the chain resolved and
-  proceeds, narrating the creation with the versioning hint
+A different delivery, or a terminal, aborted, removed, expired or fenced attempt,
+SHALL return `started: false` without workspace, agent, log or completion side
+effects or lease renewal; a terminal or fenced replay SHALL NOT authorize another
+execution. The runtime SHALL NOT execute after an unknown or no-start decision.
 
-#### Scenario: Default creates nothing
+#### Scenario: A duplicate delivery after completion does no work
+- **WHEN** the same invocation arrives after the attempt completed in another runtime process
+- **THEN** no workspace, agent, log or completion side effect occurs
 
-- **WHEN** a deploy finds the bucket missing and the file says nothing
-- **THEN** the deploy fails naming the bucket and both fixes, having
-  stood up nothing — no provider, no harness
+#### Scenario: A terminal start replay does not authorize execution
+- **WHEN** a start delivery arrives after the attempt became terminal or fenced
+- **THEN** it returns `started: false` without side effects or lease renewal, even if an earlier delivery used the same key
 
-### Requirement: runtime status
+### Requirement: Invocation and delivery deadlines are independent
 
-`spinloop runtime status` SHALL report the deployment of the AgentCore
-harness it resolves: the project, the harness name, the deployment target,
-the region, and the harness's deployment state and ARN, read live from the
-AgentCore CLI. It SHALL resolve the project and the harness name the way
-`runtime deploy` does — a flag wins, then `factory.yaml`, then a failure
-naming the missing flag and the `factory.yaml` field.
+A payload `timeoutSeconds` SHALL bound credential resolution, start, workspace and
+agent work through the outer invocation signal. `SPINLOOP_TIMEOUT_SECONDS` SHALL
+be only an agent-loop fallback when that field is absent; it SHALL NOT bound
+start, workspace or finalization. Start/completion retries and final log/delivery
+operations SHALL use independent bounded deadlines, so an expired invocation does
+not suppress recovery delivery.
 
-#### Scenario: A deployed harness is reported
+#### Scenario: An expired invocation does not suppress delivery
+- **WHEN** the payload invocation deadline expires before final delivery
+- **THEN** final log and completion delivery use their independent bounded deadline
 
-- **WHEN** the user runs `spinloop runtime status` against a project whose
-  harness is deployed
-- **THEN** the output names the project, the harness, the target, the region,
-  the state and the harness's ARN
+### Requirement: Workspace I/O is confined
 
-#### Scenario: Nothing names the project
+Untrusted archives SHALL NOT contain symbolic or hard links; workspace I/O SHALL
+use real-path confinement.
 
-- **WHEN** the user runs `spinloop runtime status` with no `--project` and no
-  `factory.yaml` carrying `dispatch-agentcore-project`
-- **THEN** the command fails naming `--project` and the `factory.yaml` field
+#### Scenario: A workspace link cannot escape the scratch directory
+- **WHEN** a snapshot or workspace path contains a symbolic-link escape
+- **THEN** extraction or the workspace operation is refused rather than following it outside the workspace
 
-#### Scenario: A harness the project does not carry fails naming the deploy
+### Requirement: Runtime completion transcripts follow upload
 
-- **WHEN** the user runs `spinloop runtime status` for a harness the project
-  does not carry
-- **THEN** the command fails naming `spinloop runtime deploy`
+The runtime SHALL write a staged intent before the first workspace upload. After
+a known successful upload, it SHALL write a post-upload staged intent and then
+the final `succeeded` transcript with the exact attempt/claim, `logLocation` and
+`workspaceLocation`. Workspace snapshots SHALL be uploaded only to immutable
+attempt/claim staging keys; the runtime SHALL NOT write the canonical per-item
+snapshot.
 
-### Requirement: Status prints the harness's model and endpoint
+#### Scenario: A staged transcript is not final evidence
+- **WHEN** recovery reads a transcript written before the workspace upload
+- **THEN** it does not complete the attempt as a successful result
 
-The command SHALL also print the model the harness asks the gateway for and
-the gateway endpoint it carries, read from the harness configuration the
-deploy wrote into the project. A line whose value the project does not carry
-is omitted.
+#### Scenario: A post-upload final transcript is recovery evidence
+- **WHEN** recovery reads the successful transcript written after a known successful upload
+- **THEN** it can submit the recorded result and exact log location for factory promotion
 
-#### Scenario: The model and endpoint the deploy carried
+### Requirement: Factory promotes workspace atomically
 
-- **WHEN** the user runs `spinloop runtime status` against a project deployed
-  by `spinloop runtime deploy`
-- **THEN** the output names the model and the gateway endpoint the harness
-  carries
+`workspaceCommitted: true` SHALL NOT be treated as proof of pointer promotion.
+The factory SHALL validate the final transcript, exact log location and exact
+staged key, then promote the current snapshot pointer and commit the attempt
+outcome in one conditional transaction. Successful completion and recovery
+SHALL require the final transcript and that durable pointer commit.
 
-#### Scenario: A project spinloop never deployed still reports its state
+#### Scenario: A transcript flag without a pointer commit is not success
+- **WHEN** a final transcript names a staged object but the attempt was aborted before promotion
+- **THEN** recovery refuses successful completion and leaves the abort fence authoritative
 
-- **WHEN** the user runs `spinloop runtime status` against a harness whose
-  configuration spinloop did not write
-- **THEN** the state is still reported and the missing lines are omitted
+### Requirement: Completion evidence distinguishes failure
 
-### Requirement: An unreadable live state still prints what the project carries
+A failed completion MAY omit workspace or log objects when the corresponding
+writes failed and SHALL NOT be treated as successful recovery evidence.
 
-Where the AgentCore CLI cannot be run or answers nothing — the CLI is not on
-`PATH`, credentials do not resolve, or the project has no deployed stack —
-the command SHALL note the reason to stderr and still print the facts the
-project carries itself, exiting successfully.
+#### Scenario: A failed completion need not invent evidence
+- **WHEN** a failed attempt cannot write its workspace or log object
+- **THEN** the completion may record the failure without those objects and is not successful recovery evidence
 
-#### Scenario: No AgentCore CLI
+### Requirement: Ambiguous finalization remains fenced
 
-- **WHEN** the user runs `spinloop runtime status` with the AgentCore CLI not
-  on `PATH`
-- **THEN** the reason is noted to stderr and the project's own facts — the
-  project, the harness, the model, the endpoint — are still printed
+Ambiguous upload, final-write or completion outcomes SHALL remain fenced for
+recovery; an ambiguous upload SHALL NOT be retried or converted into an ordinary
+failure or success. An expired claim that never reached an ambiguous invocation
+SHALL be conditionally fenced when only a staged intent remains; an ambiguous
+session SHALL follow remote-stop confirmation.
 
-#### Scenario: A registered harness that is not deployed says so
+#### Scenario: An ambiguous upload remains fenced
+- **WHEN** the runtime cannot determine whether the workspace upload succeeded
+- **THEN** the attempt remains fenced for recovery and is not retried or reported as an ordinary failure or success
 
-- **WHEN** the user runs `spinloop runtime status` for a harness the project
-  carries but has not deployed
-- **THEN** the state is reported as not deployed, naming `spinloop runtime
-  deploy`, and the command exits successfully
+#### Scenario: An expired non-remote staged intent is fenced
+- **WHEN** an expired claim never reached an ambiguous invocation and only a staged intent remains
+- **THEN** recovery conditionally fails that claim without promoting the staged workspace
 
-### Requirement: Verbose adds the harness's configuration and the project's resources
-
-With `--verbose`/`-v`, `spinloop runtime status` SHALL also print the
-per-invocation limits and the memory setting the deploy resolved, the
-credential provider the harness carries as its model endpoint's credential,
-and one line per other resource the project deploys with its state. The
-credential itself is never printed.
-
-#### Scenario: Verbose adds the configuration and the resources
-
-- **WHEN** the user runs `spinloop runtime status --verbose`
-- **THEN** the output also names the memory setting, the iteration, token and
-  timeout limits, the credential provider, and every other deployed resource
-  with its state
-
-#### Scenario: Plain status omits them
-
-- **WHEN** the user runs `spinloop runtime status` with no `--verbose`
-- **THEN** the limits, the credential provider and the other resources are
-  not printed
+#### Scenario: An ambiguous staged intent awaits remote-stop recovery
+- **WHEN** an expired invocation may still have a live remote session and only a staged intent remains
+- **THEN** recovery does not complete it successfully or fail it before remote-stop confirmation

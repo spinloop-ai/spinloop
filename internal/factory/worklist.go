@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,10 +21,19 @@ import (
 // carries — its instructions the launch's prompt, its name the record's
 // step and its log's name. Zero where the item names no workflow.
 type flight struct {
-	item    Item
-	child   Child
-	done    chan struct{}
-	stepDef WorkflowStep
+	item      Item
+	child     Child
+	done      chan struct{}
+	stepDef   WorkflowStep
+	attempt   *Attempt
+	recovered bool
+	// stopErr is an explicit unsupported-stop or recovery fence. A plain
+	// durable watcher may be retained for observation, but it must never be
+	// treated as proof that a remote session stopped.
+	stopErr error
+	// completed retains a result consumed while a shutdown fence is still
+	// blocked, so a retry can reconcile it directly instead of awaiting it twice.
+	completed *result
 }
 
 // WorkList is the work the factory is working: the backlog's items, in
@@ -37,11 +47,13 @@ type WorkList struct {
 	mu      sync.Mutex
 	abortMu sync.Mutex
 
-	backlog  Backlog
-	store    Store
-	dispatch Launcher
-	gateway  string
-	log      *slog.Logger
+	backlog       Backlog
+	store         Store
+	dispatch      Launcher
+	attempts      AttemptStore
+	factoryAPIURL string
+	gateway       string
+	log           *slog.Logger
 
 	// workflows are the definitions read from workflows.yaml at startup and
 	// held for the run: an item naming a workflow runs the steps these
@@ -100,7 +112,7 @@ func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string
 	if err != nil {
 		return nil, err
 	}
-	return &WorkList{
+	wl := &WorkList{
 		backlog:   backlog,
 		store:     store,
 		dispatch:  dispatch,
@@ -113,7 +125,19 @@ func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string
 		inflight:  map[string]*flight{},
 		results:   make(chan result),
 		stopping:  map[string]*flight{},
-	}, nil
+	}
+	if provider, ok := store.(AttemptStoreProvider); ok && provider.AttemptStore() != nil {
+		wl.attempts = provider.AttemptStore()
+		if configurable, ok := wl.attempts.(interface {
+			WithWorkflows(map[string][]WorkflowStep) *DynamoAttemptStore
+		}); ok {
+			configurable.WithWorkflows(workflows)
+		}
+	}
+	if err := wl.resumeAttempts(); err != nil {
+		return nil, err
+	}
+	return wl, nil
 }
 
 // WithBaseDir sets factory.yaml's own baseDir — see dispatchConfig's
@@ -204,6 +228,9 @@ func (w *WorkList) run(ctx context.Context, cfg Config) error {
 	}
 
 	for {
+		// An expired ambiguous remote claim must not wait for a factory restart.
+		// Feed it through the durable abort path before reaping its watcher.
+		w.reconcileExpiredAttemptStops()
 		w.reap()
 
 		suppressed := w.consumeAborts()
@@ -249,8 +276,12 @@ func (w *WorkList) run(ctx context.Context, cfg Config) error {
 
 // refreshItems re-reads the backlog where it has changed: a new item
 // enters the backlog, and an item dropped from it keeps its recorded end.
-// The read is outside the lock; the view it returns goes in under it.
+// The read and the view replacement share the work-list mutex with Add,
+// Remove and the other API mutations. Otherwise a refresh can read an older
+// file and overwrite a concurrent add with a stale item list.
 func (w *WorkList) refreshItems() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	changed, err := w.backlog.Changed()
 	if err != nil {
 		return err
@@ -268,32 +299,68 @@ func (w *WorkList) refreshItems() error {
 	if err := w.resolveItems(items); err != nil {
 		return err
 	}
-	w.mu.Lock()
 	w.items = items
 	w.written = authoredModels(items)
-	w.mu.Unlock()
 	return nil
 }
 
 // stopFlightAndWait asks for a stop and waits for the flight's waiter. A
 // stop-confirming backend gets a second, explicit confirmation step: its
 // Wait may return a stop error before ECS has actually reached STOPPED.
-func stopFlightAndWait(fl *flight) error {
+func (w *WorkList) stopFlightAndWait(fl *flight) error {
+	if fl != nil && fl.stopErr != nil {
+		// An explicit recovery/unsupported-stop fence is never silently
+		// discarded. A durable confirmation can still make it safe to join the
+		// local watcher on the path below.
+		if fl.attempt == nil || w.attempts == nil {
+			return fl.stopErr
+		}
+	}
+	if fl != nil && fl.attempt != nil && w.attempts != nil {
+		ctx, cancel := attemptOperationContext(context.Background())
+		record, err := w.attempts.GetAttempt(ctx, fl.attempt.AttemptID)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("reading the attempt stop fence: %v", err)
+		}
+		if record.ItemID != fl.item.ID || record.AttemptID != fl.attempt.AttemptID || record.ClaimID != fl.attempt.ClaimID {
+			return errors.New("the attempt identity changed before remote stop confirmation")
+		}
+		if fl.stopErr != nil && (attemptRemoteStopPending(record) || !attemptTerminal(record)) {
+			return fl.stopErr
+		}
+		_, confirming := findStopConfirmingChild(fl.child)
+		if attemptRemoteStopPending(record) && !confirming {
+			return errors.New("an ambiguous remote attempt has no stop-confirming child")
+		}
+		if confirming && record.Status == AttemptStatusAborted && !attemptRemoteStopPending(record) {
+			// Confirmation is durable. Do not issue another AWS stop just to
+			// consume a marker that was left by a crash after confirmation;
+			// only join the local watcher/log copy before releasing it.
+			if fl.done == nil {
+				return nil
+			}
+			select {
+			case <-fl.done:
+				return nil
+			case <-time.After(stopGrace):
+				return errors.New("confirmed remote stop watcher did not end")
+			}
+		}
+	}
+	return stopFlightAndWait(fl)
+}
+
+// stopAndJoinFlight ends a local child and joins its waiter. Remote children
+// additionally use WaitForStop when their durable stop is still pending; this
+// helper is for the local side of that lifecycle.
+func stopAndJoinFlight(fl *flight) {
+	if fl == nil || fl.child == nil {
+		return
+	}
 	fl.child.Stop()
-	if waiter, ok := findStopConfirmingChild(fl.child); ok {
-		select {
-		case <-fl.done:
-		case <-time.After(stopGrace):
-			fl.child.Kill()
-		}
-		if err := waiter.WaitForStop(); err != nil {
-			return err
-		}
-		// WaitForStop can observe STOPPED before the original Wait has finished
-		// its log copy. Join that waiter so the abort note follows final output
-		// and a replacement cannot race the old flight's writes.
-		<-fl.done
-		return nil
+	if fl.done == nil {
+		return
 	}
 	select {
 	case <-fl.done:
@@ -301,7 +368,48 @@ func stopFlightAndWait(fl *flight) error {
 		fl.child.Kill()
 		<-fl.done
 	}
-	return nil
+}
+
+func stopFlightAndWait(fl *flight) error {
+	if fl == nil || fl.child == nil {
+		return errors.New("the flight has no child to stop")
+	}
+	if fl.stopErr != nil && fl.attempt == nil {
+		return fl.stopErr
+	}
+	fl.child.Stop()
+	if waiter, ok := findStopConfirmingChild(fl.child); ok {
+		select {
+		case <-fl.done:
+		case <-time.After(stopGrace):
+			fl.child.Kill()
+			return errors.New("the child did not end before remote stop confirmation")
+		}
+		if err := waitForStopBounded(waiter, stopGrace); err != nil {
+			return err
+		}
+		// WaitForStop can observe STOPPED before the original Wait has finished
+		// its log copy. Join that waiter with a bound so a broken watcher cannot
+		// strand an abort forever.
+		select {
+		case <-fl.done:
+			return nil
+		case <-time.After(stopGrace):
+			return errors.New("the child did not finish its final log copy")
+		}
+	}
+	select {
+	case <-fl.done:
+		return nil
+	case <-time.After(stopGrace):
+		fl.child.Kill()
+		select {
+		case <-fl.done:
+			return nil
+		case <-time.After(stopGrace):
+			return errors.New("the child did not end after being killed")
+		}
+	}
 }
 
 // consumeAborts takes up every abort ask standing on the state: the
@@ -315,38 +423,74 @@ func stopFlightAndWait(fl *flight) error {
 func (w *WorkList) consumeAborts() map[string]bool {
 	w.abortMu.Lock()
 	defer w.abortMu.Unlock()
-	ids, err := w.backlog.PendingAborts()
-	if err != nil {
-		w.log.Error("reading the abort asks", slog.String("error", err.Error()))
-		return nil
-	}
+	markers, err := pendingAbortMarkers(w.backlog)
 	suppressed := map[string]bool{}
-	for _, id := range ids {
+	if err != nil {
+		// Without a readable abort set, admission cannot prove that no marker
+		// exists. Hold every item for this pass rather than failing open.
 		w.mu.Lock()
-		fl, ok := w.detachLocked(id)
+		for _, item := range w.items {
+			suppressed[item.ID] = true
+		}
+		w.mu.Unlock()
+		w.log.Error("reading the abort asks", slog.String("error", err.Error()))
+		return suppressed
+	}
+	for _, marker := range markers {
+		id := marker.ItemID
+		w.mu.Lock()
+		fl, ok, fenceErr := w.detachLocked(id)
+		if fenceErr != nil {
+			suppressed[id] = true
+			w.mu.Unlock()
+			w.log.Error("fencing the asynchronous attempt; retaining the abort marker", slog.String("item", id), slog.String("error", fenceErr.Error()))
+			continue
+		}
 		if ok {
 			w.stopping[id] = fl
 		} else {
 			fl = w.stopping[id]
+			if fl == nil {
+				reconciled, reconcileErr := w.reconcileAbortWithoutFlightLocked(id)
+				if reconcileErr != nil {
+					suppressed[id] = true
+					w.mu.Unlock()
+					w.log.Error("reconciling the abort without a flight; retaining the abort marker", slog.String("item", id), slog.String("error", reconcileErr.Error()))
+					continue
+				}
+				if reconciled {
+					// The item was between workflow steps. Hold this pass so the
+					// requeued step is not admitted until the next pass.
+					suppressed[id] = true
+				}
+			}
 		}
 		w.mu.Unlock()
 		if fl != nil {
 			suppressed[id] = true
-			if err := stopFlightAndWait(fl); err != nil {
+			if err := w.stopFlightAndWait(fl); err != nil {
 				// Keep both the marker and the admission fence. A later pass can
 				// retry the stop instead of admitting a second harness.
 				w.log.Error("confirming the aborted child", slog.String("item", id), slog.String("error", err.Error()))
 				continue
 			}
 		}
-		if err := w.backlog.TakeAbort(id); err != nil {
-			w.log.Error("consuming the abort ask", slog.String("item", id), slog.String("error", err.Error()))
+		var consumeErr error
+		if fl != nil {
+			consumeErr = takeAbortForFlight(w.backlog, id, fl)
+		} else {
+			consumeErr = takeAbortMarker(w.backlog, marker)
+		}
+		if consumeErr != nil {
+			suppressed[id] = true
+			w.log.Error("consuming the abort ask", slog.String("item", id), slog.String("error", consumeErr.Error()))
 			continue
 		}
 		if fl != nil {
 			// The child has ended and the marker is consumed, so the note
 			// follows its final output and the admission fence can be released.
 			w.mu.Lock()
+			w.clearRemoteAttemptIdentityLocked(id, fl)
 			delete(w.stopping, id)
 			w.note(fl.item, "aborted, back in the backlog")
 			w.mu.Unlock()
@@ -372,6 +516,33 @@ func (w *WorkList) pruneLocked() {
 	}
 }
 
+// holdLaunchedFlightLocked retains a child that won a launch race with an
+// abort marker. The item stays out of admission in stopping; the next marker
+// pass can stop and confirm it without writing a contradictory terminal state.
+// The caller holds w.mu.
+func (w *WorkList) holdLaunchedFlightLocked(item Item, child Child, stepDef WorkflowStep, attempt *Attempt) {
+	if child == nil {
+		return
+	}
+	if w.stopping == nil {
+		w.stopping = map[string]*flight{}
+	}
+	if w.stopping[item.ID] != nil {
+		child.Stop()
+		return
+	}
+	fl := &flight{item: item, child: child, done: make(chan struct{}), stepDef: stepDef, attempt: attempt}
+	w.stopping[item.ID] = fl
+	if w.results != nil {
+		go func() {
+			err := child.Wait()
+			close(fl.done)
+			w.results <- result{id: item.ID, flight: fl, err: err}
+		}()
+	}
+	child.Stop()
+}
+
 // pass admits the backlog under the run's own limits: every item is a
 // candidate — the gateway routes by the model the item names, so there is
 // nothing to match a node against — and the launch follows, the record the
@@ -385,7 +556,11 @@ func (w *WorkList) pruneLocked() {
 func (w *WorkList) pass(suppressed map[string]bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if suppressed == nil {
+		suppressed = map[string]bool{}
+	}
 	w.pruneLocked()
+admissionItem:
 	for _, item := range sortedForAdmission(w.items) {
 		if suppressed[item.ID] {
 			continue // the pass that took the marker up does not re-admit it
@@ -437,6 +612,17 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 		if !Admits(w.limits, inflightItems, paceItem) {
 			continue // the limits hold the line until a slot frees
 		}
+		// Re-read immediately before admission. consumeAborts may have run a
+		// pass ago, and an API or another writer may have added a marker since.
+		markerFound, markerErr := pendingAbortMarkerForItem(w.backlog, item.ID)
+		if markerErr != nil {
+			suppressed[item.ID] = true
+			continue
+		}
+		if markerFound {
+			suppressed[item.ID] = true
+			continue admissionItem
+		}
 		// The dispatcher learns nothing of steps: it is handed an Item
 		// whose Instructions is the step's, at the step's own log path —
 		// the existing seam carries everything.
@@ -445,6 +631,7 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 		logPath := w.store.LogPath(item.ID)
 		var child Child
 		var sessionID string
+		var attempt *Attempt
 		var launchErr error
 		if item.Workflow != "" {
 			logPath = w.store.StepLogPath(item.ID, stepDef.Name)
@@ -456,7 +643,56 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 			}
 		}
 		if launchErr == nil {
-			child, sessionID, launchErr = w.dispatch.Launch(launchItem, logPath)
+			if supportsAttemptLauncher(w.dispatch) && w.attempts != nil {
+				child, sessionID, attempt, launchErr = w.launchAttempt(item, launchItem, stepDef, stepIdx, logPath)
+			} else {
+				child, sessionID, launchErr = w.dispatch.Launch(launchItem, logPath)
+			}
+		}
+		// Check once more after every backend returns. A marker that appeared
+		// during Launch must not turn into StateFailed, and a successful child
+		// must not be left running without an admission fence.
+		markerFound, markerErr = pendingAbortMarkerForItem(w.backlog, item.ID)
+		if markerErr != nil || markerFound {
+			suppressed[item.ID] = true
+			if attempt != nil && w.attempts != nil {
+				ctx, cancel := attemptOperationContext(context.Background())
+				latest, getErr := w.attempts.GetAttempt(ctx, attempt.AttemptID)
+				cancel()
+				if getErr == nil && (latest.Status == AttemptStatusActive || attemptRemoteStopPending(latest)) {
+					w.recoverLaunchFenceLocked(item, stepDef, latest)
+				}
+			}
+			if child != nil && w.inflight[item.ID] == nil && w.stopping[item.ID] == nil {
+				w.holdLaunchedFlightLocked(item, child, stepDef, attempt)
+			}
+			continue admissionItem
+		}
+		if launchErr != nil && w.attempts != nil {
+			var fenceErr *attemptFenceError
+			if errors.As(launchErr, &fenceErr) {
+				if attempt == nil {
+					w.log.Error("launch fencing failed without a durable attempt identity",
+						slog.String("item", item.ID), slog.String("error", launchErr.Error()))
+					continue admissionItem
+				}
+				ctx, cancel := attemptOperationContext(context.Background())
+				latest, getErr := w.attempts.GetAttempt(ctx, attempt.AttemptID)
+				cancel()
+				if getErr != nil {
+					w.log.Error("reading the durable attempt after a launch fencing failure",
+						slog.String("item", item.ID), slog.String("error", getErr.Error()))
+					continue admissionItem
+				}
+				// The latest durable record is authoritative. Reattach it rather
+				// than writing a contradictory failed item state or watching a
+				// stale invocation snapshot.
+				w.recoverLaunchFenceLocked(item, stepDef, latest)
+				continue admissionItem
+			}
+			if attempt == nil && w.recoverActiveLaunchAttemptLocked(item, stepDef) {
+				continue admissionItem
+			}
 		}
 		if launchErr != nil {
 			err := launchErr
@@ -479,9 +715,12 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 				slog.String("item", item.ID),
 				slog.String("error", err.Error()))
 			w.note(item, note)
+			if attempt != nil {
+				w.saveLocked()
+			}
 			continue // the rest of the backlog goes on
 		}
-		fl := &flight{item: item, child: child, done: make(chan struct{}), stepDef: stepDef}
+		fl := &flight{item: item, child: child, done: make(chan struct{}), stepDef: stepDef, attempt: attempt}
 		w.inflight[item.ID] = fl
 		now := time.Now().UTC().Format(time.RFC3339)
 		// A workflow item's record stands between its steps: the launch
@@ -499,6 +738,10 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 		// not the session's turn, and the recovery of an interrupted item
 		// names where its agent may still be working.
 		st.Session = sessionID
+		if attempt != nil {
+			st.AttemptID = attempt.AttemptID
+			st.ClaimID = attempt.ClaimID
+		}
 		if item.Workflow != "" {
 			steps[stepIdx] = StepState{Name: stepDef.Name, State: StepRunning, StartedAt: now}
 			st.Steps = steps
@@ -507,8 +750,14 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 		w.records[item.ID] = st
 		// The record is saved with the launch, before the next thing that
 		// can go wrong: a crashed pass must never be able to leave an
-		// agent working under a record that does not say so.
-		w.saveLocked()
+		// agent working under a record that does not say so. An asynchronous
+		// attempt already committed that record in BeginAttempt; saving an
+		// older in-memory snapshot here could overwrite a fast completion.
+		if attempt == nil {
+			w.saveLocked()
+		} else if err := w.store.Sync(); err != nil {
+			w.log.Error("mirroring the kept logs", slog.String("error", err.Error()))
+		}
 		attrs := []any{slog.String("item", item.ID), slog.String("model", item.Model)}
 		if stepDef.Name != "" {
 			attrs = append(attrs, slog.String("step", stepDef.Name))
@@ -525,7 +774,7 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 		go func(id string, f *flight) {
 			err := f.child.Wait()
 			close(f.done)
-			w.results <- result{id: id, err: err}
+			w.results <- result{id: id, flight: f, err: err}
 		}(item.ID, fl)
 	}
 }
@@ -628,6 +877,32 @@ func (w *WorkList) reap() {
 	}
 }
 
+// retainFlightForRecoveryLocked keeps an attempt-owned item fenced when its
+// result cannot be validated. It first tries a fresh durable watcher; if that
+// cannot be installed, the flight remains in stopping with an explicit error.
+func (w *WorkList) retainFlightForRecoveryLocked(fl *flight, cause error, recover bool) {
+	if fl == nil {
+		return
+	}
+	if current, ok := w.inflight[fl.item.ID]; ok && current == fl {
+		delete(w.inflight, fl.item.ID)
+	}
+	if recover && fl.attempt != nil && w.attempts != nil {
+		w.recoverLaunchFenceLocked(fl.item, fl.stepDef, fl.attempt.AttemptRecord)
+		if w.inflight[fl.item.ID] != nil || w.stopping[fl.item.ID] != nil {
+			return
+		}
+	}
+	if w.stopping == nil {
+		w.stopping = map[string]*flight{}
+	}
+	if existing := w.stopping[fl.item.ID]; existing != nil && existing != fl {
+		return
+	}
+	fl.stopErr = errors.Join(fl.stopErr, cause)
+	w.stopping[fl.item.ID] = fl
+}
+
 // finish records one finished child and frees its slot. A result the abort
 // has already taken up is skipped: the slot is gone, and with it the
 // record. A workflow step's end advances the record — see
@@ -636,30 +911,137 @@ func (w *WorkList) finish(r result) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	fl, ok := w.inflight[r.id]
-	if !ok {
+	if !ok || r.flight != nil && fl != r.flight {
+		// A result from an aborted or replaced flight must never finish the
+		// newer flight that happens to carry the same item id.
 		return
+	}
+	var durableAttempt *AttemptRecord
+	if fl.attempt != nil && w.attempts != nil {
+		ctx, cancel := attemptOperationContext(context.Background())
+		latest, err := w.attempts.GetAttempt(ctx, fl.attempt.AttemptID)
+		cancel()
+		if err != nil {
+			w.retainFlightForRecoveryLocked(fl, fmt.Errorf("reading the durable attempt before finish: %v", err), true)
+			return
+		}
+		if latest.ItemID != fl.item.ID || latest.AttemptID != fl.attempt.AttemptID || latest.ClaimID != fl.attempt.ClaimID {
+			st, recorded := w.records[r.id]
+			if recorded && (st.AttemptID != fl.attempt.AttemptID || st.ClaimID != fl.attempt.ClaimID) {
+				// A replacement owns the item now; only the stale flight is
+				// discarded and the newer record is left untouched.
+				delete(w.inflight, r.id)
+				return
+			}
+			w.retainFlightForRecoveryLocked(fl, errors.New("the durable attempt identity changed before finish"), false)
+			return
+		}
+		durableAttempt = &latest
+		if attemptRemoteStopPending(latest) {
+			// Pending intent is independent of status. Keep the flight and
+			// record fenced until a real stop-confirming watcher confirms it.
+			if current, exists := w.inflight[r.id]; exists && current == fl {
+				delete(w.inflight, r.id)
+			}
+			if w.stopping == nil {
+				w.stopping = map[string]*flight{}
+			}
+			if w.stopping[r.id] == nil {
+				if _, confirming := findStopConfirmingChild(fl.child); !confirming {
+					fl.stopErr = errors.Join(fl.stopErr, errors.New("the durable attempt has a pending remote stop without a stop-confirming child"))
+				}
+				w.stopping[r.id] = fl
+			}
+			if fl.child != nil {
+				fl.child.Stop()
+			}
+			return
+		}
+		if latest.Status == AttemptStatusActive {
+			if attemptClaimExpired(latest) && attemptRemoteStopRequired(latest) && w.backlog != nil {
+				marker := AttemptAbortMarker{ItemID: r.id, TargetAttemptID: latest.AttemptID, ClaimID: latest.ClaimID}
+				if abortErr := askAbortMarker(w.backlog, marker); abortErr != nil && w.log != nil {
+					w.log.Error("marking an expired remote attempt for stop", slog.String("item", r.id), slog.String("error", abortErr.Error()))
+				}
+			}
+			// A local watcher ending is not a durable terminal outcome while
+			// the attempt remains active. Reattach the latest record instead
+			// of writing done/failed in the foreground.
+			fl.attempt.AttemptRecord = latest
+			w.retainFlightForRecoveryLocked(fl, errors.New("the durable attempt is still active"), true)
+			return
+		}
+		if !attemptTerminal(latest) {
+			w.retainFlightForRecoveryLocked(fl, errors.New("the durable attempt has no terminal outcome"), false)
+			return
+		}
+		// Synchronize the foreground record from the one validated durable
+		// record before applying its outcome.
+		w.syncRecoveredRecordLocked(fl.item, fl.stepDef, latest)
+		st, recorded := w.records[r.id]
+		if recorded && (st.AttemptID != fl.attempt.AttemptID || st.ClaimID != fl.attempt.ClaimID) {
+			delete(w.inflight, r.id)
+			return
+		}
+	}
+	if fl.attempt != nil && w.attempts == nil {
+		st, recorded := w.records[r.id]
+		if !recorded || st.State != StateRunning || st.AttemptID != fl.attempt.AttemptID || st.ClaimID != fl.attempt.ClaimID {
+			delete(w.inflight, r.id)
+			return
+		}
+	}
+	workspaceState := w.records[r.id]
+	if durableAttempt != nil {
+		if durableAttempt.State.WorkspacePointer {
+			workspaceState.WorkspaceLocation = durableAttempt.State.WorkspaceLocation
+			workspaceState.WorkspacePointer = true
+		}
+		if durableAttempt.WorkspaceCommitted && durableAttempt.WorkspaceLocation != "" {
+			workspaceState.WorkspaceLocation = durableAttempt.WorkspaceLocation
+			workspaceState.WorkspacePointer = true
+		}
 	}
 	delete(w.inflight, r.id)
+	w.materializeAttemptLog(fl, durableAttempt)
 	now := time.Now().UTC().Format(time.RFC3339)
+	stepErr := r.err
+	if durableAttempt != nil {
+		// Durable terminal status, not a disagreeing child error, owns the
+		// workflow and item outcome.
+		stepErr = AttemptError(*durableAttempt)
+	}
 	if fl.stepDef.Name != "" {
-		w.finishStepLocked(fl, r.err, now)
+		w.finishStepLocked(fl, stepErr, now)
 		return
 	}
-	st := ItemState{EndedAt: now}
-	if r.err == nil {
+	st := ItemState{EndedAt: now, WorkspaceLocation: workspaceState.WorkspaceLocation, WorkspacePointer: workspaceState.WorkspacePointer}
+	if durableAttempt != nil {
+		st = cloneItemState(durableAttempt.State)
+		if st.EndedAt == "" {
+			st.EndedAt = now
+		}
+		if durableAttempt.Status == AttemptStatusDone {
+			st.State = StateDone
+			st.Why = ""
+		} else if durableAttempt.Status == AttemptStatusFailed {
+			st.State = StateFailed
+			if st.Why == "" && stepErr != nil {
+				st.Why = stepErr.Error()
+			}
+		}
+	} else if r.err == nil {
 		st.State = StateDone
 	} else {
 		st.State = StateFailed
 		st.Why = r.err.Error()
 	}
 	w.records[r.id] = st
-	w.log.Info("item ended",
-		slog.String("item", r.id),
-		slog.String("state", st.State))
-	if r.err == nil {
+	w.log.Info("item ended", slog.String("item", r.id), slog.String("state", st.State))
+	if stepErr == nil {
 		w.note(fl.item, "done")
 	} else {
-		w.note(fl.item, "failed: "+r.err.Error())
+		w.note(fl.item, "failed: "+stepErr.Error())
 	}
 }
 
@@ -684,7 +1066,11 @@ func (w *WorkList) finishStepLocked(fl *flight, stepErr error, now string) {
 			st.Steps[i] = StepState{Name: fl.stepDef.Name, State: StepFailed, Why: stepErr.Error(), EndedAt: now}
 		}
 	}
-	w.appendStepOutputLocked(fl.item, fl.stepDef.Name)
+	if fl.recovered {
+		w.appendRecoveredStepOutputLocked(fl.item, fl.stepDef.Name)
+	} else {
+		w.appendStepOutputLocked(fl.item, fl.stepDef.Name)
+	}
 	// The step's agent has ended its turn: the session it ran under goes
 	// with it, and the next step's launch carries its own.
 	st.Session = ""
@@ -737,6 +1123,32 @@ func (w *WorkList) appendStepOutputLocked(item Item, stepName string) {
 		w.log.Error("appending the step's output to the item's log",
 			slog.String("item", item.ID),
 			slog.String("error", err.Error()))
+	}
+}
+
+// appendRecoveredStepOutputLocked is the recovery counterpart of
+// appendStepOutputLocked. A previous factory may already have assembled the
+// same durable transcript into the canonical log before crashing, so append it
+// only when that exact body is not already present.
+func (w *WorkList) appendRecoveredStepOutputLocked(item Item, stepName string) {
+	data, ok, err := w.store.ReadStepLog(item.ID, stepName)
+	if err != nil {
+		w.log.Error("reading the recovered step log", "item", item.ID, "error", err.Error())
+		return
+	}
+	if !ok || data == "" {
+		return
+	}
+	canonical, canonicalOK, err := w.store.ReadLog(item.ID)
+	if err != nil {
+		w.log.Error("reading the canonical log during recovery", "item", item.ID, "error", err.Error())
+		return
+	}
+	if canonicalOK && strings.Contains(canonical, data) {
+		return
+	}
+	if err := w.store.AppendLog(item.ID, []byte(data)); err != nil {
+		w.log.Error("appending the recovered step output", "item", item.ID, "error", err.Error())
 	}
 }
 
@@ -812,37 +1224,426 @@ func (w *WorkList) saveLocked() {
 // before the hard end. A workflow item keeps its progress: the in-flight
 // step back to pending, the steps before it standing done, the item back in
 // the backlog at the step it was on.
-func (w *WorkList) shutdown() error {
-	w.mu.Lock()
-	for _, fl := range w.inflight {
-		fl.child.Stop()
+func waitForStopBounded(waiter stopConfirmingChild, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = 5 * time.Second
 	}
+	done := make(chan error, 1)
+	go func() { done <- waiter.WaitForStop() }()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return errors.New("timed out waiting for remote stop confirmation")
+	}
+}
+
+func (w *WorkList) shutdownAttemptRecord(fl *flight) (AttemptRecord, error) {
+	if fl == nil || fl.attempt == nil || w.attempts == nil {
+		return AttemptRecord{}, errors.New("the flight has no durable attempt")
+	}
+	ctx, cancel := attemptOperationContext(context.Background())
+	defer cancel()
+	record, err := w.attempts.GetAttempt(ctx, fl.attempt.AttemptID)
+	if err != nil {
+		return AttemptRecord{}, err
+	}
+	if record.ItemID != fl.item.ID || record.AttemptID != fl.attempt.AttemptID || record.ClaimID != fl.attempt.ClaimID {
+		return AttemptRecord{}, errors.New("the attempt identity changed during shutdown")
+	}
+	return record, nil
+}
+
+func (w *WorkList) shutdown() error {
+	// Abort and marker consumption use abortMu before mu. Shutdown must use
+	// the same order so it cannot deadlock with an API abort.
+	w.abortMu.Lock()
+	defer w.abortMu.Unlock()
+	w.mu.Lock()
+	terminal := make(map[string]string)
+	pending := make(map[string]bool)
+	blocked := make(map[string]error)
+	var fenceErr error
+	all := make(map[string]*flight, len(w.inflight)+len(w.stopping))
 	for id, fl := range w.inflight {
+		all[id] = fl
+	}
+	for id, fl := range w.stopping {
+		all[id] = fl
+	}
+	// Fence every durable claim before stopping any child. A fence failure is
+	// different from a later remote-confirmation failure: the former retains
+	// the old all-or-nothing behavior, while the latter drains safe flights.
+	for id, fl := range all {
+		if fl == nil {
+			blocked[id] = errors.New("the flight is nil")
+			continue
+		}
+		if fl.attempt == nil || w.attempts == nil {
+			continue
+		}
+		latest, err := w.shutdownAttemptRecord(fl)
+		if err != nil {
+			blocked[id] = err
+			continue
+		}
+		if attemptRemoteStopPending(latest) {
+			pending[id] = true
+			continue
+		}
+		if attemptTerminal(latest) {
+			if latest.Status != AttemptStatusAborted {
+				terminal[id] = latest.Status
+			}
+			continue
+		}
+		if latest.Status != AttemptStatusActive {
+			continue
+		}
+		if err := w.fenceAttempt(fl); err != nil {
+			latest, readErr := w.shutdownAttemptRecord(fl)
+			if readErr == nil && attemptTerminal(latest) && !attemptRemoteStopPending(latest) {
+				if latest.Status != AttemptStatusAborted {
+					terminal[id] = latest.Status
+				}
+				continue
+			}
+			fenceErr = errors.Join(fenceErr, fmt.Errorf("item %q: %v", id, err))
+			blocked[id] = err
+			continue
+		}
+		// Re-read after fencing. An ambiguous active attempt may now have a
+		// pending remote stop even though its local status was active before.
+		latest, err = w.shutdownAttemptRecord(fl)
+		if err != nil {
+			blocked[id] = err
+			continue
+		}
+		if attemptRemoteStopPending(latest) {
+			pending[id] = true
+			continue
+		}
+		if attemptTerminal(latest) {
+			if latest.Status != AttemptStatusAborted {
+				terminal[id] = latest.Status
+			}
+			continue
+		}
+		if latest.Status != AttemptStatusAborted {
+			blocked[id] = fmt.Errorf("attempt %s remained %s after fencing", latest.AttemptID, latest.Status)
+		}
+	}
+	if fenceErr != nil {
+		w.mu.Unlock()
+		return fenceErr
+	}
+	// Recovered stopping flights join the same drain set unless their fence is
+	// already known to be blocked. Their records remain untouched meanwhile.
+	stoppingFlights := make(map[string]bool, len(w.stopping))
+	for id := range w.stopping {
+		stoppingFlights[id] = true
+	}
+	for id, fl := range w.stopping {
+		if blocked[id] != nil {
+			continue
+		}
+		if current := w.inflight[id]; current != nil && current != fl {
+			blocked[id] = errors.New("item gained a different active flight during shutdown")
+			continue
+		}
+		delete(w.stopping, id)
+		w.inflight[id] = fl
+	}
+	waiters := make(map[string]stopConfirmingChild)
+	for id, fl := range w.inflight {
+		if terminal[id] != "" && !stoppingFlights[id] || blocked[id] != nil {
+			continue
+		}
+		if fl == nil || fl.child == nil {
+			blocked[id] = errors.New("the flight has no child to stop")
+			continue
+		}
+		if pending[id] {
+			_, ok := findStopConfirmingChild(fl.child)
+			if !ok || fl.stopErr != nil {
+				blocked[id] = errors.New("an ambiguous remote attempt has no stop-confirming child")
+				continue
+			}
+		}
+		fl.child.Stop()
+		if waiter, ok := findStopConfirmingChild(fl.child); ok {
+			waiters[id] = waiter
+		}
+	}
+	// Issue every stop before waiting for any one of them. A failure for one
+	// flight is retained without preventing ordinary flights from draining.
+	for id, waiter := range waiters {
+		if blocked[id] != nil {
+			continue
+		}
+		if err := waitForStopBounded(waiter, stopGrace); err != nil {
+			blocked[id] = fmt.Errorf("confirming the stop for item %q: %v", id, err)
+			continue
+		}
+		fl := w.inflight[id]
+		if fl.attempt == nil || w.attempts == nil {
+			// Ordinary children can confirm their own stop without a durable
+			// attempt row. There is no attempt record to re-read on this path.
+			continue
+		}
+		latest, err := w.shutdownAttemptRecord(fl)
+		if err != nil {
+			blocked[id] = err
+			continue
+		}
+		if attemptRemoteStopPending(latest) {
+			blocked[id] = errors.New("remote stop returned without durable confirmation")
+			continue
+		}
+		if !attemptTerminal(latest) {
+			blocked[id] = fmt.Errorf("attempt %s is still %s after stop confirmation", latest.AttemptID, latest.Status)
+			continue
+		}
+		if latest.Status == AttemptStatusDone || latest.Status == AttemptStatusFailed || latest.Status == AttemptStatusRemoved {
+			terminal[id] = latest.Status
+		}
+	}
+	// A confirmed remote stop may consume its exact marker now. A mismatch
+	// retains both marker and flight rather than deleting a newer request.
+	for id, fl := range w.inflight {
+		if blocked[id] != nil || !remoteAttemptFlight(fl) || w.backlog == nil ||
+			(terminal[id] != "" && terminal[id] != AttemptStatusAborted) {
+			continue
+		}
+		if err := takeAbortForFlight(w.backlog, id, fl); err != nil {
+			blocked[id] = err
+		}
+	}
+	// Only safe, nonterminal flights return to the backlog. Terminal durable
+	// outcomes stay for finish; blocked flights retain their records and fences.
+	for id, fl := range w.inflight {
+		if blocked[id] != nil {
+			continue
+		}
+		status := terminal[id]
+		if status == AttemptStatusDone || status == AttemptStatusFailed {
+			continue
+		}
+		if status == AttemptStatusRemoved {
+			delete(w.records, id)
+			continue
+		}
 		if fl.stepDef.Name != "" {
 			if st, recorded := w.records[id]; recorded {
 				w.records[id] = backToBacklogLocked(st, fl.stepDef.Name)
 			}
+			w.clearRemoteAttemptIdentityLocked(id, fl)
 			continue
 		}
 		delete(w.records, id)
+		w.clearRemoteAttemptIdentityLocked(id, fl)
 	}
-	w.saveLocked()
+	if w.store != nil {
+		w.saveLocked()
+	}
 	w.mu.Unlock()
 
-	deadline := time.After(stopGrace)
-	for w.inflightCount() > 0 {
-		select {
-		case r := <-w.results:
-			w.dropFlight(r.id)
-		case <-deadline:
-			w.killFlights()
-			for w.inflightCount() > 0 {
-				r := <-w.results
-				w.dropFlight(r.id)
+	finishResult := func(r result) {
+		w.mu.Lock()
+		fl, ok := w.inflight[r.id]
+		if !ok || fl == nil || r.flight != nil && fl != r.flight {
+			w.mu.Unlock()
+			return
+		}
+		if blocked[r.id] != nil {
+			if fl.completed == nil {
+				copy := r
+				fl.completed = &copy
+			}
+			w.mu.Unlock()
+			return
+		}
+		w.mu.Unlock()
+		switch terminal[r.id] {
+		case AttemptStatusDone, AttemptStatusFailed:
+			w.finish(r)
+		case AttemptStatusRemoved:
+			w.mu.Lock()
+			if current, ok := w.inflight[r.id]; ok && (r.flight == nil || current == r.flight) {
+				delete(w.inflight, r.id)
+				delete(w.records, r.id)
+				if w.store != nil {
+					w.saveLocked()
+				}
+			}
+			w.mu.Unlock()
+		default:
+			w.dropFlight(r)
+		}
+	}
+	processReady := func() {
+		var ready []result
+		w.mu.Lock()
+		for id, fl := range w.inflight {
+			if blocked[id] != nil {
+				continue
+			}
+			if fl.completed == nil && fl.done == nil {
+				fl.completed = &result{id: id, flight: fl}
+			}
+			if fl.completed != nil {
+				ready = append(ready, *fl.completed)
+				fl.completed = nil
+			}
+		}
+		w.mu.Unlock()
+		for _, r := range ready {
+			finishResult(r)
+		}
+	}
+	timedOut := false
+	if w.results != nil {
+		timer := time.NewTimer(stopGrace)
+	drain:
+		for {
+			processReady()
+			w.mu.Lock()
+			remaining := 0
+			for id := range w.inflight {
+				if blocked[id] == nil {
+					remaining++
+				}
+			}
+			w.mu.Unlock()
+			if remaining == 0 {
+				break
+			}
+			select {
+			case r := <-w.results:
+				finishResult(r)
+			case <-timer.C:
+				timedOut = true
+				w.killFlightsExcept(terminal)
+				// Drain only results already queued; never wait again for a
+				// terminal child whose watcher is blocked.
+				for {
+					select {
+					case r := <-w.results:
+						finishResult(r)
+					default:
+						break drain
+					}
+				}
+			}
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	} else {
+		// Tests and embedders may construct a WorkList without a result
+		// channel. Join each done channel with one shared deadline rather than
+		// waiting forever or discarding a result twice.
+		deadline := time.Now().Add(stopGrace)
+		w.mu.Lock()
+		flights := make([]*flight, 0, len(w.inflight))
+		for _, fl := range w.inflight {
+			flights = append(flights, fl)
+		}
+		w.mu.Unlock()
+		for _, fl := range flights {
+			if blocked[fl.item.ID] != nil {
+				continue
+			}
+			if fl.done == nil {
+				finishResult(result{id: fl.item.ID, flight: fl})
+				continue
+			}
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				blocked[fl.item.ID] = errors.New("timed out joining a flight")
+				continue
+			}
+			select {
+			case <-fl.done:
+				finishResult(result{id: fl.item.ID, flight: fl, err: fl.child.Wait()})
+			case <-time.After(remaining):
+				blocked[fl.item.ID] = errors.New("timed out joining a flight")
 			}
 		}
 	}
-	return nil
+	if timedOut {
+		w.mu.Lock()
+		for id := range w.inflight {
+			if blocked[id] == nil {
+				blocked[id] = fmt.Errorf("timed out waiting for item %q to finish", id)
+			}
+		}
+		w.mu.Unlock()
+	}
+	var errs error
+	for _, err := range blocked {
+		errs = errors.Join(errs, err)
+	}
+	return errs
+}
+
+func remoteAttemptFlight(fl *flight) bool {
+	if fl == nil {
+		return false
+	}
+	for child := fl.child; child != nil; {
+		if _, ok := child.(*remoteAttemptChild); ok {
+			return true
+		}
+		unwrap, ok := child.(interface{ Unwrap() Child })
+		if !ok {
+			return false
+		}
+		child = unwrap.Unwrap()
+	}
+	return false
+}
+
+// clearRemoteAttemptIdentityLocked clears the live session only after a custom
+// runtime stop has been confirmed and the item is back in the backlog. The
+// attempt/claim IDs remain as terminal ownership history: the DynamoDB state
+// writer requires a backlog write to name the attempt that owns its current
+// row, and admission only reuses a session while that attempt is active.
+func (w *WorkList) clearRemoteAttemptIdentityLocked(id string, fl *flight) {
+	if !remoteAttemptFlight(fl) {
+		return
+	}
+	st, recorded := w.records[id]
+	if !recorded || st.State != StateBacklog {
+		return
+	}
+	if fl.attempt == nil || st.AttemptID != fl.attempt.AttemptID || st.ClaimID != fl.attempt.ClaimID {
+		return
+	}
+	st.Session = ""
+	w.records[id] = st
+	w.saveLocked()
+}
+
+// terminalAttemptStatus returns the durable terminal status for a flight, or
+// empty when the attempt is active or cannot be read. Callers still use the
+// conditional abort fence when the read is inconclusive.
+func (w *WorkList) terminalAttemptStatus(fl *flight) string {
+	if fl == nil || fl.attempt == nil || w.attempts == nil {
+		return ""
+	}
+	ctx, cancel := attemptOperationContext(context.Background())
+	defer cancel()
+	record, err := w.attempts.GetAttempt(ctx, fl.attempt.AttemptID)
+	if err != nil || record.ItemID != fl.item.ID || record.ClaimID != fl.attempt.ClaimID || !attemptTerminal(record) {
+		return ""
+	}
+	return record.Status
 }
 
 // inflightCount is how many children the run still waits on.
@@ -856,11 +1657,17 @@ func (w *WorkList) inflightCount() int {
 // it up first. The clean interrupt's note goes here: the item's record is
 // already gone — the run put it back in the backlog — and the agent's final
 // output is kept.
-func (w *WorkList) dropFlight(id string) {
+func (w *WorkList) dropFlight(r result) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	delete(w.inflight, id)
-	if it, ok := w.itemByIDLocked(id); ok {
+	fl, ok := w.inflight[r.id]
+	if !ok || r.flight != nil && fl != r.flight {
+		// A result from an aborted or replaced flight must not free the newer
+		// flight that happens to carry the same item id.
+		return
+	}
+	delete(w.inflight, r.id)
+	if it, ok := w.itemByIDLocked(r.id); ok {
 		w.note(it, "interrupted, back in the backlog")
 	}
 }
@@ -868,9 +1675,19 @@ func (w *WorkList) dropFlight(id string) {
 // killFlights ends every still-running child hard, after the grace a Stop
 // has had.
 func (w *WorkList) killFlights() {
+	w.killFlightsExcept(nil)
+}
+
+// killFlightsExcept ends active children after the grace period. Terminal
+// durable attempts are left to their already-completed waiters; killing one
+// could replace its recorded outcome with a synthetic interrupt error.
+func (w *WorkList) killFlightsExcept(terminal map[string]string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for _, fl := range w.inflight {
+	for id, fl := range w.inflight {
+		if terminal[id] != "" {
+			continue
+		}
 		fl.child.Kill()
 	}
 }
@@ -944,7 +1761,14 @@ func (w *WorkList) Add(item Item) error {
 		kept = append(kept, w.fileItemOf(it))
 	}
 	kept = append(kept, f)
-	if err := w.backlog.PutAll(kept); err != nil {
+	if readds, ok := w.backlog.(interface {
+		PutAllWithReadds([]fileItem, map[string]bool) error
+	}); ok {
+		err = readds.PutAllWithReadds(kept, map[string]bool{item.ID: true})
+	} else {
+		err = w.backlog.PutAll(kept)
+	}
+	if err != nil {
 		return err
 	}
 	if warn != "" {
@@ -996,6 +1820,9 @@ func (w *WorkList) Remove(id string) error {
 	defer w.mu.Unlock()
 	if _, running := w.inflight[id]; running {
 		return &errConflict{msg: fmt.Sprintf("item %q is running: abort it first, then remove it", id)}
+	}
+	if _, stopping := w.stopping[id]; stopping {
+		return &errConflict{msg: fmt.Sprintf("item %q is stopping: wait for the old agent to confirm termination before removing it", id)}
 	}
 	kept := make([]Item, 0, len(w.items))
 	var removed Item
@@ -1061,7 +1888,11 @@ func (w *WorkList) Abort(id string) error {
 	w.abortMu.Lock()
 	defer w.abortMu.Unlock()
 	w.mu.Lock()
-	fl, ok := w.detachLocked(id)
+	fl, ok, fenceErr := w.detachLocked(id)
+	if fenceErr != nil {
+		w.mu.Unlock()
+		return &errConflict{msg: fmt.Sprintf("item %q could not be fenced; retry the abort: %v", id, fenceErr)}
+	}
 	if ok {
 		w.stopping[id] = fl
 	} else {
@@ -1070,6 +1901,15 @@ func (w *WorkList) Abort(id string) error {
 		// treating the item as an unrelated backlog entry.
 		fl = w.stopping[id]
 		if fl == nil {
+			reconciled, reconcileErr := w.reconcileAbortWithoutFlightLocked(id)
+			if reconcileErr != nil {
+				w.mu.Unlock()
+				return &errConflict{msg: fmt.Sprintf("item %q could not be fenced; retry the abort: %v", id, reconcileErr)}
+			}
+			if reconciled {
+				w.mu.Unlock()
+				return nil
+			}
 			state := ""
 			if r, recorded := w.records[id]; recorded {
 				state = r.State
@@ -1087,13 +1927,14 @@ func (w *WorkList) Abort(id string) error {
 	}
 	w.mu.Unlock()
 
-	if err := stopFlightAndWait(fl); err != nil {
+	if err := w.stopFlightAndWait(fl); err != nil {
 		// The flight remains in stopping, so a pass cannot admit a replacement
 		// while the old agent may still be running. A repeated Abort retries it.
 		return &errConflict{msg: fmt.Sprintf("item %q has not stopped; retry the abort after the old agent confirms termination: %v", id, err)}
 	}
 
 	w.mu.Lock()
+	w.clearRemoteAttemptIdentityLocked(id, fl)
 	delete(w.stopping, id)
 	// The child has ended, so the note follows its final output: the item
 	// is back in the backlog, the run admitting it on a later pass.
@@ -1165,10 +2006,32 @@ func (w *WorkList) Retry(id string) error {
 // The item's log is noted once the child has ended — the abort's paths note
 // it themselves, after the wait, so the line follows the agent's final
 // output rather than splitting it.
-func (w *WorkList) detachLocked(id string) (*flight, bool) {
+func (w *WorkList) detachLocked(id string) (*flight, bool, error) {
 	fl, ok := w.inflight[id]
 	if !ok {
-		return nil, false
+		return nil, false, nil
+	}
+	if err := w.fenceAttempt(fl); err != nil {
+		return nil, false, err
+	}
+	if fl.attempt != nil && w.attempts != nil {
+		ctx, cancel := attemptOperationContext(context.Background())
+		latest, err := w.attempts.GetAttempt(ctx, fl.attempt.AttemptID)
+		cancel()
+		if err != nil {
+			return nil, false, fmt.Errorf("reading the attempt fence for item %q: %v", id, err)
+		}
+		if latest.ItemID != fl.item.ID || latest.AttemptID != fl.attempt.AttemptID || latest.ClaimID != fl.attempt.ClaimID {
+			return nil, false, fmt.Errorf("item %q attempt identity changed before fencing", id)
+		}
+		if fl.stopErr != nil && (attemptRemoteStopPending(latest) || !attemptTerminal(latest)) {
+			return nil, false, fl.stopErr
+		}
+		if attemptRemoteStopPending(latest) {
+			if _, ok := findStopConfirmingChild(fl.child); !ok {
+				return nil, false, fmt.Errorf("item %q has an ambiguous remote attempt but no stop-confirming child", id)
+			}
+		}
 	}
 	delete(w.inflight, id)
 	if fl.stepDef.Name != "" {
@@ -1181,7 +2044,7 @@ func (w *WorkList) detachLocked(id string) (*flight, bool) {
 	w.saveLocked()
 	w.log.Info("item aborted",
 		slog.String("item", id))
-	return fl, true
+	return fl, true, nil
 }
 
 // backToBacklogLocked returns a workflow item's record to the backlog at
@@ -1202,6 +2065,61 @@ func backToBacklogLocked(st ItemState, stepName string) ItemState {
 	st.Session = ""
 	syncStep(&st)
 	return st
+}
+
+// reconcileAbortWithoutFlightLocked handles an abort marker for an item with
+// no local child. A workflow between steps has no remote agent to stop, but it
+// still needs to return to the pending step. Any active durable attempt is an
+// admission fence: retain the marker and refuse to requeue until that attempt
+// is reconciled. The caller holds w.mu.
+func (w *WorkList) reconcileAbortWithoutFlightLocked(id string) (bool, error) {
+	// Check every item, not only workflows: a plain item's state row may
+	// already have been deleted by the abort transaction. An active or
+	// unconfirmed attempt is still an admission fence and must not be hidden by
+	// the absence of a local child.
+	if w.attempts != nil {
+		active, err := w.activeAttempts()
+		if err != nil {
+			return true, err
+		}
+		pending, err := pendingAttemptStops(w.attempts)
+		if err != nil {
+			return true, err
+		}
+		for _, attempt := range active {
+			if attempt.ItemID == id {
+				return true, fmt.Errorf("item %q is still running under attempt %s", id, attempt.AttemptID)
+			}
+		}
+		for _, attempt := range pending {
+			if attempt.ItemID == id {
+				return true, fmt.Errorf("item %q is waiting for attempt %s to confirm its remote stop", id, attempt.AttemptID)
+			}
+		}
+	}
+	item, carries := w.itemByIDLocked(id)
+	if !carries || item.Workflow == "" {
+		return false, nil
+	}
+	r, recorded := w.records[id]
+	if !recorded || r.State != StateRunning || len(r.Steps) == 0 {
+		return false, nil
+	}
+	next := nextPendingIndex(r.Steps)
+	if next < 0 {
+		return false, nil
+	}
+	nextState := backToBacklogLocked(r, r.Steps[next].Name)
+	// This path is reached only after every durable attempt for the item has
+	// ended. A between-steps record must not carry the previous attempt's
+	// identity into the next admission; an active attempt returns above and
+	// retains its fence instead.
+	nextState.AttemptID = ""
+	nextState.ClaimID = ""
+	w.records[id] = nextState
+	w.saveLocked()
+	w.note(item, "aborted, back in the backlog")
+	return true, nil
 }
 
 // note appends one state-change line about an item to its kept logs: the
@@ -1296,6 +2214,10 @@ type ItemView struct {
 	// AgentCore session an in-flight item runs under. Empty for backends
 	// with no session beyond the factory host.
 	Session string `json:"session,omitempty"`
+	// AttemptID and ClaimID identify an asynchronous runtime attempt where one
+	// is active. They are empty for foreground process/container backends.
+	AttemptID string `json:"attemptId,omitempty"`
+	ClaimID   string `json:"claimId,omitempty"`
 	// Step is the step a workflow item is on: the step in flight where one
 	// runs, the next pending step otherwise. Empty where the item names no
 	// workflow.
@@ -1330,7 +2252,10 @@ func apiStatus(err error) int {
 	var inv *errInvalid
 	var conf *errConflict
 	var miss *errMissing
+	var unauth *errUnauthorized
 	switch {
+	case errors.As(err, &unauth):
+		return http.StatusUnauthorized
 	case errors.As(err, &inv):
 		return statusBadRequest
 	case errors.As(err, &conf):

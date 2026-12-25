@@ -63,6 +63,9 @@ type Config struct {
 	Bucket   string
 	Prefix   string
 	Excludes []string
+	// Region pins the S3 client when the deployment selects a non-ambient
+	// region. Empty retains the standard AWS credential chain.
+	Region string
 }
 
 // New builds the store the config names: a LocalStore in the item's own
@@ -84,6 +87,9 @@ func New(cfg Config) (Store, error) {
 		excludes := cfg.Excludes
 		if excludes == nil {
 			excludes = DefaultExcludes
+		}
+		if cfg.Region != "" {
+			return NewS3WithRegion(cfg.Bucket, prefix, excludes, cfg.Region), nil
 		}
 		return NewS3(cfg.Bucket, prefix, excludes), nil
 	default:

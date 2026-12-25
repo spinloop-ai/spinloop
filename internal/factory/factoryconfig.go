@@ -58,16 +58,28 @@ type FactoryConfig struct {
 	// deploy` deploys into — the way dispatch-image configures the docker
 	// backend. An explicit --dispatch-agentcore-project flag wins over it.
 	DispatchAgentcoreProject string `yaml:"dispatch-agentcore-project"`
-	// DispatchAgentcoreHarness is the harness the agentcore backend
-	// invokes — the name `spinloop runtime deploy` deploys under — the
-	// way dispatch-image configures the docker backend. An explicit
-	// --dispatch-agentcore-harness flag wins over it.
-	DispatchAgentcoreHarness string `yaml:"dispatch-agentcore-harness"`
+	// DispatchAgentcoreRuntime is the custom AgentCore Runtime V2 name the
+	// agentcore backend invokes. An explicit --dispatch-agentcore-runtime flag
+	// wins over it.
+	DispatchAgentcoreRuntime string `yaml:"dispatch-agentcore-runtime"`
+	// DispatchAgentcoreFactoryAPIURL optionally overrides the per-attempt
+	// factory completion API address. Credentials are still attempt-scoped.
+	DispatchAgentcoreFactoryAPIURL string `yaml:"dispatch-agentcore-factory-api-url"`
 	// Workspace names the durable workspace store every attempt mirrors
 	// from and syncs back to — an axis chosen independently of the
 	// dispatch. Absent, the store is the local one: the item's
 	// `workspace-store` directory on the factory host.
 	Workspace *WorkspaceConfig `yaml:"workspace"`
+
+	// LoadFactoryConfig records whether the raw YAML named these prefixes
+	// before Validate supplies defaults. Deployment validation must compare
+	// only authored destinations; an omitted prefix inherits the deployment's
+	// recorded prefix instead of becoming an explicit default-valued change.
+	// Programmatic configs leave DestinationExplicitnessKnown false, in which
+	// case a nonempty prefix is treated as explicit for compatibility.
+	WorkspacePrefixExplicit      bool `yaml:"-"`
+	LogsPrefixExplicit           bool `yaml:"-"`
+	DestinationExplicitnessKnown bool `yaml:"-"`
 
 	// State names where the work itself lives: the items, the
 	// records, the abort asks, the kept logs and the lease that keeps a
@@ -81,9 +93,7 @@ type FactoryConfig struct {
 	// they live in the same file, so one factory.yaml drives the deploy
 	// and the dispatch. An explicit flag of the same name wins over each.
 	Model          string `yaml:"model"`
-	Memory         string `yaml:"memory"`
 	Instructions   string `yaml:"instructions"`
-	Skills         string `yaml:"skills"`
 	MaxIterations  int    `yaml:"max-iterations"`
 	MaxTokens      int    `yaml:"max-tokens"`
 	TimeoutSeconds int    `yaml:"timeout-seconds"`
@@ -167,6 +177,9 @@ type WorkspaceConfig struct {
 	// write the items' snapshots instead — and the default is false:
 	// no backlog silently takes it.
 	CreateIfNotExists bool `yaml:"create-if-not-exists"`
+	// Region is resolved from the custom runtime deployment, not authored as a
+	// credential or harness setting.
+	Region string `yaml:"region"`
 }
 
 // Validate refuses what the section can decide on its own: an unknown
@@ -181,6 +194,13 @@ func (w *WorkspaceConfig) Validate() error {
 		}
 	default:
 		return fmt.Errorf("the workspace store %q is unknown: workspace.store is local or s3", w.Store)
+	}
+	if w.StoreName() == "s3" || w.Prefix != "" {
+		prefix, err := normalizeFactoryS3Prefix(w.Prefix, "workspaces")
+		if err != nil {
+			return fmt.Errorf("workspace.prefix is unsafe: %v", err)
+		}
+		w.Prefix = prefix
 	}
 	return nil
 }
@@ -205,7 +225,42 @@ func (hc FactoryConfig) WorkspaceParams() workspace.Config {
 		Bucket:   hc.Workspace.Bucket,
 		Prefix:   hc.Workspace.Prefix,
 		Excludes: hc.Workspace.Excludes,
+		Region:   hc.Workspace.Region,
 	}
+}
+
+// WorkspacePrefixExplicitValue reports whether the operator authored a
+// workspace prefix. LoadFactoryConfig records omitted prefixes separately from
+// the defaults it validates; programmatic configs retain the historical rule
+// that a nonempty prefix is explicit.
+func (hc FactoryConfig) WorkspacePrefixExplicitValue() bool {
+	return hc.workspacePrefixExplicit()
+}
+
+func (hc FactoryConfig) workspacePrefixExplicit() bool {
+	if hc.Workspace == nil {
+		return false
+	}
+	if hc.DestinationExplicitnessKnown {
+		return hc.WorkspacePrefixExplicit
+	}
+	return hc.Workspace.Prefix != ""
+}
+
+// LogsPrefixExplicitValue is the logs-prefix counterpart of
+// WorkspacePrefixExplicitValue for the command's deployment-fallback path.
+func (hc FactoryConfig) LogsPrefixExplicitValue() bool {
+	return hc.logsPrefixExplicit()
+}
+
+func (hc FactoryConfig) logsPrefixExplicit() bool {
+	if hc.State == nil {
+		return false
+	}
+	if hc.DestinationExplicitnessKnown {
+		return hc.LogsPrefixExplicit
+	}
+	return hc.State.LogsPrefix != ""
 }
 
 // The state kinds the state section speaks: the file state the
@@ -252,6 +307,8 @@ type StateConfig struct {
 	// It defaults to a directory under the machine's temp directory named
 	// for the namespace.
 	Scratch string `yaml:"scratch"`
+	// Region pins DynamoDB and log-mirror clients to the deployment region.
+	Region string `yaml:"region"`
 }
 
 // Validate refuses what the section can decide on its own: an unknown
@@ -273,6 +330,13 @@ func (w *StateConfig) Validate() error {
 	}
 	if w.LogsBucket != "" && w.StoreName() == StateFile {
 		return fmt.Errorf("state.logs-bucket mirrors the logs of a shared state: set state.store: dynamodb with state.table and state.namespace, or drop logs-bucket")
+	}
+	if w.LogsBucket != "" || w.LogsPrefix != "" {
+		prefix, err := normalizeFactoryS3Prefix(w.LogsPrefix, DefaultLogPrefix)
+		if err != nil {
+			return fmt.Errorf("state.logs-prefix is unsafe: %v", err)
+		}
+		w.LogsPrefix = prefix
 	}
 	return nil
 }
@@ -338,11 +402,39 @@ func LoadFactoryConfig(flagPath, itemsPath string) (FactoryConfig, error) {
 		if _, stale := doc["workflows"]; stale {
 			return FactoryConfig{}, fmt.Errorf("%s carries a workflows section: move it to workflows.yaml, beside this file or named by --workflows", path)
 		}
+		for _, key := range []string{"dispatch-agentcore-harness", "memory", "skills"} {
+			if _, stale := doc[key]; stale {
+				return FactoryConfig{}, fmt.Errorf("%s carries removed managed AgentCore configuration %q: use dispatch-agentcore-runtime and the custom runtime settings", path, key)
+			}
+		}
 	}
+	// Keep the authored destination shape alongside the validated config.
+	// Validate below resolves omitted prefixes to their normal defaults, but
+	// deployment fallback must still be able to distinguish that default from
+	// an operator explicitly choosing the default value.
+	var rawDestinations struct {
+		Workspace *struct {
+			Prefix *string `yaml:"prefix"`
+		} `yaml:"workspace"`
+		State *struct {
+			LogsPrefix *string `yaml:"logs-prefix"`
+		} `yaml:"state"`
+	}
+	if err := yaml.Unmarshal(data, &rawDestinations); err != nil {
+		return FactoryConfig{}, fmt.Errorf("parsing %s: %v", path, err)
+	}
+	cfg.DestinationExplicitnessKnown = true
+	cfg.WorkspacePrefixExplicit = rawDestinations.Workspace != nil &&
+		rawDestinations.Workspace.Prefix != nil && *rawDestinations.Workspace.Prefix != ""
+	cfg.LogsPrefixExplicit = rawDestinations.State != nil &&
+		rawDestinations.State.LogsPrefix != nil && *rawDestinations.State.LogsPrefix != ""
 	if cfg.Concurrency != nil {
 		if err := cfg.Concurrency.Validate(); err != nil {
 			return FactoryConfig{}, fmt.Errorf("%s: %v", path, err)
 		}
+	}
+	if err := validateAgentcoreFactoryAPIURL(cfg.DispatchAgentcoreFactoryAPIURL); err != nil {
+		return FactoryConfig{}, fmt.Errorf("%s: %v", path, err)
 	}
 	if cfg.Workspace != nil {
 		if err := cfg.Workspace.Validate(); err != nil {

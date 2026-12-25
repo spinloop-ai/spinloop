@@ -6,17 +6,47 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
+func TestDynamoDurableStateCommitRejectsOversizedTransaction(t *testing.T) {
+	tbl := newHostedMemTable()
+	state := NewDynamoDurableState(tbl, "ns", nil, DurableStateOptions{})
+	writes := make([]durableWrite, maxDynamoTransactionWrites+1)
+	if err := state.commit(context.Background(), writes); err == nil {
+		t.Fatal("an oversized hosted transaction was accepted")
+	}
+	if len(tbl.transactions) != 0 {
+		t.Fatalf("oversized hosted transaction reached the table: %+v", tbl.transactions)
+	}
+}
+
+func TestOpenDurableStateReadOnlyDoesNotWrite(t *testing.T) {
+	tbl := newHostedMemTable()
+	oldTable := newDynamoTable
+	newDynamoTable = func(context.Context, string) (dynamoTable, error) { return tbl, nil }
+	t.Cleanup(func() { newDynamoTable = oldTable })
+	_, err := openDurableStateReadOnly(context.Background(), &StateConfig{
+		Store: StateDynamoDB, Table: "factory-state", Namespace: "ns",
+	}, DurableStateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tbl.rows) != 0 {
+		t.Fatalf("read-only attempt state wrote rows: %+v", tbl.rows)
+	}
+}
+
 // hostedMemTable extends the existing shared-state fake with the transaction
 // capability required by the hosted API. It applies a transaction only after
 // the whole request succeeds, which also makes partial-write failures visible.
 type hostedMemTable struct {
 	*memTable
+	leaseMu      sync.Mutex
 	transactions [][]durableWrite
 	transactErr  error
 	leaseCalls   int
@@ -27,6 +57,8 @@ func newHostedMemTable() *hostedMemTable {
 }
 
 func (t *hostedMemTable) transact(_ context.Context, ns string, writes []durableWrite) error {
+	t.memTable.mu.Lock()
+	defer t.memTable.mu.Unlock()
 	if t.transactErr != nil {
 		return t.transactErr
 	}
@@ -71,6 +103,36 @@ func hostedConditionMet(row map[string]types.AttributeValue, exists bool, condit
 	}
 	for _, raw := range strings.Split(condition, " AND ") {
 		part := strings.TrimSpace(raw)
+		if strings.HasPrefix(part, "attribute_not_exists(") && strings.HasSuffix(part, ")") {
+			name := names[strings.TrimSuffix(strings.TrimPrefix(part, "attribute_not_exists("), ")")]
+			if name == "k" {
+				if exists {
+					return false, nil
+				}
+				continue
+			}
+			if name != "" {
+				if _, present := row[name]; present {
+					return false, nil
+				}
+				continue
+			}
+		}
+		if strings.HasPrefix(part, "attribute_exists(") && strings.HasSuffix(part, ")") {
+			name := names[strings.TrimSuffix(strings.TrimPrefix(part, "attribute_exists("), ")")]
+			if name == "k" {
+				if !exists {
+					return false, nil
+				}
+				continue
+			}
+			if name != "" {
+				if _, present := row[name]; !present {
+					return false, nil
+				}
+				continue
+			}
+		}
 		if part == "attribute_not_exists(#attempt)" {
 			if exists && attrStr(row, "attemptId") != "" {
 				return false, nil
@@ -80,6 +142,76 @@ func hostedConditionMet(row map[string]types.AttributeValue, exists bool, condit
 		if part == "attribute_exists(#attempt)" {
 			if !exists || attrStr(row, "attemptId") == "" {
 				return false, nil
+			}
+			continue
+		}
+		if part == "(attribute_not_exists(#k) OR #s = :pending)" {
+			if exists && attrStr(row, "status") != attrStr(values, ":pending") {
+				return false, nil
+			}
+			continue
+		}
+		if part == "(attribute_not_exists(#revision) OR #revision = :revision)" {
+			if exists {
+				if _, present := row["revision"]; present && attrNum(row, "revision") != attrNum(values, ":revision") {
+					return false, nil
+				}
+			}
+			continue
+		}
+		if part == "(attribute_not_exists(#expiry) OR #expiry = :expiry)" {
+			if exists {
+				if _, present := row["claimExpiresAt"]; present && attrStr(row, "claimExpiresAt") != attrStr(values, ":expiry") {
+					return false, nil
+				}
+			}
+			continue
+		}
+		if part == "(attribute_not_exists(#invocation) OR #invocation = :expectedInvocation)" {
+			if exists {
+				if _, present := row["invocationState"]; present && attrStr(row, "invocationState") != attrStr(values, ":expectedInvocation") {
+					return false, nil
+				}
+			}
+			continue
+		}
+		if part == "(attribute_not_exists(#remote) OR #remote = :pending)" {
+			if exists {
+				if _, present := row["remoteStopState"]; present && attrStr(row, "remoteStopState") != attrStr(values, ":pending") {
+					return false, nil
+				}
+			}
+			continue
+		}
+		if part == "(attribute_not_exists(#remote) OR #remote = :empty)" {
+			if exists {
+				if _, present := row["remoteStopState"]; present && attrStr(row, "remoteStopState") != attrStr(values, ":empty") {
+					return false, nil
+				}
+			}
+			continue
+		}
+		if part == "(attribute_not_exists(#updatedAt) OR #updatedAt = :updated)" {
+			if exists {
+				if _, present := row["updatedAt"]; present && attrStr(row, "updatedAt") != attrStr(values, ":updated") {
+					return false, nil
+				}
+			}
+			continue
+		}
+		if part == "(attribute_not_exists(#credentialVersion) OR #credentialVersion = :empty)" {
+			if exists {
+				if _, present := row["credentialVersion"]; present && attrStr(row, "credentialVersion") != attrStr(values, ":empty") {
+					return false, nil
+				}
+			}
+			continue
+		}
+		if part == "(attribute_not_exists(#attempt) OR #attempt = :attempt)" {
+			if exists {
+				if _, present := row["attemptId"]; present && attrStr(row, "attemptId") != attrStr(values, ":attempt") {
+					return false, nil
+				}
 			}
 			continue
 		}
@@ -126,7 +258,9 @@ func hostedConditionMet(row map[string]types.AttributeValue, exists bool, condit
 }
 
 func (t *hostedMemTable) acquireLease(ctx context.Context, ns, holder string, expiresAt int64) (bool, string, error) {
+	t.leaseMu.Lock()
 	t.leaseCalls++
+	t.leaseMu.Unlock()
 	return t.memTable.acquireLease(ctx, ns, holder, expiresAt)
 }
 

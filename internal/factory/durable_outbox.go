@@ -108,7 +108,10 @@ type DispatchIntent struct {
 	Operation     string `json:"operation"`
 	// Dispatch is false for the priority audit intent. Dispatch and control
 	// intents are true; the pipe can filter without interpreting ItemState.
-	Dispatch  bool          `json:"dispatch"`
+	Dispatch bool `json:"dispatch"`
+	// Async marks an intent owned by the custom asynchronous runtime path.
+	// Hosted Fargate intents leave it false and retain their supervisor contract.
+	Async     bool          `json:"async,omitempty"`
 	Item      DispatchItem  `json:"item"`
 	Launch    *DispatchItem `json:"launch,omitempty"`
 	Step      string        `json:"step,omitempty"`
@@ -152,7 +155,29 @@ type dynamoTransactor interface {
 // transact sends all writes as one TransactWriteItems call. Conditional
 // failures are returned unwrapped so the durable state can turn them into an
 // API conflict; other table faults retain the usual table diagnostic.
+const maxDynamoTransactionWrites = 100
+
+func validateDynamoTransactionWrites(writes []durableWrite) error {
+	if len(writes) > maxDynamoTransactionWrites {
+		return fmt.Errorf("durable transaction has %d actions; DynamoDB allows %d, and no writes were applied", len(writes), maxDynamoTransactionWrites)
+	}
+	return nil
+}
+
+// transactDurableWrites preserves the all-or-nothing contract of a logical
+// durable transition. Oversized transitions are refused before the first write
+// rather than being split into independently committed batches.
+func transactDurableWrites(ctx context.Context, tx dynamoTransactor, ns string, writes []durableWrite) error {
+	if err := validateDynamoTransactionWrites(writes); err != nil {
+		return err
+	}
+	return tx.transact(ctx, ns, writes)
+}
+
 func (t *awsTable) transact(ctx context.Context, ns string, writes []durableWrite) error {
+	if err := validateDynamoTransactionWrites(writes); err != nil {
+		return err
+	}
 	if len(writes) == 0 {
 		return nil
 	}
@@ -163,8 +188,12 @@ func (t *awsTable) transact(ctx context.Context, ns string, writes []durableWrit
 			check := &types.ConditionCheck{TableName: aws.String(t.table), Key: key}
 			if write.condition != "" {
 				check.ConditionExpression = aws.String(write.condition)
-				check.ExpressionAttributeNames = write.names
-				check.ExpressionAttributeValues = write.values
+				if len(write.names) > 0 {
+					check.ExpressionAttributeNames = write.names
+				}
+				if len(write.values) > 0 {
+					check.ExpressionAttributeValues = write.values
+				}
 			}
 			items = append(items, types.TransactWriteItem{ConditionCheck: check})
 			continue
@@ -173,8 +202,12 @@ func (t *awsTable) transact(ctx context.Context, ns string, writes []durableWrit
 			del := &types.Delete{TableName: aws.String(t.table), Key: key}
 			if write.condition != "" {
 				del.ConditionExpression = aws.String(write.condition)
-				del.ExpressionAttributeNames = write.names
-				del.ExpressionAttributeValues = write.values
+				if len(write.names) > 0 {
+					del.ExpressionAttributeNames = write.names
+				}
+				if len(write.values) > 0 {
+					del.ExpressionAttributeValues = write.values
+				}
 			}
 			items = append(items, types.TransactWriteItem{Delete: del})
 			continue
@@ -186,8 +219,12 @@ func (t *awsTable) transact(ctx context.Context, ns string, writes []durableWrit
 		put := &types.Put{TableName: aws.String(t.table), Item: item}
 		if write.condition != "" {
 			put.ConditionExpression = aws.String(write.condition)
-			put.ExpressionAttributeNames = write.names
-			put.ExpressionAttributeValues = write.values
+			if len(write.names) > 0 {
+				put.ExpressionAttributeNames = write.names
+			}
+			if len(write.values) > 0 {
+				put.ExpressionAttributeValues = write.values
+			}
 		}
 		items = append(items, types.TransactWriteItem{Put: put})
 	}
@@ -232,10 +269,14 @@ func durableIntentRow(intent DispatchIntent, status string) (map[string]types.At
 		"taskArn":         sAttr(intent.TaskARN),
 		"targetTaskArn":   sAttr(intent.TargetTaskARN),
 		"dispatch":        &types.AttributeValueMemberBOOL{Value: intent.Dispatch},
-		"status":          sAttr(status),
-		"doc":             sAttr(string(doc)),
-		"createdAt":       sAttr(intent.CreatedAt),
-		"updatedAt":       sAttr(intent.CreatedAt),
+		// The stream pipe filters on this indexed attribute, not just the
+		// intent document. Keep false explicit for old Fargate rows and true
+		// for custom asynchronous attempts so they cannot start a supervisor.
+		"async":     &types.AttributeValueMemberBOOL{Value: intent.Async},
+		"status":    sAttr(status),
+		"doc":       sAttr(string(doc)),
+		"createdAt": sAttr(intent.CreatedAt),
+		"updatedAt": sAttr(intent.CreatedAt),
 	}, nil
 }
 
@@ -342,6 +383,14 @@ func durableRemovalGuard(id string) durableWrite {
 func durableRemovalAbsentDelete(id string) durableWrite {
 	condition, names, _ := durablePutIfAbsent()
 	return durableWrite{delete: true, kind: dynamoRowRemoval + id, condition: condition, names: names}
+}
+
+// durableAbortAbsentGuard keeps a replacement attempt or a late completion
+// from crossing an item-level abort fence. The marker is consumed only after
+// the stop path has finished, so while it stands no new claim is safe.
+func durableAbortAbsentGuard(id string) durableWrite {
+	condition, names, _ := durablePutIfAbsent()
+	return durableWrite{check: true, kind: dynamoRowAbort + id, condition: condition, names: names}
 }
 
 // durableUpdatedAtCondition makes a read-modify-write fail rather than

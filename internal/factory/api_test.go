@@ -305,6 +305,7 @@ func apiDo(t *testing.T, srv *httptest.Server, token, method, path, body string)
 	if err != nil {
 		t.Fatal(err)
 	}
+	setTestCompletionIdempotencyKey(req, path, body)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -1151,22 +1152,31 @@ func TestAPI_TheRunsChangesReachTheRun(t *testing.T) {
 	if code != http.StatusConflict || !strings.Contains(raw, "abort") {
 		t.Fatalf("a running item's removal is refused, naming the abort, got %d: %s", code, raw)
 	}
+	// Capture the baseline before the abort: the replacement may be launched
+	// as soon as the abort response returns.
+	mu.Lock()
+	firstHold := len(holds)
+	mu.Unlock()
 	// The abort stops it, and the run admits the item again.
 	code, raw = apiDo(t, srv, "", http.MethodPost, "/v1/items/c/abort", "")
 	if code != http.StatusOK {
 		t.Fatalf("the abort is answered: %d: %s", code, raw)
 	}
-	mu.Lock()
-	firstHold := len(holds)
-	mu.Unlock()
 	if err := waitForState(t, path, "c", StateRunning); err != nil {
 		t.Fatal(err)
 	}
-	mu.Lock()
-	reAdmitted := len(holds) > firstHold
-	mu.Unlock()
-	if !reAdmitted {
-		t.Fatal("the run admits the aborted item again")
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		reAdmitted := len(holds) > firstHold
+		mu.Unlock()
+		if reAdmitted {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the run admits the aborted item again")
+		}
+		time.Sleep(time.Millisecond)
 	}
 	// The interrupt re-queues the held item, and the run is down when the
 	// remove goes.

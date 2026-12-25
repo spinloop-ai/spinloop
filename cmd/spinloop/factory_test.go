@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -18,6 +19,23 @@ import (
 // The command's help reads per the cli-ux conventions: a lowercase
 // imperative, the flags the command's contract is built from, and the
 // items file's default in place.
+func TestAgentcoreFactoryAPIURLDoesNotDiscloseRejectedCredentials(t *testing.T) {
+	const canary = "credential-canary"
+	for _, candidate := range []string{
+		"https://user:" + canary + "@factory.example",
+		"https://factory.example?token=" + canary,
+		"https://factory.example#" + canary,
+	} {
+		_, err := agentcoreFactoryAPIURL(candidate, "")
+		if err == nil {
+			t.Fatalf("invalid URL %q was accepted", candidate)
+		}
+		if strings.Contains(err.Error(), canary) {
+			t.Errorf("the error disclosed the rejected credential: %v", err)
+		}
+	}
+}
+
 func TestFactoryHelpReadsPerTheCliConventions(t *testing.T) {
 	isolateConfig(t)
 	// The one-line description is a lowercase imperative phrase.
@@ -914,8 +932,8 @@ func TestCmdFactory_ExplicitHarnessFlagWinsOverFactoryYaml(t *testing.T) {
 	}
 }
 
-// --dispatch agentcore refuses to start where the project is missing or is not
-// an AgentCore project: the check runs at startup, before any item is worked.
+// --dispatch agentcore validates the custom Runtime V2 project and runtime
+// before any item is worked.
 func TestCmdFactory_AgentcoreBackendRequiresAProject(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "the-token")
@@ -924,172 +942,159 @@ func TestCmdFactory_AgentcoreBackendRequiresAProject(t *testing.T) {
 	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore"})
-	if err == nil {
-		t.Fatal("an agentcore backend with no project should fail")
-	}
-	if !strings.Contains(err.Error(), "--dispatch-agentcore-project") {
-		t.Errorf("the failure should name the project flag, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "--dispatch-agentcore-project") {
+		t.Fatalf("missing project error = %v", err)
 	}
 	if _, err := os.Stat("work.yaml.state.json"); !os.IsNotExist(err) {
-		t.Errorf("a run that worked no item records no state, got %v", err)
+		t.Errorf("a run that worked no item records no state: %v", err)
 	}
 
-	// A project that is not an AgentCore project is refused the same way.
 	mustWrite(t, "not-a-project.txt", "x")
 	err = cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore", "--dispatch-agentcore-project", "."})
-	if err == nil {
-		t.Fatal("an agentcore backend pointed at a non-project should fail")
-	}
-	if !strings.Contains(err.Error(), "agentcore/agentcore.json") {
-		t.Errorf("the failure should name the markers, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "agentcore/agentcore.json") {
+		t.Fatalf("non-project error = %v", err)
 	}
 }
 
-// --dispatch agentcore refuses to start where the harness to invoke is
-// missing: the check runs at startup, before any item is worked.
-func TestCmdFactory_AgentcoreBackendRequiresAHarnessName(t *testing.T) {
+func TestCmdFactory_AgentcoreBackendRequiresARuntimeName(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
 	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
-	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
+	if err := os.MkdirAll("agentcore", 0o755); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
-
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore", "--dispatch-agentcore-project", "."})
-	if err == nil {
-		t.Fatal("an agentcore backend with no harness name should fail")
-	}
-	if !strings.Contains(err.Error(), "--dispatch-agentcore-harness") {
-		t.Errorf("the failure should name the harness flag, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "--dispatch-agentcore-runtime") {
+		t.Fatalf("missing runtime error = %v", err)
 	}
 }
 
-// --dispatch agentcore with the local workspace store is refused at
-// startup: the session cannot reach a directory on the factory host,
-// and the refusal names the field and the fix — whether the local store
-// was stated or merely defaulted.
+func TestCmdFactory_AgentcoreBackendRejectsManagedHarnessConfiguration(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "factory.yaml", "dispatch-agentcore-harness: my-harness\n")
+	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore"})
+	if err == nil || !strings.Contains(err.Error(), "removed") || !strings.Contains(err.Error(), "dispatch-agentcore-runtime") {
+		t.Fatalf("managed configuration error = %v", err)
+	}
+}
+
+func writeCustomRuntimeDeployment(t *testing.T, runtimeName string) {
+	t.Helper()
+	originalAccountCheck := verifyAgentcoreDeploymentAccount
+	verifyAgentcoreDeploymentAccount = func(context.Context, string, string) error { return nil }
+	t.Cleanup(func() { verifyAgentcoreDeploymentAccount = originalAccountCheck })
+	if err := os.MkdirAll("agentcore", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
+	body := `{"scaffoldContractVersion":1,"runtime":"` + runtimeName + `","runtimeArn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/` + runtimeName + `-abc","region":"us-east-1","account":"123456789012","target":"default","factoryApiUrl":"https://factory.example","factoryApiSecretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/` + runtimeName + `/factory-api-abc123","state":"deployed"}`
+	mustWrite(t, "agentcore/spinloop-runtime.json", body)
+}
+
+func TestCmdFactory_AgentcoreDeploymentAccountMismatchStopsBeforeResourceAccess(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	if err := os.MkdirAll("agentcore", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
+	mustWrite(t, "agentcore/spinloop-runtime.json", `{"scaffoldContractVersion":1,"runtime":"strands","runtimeArn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc","region":"us-east-1","account":"123456789012","target":"default","factoryApiUrl":"https://factory.example","factoryApiSecretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123","state":"deployed"}`)
+
+	originalCheck := verifyAgentcoreDeploymentAccount
+	originalProbe := verifyWorkspaceStore
+	t.Cleanup(func() {
+		verifyAgentcoreDeploymentAccount = originalCheck
+		verifyWorkspaceStore = originalProbe
+	})
+	checked := false
+	verifyAgentcoreDeploymentAccount = func(_ context.Context, region, account string) error {
+		checked = true
+		if region != "us-east-1" || account != "123456789012" {
+			t.Errorf("identity check target = %s/%s", region, account)
+		}
+		return errors.New("the custom runtime deployment belongs to account 123456789012, but the AWS caller is account 999999999999")
+	}
+	verifyWorkspaceStore = func(workspace.Store) error {
+		t.Fatal("workspace access occurred before the deployment account mismatch was refused")
+		return nil
+	}
+
+	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore", "--dispatch-agentcore-project", ".", "--dispatch-agentcore-runtime", "strands"})
+	if err == nil || !strings.Contains(err.Error(), "AWS caller is account 999999999999") {
+		t.Fatalf("account mismatch error = %v", err)
+	}
+	if !checked {
+		t.Fatal("the recorded deployment account was not checked")
+	}
+	if _, statErr := os.Stat("work.yaml.state.json"); !os.IsNotExist(statErr) {
+		t.Errorf("a refused run created state: %v", statErr)
+	}
+}
+
 func TestCmdFactory_AgentcoreBackendRefusesTheLocalWorkspaceStore(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
 	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
-	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
-	if err := os.MkdirAll(filepath.Join(dir, "agentcore", ".cli"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, "agentcore/.cli/deployed-state.json", `{"targets":{"default":{"stackArn":"arn:aws:cloudformation:us-east-1:123456789012:stack/AgentCore-p-default/abc"}}}`)
-
-	for _, tc := range []struct{ name, factory string }{
-		{"the defaulted local store", ""},
-		{"the explicit local store", "workspace:\n  store: local\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.factory == "" {
-				if err := os.Remove("factory.yaml"); err != nil && !os.IsNotExist(err) {
-					t.Fatal(err)
-				}
-			} else {
-				mustWrite(t, "factory.yaml", tc.factory)
+	writeCustomRuntimeDeployment(t, "strands")
+	for _, factory := range []string{"", "workspace:\n  store: local\n"} {
+		if factory == "" {
+			if err := os.Remove("factory.yaml"); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
 			}
-			err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore",
-				"--dispatch-agentcore-project", ".", "--dispatch-agentcore-harness", "my-harness"})
-			if err == nil {
-				t.Fatal("an agentcore backend on the local store should be refused")
+		} else {
+			mustWrite(t, "factory.yaml", factory)
+		}
+		err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore", "--dispatch-agentcore-project", ".", "--dispatch-agentcore-runtime", "strands"})
+		if err == nil {
+			t.Fatal("an agentcore backend on the local store should be refused")
+		}
+		for _, want := range []string{"workspace.store", "workspace.bucket", "s3"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the refusal %v does not name %q", err, want)
 			}
-			for _, want := range []string{"workspace.store", "workspace.bucket", "s3"} {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("the refusal %v does not name %q", err, want)
-				}
-			}
-		})
+		}
 	}
 }
 
-// factory.yaml's dispatch-agentcore-project and dispatch-agentcore-harness are the
-// run's choice where the flags are not given: a run pointed at a valid, deployed
-// project gets past the backend's own checks and stops at the gateway instead.
-func TestCmdFactory_FactoryYamlAgentcoreFieldsAreUsedWhenFlagsNotGiven(t *testing.T) {
+func TestCmdFactory_AgentcoreBackendRequiresACustomDeployment(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
 	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
-	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
+	if err := os.MkdirAll("agentcore", 0o755); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
-	// A recorded deployment: the backend's startup check reads the project's
-	// deployed state before any item is worked.
-	if err := os.MkdirAll(filepath.Join(dir, "agentcore", ".cli"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, "agentcore/.cli/deployed-state.json", `{"targets":{"default":{"stackArn":"arn:aws:cloudformation:us-east-1:123456789012:stack/AgentCore-p-default/abc"}}}`)
-	mustWrite(t, "factory.yaml", "dispatch: agentcore\ndispatch-agentcore-project: .\ndispatch-agentcore-harness: my-harness\n")
-
-	// The backend's own checks pass (project exists and is an AgentCore
-	// project; the harness name is set; the project is deployed), so the run
-	// stops at the unreachable gateway — naming it, not the backend.
-	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l"})
-	if err == nil {
-		t.Fatal("an unreachable gateway should stop the run")
-	}
-	if strings.Contains(err.Error(), "--dispatch-agentcore-project") || strings.Contains(err.Error(), "agentcore/agentcore.json") {
-		t.Errorf("the failure should not come from the backend's own checks, got %v", err)
+	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore", "--dispatch-agentcore-project", ".", "--dispatch-agentcore-runtime", "strands"})
+	if err == nil || !strings.Contains(err.Error(), "spinloop-runtime.json") || !strings.Contains(err.Error(), "spinloop runtime deploy") {
+		t.Fatalf("missing deployment error = %v", err)
 	}
 }
 
-// --dispatch agentcore refuses to start where the project has never been
-// deployed: the check runs at startup, before any item is worked, naming the
-// deploy that puts one there.
-func TestCmdFactory_AgentcoreBackendRequiresADeployedProject(t *testing.T) {
+func TestCmdFactory_ExplicitAgentcoreRuntimeFlagWinsOverFactoryYaml(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
 	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
-	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
-
-	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore", "--dispatch-agentcore-project", ".", "--dispatch-agentcore-harness", "strands"})
-	if err == nil {
-		t.Fatal("an agentcore backend pointed at an undeployed project should fail")
-	}
-	if !strings.Contains(err.Error(), "deployed-state.json") || !strings.Contains(err.Error(), "agentcore deploy") {
-		t.Errorf("the failure should name the deployed state and the deploy, got %v", err)
-	}
-}
-
-// An explicit --dispatch-agentcore-project wins over factory.yaml's, the way an
-// explicit --dispatch wins over factory.yaml's dispatch:.
-func TestCmdFactory_ExplicitAgentcoreFlagWinsOverFactoryYaml(t *testing.T) {
-	isolateConfig(t)
-	t.Setenv("OPENAI_API_KEY", "the-token")
-	dir := t.TempDir()
-	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
-	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
-	mustWrite(t, "factory.yaml", "dispatch: agentcore\ndispatch-agentcore-project: .\ndispatch-agentcore-harness: my-harness\n")
-
-	// An explicit --dispatch-agentcore-project pointing at a non-project wins
-	// over factory.yaml's — and refuses at the backend's own check.
-	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch-agentcore-project", "not-a-project"})
-	if err == nil {
-		t.Fatal("an explicit --dispatch-agentcore-project pointing at a non-project should fail")
-	}
-	if !strings.Contains(err.Error(), "not-a-project") && !strings.Contains(err.Error(), "agentcore/agentcore.json") {
-		t.Errorf("the failure should come from the explicit project, got %v", err)
+	writeCustomRuntimeDeployment(t, "from-file")
+	mustWrite(t, "factory.yaml", "dispatch: agentcore\ndispatch-agentcore-project: .\ndispatch-agentcore-runtime: from-file\n")
+	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch-agentcore-runtime", "flag-runtime"})
+	if err == nil || !strings.Contains(err.Error(), "flag-runtime") {
+		t.Fatalf("explicit runtime did not win: %v", err)
 	}
 }
 
@@ -1188,28 +1193,19 @@ func TestCmdFactory_S3StoreRefusedWhenAccessCannotBeProven(t *testing.T) {
 	}
 }
 
-// The agentcore harness asks for the one model it was deployed with,
-// and factory.yaml's model is the run's only word on which that is: a
-// run without it is refused at startup rather than guessing per item —
-// the guess is a silent misroute.
-func TestCmdFactory_AgentcoreBackendRequiresTheHarnessModel(t *testing.T) {
+// The custom runtime's model is explicit in factory.yaml; a missing model is
+// refused before an item is admitted rather than guessed per item.
+func TestCmdFactory_AgentcoreBackendRequiresTheRuntimeModel(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
 	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "workspace:\n  store: s3\n  bucket: ws\n")
-	if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
-	if err := os.MkdirAll(filepath.Join(dir, "agentcore", ".cli"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, "agentcore/.cli/deployed-state.json", `{"targets":{"default":{"stackArn":"arn:aws:cloudformation:us-east-1:123456789012:stack/AgentCore-p-default/abc"}}}`)
+	writeCustomRuntimeDeployment(t, "strands")
 
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore",
-		"--dispatch-agentcore-project", ".", "--dispatch-agentcore-harness", "my-harness"})
+		"--dispatch-agentcore-project", ".", "--dispatch-agentcore-runtime", "strands"})
 	if err == nil {
 		t.Fatal("an agentcore run with no model in factory.yaml should be refused")
 	}

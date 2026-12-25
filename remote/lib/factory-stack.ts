@@ -635,6 +635,13 @@ export class FactoryStack extends cdk.Stack {
                     // MODIFY must be delivered again; running/terminal updates
                     // must not start duplicate supervisors.
                     status: { S: ['pending'] },
+                    // Custom asynchronous attempts own their invocation path.
+                    // Legacy Fargate rows predate the async field, so match
+                    // both an explicit false and an absent async.BOOL leaf.
+                    $or: [
+                      { async: { BOOL: [false] } },
+                      { async: { BOOL: [{ exists: false }] } },
+                    ],
                   },
                 },
               }),

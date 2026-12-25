@@ -16,6 +16,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 )
 
 // memS3 is an in-memory double for the S3 API the store uses: it answers
@@ -475,6 +476,26 @@ func TestS3SnapshotEscapeIsRefused(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "evil")); !os.IsNotExist(err) {
 		t.Fatal("the escaping entry landed on disk")
+	}
+}
+
+func TestS3MissingBucketIsNotAnEmptySnapshot(t *testing.T) {
+	err := &smithy.GenericAPIError{Code: "NoSuchBucket"}
+	if isMissingObject(err) {
+		t.Fatal("a missing bucket was treated as a missing snapshot")
+	}
+	if !isNotFound(err) {
+		t.Fatal("bucket-level not-found classification changed")
+	}
+}
+
+func TestS3KeyPreservesAuthoredTrailingSlashPrefix(t *testing.T) {
+	s := NewS3("ws-bucket", "workspaces/", nil)
+	if got, want := s.Key("a"), "workspaces//items/a.tar.gz"; got != want {
+		t.Fatalf("Key = %q; want legacy key %q", got, want)
+	}
+	if got, want := s.accessProbeKey(), "workspaces//.access-probe"; got != want {
+		t.Fatalf("access probe = %q; want %q", got, want)
 	}
 }
 
