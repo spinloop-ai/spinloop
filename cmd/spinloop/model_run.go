@@ -15,6 +15,31 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/modelclient"
 )
 
+// modelAliasValue rejects repeated alias flags instead of silently keeping the
+// last value, which would make a mutating start target ambiguous.
+type modelAliasValue struct {
+	target *string
+	set    *bool
+}
+
+func (v *modelAliasValue) Set(value string) error {
+	if *v.set {
+		return fmt.Errorf("alias may be supplied only once")
+	}
+	*v.set = true
+	*v.target = value
+	return nil
+}
+
+func (v *modelAliasValue) String() string {
+	if v.target == nil {
+		return ""
+	}
+	return *v.target
+}
+
+func (v *modelAliasValue) Type() string { return "string" }
+
 // modelInstanceIDValue rejects repeated instance flags instead of silently
 // keeping the last value.
 type modelInstanceIDValue struct {

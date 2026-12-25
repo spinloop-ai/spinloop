@@ -44,7 +44,9 @@ func (c *Client) Start(ctx context.Context, request daemon.StartRequest) ([]byte
 
 // StartAlias asks the daemon to resolve and start one of its own aliases. The
 // client validates the name before transport, but deliberately does not read
-// the client's registry or send a deploy config or credential.
+// the client's registry or send a deploy config or credential. Successful
+// responses are decoded against the allow-listed alias-start contract before
+// they can be printed by the CLI.
 func (c *Client) StartAlias(ctx context.Context, name string) ([]byte, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("alias must not be empty")
@@ -52,7 +54,25 @@ func (c *Client) StartAlias(ctx context.Context, name string) ([]byte, error) {
 	if err := resolver.ValidateAlias(name); err != nil {
 		return nil, fmt.Errorf("invalid alias: use a registered alias name, not a path or URL")
 	}
-	return c.do(ctx, http.MethodPost, "/v1/aliases/"+url.PathEscape(name)+"/start", nil)
+	// Validate the decoded form too. Otherwise an encoded URL or path can look
+	// like a plain registry name at this boundary and leak its text in a
+	// transport error. PathEscape still preserves a literal valid name on the
+	// wire; encoded path/URL forms are rejected rather than reinterpreted.
+	decoded, err := url.PathUnescape(name)
+	if err != nil || resolver.ValidateAlias(decoded) != nil {
+		return nil, fmt.Errorf("invalid alias: use a registered alias name, not a path or URL")
+	}
+	data, err := c.do(ctx, http.MethodPost, "/v1/aliases/"+url.PathEscape(name)+"/start", nil)
+	if err != nil {
+		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var response daemon.AliasStartResponse
+	if err := decoder.Decode(&response); err != nil || response.InstanceID == "" || response.State == "" {
+		return nil, fmt.Errorf("daemon returned invalid alias start response")
+	}
+	return data, nil
 }
 
 // Stop sends one explicit target to POST /v1/stop.

@@ -96,12 +96,12 @@ For HTTP(S) daemon URLs, model commands SHALL resolve the URL from `--daemon`, t
 - **WHEN** alias mode is used with a different client registry or source files
 - **THEN** only the daemon's registered alias is resolved
 
-### Requirement: Model serve does not read sources or stored state
+### Requirement: Explicit model serve does not read sources or stored state
 In explicit deployment mode, `model serve` SHALL NOT read a Spinloop, alias registry, Spinloop environment file, preset, fleet file, stored deployment, or stored key. It SHALL NOT environment-expand `--param` values or use a stored config or key as a fallback.
 
-#### Scenario: Source files are not read
-- **WHEN** a model start is requested in a directory containing Spinloop, preset, environment, and fleet files
-- **THEN** none of those files is read and no stored deployment or key is used
+#### Scenario: Explicit source files are not read
+- **WHEN** an explicit model start is requested in a directory containing Spinloop, preset, environment, and fleet files
+- **THEN** the client reads none of those files and uses no stored deployment or key
 
 #### Scenario: Engine key is explicit
 - **WHEN** `--engine-key-env` names a variable containing an engine key

@@ -81,7 +81,6 @@ func modelServeCmd() *cobra.Command {
 		SilenceUsage:  true,
 		RunE: func(c *cobra.Command, args []string) error {
 			resolve(c)
-			opts.aliasSet = c.Flags().Changed("alias")
 			if len(args) == 1 {
 				if opts.aliasSet {
 					return fmt.Errorf("alias supplied both positionally and with --alias")
@@ -95,7 +94,7 @@ func modelServeCmd() *cobra.Command {
 	c.SetErr(os.Stderr)
 	fs := c.Flags()
 	addModelDaemonEndpointFlags(c, &opts.daemonURL, &opts.daemonSocket)
-	fs.StringVar(&opts.alias, "alias", "", "daemon-local alias to start")
+	fs.Var(&modelAliasValue{target: &opts.alias, set: &opts.aliasSet}, "alias", "daemon-local alias to start")
 	fs.StringVar(&opts.runner, "runner", "", "local inference runner")
 	fs.StringVar(&opts.model, "model", "", "model reference")
 	fs.StringVar(&opts.context, "context", "", "context size")
@@ -106,7 +105,21 @@ func modelServeCmd() *cobra.Command {
 	fs.StringArrayVar(&opts.params, "param", nil, "runner parameter as key=value or a bare key")
 	fs.StringVar(&opts.apiTokenFile, "api-token-file", "", "read the daemon bearer token from this file")
 	fs.StringVar(&opts.tokenEnv, "token-env", "", "name the environment variable holding the daemon bearer token")
+	c.SetFlagErrorFunc(modelServeFlagError)
 	return c
+}
+
+// A positional alias beginning with a dash is parsed as a flag before alias
+// validation. Do not echo that untrusted value in a flag-parse error.
+func modelServeFlagError(_ *cobra.Command, err error) error {
+	message := err.Error()
+	if strings.Contains(message, "unknown flag") || strings.Contains(message, "unknown shorthand flag") {
+		return fmt.Errorf("invalid model serve arguments; use a registered alias or explicit deployment flags")
+	}
+	if strings.Contains(message, "alias may be supplied only once") {
+		return fmt.Errorf("alias may be supplied only once")
+	}
+	return err
 }
 
 func modelStopCmd() *cobra.Command {

@@ -111,21 +111,40 @@ func TestModelServeAliasRejectsConflictsAndInvalidNames(t *testing.T) {
 		{"inkling-2-mini", "--alias", "other"},
 		{"--alias="},
 		{"https://user:canary@example.com/Spinloop"},
+		{"--https://user:canary@example.com/Spinloop"},
+		{"-https://user:canary@example.com/Spinloop"},
+		{"https%3A%2F%2Fuser%3Acanary%40example.com%2FSpinloop"},
+		{"..%2FSpinloop"},
 		{"../Spinloop"},
+		{"--alias", "one", "--alias", "two"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			args := append([]string{"--daemon", server.URL}, args...)
-			_, _, err := runModelCommandForTest(t, modelServeCmd(), args, "")
+			stdout, stderr, err := runModelCommandForTest(t, modelServeCmd(), args, "")
 			if err == nil {
 				t.Fatal("invalid alias start was accepted")
 			}
-			if strings.Contains(err.Error(), "canary") {
-				t.Errorf("invalid alias error disclosed input: %v", err)
+			if strings.Contains(err.Error(), "canary") || strings.Contains(stdout, "canary") || strings.Contains(stderr, "canary") {
+				t.Errorf("invalid alias output disclosed input: stdout %q, stderr %q, error %v", stdout, stderr, err)
 			}
 		})
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("invalid alias starts sent %d requests", hits.Load())
+	}
+}
+
+func TestModelServeAliasRejectsUnsafeResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "{\"instanceId\":\"engine-alias\",\"state\":\"running\",\"engineApiKey\":\"secret-canary\"}\n")
+	}))
+	defer server.Close()
+
+	stdout, _, err := runModelCommandForTest(t, modelServeCmd(), []string{
+		"--daemon", server.URL, "--alias", "inkling-2-mini",
+	}, "")
+	if err == nil || stdout != "" || strings.Contains(err.Error(), "secret-canary") {
+		t.Fatalf("unsafe alias response: stdout %q, error %v", stdout, err)
 	}
 }
 
