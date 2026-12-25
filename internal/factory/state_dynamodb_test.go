@@ -25,6 +25,7 @@ import (
 // rows in a map, a lease with a movable clock, and the same conditional
 // acquire the real expressions impose.
 type memTable struct {
+	mu   sync.RWMutex
 	rows map[string]map[string]types.AttributeValue
 	skew int64 // seconds to add to the clock the lease is judged by
 }
@@ -35,24 +36,43 @@ func newMemTable() *memTable {
 
 func tkey(ns, kind string) string { return ns + "|" + kind }
 
+func cloneTestAttrs(in map[string]types.AttributeValue) map[string]types.AttributeValue {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]types.AttributeValue, len(in))
+	for name, value := range in {
+		out[name] = value
+	}
+	return out
+}
+
 func (m *memTable) clock() int64 { return time.Now().Unix() + m.skew }
 
 func (m *memTable) get(_ context.Context, ns, kind string) (map[string]types.AttributeValue, bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	row, ok := m.rows[tkey(ns, kind)]
-	return row, ok, nil
+	return cloneTestAttrs(row), ok, nil
 }
 
 func (m *memTable) put(_ context.Context, ns, kind string, attrs map[string]types.AttributeValue) error {
-	m.rows[tkey(ns, kind)] = attrs
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rows[tkey(ns, kind)] = cloneTestAttrs(attrs)
 	return nil
 }
 
 func (m *memTable) del(_ context.Context, ns, kind string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.rows, tkey(ns, kind))
 	return nil
 }
 
 func (m *memTable) queryPrefix(_ context.Context, ns, prefix string) ([]map[string]types.AttributeValue, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	var out []map[string]types.AttributeValue
 	keys := make([]string, 0, len(m.rows))
 	for k := range m.rows {
@@ -62,13 +82,15 @@ func (m *memTable) queryPrefix(_ context.Context, ns, prefix string) ([]map[stri
 	for _, k := range keys {
 		head, kind, _ := strings.Cut(k, "|")
 		if head == ns && strings.HasPrefix(kind, prefix) {
-			out = append(out, m.rows[k])
+			out = append(out, cloneTestAttrs(m.rows[k]))
 		}
 	}
 	return out, nil
 }
 
 func (m *memTable) acquireLease(_ context.Context, ns, holder string, expiresAt int64) (bool, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	key := tkey(ns, dynamoRowLease)
 	if row, ok := m.rows[key]; ok {
 		held := attrStr(row, "holder")
@@ -92,6 +114,8 @@ func (m *memTable) acquireLease(_ context.Context, ns, holder string, expiresAt 
 }
 
 func (m *memTable) renewLease(_ context.Context, ns, holder string, expiresAt int64) (bool, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	row, ok := m.rows[tkey(ns, dynamoRowLease)]
 	if !ok {
 		return false, "", nil
@@ -111,6 +135,8 @@ func (m *memTable) renewLease(_ context.Context, ns, holder string, expiresAt in
 }
 
 func (m *memTable) releaseLease(_ context.Context, ns, holder string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if row, ok := m.rows[tkey(ns, dynamoRowLease)]; ok && attrStr(row, "holder") == holder {
 		delete(m.rows, tkey(ns, dynamoRowLease))
 	}
@@ -128,12 +154,26 @@ func (o *memObjects) fetch(_ context.Context, key string) (string, bool, error) 
 	return v, ok, nil
 }
 
+func (o *memObjects) validateLocation(location string) error {
+	_, _, err := parseFactoryS3URI(location)
+	return err
+}
+
 func (o *memObjects) fetchLocation(_ context.Context, location string) (string, bool, error) {
 	_, key, found := strings.Cut(strings.TrimPrefix(location, "s3://"), "/")
 	if !found {
 		return "", false, nil
 	}
 	return o.fetch(context.Background(), key)
+}
+
+func (o *memObjects) headLocation(_ context.Context, location string) (attemptObjectMetadata, bool, error) {
+	_, key, err := parseFactoryS3URI(location)
+	if err != nil {
+		return attemptObjectMetadata{}, false, err
+	}
+	_, ok := o.objs[key]
+	return attemptObjectMetadata{ETag: "memory"}, ok, nil
 }
 
 func (o *memObjects) put(_ context.Context, key, body string) error {
@@ -182,6 +222,43 @@ func dynamoItems() []fileItem {
 	return []fileItem{
 		{ID: "alpha", Instructions: "first", Dir: "./a", Model: "org/a", Tags: []string{"team=x"}},
 		{ID: "beta", Workflow: "design-build", Dir: "./b", Priority: &p},
+	}
+}
+
+func TestDynamoAbortMarkersAreTargetedAndNonOverwriting(t *testing.T) {
+	tbl := newHostedMemTable()
+	backlog := &dynamoBacklog{w: &dynamoState{tbl: tbl, ns: "ns"}}
+	markerA := AttemptAbortMarker{
+		ItemID: "a", ControlAttemptID: "control-a", TargetAttemptID: "att_a", ClaimID: "claim_a", RequestedAt: "2026-01-02T03:04:05Z",
+	}
+	if err := backlog.AskAbortMarker(markerA); err != nil {
+		t.Fatal(err)
+	}
+	markerB := markerA
+	markerB.ControlAttemptID = "control-b"
+	markerB.TargetAttemptID = "att_b"
+	markerB.ClaimID = "claim_b"
+	markerB.RequestedAt = "2026-01-02T03:04:06Z"
+	if err := backlog.AskAbortMarker(markerB); err == nil {
+		t.Fatal("a newer marker overwrote the attempt-a request")
+	}
+	row, found, err := tbl.get(context.Background(), "ns", dynamoRowAbort+"a")
+	if err != nil || !found || attrStr(row, "targetAttemptId") != "att_a" {
+		t.Fatalf("marker a was overwritten: %+v, %v, %v", row, found, err)
+	}
+	// Simulate a replacement marker arriving while attempt A is stopping.
+	if err := tbl.put(context.Background(), "ns", dynamoRowAbort+"a", map[string]types.AttributeValue{
+		"id": sAttr("a"), "requestedAt": sAttr(markerB.RequestedAt), "attemptId": sAttr("control-b"),
+		"targetAttemptId": sAttr("att_b"), "claimId": sAttr("claim_b"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := backlog.TakeAbortMarker(markerA); err == nil {
+		t.Fatal("attempt a consumed attempt b's newer marker")
+	}
+	row, _, err = tbl.get(context.Background(), "ns", dynamoRowAbort+"a")
+	if err != nil || attrStr(row, "targetAttemptId") != "att_b" {
+		t.Fatalf("newer marker was deleted: %+v, %v", row, err)
 	}
 }
 

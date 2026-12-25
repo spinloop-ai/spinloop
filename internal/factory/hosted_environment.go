@@ -112,6 +112,10 @@ func NewHostedHandlerFromEnvironment() (http.Handler, error) {
 			BaseDir:    hc.BaseDir,
 			Log:        slog.Default(),
 		}
+		if hc.Workspace != nil {
+			opts.WorkspaceBucket = hc.Workspace.Bucket
+			opts.WorkspacePrefix = hc.Workspace.Prefix
+		}
 		if !seed {
 			state, err := openDurableStateReadOnly(ctx, hc.State, opts)
 			if err != nil {

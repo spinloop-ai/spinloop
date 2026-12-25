@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 )
@@ -36,7 +35,17 @@ type logObjectStore interface {
 // stand. A bucket it cannot work is a refusal naming the fix — the
 // factory creates nothing. A test seam.
 var newLogObjects = func(ctx context.Context, bucket, prefix string) (logObjectStore, error) {
-	cfg, err := awsconfig.LoadDefaultConfig(ctx)
+	ctx, cancel := factoryAWSOperationContext(ctx)
+	defer cancel()
+	if err := validateFactoryS3Bucket(bucket); err != nil {
+		return nil, err
+	}
+	normalizedPrefix, err := normalizeFactoryS3Prefix(prefix, DefaultLogPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("invalid logs prefix %q: %v", prefix, err)
+	}
+	prefix = normalizedPrefix
+	cfg, err := loadFactoryAWSConfig(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("resolving the AWS configuration for the logs bucket %s: %v", bucket, err)
 	}
@@ -63,7 +72,16 @@ var newLogObjects = func(ctx context.Context, bucket, prefix string) (logObjectS
 // supplied regional AWS configuration. It is used by deploy before an
 // existing bucket is imported; a missing bucket remains a stack create case.
 func VerifyHostedLogBucket(ctx context.Context, cfg aws.Config, bucket, prefix string) error {
-	store := &s3LogStore{bucket: bucket, prefix: prefix, client: s3.NewFromConfig(cfg, func(o *s3.Options) {
+	ctx, cancel := factoryAWSOperationContext(ctx)
+	defer cancel()
+	if err := validateFactoryS3Bucket(bucket); err != nil {
+		return err
+	}
+	normalizedPrefix, err := normalizeFactoryS3Prefix(prefix, DefaultLogPrefix)
+	if err != nil {
+		return fmt.Errorf("invalid logs prefix %q: %v", prefix, err)
+	}
+	store := &s3LogStore{bucket: bucket, prefix: normalizedPrefix, client: s3.NewFromConfig(cfg, func(o *s3.Options) {
 		if cfg.BaseEndpoint != nil && *cfg.BaseEndpoint != "" {
 			o.UsePathStyle = true
 		}
@@ -79,11 +97,30 @@ type s3LogStore struct {
 	client *s3.Client
 }
 
-func (m *s3LogStore) key(k string) string {
-	if m.prefix == "" {
-		return k
+func (m *s3LogStore) keyChecked(k string) (string, error) {
+	if err := validateFactoryS3Bucket(m.bucket); err != nil {
+		return "", err
 	}
-	return strings.TrimSuffix(m.prefix, "/") + "/" + k
+	prefix := ""
+	var err error
+	if m.prefix != "" {
+		prefix, err = normalizeFactoryS3Prefix(m.prefix, "")
+		if err != nil {
+			return "", fmt.Errorf("invalid logs prefix %q: %v", m.prefix, err)
+		}
+	}
+	key, err := joinFactoryS3Key(prefix, k)
+	if err != nil {
+		return "", fmt.Errorf("invalid kept-log key %q: %v", k, err)
+	}
+	return key, nil
+}
+
+// key retains the small test/helper seam. Production paths use keyChecked so
+// an unsafe key is returned as an error instead of reaching S3.
+func (m *s3LogStore) key(k string) string {
+	key, _ := m.keyChecked(k)
+	return key
 }
 
 // logLocationObjectStore is implemented by stores that can read the exact
@@ -94,24 +131,75 @@ type logLocationObjectStore interface {
 }
 
 func (m *s3LogStore) fetch(ctx context.Context, k string) (string, bool, error) {
-	return m.fetchKey(ctx, m.key(k))
-}
-
-// fetchLocation reads an s3://bucket/key URI without adding the configured
-// prefix a second time. It refuses a location in another bucket rather than
-// silently reading a different object.
-func (m *s3LogStore) fetchLocation(ctx context.Context, location string) (string, bool, error) {
-	if !strings.HasPrefix(location, "s3://") {
-		return "", false, fmt.Errorf("the attempt log location %q is not an S3 URI", location)
-	}
-	bucket, key, found := strings.Cut(strings.TrimPrefix(location, "s3://"), "/")
-	if !found || bucket == "" || key == "" || bucket != m.bucket {
-		return "", false, fmt.Errorf("the attempt log location %q is outside bucket %s", location, m.bucket)
+	key, err := m.keyChecked(k)
+	if err != nil {
+		return "", false, err
 	}
 	return m.fetchKey(ctx, key)
 }
 
+// locationKey validates an exact runtime log location against this store's
+// bucket and configured prefix. It returns the key without adding the prefix a
+// second time. Dot segments are refused rather than interpreted by a caller.
+func (m *s3LogStore) locationKey(location string) (string, error) {
+	return factoryLocationKey(location, m.bucket, m.prefix)
+}
+
+func (m *s3LogStore) validateLocation(location string) error {
+	_, err := m.locationKey(location)
+	return err
+}
+
+// fetchLocation reads an s3://bucket/key URI without adding the configured
+// prefix a second time. It refuses a location in another bucket or outside the
+// configured prefix rather than silently reading a different object.
+func (m *s3LogStore) fetchLocation(ctx context.Context, location string) (string, bool, error) {
+	key, err := m.locationKey(location)
+	if err != nil {
+		return "", false, err
+	}
+	return m.fetchKey(ctx, key)
+}
+
+// attemptObjectMetadata is the optional HeadObject evidence available from an
+// object store. ETag and VersionId are returned when S3 supplies them; the
+// completion contract does not require either field to be present.
+type attemptObjectMetadata struct {
+	ETag      string
+	VersionID string
+}
+
+// attemptObjectHeadStore is implemented by stores that can verify an exact
+// object before a workspace pointer is promoted. The location has already
+// been validated against the workspace destination by the attempt store.
+type attemptObjectHeadStore interface {
+	headLocation(context.Context, string) (attemptObjectMetadata, bool, error)
+}
+
+func (m *s3LogStore) headLocation(ctx context.Context, location string) (attemptObjectMetadata, bool, error) {
+	bucket, key, err := parseFactoryS3URI(location)
+	if err != nil {
+		return attemptObjectMetadata{}, false, err
+	}
+	out, err := m.client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(bucket), Key: aws.String(key),
+	})
+	if err != nil {
+		if isS3Missing(err) {
+			return attemptObjectMetadata{}, false, nil
+		}
+		return attemptObjectMetadata{}, false, fmt.Errorf("reading the staged object %s from bucket %s: %v", key, bucket, err)
+	}
+	if out == nil {
+		return attemptObjectMetadata{}, false, fmt.Errorf("reading the staged object %s from bucket %s returned no response", key, bucket)
+	}
+	return attemptObjectMetadata{ETag: aws.ToString(out.ETag), VersionID: aws.ToString(out.VersionId)}, true, nil
+}
+
 func (m *s3LogStore) fetchKey(ctx context.Context, key string) (string, bool, error) {
+	if err := validateFactoryS3Key(key); err != nil {
+		return "", false, fmt.Errorf("invalid kept-log key %q: %v", key, err)
+	}
 	out, err := m.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(m.bucket),
 		Key:    aws.String(key),
@@ -135,9 +223,13 @@ func (m *s3LogStore) fetchKey(ctx context.Context, key string) (string, bool, er
 }
 
 func (m *s3LogStore) put(ctx context.Context, k, body string) error {
-	_, err := m.client.PutObject(ctx, &s3.PutObjectInput{
+	key, err := m.keyChecked(k)
+	if err != nil {
+		return err
+	}
+	_, err = m.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: aws.String(m.bucket),
-		Key:    aws.String(m.key(k)),
+		Key:    aws.String(key),
 		Body:   strings.NewReader(body),
 	})
 	if err != nil {
@@ -147,9 +239,13 @@ func (m *s3LogStore) put(ctx context.Context, k, body string) error {
 }
 
 func (m *s3LogStore) delete(ctx context.Context, key string) error {
-	_, err := m.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+	fullKey, err := m.keyChecked(key)
+	if err != nil {
+		return err
+	}
+	_, err = m.client.DeleteObject(ctx, &s3.DeleteObjectInput{
 		Bucket: aws.String(m.bucket),
-		Key:    aws.String(m.key(key)),
+		Key:    aws.String(fullKey),
 	})
 	if err != nil {
 		return fmt.Errorf("removing the probe log %s from bucket %s: %v", key, m.bucket, err)
@@ -158,11 +254,18 @@ func (m *s3LogStore) delete(ctx context.Context, key string) error {
 }
 
 func (m *s3LogStore) deletePrefix(ctx context.Context, prefix string) error {
+	if err := validateFactoryS3Bucket(m.bucket); err != nil {
+		return err
+	}
+	fullPrefix, err := joinFactoryS3Prefix(m.prefix, prefix)
+	if err != nil {
+		return err
+	}
 	var cont *string
 	for {
 		out, err := m.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
 			Bucket:            aws.String(m.bucket),
-			Prefix:            aws.String(m.key(prefix)),
+			Prefix:            aws.String(fullPrefix),
 			ContinuationToken: cont,
 		})
 		if err != nil {
@@ -182,6 +285,12 @@ func (m *s3LogStore) deletePrefix(ctx context.Context, prefix string) error {
 		}
 		cont = out.NextContinuationToken
 	}
+}
+
+func (m *s3LogStore) deleteProbeBestEffort(ctx context.Context, key string) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), factoryAWSOperationTimeout)
+	defer cancel()
+	_ = m.delete(cleanupCtx, key)
 }
 
 // verify asks the bucket, at startup, whether the run can work it: read,
@@ -206,10 +315,10 @@ func (m *s3LogStore) verify(ctx context.Context) error {
 		return fmt.Errorf("the logs bucket %q cannot be worked from this machine: check the run's AWS credentials and its route to S3, or fix state.logs-bucket in factory.yaml: %v", m.bucket, err)
 	}
 	if _, ok, err := m.fetch(ctx, probeKey); err != nil {
-		_ = m.delete(context.Background(), probeKey)
+		m.deleteProbeBestEffort(ctx, probeKey)
 		return fmt.Errorf("reading the logs probe: %v", err)
 	} else if !ok {
-		_ = m.delete(context.Background(), probeKey)
+		m.deleteProbeBestEffort(ctx, probeKey)
 		return fmt.Errorf("reading the logs probe: the object was not visible after writing")
 	}
 	if err := m.delete(ctx, probeKey); err != nil {

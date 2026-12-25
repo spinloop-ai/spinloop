@@ -82,6 +82,17 @@ var defaultS3Client = func(ctx context.Context) (*s3.Client, error) {
 	return s3.NewFromConfig(cfg), nil
 }
 
+// defaultS3ClientWithRegion pins both the credential chain and the client
+// region. It is separate from defaultS3Client so existing test and caller
+// seams retain their original signature.
+var defaultS3ClientWithRegion = func(ctx context.Context, region string) (*s3.Client, error) {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
+	if err != nil {
+		return nil, fmt.Errorf("resolving the AWS configuration for the workspace store: %v", err)
+	}
+	return s3.NewFromConfig(cfg), nil
+}
+
 // staticS3Client builds the offline client the presign tests sign with:
 // static credentials, no network, a real signer.
 func staticS3Client(region string) *s3.Client {
@@ -244,6 +255,14 @@ func isMissingObject(err error) bool {
 	return isNotFound(err)
 }
 
+// isNoSuchBucket distinguishes an explicitly missing bucket from an absent
+// object. HeadObject can return the same 404 status for both, so callers must
+// not collapse this case into an empty-workspace answer.
+func isNoSuchBucket(err error) bool {
+	var api smithy.APIError
+	return errors.As(err, &api) && api.ErrorCode() == "NoSuchBucket"
+}
+
 // isForbidden says whether an S3 error is the identity not being allowed
 // — the answer that names which permission to go and ask for.
 func isForbidden(err error) bool {
@@ -290,72 +309,131 @@ func (s *S3Store) VerifyAccess(ctx context.Context) error {
 		}
 		return MaskURLsErr(fmt.Errorf("reaching the workspace bucket %q: %w", s.Bucket, err))
 	}
-	// A read of a key that is not there is the pass: it proves the
-	// bucket is reachable and GetObject is granted. A refusal answers
-	// otherwise, and no other answer passes.
-	if _, err := client.HeadObject(ctx, &s3.HeadObjectInput{
-		Bucket: aws.String(s.Bucket), Key: aws.String(s.accessProbeKey()),
-	}); err != nil && !isNotFound(err) {
-		if isForbidden(err) {
-			return fmt.Errorf("the workspace bucket %q refuses reads: the factory's identity needs s3:GetObject on arn:aws:s3:::%s/%s/*", s.Bucket, s.Bucket, s.Prefix)
-		}
-		return MaskURLsErr(fmt.Errorf("probing reads of the workspace bucket %q: %w", s.Bucket, err))
+	return verifyObjectAccess(ctx, client, s.Bucket, s.Prefix, "the factory's identity")
+}
+
+// verifyObjectAccess proves both sides of workspace use without treating a
+// missing probe object as a missing bucket. HeadObject may return 404 for an
+// absent object; PutObject must then succeed. An explicit NoSuchBucket remains
+// a missing-bucket error, while 403 remains an access refusal. The empty probe
+// is outside items/ and cleanup is best-effort because delete is not otherwise
+// required by a workspace identity.
+func verifyObjectAccess(ctx context.Context, client *s3.Client, bucket, prefix, identity string) error {
+	if prefix == "" {
+		prefix = DefaultPrefix
+	}
+	key := prefix + "/.access-probe"
+	_, err := client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(bucket), Key: aws.String(key),
+	})
+	switch {
+	case err == nil:
+	case isNoSuchBucket(err):
+		return missingBucketError(bucket)
+	case isForbidden(err):
+		return fmt.Errorf("the workspace bucket %q refuses reads: %s needs s3:GetObject on arn:aws:s3:::%s/%s/*", bucket, identity, bucket, prefix)
+	case isNotFound(err):
+		// An absent probe object is the expected first-run answer.
+	default:
+		return MaskURLsErr(fmt.Errorf("probing reads of the workspace bucket %q: %w", bucket, err))
 	}
 	if _, err := client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: aws.String(s.Bucket), Key: aws.String(s.accessProbeKey()), Body: bytes.NewReader(nil),
+		Bucket: aws.String(bucket), Key: aws.String(key), Body: bytes.NewReader(nil),
 	}); err != nil {
-		if isForbidden(err) {
-			return fmt.Errorf("the workspace bucket %q refuses writes: the factory's identity needs s3:PutObject on arn:aws:s3:::%s/%s/*", s.Bucket, s.Bucket, s.Prefix)
+		switch {
+		case isNoSuchBucket(err) || isNotFound(err):
+			return missingBucketError(bucket)
+		case isForbidden(err):
+			return fmt.Errorf("the workspace bucket %q refuses writes: %s needs s3:PutObject on arn:aws:s3:::%s/%s/*", bucket, identity, bucket, prefix)
+		default:
+			return MaskURLsErr(fmt.Errorf("probing writes of the workspace bucket %q: %w", bucket, err))
 		}
-		return MaskURLsErr(fmt.Errorf("probing writes of the workspace bucket %q: %w", s.Bucket, err))
 	}
-	// The cleanup is best-effort by rule, not by taste: working items
-	// never delete, so the probe must not ask for s3:DeleteObject it
-	// would never otherwise need. A key left behind is empty, outside
-	// items/, overwritten by the next probe — harmless.
 	_, _ = client.DeleteObject(ctx, &s3.DeleteObjectInput{
-		Bucket: aws.String(s.Bucket), Key: aws.String(s.accessProbeKey()),
+		Bucket: aws.String(bucket), Key: aws.String(key),
 	})
 	return nil
+}
+
+func missingBucketError(bucket string) error {
+	return fmt.Errorf("the workspace bucket %q does not exist — create it, or set workspace.create-if-not-exists: true to have the deploy create it", bucket)
 }
 
 // EnsureBucket is the deploy's guarantee, and the only place in spinloop
 // that creates a bucket: the deploy checks the named one stands, making
 // it stand where create says so and refusing where it does not — the
-// default, so a bucket appears only where an operator asked. A bucket
-// that will not be inspected (403) but could exist passes: the deploy
-// raises no scene over a policy that merely stays quiet, and the first
-// real read or write will speak plainly if the bucket is truly absent.
-// It reports whether it created.
+// default, so a bucket appears only where an operator asked. A HeadBucket
+// 403 is unverifiable, not proof of absence: object-level read/write probes
+// must establish that the bucket is usable before deployment proceeds. It
+// reports whether it created.
 func EnsureBucket(ctx context.Context, bucket string, create bool) (bool, error) {
-	client, err := defaultS3Client(ctx)
+	return EnsureBucketWithRegion(ctx, bucket, create, "")
+}
+
+// EnsureBucketWithRegion is EnsureBucket with an explicitly pinned AWS region.
+// It retains the original default-prefix behaviour for existing callers.
+func EnsureBucketWithRegion(ctx context.Context, bucket string, create bool, region string) (bool, error) {
+	return EnsureBucketWithRegionAndPrefix(ctx, bucket, DefaultPrefix, create, region)
+}
+
+// EnsureBucketWithRegionAndPrefix is EnsureBucketWithRegion for one canonical
+// workspace prefix. The prefix is used by the object-level checks after a
+// HeadBucket refusal and after creation; CreateBucket itself is bucket-scoped.
+func EnsureBucketWithRegionAndPrefix(ctx context.Context, bucket, prefix string, create bool, region string) (bool, error) {
+	if prefix == "" {
+		prefix = DefaultPrefix
+	}
+	var client *s3.Client
+	var err error
+	if region == "" {
+		client, err = defaultS3Client(ctx)
+	} else {
+		client, err = defaultS3ClientWithRegion(ctx, region)
+	}
 	if err != nil {
 		return false, err
 	}
 	_, err = client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucket)})
+	inspectionRefused := isForbidden(err)
 	switch {
 	case err == nil:
 		return false, nil
-	case isForbidden(err):
+	case inspectionRefused:
+		// Do not create or even infer a missing bucket from this response.
+		// Object operations can still prove that an object-scoped identity can
+		// use the destination, and any refusal is actionable before secrets or
+		// runtime resources are provisioned.
+		if err := verifyObjectAccess(ctx, client, bucket, prefix, "the identity"); err != nil {
+			return false, err
+		}
 		return false, nil
 	case !isNotFound(err):
 		return false, MaskURLsErr(fmt.Errorf("reaching the workspace bucket %q: %w", bucket, err))
 	}
 	if !create {
-		return false, fmt.Errorf("the workspace bucket %q does not exist — create it, or set workspace.create-if-not-exists: true to have the deploy create it", bucket)
+		return false, missingBucketError(bucket)
 	}
-	region := client.Options().Region
-	if region == "" {
-		region = "us-east-1"
+	createRegion := client.Options().Region
+	if createRegion == "" {
+		createRegion = region
+	}
+	if createRegion == "" {
+		createRegion = "us-east-1"
 	}
 	in := &s3.CreateBucketInput{Bucket: aws.String(bucket)}
-	if region != "us-east-1" {
+	if createRegion != "us-east-1" {
 		in.CreateBucketConfiguration = &types.CreateBucketConfiguration{
-			LocationConstraint: types.BucketLocationConstraint(region),
+			LocationConstraint: types.BucketLocationConstraint(createRegion),
 		}
 	}
 	if _, err := client.CreateBucket(ctx, in); err != nil {
-		return false, MaskURLsErr(fmt.Errorf("creating the workspace bucket %q in %s: the identity deploying needs s3:CreateBucket, or create the bucket and unset workspace.create-if-not-exists — %v", bucket, region, err))
+		return false, MaskURLsErr(fmt.Errorf("creating the workspace bucket %q in %s: the identity deploying needs s3:CreateBucket, or create the bucket and unset workspace.create-if-not-exists — %v", bucket, createRegion, err))
+	}
+	// Creation proves the bucket now exists, but not that this identity can
+	// use its objects. Validate that boundary too, before the caller creates
+	// secrets or asks AgentCore to provision a runtime.
+	if err := verifyObjectAccess(ctx, client, bucket, prefix, "the identity"); err != nil {
+		return true, err
 	}
 	return true, nil
 }

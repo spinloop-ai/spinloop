@@ -16,7 +16,7 @@ import (
 // hostedPathsServed is the complete authenticated hosted surface. It mirrors
 // the foreground work-list operations, but all mutations use durable state.
 var hostedPathsServed = []string{
-	"/v1/items", "/v1/items/{id}", "/v1/items/{id}/log", "/v1/items/{id}/abort", "/v1/items/{id}/retry", "/v1/items/{id}/priority", "/v1/attempts/{attemptID}/completion", "/v1/attempts/{attemptID}/heartbeat", "/health",
+	"/v1/items", "/v1/items/{id}", "/v1/items/{id}/log", "/v1/items/{id}/abort", "/v1/items/{id}/retry", "/v1/items/{id}/priority", "/v1/attempts/{attemptID}/completion", "/v1/attempts/{attemptID}/heartbeat", "/v1/attempts/{attemptID}/start", "/health",
 }
 
 // HostedHandler is the stateless factory API. It has no WorkList, run loop,
@@ -34,6 +34,7 @@ type HostedHandler struct {
 	attemptStateFactory hostedStateFactory
 	stateMu             sync.Mutex
 	attemptState        DurableState
+	attemptAuthState    DurableState
 }
 
 type hostedStateFactory func(context.Context) (DurableState, error)
@@ -99,6 +100,33 @@ func (h *HostedHandler) attemptStateForRequest(ctx context.Context) (DurableStat
 	if h.attemptState != nil {
 		return h.attemptState, nil
 	}
+	// Mutation handlers always use the fully configured state factory. The
+	// attemptStateFactory is reserved for read-only credential authentication;
+	// using it here would cache a state with no log object store.
+	factory := h.stateFactory
+	if factory == nil {
+		factory = h.attemptStateFactory
+	}
+	if factory == nil {
+		return nil, fmt.Errorf("the hosted factory state is not configured")
+	}
+	state, err := factory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	h.attemptState = state
+	return state, nil
+}
+
+func (h *HostedHandler) attemptCredentialStateForRequest(ctx context.Context) (DurableState, error) {
+	h.stateMu.Lock()
+	defer h.stateMu.Unlock()
+	if h.state != nil {
+		return h.state, nil
+	}
+	if h.attemptAuthState != nil {
+		return h.attemptAuthState, nil
+	}
 	factory := h.attemptStateFactory
 	if factory == nil {
 		factory = h.stateFactory
@@ -110,7 +138,7 @@ func (h *HostedHandler) attemptStateForRequest(ctx context.Context) (DurableStat
 	if err != nil {
 		return nil, err
 	}
-	h.attemptState = state
+	h.attemptAuthState = state
 	return state, nil
 }
 
@@ -150,6 +178,10 @@ func (h *HostedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		attemptID := attemptIDFromHeartbeatPath(r.URL.Path)
 		handler = h.handleAttemptHeartbeat(attemptID)
 		attemptRoute = true
+	case r.Method == http.MethodPost && attemptIDFromStartPath(r.URL.Path) != "":
+		attemptID := attemptIDFromStartPath(r.URL.Path)
+		handler = h.handleAttemptStart(attemptID)
+		attemptRoute = true
 	default:
 		id, action, ok := itemPath(r.URL.Path)
 		switch {
@@ -174,7 +206,14 @@ func (h *HostedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	rec := &statusRecorder{ResponseWriter: w}
 	if attemptRoute {
-		h.authenticateAttemptCompletion(handler)(rec, r)
+		// Attempt credentials are scoped credentials, not a replacement for the
+		// hosted handler's mandatory operator-token configuration. An empty
+		// configured token must refuse every route, including attempt actions.
+		if h.token == "" {
+			writeError(rec, http.StatusUnauthorized, fmt.Errorf("missing or invalid bearer token"))
+		} else {
+			h.authenticateAttemptCompletion(handler)(rec, r)
+		}
 	} else {
 		h.authenticate(handler)(rec, r)
 	}

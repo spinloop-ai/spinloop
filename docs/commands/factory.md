@@ -26,9 +26,13 @@ twice. An item that has ended is not run again on a restart.
 The `agentcore` backend is asynchronous. The factory records a durable attempt,
 its claim or lease and its dispatch intent before acknowledging admission. The
 custom runtime accepts the invocation and continues in the background while the
-factory waits for the attempt's durable completion. A clean interrupt cancels
-the local wait and writes an abort intent through the factory API; it does not
-claim that the remote agent has terminated, and late completion is fenced.
+factory waits for the attempt's durable completion. A clean interrupt or abort
+writes a durable abort and remote-stop intent before cancelling the local wait.
+If a remote session may be live, the factory calls `StopRuntimeSession` for the
+recorded session and retains the abort marker and admission fence until a
+successful stop response and the conditional durable confirmation commit.
+Recovery reattaches that pending stop without another invocation; a new late
+completion is fenced.
 
 While it works, it serves the [work list API](#the-work-list-api) on its own
 listener, the gateway's server pattern: an address and a token, and loopback
@@ -157,9 +161,12 @@ For bare, Docker and Fargate, a clean interrupt — Ctrl-C, `work abort` — put
 the item back in the backlog at its in-flight step; a restart finding a
 workflow item recorded `running` resumes it at its first step not done, noting
 the resumption in the item's log, rather than recording it failed. For
-`agentcore`, the interrupt or abort writes an abort intent and cancels the
-local wait; durable recovery resumes or fails the recorded attempt without a
-duplicate agent, and late completion cannot overwrite the aborted state.
+`agentcore`, the interrupt or abort writes a durable abort and remote-stop
+intent before cancelling the local wait. Ambiguous or live sessions are requested
+to stop with `StopRuntimeSession`; the abort marker and admission fence remain
+until a successful stop response and the conditional durable confirmation commit.
+Recovery reattaches a pending stop without invoking another agent, and a new late
+completion cannot overwrite the aborted state.
 
 The definitions are read once when the command starts and held for the run:
 an item naming a workflow workflows.yaml does not define fails the command
@@ -194,7 +201,8 @@ session ID it ran under — see [How an item runs](#how-an-item-runs)),
 Fargate, the recovery's own line records where a crashed run's left-running
 item is recorded failed — or, for a workflow item, resumed: `resumed at step
 <step>: <the interruption>`. For `agentcore`, the notes also carry the attempt
-ID and the durable completion or failure, with its S3 log location. A workflow
+ID and the durable completion or failure, with its S3 log location where one was
+written. A workflow
 item's notes name the step they are about: `step "<name>" running against
 <model>`, `step "<name>" done`, `step "<name>" failed: <why>`. The notes are
 best-effort: one that cannot be written is carried in the run's own log and
@@ -224,9 +232,10 @@ the item runs. For bare, Docker and Fargate, `log` is a static copy, not a live
 one: `work logs`/the work list API read the canonical copy beside the items
 file, which streams while the agent runs; `<dir>/log` is written once the agent
 ends, so the item's own directory carries everything about its launch on its
-own. For `agentcore`, the canonical transcript, result and log location are in
-S3, and the work-list log API reads those durable objects; any local `<dir>/log`
-is a static copy, not a live stream. The run's state-change notes go to the
+own. For `agentcore`, the canonical transcript and result, and any exact log
+location, are in S3; a failed attempt may have no object when its write failed.
+The work-list log API reads those durable objects; any local `<dir>/log` is a
+static copy, not a live stream. The run's state-change notes go to the
 canonical durable log always, and to `<dir>/log` too where it already stands,
 so the two stay in step. `work remove` takes `config/`, `log` and the local
 store's `workspace-store/` out with the item's kept output — `workspace/` and
@@ -255,9 +264,12 @@ runtime process ends. It resumes or fails the recorded attempt according to
 that record, without starting a second agent while the original attempt or its
 claim remains active. Completion is conditional on the attempt ID and current
 claim; a duplicate, stale or late completion cannot revive a removed item or
-overwrite an aborted or newer attempt. Abort reports use the same identity and
-claim checks, and a delayed dispatch for an attempt already running or
-completed cannot start a second agent.
+overwrite an aborted or newer attempt. Abort and removal are factory-owned item
+operations, not attempt API routes. For `agentcore`, a pending remote stop keeps
+the abort marker and admission fence until a successful `StopRuntimeSession`
+response for the recorded session and the conditional confirmation commit; a
+delayed dispatch for an attempt already running or completed cannot start a
+second agent.
 
 One factory per items file: a second one for the same file is refused,
 naming the holder.
@@ -266,9 +278,9 @@ Where the [state](#where-the-work-stands-the-state-section) is
 shared, none of these files exist: the backlog, the record, the abort
 asks, asynchronous attempt records and the single-writer contract stand in one
 namespace of a DynamoDB table, and the logs are mirrored to S3 as they are
-written. The custom runtime writes its transcript, result and log location to
-S3 and reports completion through the factory API; it never writes DynamoDB
-state directly.
+written. The custom runtime writes its transcript and result to S3, records an
+exact log location where one was written, and reports completion through the
+factory API; it never writes DynamoDB state directly.
 
 ## Where the work stands: the `state:` section
 
@@ -307,12 +319,15 @@ opened from any machine that can reach the table is the same backlog —
 its items, its records, its logs. The items-file path stays machine-local.
 For `agentcore`, this shared DynamoDB namespace is the durable attempt store:
 the factory commits the attempt identity, claim or lease and dispatch intent
-before acknowledging admission. The runtime receives the factory API address
-and an attempt-scoped credential at launch, and reports completion through
-`POST /v1/attempts/{attemptID}/completion`. The API authenticates the caller,
-checks the attempt identity and active claim, and commits the result and log
-location in a conditional transaction. The runtime has no direct DynamoDB
-state-table access.
+before acknowledging admission. For credential delivery, the invocation payload
+carries the factory API address and only the deployment secret reference
+(`factoryApiSecretArn`), never a raw credential. The factory persists the attempt
+credential's hash and reference; the runtime reads
+the referenced secret and derives the raw attempt-scoped HMAC credential in
+memory for `/start`, `/heartbeat` and `/completion`. The API authenticates the
+caller, checks the attempt identity and active claim, and commits the result and
+any durable evidence in a conditional transaction. The runtime has no direct
+DynamoDB state-table access.
 
 The logs stay files for the agent's launcher, under `scratch`; every
 state save mirrors to `s3://logs-bucket/logs-prefix/` the logs whose
@@ -321,8 +336,9 @@ where the local scratch never held the log, and appends pull the
 durable copy down before writing onto it — so a fresh host continues an
 item's log, notes and all, rather than replacing words it never saw.
 For bare, Docker and Fargate, without `logs-bucket` the logs live in scratch
-alone. The custom AgentCore runtime writes its transcript, result and durable
-log location to S3; the existing work-list log API exposes that output.
+alone. The custom AgentCore runtime writes its transcript and result to S3 and
+records a durable log location where one was written; the existing work-list log
+API exposes that output.
 
 The foreground factory creates nothing. The table — partition key `ns`, sort key
 `k`, both strings — and the bucket, with read-write grants for the
@@ -456,10 +472,12 @@ shows in that state, not `backlog`.
 | `GET /health` | That the factory is up. It touches no file and no work on purpose — it is how you tell the factory down from the fleet down. |
 | `GET /v1/items` | The work list: every item the file carries, in the file's order, each with its record — the item's fields, its `backlog`/`running`/`done`/`failed` state, the model it runs against, when it started and ended, and the reason a failed one failed. A workflow item's view also carries its `workflow`, the `step` it is on, and its `steps` — each one's name, state and times. An item with no record is `backlog`. |
 | `GET /v1/items/{id}/log` | The item's kept output, as it was kept — the agent's own, plus the run's `spinloop: `-prefixed state notes. An item that wrote none is answered as having none (`"log": null`), not as a fault. For `agentcore`, this includes the custom runtime's durable S3 transcript and result. |
-| `POST /v1/attempts/{attemptID}/completion` | The custom runtime's terminal attempt status, result and durable log location. The API authenticates an attempt-scoped credential and checks the attempt ID and active claim: a valid completion returns `202 Accepted`; a stale or replaced attempt returns `409` without changing state; an unknown attempt returns `404`. Repeating the same completion is idempotent. |
+| `POST /v1/attempts/{attemptID}/start` | Authenticated atomic execution claim using the attempt ID, claim, session ID and `Idempotency-Key`. The first eligible claim returns `202` with `started: true`; a retry with the same key while the original attempt remains active returns the original decision without another execution or lease/revision renewal. A different delivery, or a terminal, aborted, removed, expired or fenced attempt, returns `started: false` without workspace, agent, log or completion side effects or lease renewal; a terminal or fenced replay never authorizes another execution. Unknown attempts return `404`; invalid credentials `401`/`403`; mismatched identity `409`. |
+| `POST /v1/attempts/{attemptID}/heartbeat` | Authenticated current-claim lease renewal. A valid heartbeat returns `202 Accepted`; a stale claim returns `409`, and an unknown attempt returns `404`. It does not complete the attempt or change its invocation state. |
+| `POST /v1/attempts/{attemptID}/completion` | The custom runtime's terminal attempt status and result, with durable evidence. A new transition requires an active attempt and current claim and returns `202 Accepted`; a stale or replaced attempt returns `409` without changing state, and an unknown attempt returns `404`. An identical retry of an already recorded completion returns the recorded success only while no abort, removal or replacement fence has since committed and no newer dispatch attempt owns the item; otherwise it is refused. A new completion after abort or removal is refused. Successful completion evidence includes the exact final log and immutable staged workspace locations; a failed completion may omit those objects when their writes failed. |
 | `POST /v1/items` | Add an item to the file and the backlog: the file's validation on its fields, and the file stays a valid items file after the write. An add naming a workflow is refused a `400`: workflow items enter through the items file — the add path carries plain items. |
 | `DELETE /v1/items/{id}` | Take an item out of the work list. Foreground removal takes the items file, its record and its kept output; hosted removal takes the durable item/record and S3 output and commits a removal fence. A removal fence prevents a late runtime completion from reviving the item. |
-| `POST /v1/items/{id}/abort` | Stop a running item and put it back in the backlog where the run admits it again on a later pass. Bare, Docker and Fargate use the polite signal, grace and hard end. `agentcore` writes an abort intent through the factory API, cancels the local wait and fences late completion without assuming the remote agent has stopped. |
+| `POST /v1/items/{id}/abort` | Stop a running item and put it back in the backlog where the run admits it again on a later pass. Bare, Docker and Fargate use the polite signal, grace and hard end. For `agentcore`, abort first commits the attempt/claim-scoped abort and remote-stop intent. If a remote session may be live, the factory calls `StopRuntimeSession` for the recorded session and retains the abort marker and admission fence until a successful stop response and the conditional durable confirmation commit. Recovery reattaches the pending stop without another invocation; claimed-but-never-invoked attempts need no remote stop. A new late completion remains fenced; an identical retry follows the completion idempotency rule. |
 | `POST /v1/items/{id}/retry` | Put a failed item back in the backlog: its record is removed, so the run admits it again on a later pass. A workflow item's record stands instead, its failed step pending again and the steps before it standing done — the retry resumes at the failed step. The items file is unchanged and the failed attempt's output stays until the new attempt writes over it. |
 | `POST /v1/items/{id}/priority` | Set the item's priority: the number the request carries, re-written into the items file with the run's view of every other item unchanged, and carried by the view too, so the loop's next admission pass reads the item at the rank the request set. |
 | Any other path or method | A `404` naming the paths the API serves. |
@@ -470,14 +488,15 @@ mutations return `202 Accepted` after the durable item/state change and its
 outbox record or removal fence commit; the response does not mean an agent has
 started or finished. Hosted removal changes DynamoDB and S3 durable state and
 does not delete machine-local files. The foreground listener keeps its existing
-`201`/`200` responses and `DELETE` behaviour. The custom runtime's attempt
-completion endpoint is the factory-API boundary for `agentcore` dispatch; it
-does not make hosted `agentcore` dispatch available, which remains Fargate-only.
+`201`/`200` responses and `DELETE` behaviour. The start, heartbeat and completion
+routes are the factory-API boundary for `agentcore` dispatch, not item-abort
+routes; they do not make hosted `agentcore` dispatch available, which remains
+Fargate-only.
 
 A transient completion API failure leaves the durable attempt available for the
-runtime or factory to retry. The runtime retries the same completion after a
-lost response without starting the agent again; recovery likewise does not
-duplicate an active attempt.
+runtime or factory to retry. The runtime retries the same body and idempotency
+key after a lost response, within an independent bounded deadline, without
+starting the agent again; recovery likewise does not duplicate an active attempt.
 
 The mutations refuse rather than force:
 
@@ -530,12 +549,14 @@ a caller presents *to the factory*. One machine can run the two with different
 values, and the API's token never reaches a node or an agent.
 
 For `agentcore`, the factory supplies the custom runtime with the factory API
-address and an attempt-scoped credential at launch. The credential is delivered
-by secret reference, not written into the project, deployment package, command
-arguments or output. The API rejects a credential for another attempt with
-`401` or `403` and changes no state. The runtime uses this credential only for
-its authenticated completion reports; it does not receive direct DynamoDB
-state-table access.
+address and only the deployment secret reference in `factoryApiSecretArn`; the
+raw attempt credential is not written into the project, deployment package,
+command arguments, invocation payload or output. The factory persists the
+attempt credential's hash and reference. The runtime reads the referenced
+secret and derives the raw attempt-scoped HMAC credential in memory for
+`/start`, `/heartbeat` and `/completion`. The API rejects a credential for
+another attempt with `401` or `403` and changes no state. The runtime does not
+receive direct DynamoDB state-table access.
 
 ## How an item runs
 
@@ -626,7 +647,11 @@ whole run — not per node, not per item:
 - **`agentcore`** — a spinloop-deployed Node.js 22 TypeScript Strands agent on
   AgentCore Runtime V2, with custom agent-loop and tool code. It uses the
   runtime ARN, region and deployment target recorded by `spinloop runtime
-  deploy`, not a managed harness ARN. It needs the project —
+  deploy`, not a managed harness ARN. For both `InvokeAgentRuntime` and
+  `StopRuntimeSession`, the recorded default target maps to AgentCore's
+  `DEFAULT` qualifier; a non-default recorded target is passed as the qualifier
+  only where supported and is otherwise refused explicitly. Dispatch and remote
+  stop must never silently use `DEFAULT` when the recorded target is different. It needs the project —
   `--dispatch-agentcore-project` or `dispatch-agentcore-project` in
   [`factory.yaml`](#factoryyaml-environment-and-lifecycle-scripts) — and the
   runtime name — `--dispatch-agentcore-runtime` or
@@ -634,23 +659,31 @@ whole run — not per node, not per item:
   `dispatch-agentcore-harness` and its flag are refused as unknown rather than
   aliased. `dispatch: agentcore` always selects this custom runtime; no managed
   compatibility path is retained. The project must already have a recorded
-  custom runtime deployment:
-  that record is checked before any item is admitted, and a missing deployment
-  stops the command, naming the project and the `runtime deploy` fix.
+  custom runtime deployment: that record is checked before any item is admitted,
+  and a missing deployment stops the command, naming the project and the
+  `runtime deploy` fix.
 
   Admission is durable and asynchronous. Before `InvokeAgentRuntime`, the
   factory commits a unique attempt ID, its claim or lease and the dispatch
   intent. The runtime's `/invocations` handler returns an acceptance response
-  immediately and starts the agent as a background task; the factory then waits
-  for the durable attempt record rather than the agent's final response. The
-  runtime writes the transcript, result and log location to S3 and calls
-  `POST /v1/attempts/{attemptID}/completion` with an attempt-scoped credential.
-  The factory API authenticates that credential, checks the attempt ID and
-  active claim, and commits completion to DynamoDB in a conditional
-  transaction. The runtime never writes DynamoDB state directly. Async-task
-  health tracking only drives the runtime's health protocol; it is not a
-  completion signal, and `after_invocation` does not mean the background agent
-  has finished.
+  immediately and starts a background task; before workspace or agent work that
+  task calls `POST /v1/attempts/{attemptID}/start` with the attempt, claim,
+  session and idempotency key, and executes only after `started: true`. A
+  different duplicate, or a terminal, aborted, removed, expired or fenced
+  delivery, performs no workspace, agent, log or completion side effects and does
+  not renew the lease; a same-key retry while the original attempt remains active
+  returns the original decision without another execution or lease/revision
+  renewal. A terminal or fenced replay never authorizes another execution. While
+  the agent runs it renews the claim through
+  `/heartbeat`. The runtime writes its transcript and result to S3, records an
+  exact log location where one was written, and calls
+  `POST /v1/attempts/{attemptID}/completion` with the attempt-scoped credential
+  derived from the secret reference. The factory API
+  authenticates that credential, checks the attempt ID and active claim, and
+  commits completion to DynamoDB in a conditional transaction. The runtime
+  never writes DynamoDB state directly. Async-task health tracking only drives
+  the runtime's health protocol; it is not a completion signal, and
+  `after_invocation` does not mean the background agent has finished.
 
   The custom runtime's model, gateway endpoint, instructions, workspace and
   per-invocation limits are configured explicitly through the custom runtime
@@ -664,10 +697,13 @@ whole run — not per node, not per item:
   The item's files use the S3 [workspace store](#the-workspace-store) through
   the runtime execution role's scoped S3 access. The store must be `s3` — the
   factory host's local store is out of the custom runtime's reach, and the
-  combination is refused at startup. Stopping an item writes an abort intent
-  through the factory, cancels the local wait and requests runtime cancellation
-  where supported; any late completion is fenced. It does not assume that the
-  remote agent has terminated.
+  combination is refused at startup. Stopping an item first commits the
+  attempt/claim-scoped abort and remote-stop intent, then cancels the local
+  wait. If a remote session may be live, the factory calls `StopRuntimeSession`
+  for the recorded session and retains the abort marker and admission fence
+  until a successful stop response and conditional durable confirmation commit.
+  Recovery reattaches a pending stop without another invocation; any late
+  completion is fenced. It does not assume that the remote agent has terminated.
 
 [`factory.yaml`](#factoryyaml-environment-and-lifecycle-scripts) can also
 name the backend, with `dispatch:` — useful for keeping the choice with
@@ -679,9 +715,12 @@ over the file's own fields.
 
 For bare, Docker and Fargate, stopping an item — an abort, or the run's own
 clean interrupt — stops it the same way: the polite signal first, then, where
-the grace runs out, the hard end. For `agentcore`, the stop and completion
-fencing described above applies instead; a local stop is not proof of remote
-termination. See [`images/agent/README.md`](https://github.com/spinloop-ai/spinloop/blob/main/images/agent/README.md)
+the grace runs out, the hard end. For `agentcore`, the durable remote-stop fence
+described above applies instead: no replacement is admitted until a successful
+response for the recorded session stop and its conditional confirmation commit.
+A local stop or an unconfirmed `StopRuntimeSession` response is not proof of
+remote termination.
+See [`images/agent/README.md`](https://github.com/spinloop-ai/spinloop/blob/main/images/agent/README.md)
 for what the official image carries.
 
 ## The workspace store
@@ -729,31 +768,48 @@ The store itself is one of two kinds:
   copies; the docker backend mounts the scratch into the container
   exactly as before and syncs from the host side — the container never
   sees the store.
-- **`s3`** — one snapshot per item at `<prefix>/items/<item-id>.tar.gz`
-  in the bucket you name, `prefix` defaulting to `workspaces`. The
-  snapshot skips `node_modules` and `.venv` by default (overridable with
-  `excludes`); `.git` rides along. The factory signs short-lived URLs where
-  a backend uses them; they are masked out of every log and error. The custom
-  AgentCore runtime instead uses its execution role's scoped S3 access for
-  workspace, transcript and result objects. The factory never creates the
-  bucket and proves it can work it at startup: a missing bucket, or a missing
-  `s3:GetObject` or `s3:PutObject` on `<prefix>/*`, refuses the run before an
-  item is admitted, naming the grant and its resources; a bucket that only
-  refuses *inspection* passes, so an identity scoped to objects alone runs
-  unchanged. Standing a missing bucket up is [`spinloop runtime
-  deploy`](runtime.md), and it does so only where the file says
-  `create-if-not-exists: true` — the default is false. Custom runtime
-  deployment validates the workspace before creating runtime resources.
+- **`s3`** — for bare, Docker and Fargate, legacy fixed-key snapshots remain at
+  `<prefix>/items/<item-id>.tar.gz`. For `agentcore`, durable item state carries
+  the current snapshot pointer, and the runtime writes only the immutable
+  `<prefix>/staging/<PathEscape(item)>/<PathEscape(attempt)>/<PathEscape(claim)>.tar.gz`
+  object. `prefix` defaults to `workspaces` and is normalized once for metadata,
+  object keys and IAM. The snapshot skips `node_modules` and `.venv` by default
+  (overridable with `excludes`); `.git` rides along. The factory signs
+  short-lived URLs where a backend uses them; they are masked out of every log
+  and error. The custom AgentCore runtime uses its execution role's scoped S3
+  access for workspace, transcript and result objects. The factory's conditional
+  completion transaction promotes the pointer and attempt outcome together; a
+  late staging object cannot replace newer work. The factory never creates the
+  bucket and proves it can work the relevant normalized prefixes at startup: a
+  missing bucket, or a missing `s3:GetObject` or `s3:PutObject`, refuses the run
+  before an item is admitted, naming the grant and its resources. A
+  `HeadBucket` 403 is not proof of absence and passes only when the object-level
+  probe succeeds; runtime deployment instead treats 403 as unverifiable and
+  requires object-level validation before runtime or secret resources. Standing a missing
+  bucket up is [`spinloop runtime deploy`](runtime.md), and it does so only where
+  the file says `create-if-not-exists: true` — the default is false.
+
+For `agentcore`, deployment metadata supplies omitted workspace and log
+destinations before the stores open. Only explicitly authored destinations are
+compared with that record: an omitted prefix inherits the recorded canonical
+prefix, and a conflicting authored destination is refused before resource
+access rather than silently overriding either side.
 
 Under `--dispatch agentcore` the agent runs in the custom Runtime V2
 environment, and the only store it can reach is `s3`. Its execution role has
-scoped access to the item's workspace and log objects; the custom agent owns
-the workspace contract, with mirror-in and sync-back following the same clean
-attempt rules as the other backends. A `local` store with that backend is
-refused at startup, naming `workspace.store` and the fix. The failure matrix
-is the same on the container and custom runtime backends: mirror failure fails
-the attempt before the agent runs; sync-back failure fails the step; a stopped
-or failing attempt stores nothing.
+scoped access to the current snapshot pointer, attempt staging objects and log
+objects; the custom agent owns the workspace contract. The runtime uploads only
+to the immutable staging key, and the factory validates the final transcript
+before conditionally promoting the pointer and committing the outcome. Successful
+completion requires the final transcript, exact log and staged workspace
+locations and that durable pointer commit. A failed completion may have no
+workspace or log object when the corresponding write failed, and is not
+successful recovery evidence. A `local` store with that backend is refused at
+startup, naming `workspace.store` and the fix. Mirror failure fails the attempt
+before the agent runs; sync-back failure fails the step. Failed, aborted or
+replaced attempts do not change the last good pointer, although an unreachable
+staging object may remain. Ambiguous staging or completion remains fenced for
+recovery.
 
 ```yaml
 # factory.yaml — durable state, logs and items' files for the custom runtime
@@ -770,7 +826,7 @@ workspace:
   store: s3
   bucket: my-fleet-workspaces
   create-if-not-exists: true  # optional, default false — only `runtime deploy` creates, never the factory
-  prefix: workspaces        # optional; items land under workspaces/items/<id>.tar.gz
+  prefix: workspaces        # optional; legacy items use workspaces/items/<id>.tar.gz, agentcore uses workspaces/staging/...
   excludes:                 # optional; replaces the node_modules/.venv defaults
     - node_modules
     - target
@@ -839,7 +895,8 @@ shutdown: |
   `logs-prefix` mirror the logs to S3 (with `dynamodb` only); `scratch` is the
   local log directory launchers write. The `agentcore` backend uses the shared
   DynamoDB namespace for durable attempt and completion state and S3 for its
-  transcript, result and log location; the runtime has no direct table access.
+  transcript, result and any exact log location; the runtime has no direct table
+  access.
   See [Where the work stands](#where-the-work-stands-the-state-section); every
   refusal names the field that fixes it.
 - **`harness`** — the harness the bare, Docker and Fargate backends use, the

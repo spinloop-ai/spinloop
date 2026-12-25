@@ -25,6 +25,26 @@ import (
 // already made — the whole-view rewrite behind an add, a priority change,
 // and a remove — so every implementation carries the same call, and the
 // lease's single writer is what keeps the rewrite safe, not the file.
+// AttemptAbortMarker identifies the exact abort request, not just its item.
+// TargetAttemptID and ClaimID are required for attempt-aware expiry stops;
+// ControlAttemptID and RequestedAt preserve the marker's generation identity.
+type AttemptAbortMarker struct {
+	ItemID           string
+	ControlAttemptID string
+	TargetAttemptID  string
+	ClaimID          string
+	RequestedAt      string
+}
+
+// AttemptAbortBacklog is implemented by durable backlogs that can preserve
+// marker identity across a stop and a later replacement request. Existing
+// Backlog implementations retain their legacy item-only contract.
+type AttemptAbortBacklog interface {
+	PendingAbortMarkers() ([]AttemptAbortMarker, error)
+	AskAbortMarker(AttemptAbortMarker) error
+	TakeAbortMarker(AttemptAbortMarker) error
+}
+
 type Backlog interface {
 	// Load reads the backlog in order, validating the way the run's
 	// re-read validates.
@@ -138,7 +158,7 @@ func OpenState(ctx context.Context, itemsPath string, hc FactoryConfig) (*Opened
 		}
 		return &OpenedState{Backlog: backlog, Store: store, Addr: itemsPath}, nil
 	}
-	return openDynamoState(ctx, itemsPath, cfg)
+	return openDynamoState(withAWSRegion(ctx, cfg.Region), itemsPath, cfg)
 }
 
 // sortItemsByPos orders rows by their position column, stable by id where

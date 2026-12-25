@@ -45,7 +45,7 @@ clean end, or the reason the attempt stored nothing.
 | Store | Where the files live | Needs |
 | --- | --- | --- |
 | `local` (the default) | `workspace-store/` beside the scratch, on the factory host | nothing |
-| `s3` | one snapshot per item at `<prefix>/items/<item-id>.tar.gz` in your bucket | a bucket, and AWS credentials on the factory host and, for `agentcore`, its runtime execution role (`AWS_REGION` pins the region the bucket lives in) |
+| `s3` | one current snapshot pointer per item; legacy snapshots use `<prefix>/items/<item-id>.tar.gz`, while `agentcore` stages at `<prefix>/staging/<PathEscape(item)>/<PathEscape(attempt)>/<PathEscape(claim)>.tar.gz` | a bucket, and AWS credentials on the factory host and, for `agentcore`, its runtime execution role (the recorded deployment region pins the bucket) |
 
 ```yaml
 # factory.yaml
@@ -57,6 +57,14 @@ workspace:
   excludes:                # optional; replaces the defaults
     - node_modules         # defaults: node_modules, .venv
 ```
+
+Workspace and log prefixes are normalized once and the same canonical values
+are used in deployment metadata, runtime environment, object keys and IAM. For
+`agentcore`, omitted prefixes inherit the recorded deployment values; only
+explicitly authored destinations are compared, and a conflict is refused before
+resource access. A separate logs bucket requires an existing DynamoDB state
+section with table and namespace; without it, factory startup refuses rather
+than silently using the workspace bucket.
 
 `local` is right when the factory host *is* where work happens — the bare
 and docker backends. `s3` is mandatory under
@@ -71,7 +79,11 @@ every step boundary becomes a restore point.
 
 The snapshot omits `node_modules` and `.venv` by default — installed
 trees are not state, and the next attempt installs what it needs — while
-`.git` rides along: a repository the work cloned *is* state.
+`.git` rides along: a repository the work cloned *is* state. Snapshots are
+untrusted input: absolute links and links containing `..` are refused, and the
+custom runtime rejects symbolic and hard links during extraction. Workspace
+reads and writes use real-path confinement so a link cannot escape the scratch
+directory.
 
 ## The bucket's permissions
 
@@ -80,9 +92,9 @@ own job:
 
 | Identity | Touches it | Needs |
 | --- | --- | --- |
-| `spinloop runtime deploy` | checks the bucket and workspace access; creates the bucket only where `create-if-not-exists: true` | the bucket/workspace checks, plus `s3:CreateBucket` to honour the option |
+| `spinloop runtime deploy` | checks the bucket and workspace access; a known missing bucket is created only where `create-if-not-exists: true`; a `HeadBucket` 403 is unverifiable and requires object-level validation before runtime or secret resources | the bucket/workspace checks, plus `s3:CreateBucket` to honour the option |
 | `spinloop factory` | reads and writes item snapshots and mirrors durable logs | `s3:GetObject` and `s3:PutObject` on the relevant prefixes |
-| the custom AgentCore runtime execution role | reads and writes workspace snapshots and writes transcript, result and log objects; calls the factory completion API | scoped S3 access to those objects and factory API access — no direct DynamoDB state-table permission |
+| the custom AgentCore runtime execution role | reads the current snapshot pointer and writes only attempt-specific staging and transcript, result and log objects; calls the factory start, heartbeat and completion APIs | prefix-scoped S3 read, staging/log `PutObject` and `ListBucket` access and factory API access — no canonical snapshot write or direct DynamoDB state-table permission |
 
 **Creation is the deploy's, alone.** The factory never creates a
 bucket; `create-if-not-exists` is its permission *alone*, and a
@@ -95,16 +107,19 @@ workspace before provisioning its resources.
 
 **The factory's check is the work item's, not more.** At startup —
 before admitting an item — it proves the bucket stands and that its
-identity can read and write the items' prefix: a missing bucket, a
+identity can read and write the items' prefix: a known missing bucket, a
 missing `s3:GetObject`, or a missing `s3:PutObject` each fail the
 startup naming the grant and the resources to grant it on. The probe's
 own write is a zero-byte key it removes immediately, and its cleanup
 tolerates a missing `s3:DeleteObject` — a scoped identity that can
 never delete anything still works the backlog, leaving at worst an
-empty key beside the items. Likewise a HeadBucket that answers "not
-yours to see" (403) passes: the object-level probe answers whether the
-identity can *work*, so an identity scoped to objects alone — the
-minimum policy above, nothing bucket-level at all — runs unchanged.
+empty key beside the items. A `HeadBucket` 403 is not proof of absence;
+for the factory it passes only when the object-level probe succeeds, so
+an identity scoped to objects alone — the minimum policy above, nothing
+bucket-level at all — runs unchanged. This is the factory's fallback, not
+a deployment validation rule: runtime deployment treats 403 as
+unverifiable and requires object-level validation, failing before runtime or
+secret resources if the workspace cannot be used.
 
 A minimum policy for a factory identity, no more than items need:
 
@@ -161,13 +176,22 @@ silently:
   never sees the store; the sync-back is the factory host's, run only
   after the container exits clean.
 - **agentcore** — the custom AgentCore Runtime V2 agent owns the workspace
-  contract. Its execution role has scoped S3 access to the item snapshot and
-  to transcript, result and log objects, and the runtime reports completion
-  through the authenticated factory API. The runtime has no direct DynamoDB
-  state-table access. Mirror-in and sync-back follow the same clean-attempt
-  rules as the other backends: a failed, aborted or interrupted attempt stores
-  nothing, and a sync failure fails the step rather than losing the last good
-  snapshot. There is no managed harness prompt or invocation flow.
+  contract. The factory's start decision supplies the current snapshot pointer;
+  legacy fixed-key snapshots remain readable when no pointer exists. The runtime
+  writes a staged intent before the first upload; after a known successful
+  upload it writes a post-upload staged intent and then the final `succeeded`
+  transcript with the exact attempt/claim, `logLocation` and `workspaceLocation`.
+  It uploads only to an immutable attempt/claim staging key and reports completion
+  through the authenticated factory API. `workspaceCommitted: true` is not proof
+  of promotion: the factory validates the transcript and exact locations, then
+  promotes the pointer and commits the attempt outcome in one conditional
+  transaction. Successful recovery requires both the final transcript and that
+  durable pointer commit. A failed completion may have no workspace or log object
+  when the corresponding write failed, and is not successful evidence. A failed,
+  aborted or replaced attempt can leave an unreachable staging object, but cannot
+  overwrite the last good snapshot; ambiguous staging or completion remains
+  fenced for recovery. The runtime has no direct DynamoDB state-table access and
+  no managed harness prompt or invocation flow.
 
 Where a backend uses presigned URLs, they are credentials while they live:
 they are masked out of every log line and error message.
@@ -185,7 +209,8 @@ good snapshot:
 | the bucket is missing when the factory starts | the run refuses, pointing at `runtime deploy` and `create-if-not-exists` |
 | mirror-in cannot read the store | the attempt fails *before the agent runs* — `workspace mirror-in failed` |
 | sync-back cannot write the store | the work is not durable, so the step did not succeed — `workspace sync-back failed` |
-| the attempt fails, aborts or is stopped | nothing syncs; the retry mirrors clean |
+| the attempt fails, aborts or is stopped | the canonical store keeps the last good snapshot and the retry mirrors clean; `agentcore` may leave an unreachable staging object |
+| agentcore staging or completion is ambiguous | the attempt remains fenced for recovery; an old staging object cannot replace the current pointer |
 | agentcore + `store: local` | refused at startup, naming `workspace.store` and `workspace.bucket` |
 
 A step that failed only on a sync-back is the interesting one: the agent

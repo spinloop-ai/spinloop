@@ -13,8 +13,8 @@ func testRuntimeOptions(project string) DeployOptions {
 	return DeployOptions{
 		Project: project, Name: "strands", Model: "qwen3.6-27b",
 		GatewayURL:          "https://gw.example/v1",
-		GatewaySecretArn:    "arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop-runtime-strands-gateway",
-		FactoryAPISecretArn: "arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop-runtime-strands-factory-api",
+		GatewaySecretArn:    "arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/gateway-abc123",
+		FactoryAPISecretArn: "arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123",
 		FactoryAPIURL:       "https://factory.example", Region: "us-east-1",
 		Instructions: "Be concise.",
 		Workspace: WorkspaceConfig{
@@ -122,14 +122,39 @@ func TestRuntimePolicy_IsScopedAndHasNoDynamoDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	for _, want := range []string{"s3:GetObject", "s3:PutObject", "secretsmanager:GetSecretValue", opts.GatewaySecretArn} {
+	for _, want := range []string{"s3:GetObject", "s3:PutObject", "s3:ListBucket", "SpinloopWorkspaceList", "SpinloopLogsList", "s3:prefix", "secretsmanager:GetSecretValue", opts.GatewaySecretArn} {
 		if !strings.Contains(text, want) {
 			t.Errorf("policy missing %q: %s", want, text)
 		}
 	}
-	for _, forbidden := range []string{"dynamodb", "DynamoDB", "s3:*", "s3:DeleteObject", "s3:ListBucket", "\"Action\": \"*\""} {
+	for _, forbidden := range []string{"dynamodb", "DynamoDB", "s3:*", "s3:DeleteObject", "\"Action\": \"*\""} {
 		if strings.Contains(text, forbidden) {
 			t.Errorf("policy contains an unscoped or state-table permission %q: %s", forbidden, text)
+		}
+	}
+	var policy PolicyDocument
+	if err := json.Unmarshal(data, &policy); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range policy.Statement {
+		for _, action := range statement.Action {
+			if action != "s3:ListBucket" {
+				continue
+			}
+			condition, ok := statement.Condition["StringLike"].(map[string]any)
+			if !ok {
+				t.Errorf("ListBucket statement %s has no prefix condition: %+v", statement.Sid, statement)
+				continue
+			}
+			prefixes, ok := condition["s3:prefix"].([]any)
+			if !ok || len(prefixes) != 1 {
+				t.Errorf("ListBucket statement %s is not prefix-scoped: %+v", statement.Sid, statement)
+				continue
+			}
+			prefix, ok := prefixes[0].(string)
+			if !ok || !strings.HasSuffix(prefix, "/*") {
+				t.Errorf("ListBucket statement %s is not prefix-scoped: %+v", statement.Sid, statement)
+			}
 		}
 	}
 }
@@ -162,9 +187,14 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	invocation, err := os.ReadFile(filepath.Join(dir, "invocation.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	generatedContract := string(completion) + string(invocation)
 	for _, want := range []string{"idempotency-key", "factoryApiSecretArn", "GetSecretValueCommand", "PutObjectCommand", "s3://", "workspaceCommitted", "240_000", "clearFactoryApiCredential"} {
-		if !strings.Contains(string(completion), want) {
-			t.Errorf("completion.ts missing %q", want)
+		if !strings.Contains(generatedContract, want) {
+			t.Errorf("generated completion contract missing %q", want)
 		}
 	}
 	if strings.Contains(string(completion), "DynamoDBClient") {
@@ -325,6 +355,145 @@ func TestResolveRegion_PrefersExplicitEnvironmentAndTarget(t *testing.T) {
 	}
 	if got, err := ResolveRegion(project, ""); err != nil || got != "ap-southeast-2" {
 		t.Fatalf("target region = %q, %v", got, err)
+	}
+}
+
+func TestResolveDeploymentTarget(t *testing.T) {
+	project := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(project, "agentcore"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_REGION", "")
+	t.Setenv("AWS_DEFAULT_REGION", "")
+	targets := `[{"name":"prod","region":"eu-west-1","account":"123456789012"},{"name":"staging","region":"us-west-2"}]`
+	if err := os.WriteFile(filepath.Join(project, "agentcore", "aws-targets.json"), []byte(targets), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveDeploymentTarget(project, "", ""); err == nil {
+		t.Fatal("multiple targets without a default were accepted")
+	}
+	got, err := ResolveDeploymentTarget(project, "prod", "")
+	if err != nil || got.Name != "prod" || got.Region != "eu-west-1" || got.Account != "123456789012" {
+		t.Fatalf("named target = %+v, %v", got, err)
+	}
+	if _, err := ResolveDeploymentTarget(project, "prod", "us-east-1"); err == nil {
+		t.Fatal("a region conflicting with the named target was accepted")
+	}
+	got, err = ResolveDeploymentTarget(project, "", "us-west-2")
+	if err != nil || got.Name != "staging" || got.Region != "us-west-2" {
+		t.Fatalf("region-selected target = %+v, %v", got, err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "agentcore", "aws-targets.json"), []byte(`[{"name":"prod","region":"eu-west-1"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = ResolveDeploymentTarget(project, "", "")
+	if err != nil || got.Name != "prod" || got.Region != "eu-west-1" {
+		t.Fatalf("sole target = %+v, %v", got, err)
+	}
+}
+
+func TestResolveDeploymentTargetAmbientRegionDoesNotOverrideTarget(t *testing.T) {
+	project := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(project, "agentcore"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_REGION", "us-west-2")
+	t.Setenv("AWS_DEFAULT_REGION", "")
+	mustWriteRuntimeTargets(t, project, `[{"name":"prod","region":"eu-west-1","account":"123456789012"}]`)
+	got, err := ResolveDeploymentTarget(project, "prod", "")
+	if err != nil || got.Region != "eu-west-1" {
+		t.Fatalf("ambient region overrode named target: %+v, %v", got, err)
+	}
+	mustWriteRuntimeTargets(t, project, `[{"name":"default","region":"us-east-1"},{"name":"other","region":"us-west-2"}]`)
+	got, err = ResolveDeploymentTarget(project, "", "")
+	if err != nil || got.Name != "default" || got.Region != "us-east-1" {
+		t.Fatalf("ambient region overrode default target: %+v, %v", got, err)
+	}
+	mustWriteRuntimeTargets(t, project, `[{"name":"prod","region":"eu-west-1","account":"bad"},{"name":"prod","region":"eu-west-1"}]`)
+	if _, err := ResolveDeploymentTarget(project, "", ""); err == nil {
+		t.Fatal("duplicate or malformed targets were accepted")
+	}
+}
+
+func mustWriteRuntimeTargets(t *testing.T, project, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(project, "agentcore", "aws-targets.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSecretARNMatches(t *testing.T) {
+	const raw = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:spinloop-runtime-factory-api"
+	for _, tc := range []struct {
+		region, account string
+		want            bool
+	}{
+		{"eu-west-1", "123456789012", true},
+		{"us-east-1", "", false},
+		{"eu-west-1", "210987654321", false},
+	} {
+		got, err := SecretARNMatches(raw, tc.region, tc.account)
+		if err != nil || got != tc.want {
+			t.Errorf("SecretARNMatches(%q, %q) = %v, %v; want %v", tc.region, tc.account, got, err, tc.want)
+		}
+	}
+	if _, err := SecretARNMatches("not-an-arn", "eu-west-1", ""); err == nil {
+		t.Fatal("a malformed credential ARN was accepted")
+	}
+	if _, err := SecretARNMatches("arn:aws:s3:::bucket", "eu-west-1", ""); err == nil {
+		t.Fatal("a non-Secrets Manager ARN was accepted")
+	}
+}
+
+func TestSecretARNMatchesRejectsMalformedPartition(t *testing.T) {
+	raw := "arn::secretsmanager:eu-west-1:123456789012:secret:spinloop-runtime-factory-api"
+	got, err := SecretARNMatches(raw, "", "")
+	if err == nil || got {
+		t.Fatalf("SecretARNMatches accepted an ARN with an empty partition: got %v, %v", got, err)
+	}
+}
+
+func TestValidateSecretARNRejectsMalformedIdentityAndEmptySuffix(t *testing.T) {
+	const (
+		region   = "eu-west-1"
+		account  = "123456789012"
+		expected = "secret:spinloop/runtime/strands/factory-api"
+	)
+	for _, raw := range []string{
+		"arn::secretsmanager:eu-west-1:123456789012:" + expected + "-abc123",
+		"arn:aws:secretsmanager::123456789012:" + expected + "-abc123",
+		"arn:aws:secretsmanager:eu-west-1::" + expected + "-abc123",
+		"arn:aws:secretsmanager:eu-west-1:123456789012:" + expected + "-",
+		"arn:aws:secretsmanager:eu-west-1:123456789012:" + expected,
+		"arn:aws-us-iso:secretsmanager:eu-west-1:123456789012:" + expected + "-abc123",
+		"arn:aws:secretsmanager:eu-west-1:1:" + expected + "-abc123",
+		"arn:aws:secretsmanager:not-a-region:123456789012:" + expected + "-abc123",
+		"arn:aws:secretsmanager:us-gov-west-1:123456789012:" + expected + "-abc123",
+		"arn:aws:secretsmanager:eu-west-1:123456789012:" + expected + "-../bad",
+	} {
+		if err := ValidateSecretARN(raw, "", "", "strands", "factory-api"); err == nil {
+			t.Errorf("invalid secret ARN was accepted: %s", raw)
+		}
+	}
+	if err := ValidateSecretARN("arn:aws:secretsmanager:eu-west-1:123456789012:"+expected+"-abc123", region, account, "strands", "factory-api"); err != nil {
+		t.Errorf("valid deterministic secret resource was rejected: %v", err)
+	}
+}
+
+func TestValidateSecretARNRequiresRuntimeAndKind(t *testing.T) {
+	const region, account = "eu-west-1", "123456789012"
+	valid := "arn:aws:secretsmanager:eu-west-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123"
+	if err := ValidateSecretARN(valid, region, account, "strands", "factory-api"); err != nil {
+		t.Fatalf("valid secret ARN refused: %v", err)
+	}
+	for _, raw := range []string{
+		"arn:aws:secretsmanager:eu-west-1:123456789012:secret:spinloop/runtime/other/factory-api-abc123",
+		"arn:aws:secretsmanager:eu-west-1:123456789012:secret:spinloop/runtime/strands/gateway-abc123",
+		"arn:aws:secretsmanager:eu-west-1:123456789012:secret:unrelated",
+	} {
+		if err := ValidateSecretARN(raw, region, account, "strands", "factory-api"); err == nil {
+			t.Errorf("wrong secret identity was accepted: %s", raw)
+		}
 	}
 }
 

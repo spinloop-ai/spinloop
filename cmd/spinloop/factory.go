@@ -233,12 +233,12 @@ func agentcoreFactoryAPIURL(configured, deployed string) (string, error) {
 	}
 	parsed, err := url.Parse(candidate)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", fmt.Errorf("the factory API URL %q is invalid: use an absolute http(s) URL without userinfo, query or fragment", candidate)
+		return "", fmt.Errorf("the factory API URL is invalid: use an absolute http(s) URL without userinfo, query or fragment")
 	}
 	hostname := parsed.Hostname()
 	ip := net.ParseIP(hostname)
 	if strings.EqualFold(hostname, "localhost") || ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
-		return "", fmt.Errorf("the factory API URL %q is not reachable from the remote AgentCore runtime: use a publicly reachable address and bind the factory listener accordingly", candidate)
+		return "", fmt.Errorf("the factory API URL is not reachable from the remote AgentCore runtime: use a publicly reachable address and bind the factory listener accordingly")
 	}
 	return strings.TrimRight(candidate, "/"), nil
 }
@@ -261,6 +261,18 @@ var verifyWorkspaceStore = func(store workspace.Store) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	return v.VerifyAccess(ctx)
+}
+
+// verifyAgentcoreDeploymentAccount is the startup identity-check seam. The
+// factory package bounds the STS call; keeping the seam here lets command
+// tests prove a mismatch stops before workspace, state, secret or runtime work.
+var verifyAgentcoreDeploymentAccount = factory.VerifyFactoryDeploymentAccount
+
+// agentcoreLauncherFactoryConfig is a test seam for proving that launcher
+// construction receives the post-fallback configuration. Production returns
+// the configuration unchanged.
+var agentcoreLauncherFactoryConfig = func(hc factory.FactoryConfig) factory.FactoryConfig {
+	return hc
 }
 
 func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName string, harnessChanged bool, logLevel string, createItemDirs bool, listenAddr, apiToken, apiTokenFile, dispatchBackend string, dispatchChanged bool, dispatchImage, factoryConfigPath, workflowsPath, dispatchAgentcoreProject string, dispatchAgentcoreProjectChanged bool, dispatchAgentcoreRuntime string, dispatchAgentcoreRuntimeChanged bool, concurrencyFlag int, concurrencyChanged bool) error {
@@ -414,32 +426,75 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		if err != nil {
 			return err
 		}
+		deployment = runtime.NormalizeDeploymentIdentity(deployment)
+		if deployment.Workspace.Bucket != "" || deployment.Workspace.Prefix != "" ||
+			deployment.Workspace.LogsBucket != "" || deployment.Workspace.LogsPrefix != "" {
+			normalizedWorkspace, err := runtime.NormalizeWorkspaceConfig(deployment.Workspace)
+			if err != nil {
+				return fmt.Errorf("the custom runtime deployment workspace is invalid: %v", err)
+			}
+			// Legacy metadata may contain deployment-syntax prefixes such as
+			// /team/workspaces/. Canonicalize the record before validation and
+			// fallback so the factory store and runtime payload name identical
+			// S3 keys.
+			deployment.Workspace = normalizedWorkspace
+		}
+		if err := runtime.ValidateScaffoldContractVersion(deployment.ScaffoldContractVersion); err != nil {
+			return err
+		}
+		if err := factory.ValidateAgentcoreDeploymentConfig(hc, deployment); err != nil {
+			return err
+		}
+		// Validate the complete dispatch identity before opening the workspace,
+		// state, Secrets Manager, or another AWS resource. In particular, an
+		// incomplete legacy record must not turn into a late, misleading error
+		// after startup has already performed side effects.
+		if deployment.Region == "" || deployment.Account == "" {
+			return fmt.Errorf("the custom runtime deployment %s records no region or account: run `spinloop runtime deploy` again", agentcoreProject)
+		}
+		if err := runtime.ValidateRuntimeARNIdentity(deployment.RuntimeArn, deployment.Region, deployment.Account, deployment.Runtime); err != nil {
+			return fmt.Errorf("the custom runtime deployment has an invalid runtime identity: %v", err)
+		}
+		if deployment.FactoryAPISecretArn == "" {
+			return fmt.Errorf("the custom runtime deployment has no factory API secret reference; run `spinloop runtime deploy` again")
+		}
+		if err := runtime.ValidateSecretARN(deployment.FactoryAPISecretArn, deployment.Region, deployment.Account, deployment.Runtime, "factory-api"); err != nil {
+			return fmt.Errorf("the custom runtime deployment has an invalid factory API secret identity: %v", err)
+		}
+		resolvedFactoryAPIURL, err := agentcoreFactoryAPIURL(hc.DispatchAgentcoreFactoryAPIURL, deployment.FactoryAPIURL)
+		if err != nil {
+			return err
+		}
+		hc.DispatchAgentcoreFactoryAPIURL = resolvedFactoryAPIURL
 		agentcoreDeployment = &deployment
-		dispatch = factory.NewAgentcoreLauncher(h, gatewayAddr, token, agentcoreProject, agentcoreRuntime, createItemDirs).
-			WithFactoryConfig(hc).WithWorkflows(workflows).WithBaseDir(hc.BaseDir)
+		// This check must precede the workspace/state probes and attempt
+		// admission: those paths can read Secrets Manager or DynamoDB before
+		// the launcher gets a chance to resolve the runtime itself. The
+		// launcher is constructed after deployment fallback below, with the
+		// final factory configuration.
+		if err := verifyAgentcoreDeploymentAccount(context.Background(), deployment.Region, deployment.Account); err != nil {
+			return fmt.Errorf("checking the custom AgentCore factory deployment: %v", err)
+		}
 	default:
 		return fmt.Errorf("unknown %s %q: expected bare, docker, fargate or agentcore", backendSource, backend)
 	}
 	if agentcoreDeployment != nil {
-		// Deployment metadata is a fallback, not an override: explicit
-		// factory.yaml values win. Apply missing workspace/log destinations
-		// before constructing the workspace and opening the state mirror so
-		// the runtime and every subsequent log read use the same bucket.
-		if hc.Workspace == nil && agentcoreDeployment.Workspace.Bucket != "" {
-			hc.Workspace = &factory.WorkspaceConfig{
-				Store: "s3", Bucket: agentcoreDeployment.Workspace.Bucket,
-				Prefix:   agentcoreDeployment.Workspace.Prefix,
-				Excludes: agentcoreDeployment.Workspace.Excludes,
-			}
+		if hc.Workspace != nil {
+			hc.Workspace.Region = agentcoreDeployment.Region
 		}
-		if hc.State != nil && hc.State.LogsBucket == "" && agentcoreDeployment.Workspace.LogsBucket != "" {
-			hc.State.LogsBucket = agentcoreDeployment.Workspace.LogsBucket
-			if hc.State.LogsPrefix == "" {
-				hc.State.LogsPrefix = agentcoreDeployment.Workspace.LogsPrefix
-			}
+		if hc.State != nil {
+			hc.State.Region = agentcoreDeployment.Region
 		}
-		if hc.State == nil && agentcoreDeployment.Workspace.LogsBucket != "" {
-			return fmt.Errorf("the custom runtime deployment names a separate logs bucket, but factory.yaml has no DynamoDB state section; set state.store, state.table and state.namespace so the factory can read it")
+		// Deployment metadata supplies omitted destinations; authored values
+		// were validated against it above. Apply the fallback before
+		// constructing the workspace and opening the state mirror so the
+		// runtime and every subsequent log read use the same bucket.
+		if agentcoreDeployment.Workspace.LogsBucket != "" &&
+			(hc.State == nil || hc.State.StoreName() != factory.StateDynamoDB || hc.State.Table == "" || hc.State.Namespace == "") {
+			return fmt.Errorf("the custom runtime deployment names a separate logs bucket, but factory.yaml has no complete DynamoDB state section; set state.store: dynamodb, state.table and state.namespace so the factory can read it")
+		}
+		if err := factory.ApplyAgentcoreDeploymentFallback(&hc, agentcoreDeployment); err != nil {
+			return err
 		}
 		if err := factory.CheckWorkspaceDispatch(hc, backend); err != nil {
 			return err
@@ -449,15 +504,22 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		if hc.Model == "" {
 			return fmt.Errorf("the agentcore backend needs the custom runtime's model: set model in factory.yaml to that model (it is also the run's default for items that name none)")
 		}
-		if _, ok := wsStore.(*workspace.S3Store); !ok {
-			wsStore, err = workspace.New(hc.WorkspaceParams())
-			if err != nil {
-				return err
-			}
+		// Rebuild after deployment fallback so the S3 client uses the recorded
+		// region even when the initial config omitted the workspace section.
+		wsStore, err = workspace.New(hc.WorkspaceParams())
+		if err != nil {
+			return err
 		}
 		if _, ok := wsStore.(*workspace.S3Store); !ok {
 			return fmt.Errorf("the agentcore backend needs workspace.store: s3")
 		}
+	}
+	if backend == "agentcore" {
+		// Construct the launcher only after deployment fallback. WithFactoryConfig
+		// copies the config, so constructing it earlier would leave the runtime
+		// payload with the uninherited prefixes and buckets.
+		dispatch = factory.NewAgentcoreLauncher(h, gatewayAddr, token, agentcoreProject, agentcoreRuntime, createItemDirs).
+			WithFactoryConfig(agentcoreLauncherFactoryConfig(hc)).WithWorkflows(workflows).WithBaseDir(hc.BaseDir)
 	}
 	// Every launch runs inside the workspace contract: the attempt works
 	// a scratch mirrored from the store, and only a clean end syncs it
@@ -501,7 +563,7 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 			state.Store.Close()
 			return fmt.Errorf("the custom runtime deployment has no factory API secret reference; run `spinloop runtime deploy` again")
 		}
-		credentials, err := factory.NewSecretsManagerAttemptCredentialProvider(context.Background(), deployment.Region, deployment.FactoryAPISecretArn)
+		credentials, err := factory.NewSecretsManagerAttemptCredentialProviderForDeployment(context.Background(), deployment.Region, deployment.Account, deployment.FactoryAPISecretArn)
 		if err != nil {
 			state.Store.Close()
 			return err
@@ -517,6 +579,11 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 			return fmt.Errorf("the agentcore backend needs the DynamoDB attempt store for secret-referenced credentials")
 		}
 		dynamoAttempts.WithAttemptCredentialProvider(credentials)
+		if hc.Workspace != nil {
+			dynamoAttempts.WithWorkspaceConfig(hc.Workspace.Bucket, hc.Workspace.Prefix)
+		} else if agentcoreDeployment.Workspace.Bucket != "" {
+			dynamoAttempts.WithWorkspaceConfig(agentcoreDeployment.Workspace.Bucket, agentcoreDeployment.Workspace.Prefix)
+		}
 		if err := factory.ConfigureAttemptLogObjects(state.Store, hc); err != nil {
 			state.Store.Close()
 			return err

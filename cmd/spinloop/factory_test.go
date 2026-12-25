@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -18,6 +19,23 @@ import (
 // The command's help reads per the cli-ux conventions: a lowercase
 // imperative, the flags the command's contract is built from, and the
 // items file's default in place.
+func TestAgentcoreFactoryAPIURLDoesNotDiscloseRejectedCredentials(t *testing.T) {
+	const canary = "credential-canary"
+	for _, candidate := range []string{
+		"https://user:" + canary + "@factory.example",
+		"https://factory.example?token=" + canary,
+		"https://factory.example#" + canary,
+	} {
+		_, err := agentcoreFactoryAPIURL(candidate, "")
+		if err == nil {
+			t.Fatalf("invalid URL %q was accepted", candidate)
+		}
+		if strings.Contains(err.Error(), canary) {
+			t.Errorf("the error disclosed the rejected credential: %v", err)
+		}
+	}
+}
+
 func TestFactoryHelpReadsPerTheCliConventions(t *testing.T) {
 	isolateConfig(t)
 	// The one-line description is a lowercase imperative phrase.
@@ -969,12 +987,58 @@ func TestCmdFactory_AgentcoreBackendRejectsManagedHarnessConfiguration(t *testin
 
 func writeCustomRuntimeDeployment(t *testing.T, runtimeName string) {
 	t.Helper()
+	originalAccountCheck := verifyAgentcoreDeploymentAccount
+	verifyAgentcoreDeploymentAccount = func(context.Context, string, string) error { return nil }
+	t.Cleanup(func() { verifyAgentcoreDeploymentAccount = originalAccountCheck })
 	if err := os.MkdirAll("agentcore", 0o755); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
-	body := `{"runtime":"` + runtimeName + `","runtimeArn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/` + runtimeName + `-abc","region":"us-east-1","state":"deployed"}`
+	body := `{"scaffoldContractVersion":1,"runtime":"` + runtimeName + `","runtimeArn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/` + runtimeName + `-abc","region":"us-east-1","account":"123456789012","target":"default","factoryApiUrl":"https://factory.example","factoryApiSecretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/` + runtimeName + `/factory-api-abc123","state":"deployed"}`
 	mustWrite(t, "agentcore/spinloop-runtime.json", body)
+}
+
+func TestCmdFactory_AgentcoreDeploymentAccountMismatchStopsBeforeResourceAccess(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "the-token")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	if err := os.MkdirAll("agentcore", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
+	mustWrite(t, "agentcore/spinloop-runtime.json", `{"scaffoldContractVersion":1,"runtime":"strands","runtimeArn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc","region":"us-east-1","account":"123456789012","target":"default","factoryApiUrl":"https://factory.example","factoryApiSecretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123","state":"deployed"}`)
+
+	originalCheck := verifyAgentcoreDeploymentAccount
+	originalProbe := verifyWorkspaceStore
+	t.Cleanup(func() {
+		verifyAgentcoreDeploymentAccount = originalCheck
+		verifyWorkspaceStore = originalProbe
+	})
+	checked := false
+	verifyAgentcoreDeploymentAccount = func(_ context.Context, region, account string) error {
+		checked = true
+		if region != "us-east-1" || account != "123456789012" {
+			t.Errorf("identity check target = %s/%s", region, account)
+		}
+		return errors.New("the custom runtime deployment belongs to account 123456789012, but the AWS caller is account 999999999999")
+	}
+	verifyWorkspaceStore = func(workspace.Store) error {
+		t.Fatal("workspace access occurred before the deployment account mismatch was refused")
+		return nil
+	}
+
+	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore", "--dispatch-agentcore-project", ".", "--dispatch-agentcore-runtime", "strands"})
+	if err == nil || !strings.Contains(err.Error(), "AWS caller is account 999999999999") {
+		t.Fatalf("account mismatch error = %v", err)
+	}
+	if !checked {
+		t.Fatal("the recorded deployment account was not checked")
+	}
+	if _, statErr := os.Stat("work.yaml.state.json"); !os.IsNotExist(statErr) {
+		t.Errorf("a refused run created state: %v", statErr)
+	}
 }
 
 func TestCmdFactory_AgentcoreBackendRefusesTheLocalWorkspaceStore(t *testing.T) {

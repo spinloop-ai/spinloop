@@ -2,6 +2,7 @@ package factory
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,6 +11,22 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
+
+type replacingAbortMarkerTable struct {
+	*hostedMemTable
+	replacement map[string]types.AttributeValue
+	replaced    bool
+}
+
+func (t *replacingAbortMarkerTable) transact(ctx context.Context, ns string, writes []durableWrite) error {
+	if !t.replaced {
+		t.replaced = true
+		if err := t.put(ctx, ns, dynamoRowAbort+attrStr(t.replacement, "id"), t.replacement); err != nil {
+			return err
+		}
+	}
+	return t.hostedMemTable.transact(ctx, ns, writes)
+}
 
 type staleAttemptReadTable struct {
 	*hostedMemTable
@@ -39,6 +56,53 @@ func newAttemptTestStore(t *testing.T, item Item, workflows map[string][]Workflo
 		return fmt.Sprintf("att_test_%d", next), nil
 	}
 	return tbl, store
+}
+
+func TestDynamoAttemptRejectsUnknownAndMismatchedRows(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		mutate func(*AttemptRecord, map[string]types.AttributeValue)
+	}{
+		{name: "unknown status", mutate: func(record *AttemptRecord, row map[string]types.AttributeValue) {
+			record.Status = "mystery"
+			row["status"] = sAttr("mystery")
+		}},
+		{name: "index disagreement", mutate: func(_ *AttemptRecord, row map[string]types.AttributeValue) {
+			row["status"] = sAttr(AttemptStatusDone)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+			tbl, store := newAttemptTestStore(t, item, nil)
+			attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, found, err := tbl.get(context.Background(), "ns", dynamoRowAttempt+attempt.AttemptID)
+			if err != nil || !found {
+				t.Fatalf("attempt row = %v, %v", found, err)
+			}
+			var record AttemptRecord
+			if err := json.Unmarshal([]byte(attrStr(row, "doc")), &record); err != nil {
+				t.Fatal(err)
+			}
+			test.mutate(&record, row)
+			doc, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row["doc"] = sAttr(string(doc))
+			if err := tbl.put(context.Background(), "ns", dynamoRowAttempt+attempt.AttemptID, row); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.GetAttempt(context.Background(), attempt.AttemptID); err == nil {
+				t.Fatal("an unknown or inconsistent attempt row was accepted")
+			}
+			if _, err := store.ActiveAttempts(context.Background()); err == nil {
+				t.Fatal("an unknown or inconsistent attempt row disappeared from recovery")
+			}
+		})
+	}
 }
 
 func TestDynamoAttemptBeginAndCompletionAreDurableAndIdempotent(t *testing.T) {
@@ -416,6 +480,21 @@ func TestDynamoAttemptCustomLogLocationIsReadExactly(t *testing.T) {
 	_ = tbl
 }
 
+func testAttemptWorkspaceLocation(attempt Attempt) string {
+	return fmt.Sprintf("s3://workspace-bucket/workspaces/staging/a/%s/%s.tar.gz", attempt.AttemptID, attempt.ClaimID)
+}
+
+func putTestAttemptStagingObject(t *testing.T, store *DynamoAttemptStore, attempt Attempt) {
+	t.Helper()
+	_, key, err := parseFactoryS3URI(testAttemptWorkspaceLocation(attempt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.objects.put(context.Background(), key, "immutable snapshot"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDynamoAttemptRecoversFinalTranscriptWithoutDuplicateCompletion(t *testing.T) {
 	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
 	_, store := newAttemptTestStore(t, item, nil)
@@ -423,9 +502,12 @@ func TestDynamoAttemptRecoversFinalTranscriptWithoutDuplicateCompletion(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	store.WithWorkspaceConfig("workspace-bucket", "workspaces")
 	objects := store.objects.(*memObjects)
 	location := "s3://logs/final.json"
-	body := fmt.Sprintf(`{"attemptId":%q,"claim":%q,"status":"succeeded","result":"finished","workspaceCommitted":true,"logLocation":%q}`, attempt.AttemptID, attempt.ClaimID, location)
+	workspaceLocation := testAttemptWorkspaceLocation(attempt)
+	putTestAttemptStagingObject(t, store, attempt)
+	body := fmt.Sprintf(`{"attemptId":%q,"claim":%q,"status":"succeeded","result":"finished","workspaceCommitted":true,"workspaceLocation":%q,"logLocation":%q}`, attempt.AttemptID, attempt.ClaimID, workspaceLocation, location)
 	staged := strings.Replace(body, `"status":"succeeded"`, `"status":"staged"`, 1)
 	if err := objects.put(context.Background(), attempt.LogKey, staged); err != nil {
 		t.Fatal(err)
@@ -443,12 +525,77 @@ func TestDynamoAttemptRecoversFinalTranscriptWithoutDuplicateCompletion(t *testi
 	if err != nil || !ok {
 		t.Fatalf("transcript recovery = %+v, %v, %v", recovered, ok, err)
 	}
-	if recovered.Status != AttemptStatusDone || recovered.LogLocation != location || recovered.LogKey != "" {
+	if recovered.Status != AttemptStatusDone || recovered.LogLocation != location || recovered.LogKey != "" || !recovered.WorkspaceCommitted || recovered.WorkspaceLocation != workspaceLocation {
 		t.Fatalf("recovered record = %+v", recovered)
 	}
 	again, ok, err := store.RecoverAttempt(context.Background(), recovered)
 	if err != nil || ok || again.Status != AttemptStatusDone {
 		t.Fatalf("terminal recovery repeated a transition: %+v, %v, %v", again, ok, err)
+	}
+}
+
+func TestDynamoAttemptRecoveryReconcilesExpiredStagedIntent(t *testing.T) {
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	tbl, store := newAttemptTestStore(t, item, nil)
+	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.WithWorkspaceConfig("workspace-bucket", "workspaces")
+	record := attempt.AttemptRecord
+	record.ClaimExpiresAt = store.now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
+	attrs, err := attemptRecordRow(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tbl.put(context.Background(), "ns", dynamoRowAttempt+record.AttemptID, attrs); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"attemptId":%q,"claim":%q,"status":"staged","result":"finished","workspaceLocation":%q,"logLocation":"s3://logs/final.json"}`, record.AttemptID, record.ClaimID, testAttemptWorkspaceLocation(attempt))
+	if err := store.objects.(*memObjects).put(context.Background(), record.LogKey, body); err != nil {
+		t.Fatal(err)
+	}
+	recovered, ok, err := store.RecoverAttempt(context.Background(), record)
+	if err != nil || !ok {
+		t.Fatalf("expired staged intent was not reconciled: ok=%v err=%v", ok, err)
+	}
+	if recovered.Status != AttemptStatusFailed || recovered.Completion == nil || !strings.Contains(recovered.Completion.Error, "did not produce a final transcript") {
+		t.Fatalf("staged recovery outcome = %+v", recovered)
+	}
+	if recovered.WorkspaceCommitted || recovered.State.WorkspacePointer {
+		t.Fatalf("staged intent was promoted as a workspace commit: %+v", recovered)
+	}
+}
+
+func TestDynamoAttemptRecoveryLeavesAmbiguousStagedIntentForRemoteStop(t *testing.T) {
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	tbl, store := newAttemptTestStore(t, item, nil)
+	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if won, err := store.TryMarkAttemptInvoking(context.Background(), attempt.AttemptID, attempt.ClaimID); err != nil || !won {
+		t.Fatalf("invocation claim = %v, %v", won, err)
+	}
+	record, err := store.GetAttempt(context.Background(), attempt.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.ClaimExpiresAt = store.now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
+	attrs, err := attemptRecordRow(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tbl.put(context.Background(), "ns", dynamoRowAttempt+record.AttemptID, attrs); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"attemptId":%q,"claim":%q,"status":"staged","result":"finished","workspaceLocation":%q,"logLocation":"s3://logs/final.json"}`, record.AttemptID, record.ClaimID, testAttemptWorkspaceLocation(attempt))
+	if err := store.objects.(*memObjects).put(context.Background(), record.LogKey, body); err != nil {
+		t.Fatal(err)
+	}
+	latest, ok, err := store.RecoverAttempt(context.Background(), record)
+	if err != nil || ok || latest.Status != AttemptStatusActive {
+		t.Fatalf("ambiguous staged intent was completed instead of left for remote stop: %+v, ok=%v err=%v", latest, ok, err)
 	}
 }
 
@@ -459,8 +606,10 @@ func TestDynamoAttemptRecoveryRequiresIdentityAndCommittedSuccess(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	store.WithWorkspaceConfig("workspace-bucket", "workspaces")
 	objects := store.objects.(*memObjects)
-	base := fmt.Sprintf(`{"attemptId":%q,"claim":%q,"status":"succeeded","result":"finished","workspaceCommitted":true,"logLocation":"s3://logs/final.json"}`, attempt.AttemptID, attempt.ClaimID)
+	workspaceLocation := testAttemptWorkspaceLocation(attempt)
+	base := fmt.Sprintf(`{"attemptId":%q,"claim":%q,"status":"succeeded","result":"finished","workspaceCommitted":true,"workspaceLocation":%q,"logLocation":"s3://logs/final.json"}`, attempt.AttemptID, attempt.ClaimID, workspaceLocation)
 	missingIdentity := strings.Replace(base, `"attemptId":`+fmt.Sprintf("%q", attempt.AttemptID)+`,`, ``, 1)
 	if err := objects.put(context.Background(), attempt.LogKey, missingIdentity); err != nil {
 		t.Fatal(err)
@@ -521,6 +670,49 @@ func TestDynamoAttemptRefusesSecondAdmissionWhenStateRowIsMissing(t *testing.T) 
 	}
 }
 
+func TestDynamoAttemptTerminalReplaySeesReplacementAttemptRow(t *testing.T) {
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	tbl, store := newAttemptTestStore(t, item, nil)
+	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_original"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	completion := AttemptCompletion{ClaimID: attempt.ClaimID, Status: "done", Result: "finished"}
+	if _, err := store.CompleteAttempt(context.Background(), attempt.AttemptID, attempt.Credential, completion); err != nil {
+		t.Fatal(err)
+	}
+	original, err := store.GetAttempt(context.Background(), attempt.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := original
+	replacement.AttemptID = "att_replacement"
+	replacement.ClaimID = "claim_replacement"
+	replacement.SessionID = "ses_replacement"
+	replacement.Status = AttemptStatusActive
+	replacement.Revision = 1
+	replacement.Completion = nil
+	replacement.State = ItemState{State: StateRunning, AttemptID: replacement.AttemptID, ClaimID: replacement.ClaimID}
+	attrs, err := attemptRecordRow(replacement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tbl.put(context.Background(), "ns", dynamoRowAttempt+replacement.AttemptID, attrs); err != nil {
+		t.Fatal(err)
+	}
+	// Remove the other possible ownership evidence. The attempt row alone must
+	// still fence an identical replay of the old completion.
+	if err := tbl.del(context.Background(), "ns", dynamoRowState+item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tbl.del(context.Background(), "ns", dynamoRowOutbox+replacement.AttemptID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CompleteAttempt(context.Background(), attempt.AttemptID, attempt.Credential, completion); err == nil {
+		t.Fatal("an old completion was acknowledged behind a replacement attempt row")
+	}
+}
+
 func TestDynamoAttemptWorkflowCompletionAllowsNextStep(t *testing.T) {
 	item := Item{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: "./wf", Model: "org/m"}
 	workflows := map[string][]WorkflowStep{"design-build": {
@@ -546,5 +738,367 @@ func TestDynamoAttemptWorkflowCompletionAllowsNextStep(t *testing.T) {
 	}
 	if second.AttemptID == first.AttemptID || second.Step != "build" || second.Dispatch.Launch.Instructions != "build" {
 		t.Fatalf("second workflow launch = %+v", second.Dispatch)
+	}
+}
+
+func TestDynamoAttemptWorkspacePromotionIsConditionalAndExact(t *testing.T) {
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	_, store := newAttemptTestStore(t, item, nil)
+	store.WithWorkspaceConfig("workspace-bucket", "workspaces")
+	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspaceLocation := testAttemptWorkspaceLocation(attempt)
+	putTestAttemptStagingObject(t, store, attempt)
+	finalBody := fmt.Sprintf(`{"attemptId":%q,"claim":%q,"status":"succeeded","result":"finished","workspaceCommitted":true,"workspaceLocation":%q,"logLocation":"s3://logs/final.json"}`, attempt.AttemptID, attempt.ClaimID, workspaceLocation)
+	if err := store.objects.(*memObjects).put(context.Background(), "final.json", finalBody); err != nil {
+		t.Fatal(err)
+	}
+	completed, err := store.CompleteAttempt(context.Background(), attempt.AttemptID, attempt.Credential, AttemptCompletion{
+		ClaimID: attempt.ClaimID, Status: "done", Result: "finished", LogLocation: "s3://logs/final.json", WorkspaceLocation: workspaceLocation, WorkspaceCommitted: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !completed.WorkspaceCommitted || completed.WorkspaceLocation != workspaceLocation || !completed.State.WorkspacePointer || completed.State.WorkspaceLocation != workspaceLocation {
+		t.Fatalf("workspace was not promoted with completion: %+v", completed)
+	}
+}
+
+func TestDynamoAttemptCompletionRejectsStagedOrForeignTranscript(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		body func(Attempt) string
+	}{
+		{name: "staged", body: func(attempt Attempt) string {
+			return fmt.Sprintf(`{"attemptId":%q,"claim":%q,"status":"staged","result":"finished","logLocation":"s3://logs/final.json"}`, attempt.AttemptID, attempt.ClaimID)
+		}},
+		{name: "foreign", body: func(attempt Attempt) string {
+			return fmt.Sprintf(`{"attemptId":"att_other","claim":"claim_other","status":"succeeded","result":"finished","workspaceCommitted":true,"workspaceLocation":%q,"logLocation":"s3://logs/final.json"}`, testAttemptWorkspaceLocation(attempt))
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+			_, store := newAttemptTestStore(t, item, nil)
+			attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.objects.(*memObjects).put(context.Background(), "final.json", test.body(attempt)); err != nil {
+				t.Fatal(err)
+			}
+			_, err = store.CompleteAttempt(context.Background(), attempt.AttemptID, attempt.Credential, AttemptCompletion{
+				ClaimID: attempt.ClaimID, Status: "done", Result: "finished", LogLocation: "s3://logs/final.json",
+			})
+			if err == nil {
+				t.Fatal("an invalid final transcript was accepted")
+			}
+			record, getErr := store.GetAttempt(context.Background(), attempt.AttemptID)
+			if getErr != nil || record.Status != AttemptStatusActive {
+				t.Fatalf("invalid completion changed the attempt: %+v, %v", record, getErr)
+			}
+		})
+	}
+}
+
+func TestDynamoAttemptWorkspacePromotionRejectsUnsafeLocations(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		location func(Attempt) string
+	}{
+		{name: "missing", location: func(Attempt) string { return "" }},
+		{name: "canonical", location: func(Attempt) string { return "s3://workspace-bucket/workspaces/items/a.tar.gz" }},
+		{name: "wrong attempt", location: func(attempt Attempt) string {
+			return "s3://workspace-bucket/workspaces/staging/a/att_other/claim.tar.gz"
+		}},
+		{name: "wrong bucket", location: func(attempt Attempt) string {
+			return "s3://other-bucket/workspaces/staging/a/" + attempt.AttemptID + "/" + attempt.ClaimID + ".tar.gz"
+		}},
+		{name: "dot segment", location: func(attempt Attempt) string {
+			return "s3://workspace-bucket/workspaces/staging/a/../" + attempt.AttemptID + "/" + attempt.ClaimID + ".tar.gz"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+			_, store := newAttemptTestStore(t, item, nil)
+			store.WithWorkspaceConfig("workspace-bucket", "workspaces")
+			attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = store.CompleteAttempt(context.Background(), attempt.AttemptID, attempt.Credential, AttemptCompletion{
+				ClaimID: attempt.ClaimID, Status: "done", Result: "finished", LogLocation: "s3://logs/final.json", WorkspaceLocation: test.location(attempt), WorkspaceCommitted: true,
+			})
+			if err == nil {
+				t.Fatal("unsafe workspace location was accepted")
+			}
+			record, getErr := store.GetAttempt(context.Background(), attempt.AttemptID)
+			if getErr != nil {
+				t.Fatal(getErr)
+			}
+			if record.Status != AttemptStatusActive || record.WorkspaceCommitted || record.State.WorkspacePointer {
+				t.Fatalf("unsafe completion changed durable state: %+v", record)
+			}
+		})
+	}
+}
+
+func TestDynamoAttemptCompletionReadsDocumentOnlyOwnership(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		owner      string
+		wantStatus string
+		wantErr    bool
+	}{
+		{name: "current owner", owner: "", wantStatus: AttemptStatusDone},
+		{name: "newer document owner", owner: "att_newer", wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+			tbl, store := newAttemptTestStore(t, item, nil)
+			attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, found, err := tbl.get(context.Background(), "ns", dynamoRowState+item.ID)
+			if err != nil || !found {
+				t.Fatalf("state row = %v, %v", found, err)
+			}
+			delete(row, "attemptId")
+			if test.owner != "" {
+				var state ItemState
+				if err := json.Unmarshal([]byte(attrStr(row, "doc")), &state); err != nil {
+					t.Fatal(err)
+				}
+				state.AttemptID = test.owner
+				state.ClaimID = "claim_newer"
+				doc, err := json.Marshal(state)
+				if err != nil {
+					t.Fatal(err)
+				}
+				row["doc"] = sAttr(string(doc))
+			}
+			if err := tbl.put(context.Background(), "ns", dynamoRowState+item.ID, row); err != nil {
+				t.Fatal(err)
+			}
+			_, err = store.CompleteAttempt(context.Background(), attempt.AttemptID, attempt.Credential, AttemptCompletion{
+				ClaimID: attempt.ClaimID, Status: "done", Result: "finished",
+			})
+			if test.wantErr {
+				if err == nil {
+					t.Fatal("completion overwrote a newer document-only owner")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("valid document-only owner was rejected: %v", err)
+			}
+			completed, getErr := store.GetAttempt(context.Background(), attempt.AttemptID)
+			if getErr != nil {
+				t.Fatal(getErr)
+			}
+			if completed.Status != test.wantStatus {
+				t.Fatalf("completion status = %q", completed.Status)
+			}
+		})
+	}
+}
+
+func TestDynamoAttemptReplayChecksCurrentOwnershipAndFences(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		setup func(*testing.T, *hostedMemTable, Item, Attempt)
+	}{
+		{
+			name: "missing state row",
+			setup: func(t *testing.T, tbl *hostedMemTable, item Item, _ Attempt) {
+				if err := tbl.del(context.Background(), "ns", dynamoRowState+item.ID); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "newer attempt owner",
+			setup: func(t *testing.T, tbl *hostedMemTable, item Item, _ Attempt) {
+				row, found, err := tbl.get(context.Background(), "ns", dynamoRowState+item.ID)
+				if err != nil || !found {
+					t.Fatalf("state row = %v, %v", found, err)
+				}
+				row["attemptId"] = sAttr("att_newer")
+				row["doc"] = sAttr(`{"state":"running","attemptId":"att_newer","claimId":"claim_newer"}`)
+				if err := tbl.put(context.Background(), "ns", dynamoRowState+item.ID, row); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "pending abort",
+			setup: func(t *testing.T, tbl *hostedMemTable, item Item, _ Attempt) {
+				if err := tbl.put(context.Background(), "ns", dynamoRowAbort+item.ID, map[string]types.AttributeValue{
+					"id": sAttr(item.ID), "targetAttemptId": sAttr("att_target"),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+			tbl, store := newAttemptTestStore(t, item, nil)
+			attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_replay_fence"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			test.setup(t, tbl, item, attempt)
+			_, err = store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_replay_fence"})
+			if err == nil {
+				t.Fatal("same-session replay bypassed current ownership or fencing")
+			}
+		})
+	}
+}
+
+func TestDynamoAttemptAbortAdoptsCompatibleItemMarker(t *testing.T) {
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	tbl, store := newAttemptTestStore(t, item, nil)
+	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_marker_adoption"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if won, err := store.TryMarkAttemptInvoking(context.Background(), attempt.AttemptID, attempt.ClaimID); err != nil || !won {
+		t.Fatalf("invocation claim = %v, %v", won, err)
+	}
+	if err := tbl.put(context.Background(), "ns", dynamoRowAbort+item.ID, map[string]types.AttributeValue{
+		"id": sAttr(item.ID), "requestedAt": sAttr("2026-01-02T03:04:05Z"),
+		"targetAttemptId": sAttr(attempt.AttemptID), "claimId": sAttr(attempt.ClaimID),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AbortAttempt(context.Background(), item.ID, attempt.AttemptID, attempt.ClaimID); err != nil {
+		t.Fatalf("compatible item marker was not adopted: %v", err)
+	}
+	marker, found, err := tbl.get(context.Background(), "ns", dynamoRowAbort+item.ID)
+	if err != nil || !found || attrStr(marker, "targetAttemptId") != attempt.AttemptID || attrStr(marker, "claimId") != attempt.ClaimID {
+		t.Fatalf("adopted marker lost identity: %+v, found=%v, err=%v", marker, found, err)
+	}
+}
+
+func TestDynamoAttemptAbortRejectsUntargetedMarker(t *testing.T) {
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	tbl, store := newAttemptTestStore(t, item, nil)
+	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_untargeted_marker"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tbl.put(context.Background(), "ns", dynamoRowAbort+item.ID, map[string]types.AttributeValue{
+		"id": sAttr(item.ID), "requestedAt": sAttr("2026-01-02T03:04:05Z"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AbortAttempt(context.Background(), item.ID, attempt.AttemptID, attempt.ClaimID); err == nil {
+		t.Fatal("an untargeted marker was adopted without proof of ownership")
+	}
+	marker, found, err := tbl.get(context.Background(), "ns", dynamoRowAbort+item.ID)
+	if err != nil || !found || attrStr(marker, "targetAttemptId") != "" {
+		t.Fatalf("untargeted marker was overwritten: %+v, %v, %v", marker, found, err)
+	}
+}
+
+func TestDynamoAttemptAbortMarkerReplacementIsFenced(t *testing.T) {
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	tbl, store := newAttemptTestStore(t, item, nil)
+	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_marker_replacement"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if won, err := store.TryMarkAttemptInvoking(context.Background(), attempt.AttemptID, attempt.ClaimID); err != nil || !won {
+		t.Fatalf("invocation claim = %v, %v", won, err)
+	}
+	const requested = "2026-01-02T03:04:05Z"
+	marker := map[string]types.AttributeValue{
+		"id": sAttr(item.ID), "requestedAt": sAttr(requested),
+		"targetAttemptId": sAttr(attempt.AttemptID), "claimId": sAttr(attempt.ClaimID),
+	}
+	replacement := cloneTestAttrs(marker)
+	replacement["attemptId"] = sAttr("att_replacement")
+	racing := &replacingAbortMarkerTable{hostedMemTable: tbl, replacement: replacement}
+	store.tbl = racing
+	if err := store.AbortAttempt(context.Background(), item.ID, attempt.AttemptID, attempt.ClaimID); err == nil {
+		t.Fatal("a replacement abort marker was overwritten")
+	}
+	row, found, err := racing.get(context.Background(), "ns", dynamoRowAbort+item.ID)
+	if err != nil || !found || attrStr(row, "attemptId") != "att_replacement" {
+		t.Fatalf("replacement marker was not retained: found=%v row=%+v err=%v", found, row, err)
+	}
+	record, err := store.GetAttempt(context.Background(), attempt.AttemptID)
+	if err != nil || record.Status != AttemptStatusActive {
+		t.Fatalf("marker race changed the attempt: %+v, %v", record, err)
+	}
+}
+
+func TestDynamoAttemptAbortDoesNotOverwriteConcurrentInvocation(t *testing.T) {
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	tbl, store := newAttemptTestStore(t, item, nil)
+	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_abort_race"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, found, err := tbl.get(context.Background(), "ns", dynamoRowAttempt+attempt.AttemptID)
+	if err != nil || !found {
+		t.Fatalf("reading initial attempt: %v, found=%v", err, found)
+	}
+	if won, err := store.TryMarkAttemptInvoking(context.Background(), attempt.AttemptID, attempt.ClaimID); err != nil || !won {
+		t.Fatalf("invocation claim = %v, %v", won, err)
+	}
+	store.tbl = &staleAttemptReadTable{hostedMemTable: tbl, kind: dynamoRowAttempt + attempt.AttemptID, stale: stale}
+	if err := store.AbortAttempt(context.Background(), item.ID, attempt.AttemptID, attempt.ClaimID); err == nil {
+		t.Fatal("stale abort snapshot overwrote a concurrent invocation")
+	}
+	record, err := store.GetAttempt(context.Background(), attempt.AttemptID)
+	if err != nil || record.Status != AttemptStatusActive || record.InvocationState != AttemptInvocationInvoking {
+		t.Fatalf("concurrent invocation was changed by abort: %+v, %v", record, err)
+	}
+}
+
+func TestDynamoAttemptRemoteStopIntentAndConfirmationAreDurableAndIdempotent(t *testing.T) {
+	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	tbl, store := newAttemptTestStore(t, item, nil)
+	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_remote_stop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if won, err := store.TryMarkAttemptInvoking(context.Background(), attempt.AttemptID, attempt.ClaimID); err != nil || !won {
+		t.Fatalf("invocation claim = %v, %v", won, err)
+	}
+	if err := store.AbortAttempt(context.Background(), item.ID, attempt.AttemptID, attempt.ClaimID); err != nil {
+		t.Fatal(err)
+	}
+	record, err := store.GetAttempt(context.Background(), attempt.AttemptID)
+	if err != nil || !attemptRemoteStopPending(record) || record.RemoteStopState != AttemptRemoteStopPending {
+		t.Fatalf("abort did not persist remote stop intent: %+v, %v", record, err)
+	}
+	marker, found, err := tbl.get(context.Background(), "ns", dynamoRowAbort+item.ID)
+	if err != nil || !found || attrStr(marker, "targetAttemptId") != attempt.AttemptID || attrStr(marker, "claimId") != attempt.ClaimID {
+		t.Fatalf("abort marker does not retain attempt identity: %+v, found=%v, err=%v", marker, found, err)
+	}
+	pending, err := store.PendingAttemptStops(context.Background())
+	if err != nil || len(pending) != 1 || pending[0].AttemptID != attempt.AttemptID {
+		t.Fatalf("pending stop recovery = %+v, %v", pending, err)
+	}
+	confirmed, err := store.ConfirmAttemptStop(context.Background(), item.ID, attempt.AttemptID, attempt.ClaimID)
+	if err != nil || confirmed.RemoteStopState != AttemptRemoteStopConfirmed {
+		t.Fatalf("confirming stop = %+v, %v", confirmed, err)
+	}
+	again, err := store.ConfirmAttemptStop(context.Background(), item.ID, attempt.AttemptID, attempt.ClaimID)
+	if err != nil || again.Revision != confirmed.Revision || again.RemoteStopState != AttemptRemoteStopConfirmed {
+		t.Fatalf("duplicate confirmation changed the record: %+v, %v", again, err)
+	}
+	if _, err := store.ConfirmAttemptStop(context.Background(), item.ID, attempt.AttemptID, "claim_wrong"); err == nil {
+		t.Fatal("confirmation accepted a different claim")
+	}
+	pending, err = store.PendingAttemptStops(context.Background())
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("confirmed attempt remained pending: %+v, %v", pending, err)
 	}
 }

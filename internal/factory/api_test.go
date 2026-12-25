@@ -305,6 +305,7 @@ func apiDo(t *testing.T, srv *httptest.Server, token, method, path, body string)
 	if err != nil {
 		t.Fatal(err)
 	}
+	setTestCompletionIdempotencyKey(req, path, body)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}

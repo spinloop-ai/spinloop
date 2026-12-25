@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
@@ -17,8 +19,11 @@ import (
 func runtimeStatusCmd() *cobra.Command {
 	var (
 		factoryConfig string
+		fleet         string
 		project       string
 		name          string
+		target        string
+		region        string
 		verbose       bool
 	)
 	c := &cobra.Command{
@@ -35,15 +40,20 @@ resources without printing credentials.`,
 		SilenceUsage:      true,
 		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, _ []string) error {
-			return runRuntimeStatus(factoryConfig, project, name, verbose)
+			resolve(c)
+			return runRuntimeStatusSelectedFleet(factoryConfig, project, name, target, region, resolvedFleetFile(), verbose)
 		},
 	}
 	fs := c.Flags()
 	fs.StringVar(&factoryConfig, "factory-config", "", "the factory.yaml to read (default: ./factory.yaml, where one exists)")
+	fs.StringVar(&fleet, "fleet", "", fleetFileUsage)
 	fs.StringVar(&project, "project", "", "the AgentCore project to report on; factory.yaml's dispatch-agentcore-project where not given")
 	fs.StringVar(&name, "name", "", "the custom runtime to report on; factory.yaml's dispatch-agentcore-runtime where not given")
+	fs.StringVar(&target, "target", "", "the AgentCore deployment target; factory.yaml's dispatch-agentcore-target or the recorded target where not given")
+	fs.StringVar(&region, "region", "", "the AWS region; factory.yaml's dispatch-agentcore-region or the recorded region where not given")
 	fs.BoolVarP(&verbose, "verbose", "v", false, "print more detailed diagnostic information")
 	compRegister(c, "factory-config", compFiles)
+	compRegister(c, "fleet", compFiles)
 	compRegister(c, "project", compFiles)
 	return c
 }
@@ -51,6 +61,16 @@ resources without printing credentials.`,
 // runRuntimeStatus resolves the same project and runtime as deploy, then
 // combines the non-secret local record with the live CLI answer.
 func runRuntimeStatus(factoryConfig, project, name string, verbose bool) error {
+	return runRuntimeStatusSelected(factoryConfig, project, name, "", "", verbose)
+}
+
+// runRuntimeStatusSelected is the flag-aware form used by the status command.
+// The wrapper above keeps the package's original test and diagnostic entry point.
+func runRuntimeStatusSelected(factoryConfig, project, name, target, region string, verbose bool) error {
+	return runRuntimeStatusSelectedFleet(factoryConfig, project, name, target, region, fleet.DefaultFile, verbose)
+}
+
+func runRuntimeStatusSelectedFleet(factoryConfig, project, name, target, region, fleetPath string, verbose bool) error {
 	hc, fields, err := loadRuntimeFactoryConfig(factoryConfig)
 	if err != nil {
 		return err
@@ -70,10 +90,29 @@ func runRuntimeStatus(factoryConfig, project, name string, verbose bool) error {
 	if name == "" {
 		return fmt.Errorf("--name is required (the custom runtime to report on), or carry dispatch-agentcore-runtime in factory.yaml")
 	}
+	if !runtimeNamePattern.MatchString(name) {
+		return fmt.Errorf("--name %q is not a valid custom runtime name", name)
+	}
 
 	deployment, metadataErr := runtime.ReadDeployment(project)
 	if metadataErr != nil && !errors.Is(metadataErr, os.ErrNotExist) {
-		fmt.Fprintf(os.Stderr, "note: the local runtime record was not read (%s) — using the project configuration\n", metadataErr)
+		// An unreadable record is not a safe source of local fallback facts. In
+		// particular, do not turn a damaged identity into a successful status by
+		// silently replacing it with factory.yaml values.
+		return fmt.Errorf("reading the local custom runtime deployment: %v", metadataErr)
+	}
+	hasDeploymentRecord := metadataErr == nil
+	if hasDeploymentRecord {
+		if deployment.Runtime != name {
+			return fmt.Errorf("the recorded custom runtime is %q, not %q; choose the recorded runtime or deploy %q", deployment.Runtime, name, name)
+		}
+		if deployment.Project != "" && deployment.Project != project {
+			return fmt.Errorf("the recorded custom runtime deployment names project %q, not %q", deployment.Project, project)
+		}
+		deployment = normalizeRuntimeDeploymentIdentity(deployment)
+		if err := runtime.ValidateDeploymentIdentity(deployment); err != nil {
+			return fmt.Errorf("the recorded custom runtime deployment is invalid: %v", err)
+		}
 	}
 	if deployment.Runtime == "" {
 		deployment.Runtime = name
@@ -89,12 +128,35 @@ func runRuntimeStatus(factoryConfig, project, name string, verbose bool) error {
 		deployment.MaxTokens = hc.MaxTokens
 		deployment.TimeoutSeconds = hc.TimeoutSeconds
 	}
+	if deployment.Target == "" {
+		deployment.Target = fields.Target
+	}
+	if deployment.Region == "" {
+		deployment.Region = fields.Region
+	}
 	if deployment.Endpoint != "" {
 		deployment.Endpoint = fleet.EndpointBaseURL(deployment.Endpoint)
 	}
+	selection, err := runtimeStatusSelection(project, fields, deployment, target, region)
+	if err != nil {
+		return err
+	}
+	selectedTarget, selectedRegion, selectedAccount := selection.Name, selection.Region, selection.Account
+	// A legacy local-only record may omit selection fields. Fill only fields
+	// that are absent from the resolved target; supplied conflicts were already
+	// refused by runtimeStatusSelection.
+	if deployment.Target == "" {
+		deployment.Target = selectedTarget
+	}
+	if deployment.Region == "" {
+		deployment.Region = selectedRegion
+	}
+	if deployment.Account == "" {
+		deployment.Account = selectedAccount
+	}
 
-	report, liveErr := readRuntimeStatus(project)
-	hasLocalRuntime := metadataErr == nil || runtime.ProjectRuntimeExists(project, name)
+	report, liveErr := readRuntimeStatusSelected(project, runtimeStatusSubprocessEnvForFleet(fields, fleetPath), selectedTarget, selectedRegion)
+	hasLocalRuntime := hasDeploymentRecord || runtime.ProjectRuntimeExists(project, name)
 	if liveErr != nil {
 		fmt.Fprintf(os.Stderr, "note: the deployment state was not read (%s) — showing what the project carries\n", liveErr)
 		if !hasLocalRuntime {
@@ -105,9 +167,18 @@ func runRuntimeStatus(factoryConfig, project, name string, verbose bool) error {
 	var liveResource runtime.StatusResource
 	liveFound := false
 	if liveErr == nil {
+		if err := validateRuntimeStatusReport(report, deployment, name, selectedTarget, selectedRegion, selectedAccount); err != nil {
+			return fmt.Errorf("the AgentCore status reply does not match the recorded runtime: %v", err)
+		}
 		liveResource, liveFound = report.Runtime(name)
-		if !liveFound && !hasLocalRuntime {
-			return noRuntimeError(project, name)
+		if !liveFound {
+			// A successful reply is authoritative about the requested identity.
+			// It is not an outage, and a local record must not be used to turn a
+			// missing or differently named live runtime into a success.
+			if !hasLocalRuntime {
+				return noRuntimeError(project, name)
+			}
+			return fmt.Errorf("the AgentCore status reply does not name requested runtime %q in project %s — run `spinloop runtime deploy` to deploy or reconcile it", name, project)
 		}
 	}
 
@@ -139,9 +210,6 @@ func runRuntimeStatus(factoryConfig, project, name string, verbose bool) error {
 			fmt.Printf("state:       %s (not deployed)\n", stateWord(liveResource))
 			fmt.Fprintf(os.Stderr, "note: runtime %q is registered but not deployed — run `spinloop runtime deploy`\n", name)
 		}
-	case liveErr == nil && !liveFound:
-		fmt.Fprintf(os.Stderr, "note: the live status reply does not name runtime %q — showing the local record\n", name)
-		printLocalRuntimeState(deployment)
 	case deployment.State != "":
 		printLocalRuntimeState(deployment)
 	case runtime.ProjectRuntimeExists(project, name):
@@ -157,6 +225,151 @@ func runRuntimeStatus(factoryConfig, project, name string, verbose bool) error {
 	if verbose {
 		printRuntimeDeploymentDetails(deployment)
 		printRuntimeResources(report)
+	}
+	return nil
+}
+
+// runtimeStatusSelection resolves the target and region used for the live CLI
+// read. Recorded metadata is sufficient when no override is supplied; explicit
+// selections go through the same target resolver as deploy so conflicting
+// region/target combinations cannot be silently accepted.
+func runtimeStatusSelection(project string, fields runtimeFactoryFields, deployment runtime.Deployment, target, region string) (runtime.DeploymentTarget, error) {
+	selectedTarget, selectedRegion := target, region
+	explicit := target != "" || region != ""
+	if selectedTarget == "" && fields.Target != "" {
+		selectedTarget = fields.Target
+		explicit = true
+	}
+	if selectedTarget == "" {
+		selectedTarget = deployment.Target
+	}
+	if selectedRegion == "" && fields.Region != "" {
+		selectedRegion = fields.Region
+		explicit = true
+	}
+	if selectedRegion == "" && (selectedTarget == "" || selectedTarget == deployment.Target) {
+		selectedRegion = deployment.Region
+	}
+	if selectedTarget != "" && deployment.Target != "" && selectedTarget != deployment.Target {
+		return runtime.DeploymentTarget{}, fmt.Errorf("the requested target %q conflicts with the recorded target %q", selectedTarget, deployment.Target)
+	}
+	if selectedRegion != "" && deployment.Region != "" && selectedRegion != deployment.Region {
+		return runtime.DeploymentTarget{}, fmt.Errorf("the requested region %q conflicts with the recorded region %q", selectedRegion, deployment.Region)
+	}
+	hasRecordedSelection := deployment.Target != "" || deployment.Region != ""
+	if !explicit && hasRecordedSelection && selectedTarget == deployment.Target && selectedRegion == deployment.Region {
+		entries, exists, err := readRuntimeTargetFile(project)
+		if err != nil {
+			return runtime.DeploymentTarget{}, err
+		}
+		if !exists || len(entries) == 0 {
+			// Older records predate aws-targets.json, and an empty inventory has
+			// no newer identity to reconcile.
+			return runtime.DeploymentTarget{Name: selectedTarget, Region: selectedRegion, Account: deployment.Account}, nil
+		}
+		// When the target file is available, resolve the recorded target rather
+		// than trusting a stale account. An explicitly recorded target remains
+		// valid even when other targets make an unqualified selection ambiguous.
+		found := false
+		for _, entry := range entries {
+			if entry.Name == deployment.Target {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return runtime.DeploymentTarget{}, fmt.Errorf("the recorded deployment target %q is not present in agentcore/aws-targets.json", deployment.Target)
+		}
+		resolved, resolveErr := runtime.ResolveDeploymentTarget(project, deployment.Target, selectedRegion)
+		if resolveErr != nil {
+			return runtime.DeploymentTarget{}, resolveErr
+		}
+		if resolved.Name != deployment.Target || deployment.Region != "" && resolved.Region != deployment.Region {
+			return runtime.DeploymentTarget{}, fmt.Errorf("the recorded target %q in %s conflicts with the AgentCore target %q in %s", deployment.Target, deployment.Region, resolved.Name, resolved.Region)
+		}
+		if deployment.Account != "" && resolved.Account != "" && deployment.Account != resolved.Account {
+			return runtime.DeploymentTarget{}, fmt.Errorf("the requested target account %q conflicts with the recorded account %q", resolved.Account, deployment.Account)
+		}
+		if resolved.Account == "" {
+			resolved.Account = deployment.Account
+		}
+		return resolved, nil
+	}
+	if selectedTarget == "" && selectedRegion == "" {
+		if _, err := os.Stat(filepath.Join(project, "agentcore", "aws-targets.json")); err != nil {
+			if os.IsNotExist(err) {
+				return runtime.DeploymentTarget{}, nil
+			}
+			return runtime.DeploymentTarget{}, fmt.Errorf("reading the AgentCore deployment targets: %v", err)
+		}
+	}
+	resolved, err := runtime.ResolveDeploymentTarget(project, selectedTarget, selectedRegion)
+	if err != nil {
+		return runtime.DeploymentTarget{}, err
+	}
+	if deployment.Account != "" && resolved.Account != "" && deployment.Account != resolved.Account {
+		return runtime.DeploymentTarget{}, fmt.Errorf("the requested target account %q conflicts with the recorded account %q", resolved.Account, deployment.Account)
+	}
+	return resolved, nil
+}
+
+// validateRuntimeStatusReport fails closed when a live reply describes another
+// target, region or runtime identity. Older replies with omitted target/region
+// fields remain readable, but every supplied or fallback ARN is checked.
+func validateRuntimeStatusReport(report runtime.StatusReport, deployment runtime.Deployment, name, target, region, account string) error {
+	if target != "" && deployment.Target != "" && target != deployment.Target {
+		return fmt.Errorf("the selected target %q is not the recorded target %q", target, deployment.Target)
+	}
+	if region != "" && deployment.Region != "" && region != deployment.Region {
+		return fmt.Errorf("the selected region %q is not the recorded region %q", region, deployment.Region)
+	}
+	if account != "" && deployment.Account != "" && account != deployment.Account {
+		return fmt.Errorf("the selected account %q is not the recorded account %q", account, deployment.Account)
+	}
+	if deployment.RuntimeArn != "" {
+		recordedAccount := deployment.Account
+		if recordedAccount == "" {
+			recordedAccount = account
+		}
+		recordedRegion := deployment.Region
+		if recordedRegion == "" {
+			recordedRegion = region
+		}
+		if err := runtime.ValidateRuntimeARNIdentity(deployment.RuntimeArn, recordedRegion, recordedAccount, name); err != nil {
+			return fmt.Errorf("the recorded runtime ARN is invalid: %v", err)
+		}
+	}
+	if err := runtime.ValidateStatusTarget(report, target, region); err != nil {
+		return err
+	}
+	if deployment.Target != "" && report.Target != "" && deployment.Target != report.Target {
+		return fmt.Errorf("the status target %q is not the recorded target %q", report.Target, deployment.Target)
+	}
+	if deployment.Region != "" && report.Region != "" && deployment.Region != report.Region {
+		return fmt.Errorf("the status region %q is not the recorded region %q", report.Region, deployment.Region)
+	}
+	resource, found := report.Runtime(name)
+	if !found {
+		return nil
+	}
+	if resource.Deployed() && resource.Arn == "" {
+		return fmt.Errorf("the live deployed runtime resource has no ARN")
+	}
+	if resource.Arn == "" {
+		return nil
+	}
+	arnRegion := region
+	if arnRegion == "" {
+		arnRegion = deployment.Region
+	}
+	if account == "" {
+		account = deployment.Account
+	}
+	if err := runtime.ValidateRuntimeARNIdentity(resource.Arn, arnRegion, account, name); err != nil {
+		return err
+	}
+	if deployment.RuntimeArn != "" && resource.Arn != deployment.RuntimeArn {
+		return fmt.Errorf("the status runtime ARN %q is not the recorded ARN %q", resource.Arn, deployment.RuntimeArn)
 	}
 	return nil
 }
@@ -219,10 +432,84 @@ func printRuntimeResources(report runtime.StatusReport) {
 	}
 }
 
+// runtimeStatusFallbackEnv is used only when gateway resolution fails. A full
+// inherited environment could contain an unnamed gateway token, so retain just
+// the settings needed to locate Node, npm and the AWS credential chain.
+func runtimeStatusFallbackEnv(env []string) []string {
+	allowed := map[string]bool{
+		"PATH": true, "HOME": true, "USER": true, "LOGNAME": true, "SHELL": true,
+		"TERM": true, "LANG": true, "LC_ALL": true, "SYSTEMROOT": true, "COMSPEC": true,
+		"PATHEXT": true, "TEMP": true, "TMP": true, "TMPDIR": true,
+		"NODE_PATH": true, "NODE_EXTRA_CA_CERTS": true, "NODE_OPTIONS": true,
+		"NPM_CONFIG_PREFIX": true, "NPM_CONFIG_CACHE": true, "NPM_CONFIG_USERCONFIG": true, "NPM_CONFIG_GLOBALCONFIG": true,
+		"HTTP_PROXY": true, "HTTPS_PROXY": true, "ALL_PROXY": true, "NO_PROXY": true,
+		"http_proxy": true, "https_proxy": true, "all_proxy": true, "no_proxy": true,
+		"AWS_ACCESS_KEY_ID": true, "AWS_SECRET_ACCESS_KEY": true, "AWS_SESSION_TOKEN": true,
+		"AWS_REGION": true, "AWS_DEFAULT_REGION": true, "AWS_PROFILE": true, "AWS_DEFAULT_PROFILE": true,
+		"AWS_CONFIG_FILE": true, "AWS_SHARED_CREDENTIALS_FILE": true, "AWS_EC2_METADATA_DISABLED": true,
+		"AWS_ROLE_ARN": true, "AWS_WEB_IDENTITY_TOKEN_FILE": true,
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": true, "AWS_CONTAINER_CREDENTIALS_FULL_URI": true,
+		"AWS_CA_BUNDLE": true, "AWS_ENDPOINT_URL": true,
+		"AWS_SDK_LOAD_CONFIG": true, "AWS_SSO_SESSION": true, "AWS_SSO_REGION": true,
+		"AWS_SSO_ACCOUNT_ID": true, "AWS_SSO_ROLE_NAME": true, "AWS_SSO_CACHE_DIR": true,
+		"AWS_ENDPOINT_URL_S3": true, "AWS_ENDPOINT_URL_SECRETSMANAGER": true,
+		"AWS_ENDPOINT_URL_BEDROCK_AGENTCORE": true, "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS": true,
+		"AWS_MAX_ATTEMPTS": true, "AWS_RETRY_MODE": true,
+	}
+	filtered := make([]string, 0, len(env))
+	for _, entry := range env {
+		name, _, hasValue := strings.Cut(entry, "=")
+		if hasValue && allowed[name] {
+			filtered = append(filtered, entry)
+		}
+	}
+	return filtered
+}
+
+// runtimeStatusSubprocessEnv resolves the gateway credential for the live
+// status subprocess. Status deliberately remains useful without a fleet file,
+// so resolution is best-effort; a resolvable credential is isolated exactly as
+// it is during deploy. If resolution fails, a token variable named by the
+// configuration is still removed rather than passed through.
+func runtimeStatusSubprocessEnv(fields runtimeFactoryFields) []string {
+	return runtimeStatusSubprocessEnvForFleet(fields, fleet.DefaultFile)
+}
+
+func runtimeStatusSubprocessEnvForFleet(fields runtimeFactoryFields, fleetPath string) []string {
+	if fleetPath == "" {
+		fleetPath = fleet.DefaultFile
+	}
+	_, credential, err := resolveDeployGateway(fleetPath, fields.Gateway, fields.GatewayTokenEnv)
+	if err == nil {
+		return runtimeSubprocessEnv(credential.tokenEnv, credential.token)
+	}
+	tokenEnv := fields.GatewayTokenEnv
+	if fields.Gateway == "" {
+		if cfg, loadErr := fleet.Load(fleetPath); loadErr == nil {
+			if gw, ok := cfg.GatewaySection(); ok {
+				tokenEnv = gw.TokenEnv
+			}
+		}
+	}
+	return runtimeStatusFallbackEnv(runtimeSubprocessEnv(tokenEnv, ""))
+}
+
 // readRuntimeStatus asks the AgentCore CLI for live state and decodes it. The
 // caller notes the reason and retains the local diagnostics.
-func readRuntimeStatus(project string) (runtime.StatusReport, error) {
-	out, err := runRuntimeCapture(project, []string{"status", "--json"})
+func readRuntimeStatus(project string, env []string) (runtime.StatusReport, error) {
+	return readRuntimeStatusSelected(project, env, "", "")
+}
+
+func readRuntimeStatusSelected(project string, env []string, target, region string) (runtime.StatusReport, error) {
+	args := []string{"status"}
+	if target != "" {
+		args = append(args, "--target", target)
+	}
+	if region != "" {
+		args = append(args, "--region", region)
+	}
+	args = append(args, "--json")
+	out, err := runRuntimeCapture(project, args, env)
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 			return runtime.StatusReport{}, fmt.Errorf("agentcore not found — install the AgentCore CLI (@aws/agentcore) and add it to PATH")

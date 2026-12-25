@@ -47,7 +47,7 @@ const LoopbackListen = "127.0.0.1:4010"
 // pathsServed is the surface the work list API answers, for the 404 that
 // names it.
 var pathsServed = []string{
-	"/v1/items", "/v1/items/{id}", "/v1/items/{id}/log", "/v1/items/{id}/abort", "/v1/items/{id}/retry", "/v1/items/{id}/priority", "/v1/attempts/{attemptID}/completion", "/v1/attempts/{attemptID}/heartbeat", "/health",
+	"/v1/items", "/v1/items/{id}", "/v1/items/{id}/log", "/v1/items/{id}/abort", "/v1/items/{id}/retry", "/v1/items/{id}/priority", "/v1/attempts/{attemptID}/completion", "/v1/attempts/{attemptID}/heartbeat", "/v1/attempts/{attemptID}/start", "/health",
 }
 
 // Handler is the work list API: the work list it serves, the token its
@@ -121,6 +121,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && attemptIDFromHeartbeatPath(r.URL.Path) != "":
 		attemptID := attemptIDFromHeartbeatPath(r.URL.Path)
 		handler = h.handleAttemptHeartbeat(attemptID)
+		attemptRoute = true
+	case r.Method == http.MethodPost && attemptIDFromStartPath(r.URL.Path) != "":
+		attemptID := attemptIDFromStartPath(r.URL.Path)
+		handler = h.handleAttemptStart(attemptID)
 		attemptRoute = true
 	default:
 		id, action, ok := itemPath(r.URL.Path)

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 	"github.com/spinloop-ai/spinloop/internal/harness"
@@ -134,13 +133,7 @@ func (l *fargateLauncher) WithECSClient(client FargateECSClient) *fargateLaunche
 // real ECS client. A region can be pinned by FargateConfig; otherwise the
 // standard chain resolves it.
 func newFargateECSClient(ctx context.Context, region string) (FargateECSClient, error) {
-	var cfg aws.Config
-	var err error
-	if region != "" {
-		cfg, err = awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
-	} else {
-		cfg, err = awsconfig.LoadDefaultConfig(ctx)
-	}
+	cfg, err := loadFactoryAWSConfig(withAWSRegion(ctx, region))
 	if err != nil {
 		return nil, fmt.Errorf("resolving the AWS configuration for ECS: %v", err)
 	}
@@ -270,6 +263,9 @@ func (l *fargateLauncher) launch(item Item, logPath, attemptID string) (Child, s
 	if err := l.config.validate(); err != nil {
 		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
 	}
+	if err := validateFactoryConfigDestinations(l.factoryConfig); err != nil {
+		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
+	}
 	if err := CheckFactoryEnvCollision(l.factoryConfig.Env); err != nil {
 		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
 	}
@@ -328,7 +324,10 @@ func (l *fargateLauncher) launch(item Item, logPath, attemptID string) (Child, s
 		}
 	}
 
-	logBucket, logPrefix := l.logDestination()
+	logBucket, logPrefix, err := l.logDestinationChecked()
+	if err != nil {
+		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
+	}
 	startNote := noteLine(item.ID, fmt.Sprintf("fargate supervisor started (attempt %s", attemptID)+fargateSessionNote(plan.sessionID)+")")
 	spec := fargateLaunchSpec{
 		Version:          1,
@@ -366,6 +365,9 @@ func (l *fargateLauncher) launch(item Item, logPath, attemptID string) (Child, s
 		spec.StateTable = l.factoryConfig.State.Table
 		spec.StateNamespace = l.factoryConfig.State.Namespace
 	}
+	if err := validateFargateLaunchSpec(&spec); err != nil {
+		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
+	}
 
 	launchJSON, err := json.Marshal(spec)
 	if err != nil {
@@ -385,12 +387,16 @@ func (l *fargateLauncher) launch(item Item, logPath, attemptID string) (Child, s
 
 	var logObjects logObjectStore
 	if logBucket != "" {
-		logObjects, err = newFargateLogObjects(context.Background(), logBucket, logPrefix)
+		logCtx, logCancel := context.WithTimeout(context.Background(), fargateAPITimeout)
+		logObjects, err = newFargateLogObjects(logCtx, logBucket, logPrefix)
+		logCancel()
 		if err != nil {
 			return nil, "", fmt.Errorf("item %q: opening the durable fargate log store: %v", item.ID, err)
 		}
 	}
-	client, err := l.ecsClient(context.Background())
+	clientCtx, clientCancel := context.WithTimeout(context.Background(), fargateAPITimeout)
+	client, err := l.ecsClient(clientCtx)
+	clientCancel()
 	if err != nil {
 		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
 	}
@@ -523,7 +529,7 @@ func hostedFargateStepLogKey(itemID, step, attemptID string) string {
 	return itemID + "/" + step + "/" + url.PathEscape(attemptID) + ".log"
 }
 
-func (l *fargateLauncher) logDestination() (bucket, prefix string) {
+func (l *fargateLauncher) logDestinationChecked() (bucket, prefix string, err error) {
 	bucket, prefix = l.config.LogBucket, l.config.LogPrefix
 	if l.factoryConfig.State != nil {
 		if bucket == "" {
@@ -533,9 +539,22 @@ func (l *fargateLauncher) logDestination() (bucket, prefix string) {
 			prefix = l.factoryConfig.State.LogPrefix()
 		}
 	}
-	if bucket != "" && prefix == "" {
-		prefix = DefaultLogPrefix
+	if bucket != "" {
+		if err = validateFactoryS3Bucket(bucket); err != nil {
+			return "", "", err
+		}
 	}
+	if bucket != "" || prefix != "" {
+		prefix, err = normalizeFactoryS3Prefix(prefix, DefaultLogPrefix)
+		if err != nil {
+			return "", "", fmt.Errorf("the fargate log prefix is unsafe: %v", err)
+		}
+	}
+	return bucket, prefix, nil
+}
+
+func (l *fargateLauncher) logDestination() (bucket, prefix string) {
+	bucket, prefix, _ = l.logDestinationChecked()
 	return bucket, prefix
 }
 

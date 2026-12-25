@@ -465,8 +465,8 @@ fallback when no attempt index exists.
 
 `agentcore` SHALL run each admitted item on the spinloop-deployed
 AgentCore Runtime V2 using the custom agent and its own tools. It SHALL use the
-runtime ARN and region recorded by `spinloop runtime deploy`, not a managed
-harness ARN.
+runtime ARN, region and deployment target recorded by `spinloop runtime deploy`,
+not a managed harness ARN.
 
 #### Scenario: An item runs on the custom runtime
 - **WHEN** the run admits an item under `agentcore`
@@ -476,47 +476,189 @@ harness ARN.
 - **WHEN** the custom runtime project has no recorded deployment
 - **THEN** the command fails naming the project and the deploy fix before working an item
 
-### Requirement: Asynchronous admission and completion
+### Requirement: AgentCore target qualifiers are coherent
 
-The backend SHALL acknowledge admission after recording the attempt and
-dispatch intent, without waiting for the agent's final response. The runtime
-SHALL report completion, result and log location through the factory API; the
-factory API SHALL commit the shared state. The factory SHALL observe that state
-rather than relying on `InvokeHarness` or `after_invocation`.
+For dispatch and remote stop, the recorded default target SHALL map to AgentCore's
+`DEFAULT` qualifier; a non-default recorded target SHALL be passed as the qualifier
+only where supported and SHALL otherwise be explicitly refused. Neither operation
+SHALL silently use `DEFAULT` when the recorded target is different.
+
+#### Scenario: A recorded non-default target is not replaced by DEFAULT
+- **WHEN** dispatch or remote stop uses a recorded non-default target that the AgentCore API cannot represent
+- **THEN** the operation fails explicitly instead of invoking or stopping `DEFAULT`
+
+### Requirement: AgentCore AWS calls use recorded identity
+
+Invocation and stop AWS calls SHALL use the recorded identity and explicit bounded
+deadlines.
+
+#### Scenario: An AgentCore call uses its recorded bound
+- **WHEN** dispatch or remote stop exceeds its explicit deadline
+- **THEN** the operation fails with that deadline instead of using an unbounded call
+
+### Requirement: Asynchronous admission and completion are durable
+
+The backend SHALL acknowledge admission after recording the attempt and dispatch
+intent, without waiting for the agent's final response. The factory API SHALL
+commit the shared state. The factory SHALL observe that state rather than relying
+on `InvokeHarness` or `after_invocation`.
 
 #### Scenario: Admission returns before the agent finishes
 - **WHEN** the custom runtime accepts an item
 - **THEN** the factory records the attempt and returns admission while the agent continues
 
-#### Scenario: Completion advances the durable item
-- **WHEN** the runtime finishes an item or workflow step
-- **THEN** the durable record carries the result and log location and the next workflow step can be admitted
-
 #### Scenario: Late completion cannot revive a removed item
 - **WHEN** a completion arrives after the item's removal fence
 - **THEN** the completion is ignored and the removed state remains authoritative
 
-### Requirement: Runtime attempt fencing and recovery
+### Requirement: Runtime execution is claimed before work
 
-Each attempt SHALL carry a unique attempt ID, invocation state and bounded
-lease/claim. The factory API SHALL accept completion, heartbeat and abort reports
-only when that identity and the current claim match; the runtime SHALL NOT write
-state directly. A duplicate delivery or stale attempt SHALL not start or
-overwrite work. Recovery SHALL watch an ambiguous invocation, recover its final
-transcript when present, or fail an expired or never-invoked claim without
-starting a duplicate.
+Before workspace or agent work, the runtime SHALL obtain an execution claim through
+`POST /v1/attempts/{attemptID}/start` with the attempt, claim, session and
+idempotency key, and execute only after `started: true`; while running it SHALL
+renew the claim through `/heartbeat`.
 
-#### Scenario: A duplicate completion is ignored
-- **WHEN** two completions arrive for one attempt
+#### Scenario: The execution claim precedes workspace work
+- **WHEN** a runtime process receives an attempt delivery
+- **THEN** it obtains the durable execution claim before mirroring or synchronising a workspace
+
+### Requirement: Runtime credentials use secret references
+
+For credential delivery, the invocation payload SHALL carry only the factory API
+secret reference and no raw credential; the runtime SHALL derive the attempt
+credential in memory.
+
+#### Scenario: The runtime derives its attempt credential
+- **WHEN** the runtime receives the invocation payload
+- **THEN** it uses only the secret reference and derives the credential in memory
+
+### Requirement: Custom-runtime completion uses durable evidence
+
+The runtime SHALL report completion, result and durable evidence through the
+factory API; a successful custom-runtime completion SHALL carry the exact final
+log location and immutable staged workspace location.
+
+#### Scenario: Completion advances the durable item
+- **WHEN** the runtime finishes an item or workflow step
+- **THEN** the durable record carries the result and log location and the next workflow step can be admitted
+
+### Requirement: Runtime execution has a durable owner
+
+Each attempt SHALL carry an independent runtime execution state. The runtime
+SHALL obtain an atomic execution claim through the factory API before workspace
+mirror-in, agent execution or workspace synchronization. A duplicate delivery
+SHALL NOT repeat those side effects.
+
+#### Scenario: A duplicate runtime delivery cannot repeat workspace work
+- **WHEN** the same attempt is delivered concurrently in another runtime process or after completion
+- **THEN** the durable execution claim prevents another workspace mirror, agent run or workspace sync
+
+### Requirement: Runtime start replay is idempotent
+
+A same-key replay while the original attempt remains active SHALL return the
+original decision without another execution or lease/revision renewal; a terminal
+or fenced replay SHALL return `started: false` and SHALL NOT authorize another
+execution.
+
+#### Scenario: A same-key start replay does not renew the claim
+- **WHEN** a runtime retries the original start with the same idempotency key while the original attempt remains active
+- **THEN** it receives the original decision without another execution or lease/revision renewal
+
+#### Scenario: A terminal start replay does not authorize execution
+- **WHEN** a start delivery arrives after the attempt became terminal or fenced
+- **THEN** it returns `started: false` without side effects or lease renewal, even if an earlier delivery used the same key
+
+### Requirement: Attempt identity and API fencing
+
+Each attempt SHALL carry a unique attempt ID, invocation and execution state and
+a bounded lease/claim. The factory API SHALL accept start, heartbeat and completion
+reports only when that identity and current claim match, subject to the API's
+same-key and terminal-replay rules; the runtime SHALL NOT write state directly.
+Abort and removal are factory-owned item operations, not attempt API routes.
+
+#### Scenario: A new duplicate completion is ignored
+- **WHEN** two new completions arrive for one attempt
 - **THEN** only the completion matching the active attempt identity changes the record
 
+#### Scenario: An identical terminal completion retry is idempotent
+- **WHEN** the same completion body and idempotency key retry after the first transition committed, with no later fence or replacement
+- **THEN** the recorded success is returned without another transition
+
+#### Scenario: A terminal completion retry cannot bypass a later fence
+- **WHEN** an abort, removal or replacement commits after the first completion but before its identical retry
+- **THEN** the retry is refused and the fence remains authoritative
+
 #### Scenario: An abort fences late completion
-- **WHEN** an abort or removal precedes a runtime completion
-- **THEN** the late completion cannot overwrite the aborted or removed state
+- **WHEN** an abort or removal precedes a new runtime completion
+- **THEN** the new completion cannot overwrite the aborted or removed state
+
+### Requirement: AgentCore remote stops remain fenced
+
+For `agentcore`, a pending remote stop SHALL keep the abort marker and admission
+fence until the recorded session stop and its conditional durable confirmation
+commit.
+
+#### Scenario: A terminal row does not clear a pending stop
+- **WHEN** an attempt row is terminal while its remote-stop confirmation is still pending
+- **THEN** recovery retains the fence and completes the recorded stop instead of returning early
+
+### Requirement: Attempt recovery avoids duplicate execution
+
+Recovery SHALL resume a claimed-but-never-invoked attempt with the same atomic
+transition and persisted session, watch ambiguous invocations, recover final
+transcripts, or fail expired claims without starting a duplicate.
 
 #### Scenario: An interrupted attempt is recovered once
 - **WHEN** a runtime attempt is interrupted before completion
 - **THEN** recovery resumes or fails that attempt without starting a duplicate agent
+
+### Requirement: Runtime completion transcripts follow upload
+
+The runtime SHALL write a staged intent before the first workspace upload. After
+a known successful upload, it SHALL write a post-upload staged intent and then the
+final `succeeded` transcript with the exact attempt/claim, `logLocation` and
+`workspaceLocation`. The runtime SHALL upload each workspace only to an immutable
+attempt/claim-specific staging object and SHALL NOT write the canonical per-item
+snapshot or current pointer.
+
+#### Scenario: A pre-upload staged transcript is not successful recovery evidence
+- **WHEN** recovery reads a staged intent written before the workspace upload
+- **THEN** the runtime does not report successful completion and leaves reconciliation to the factory
+
+#### Scenario: An ambiguous workspace upload remains fenced
+- **WHEN** the runtime cannot determine whether the workspace upload succeeded
+- **THEN** the upload is not retried or converted into an ordinary failure or success
+
+### Requirement: Factory promotes workspace atomically
+
+`workspaceCommitted: true` SHALL NOT be treated as proof of pointer promotion. The
+factory SHALL validate the final transcript and exact log and staged workspace
+locations, then promote that object to the item's current snapshot pointer in the
+same conditional completion transaction as the attempt outcome. The runtime SHALL
+NOT perform pointer promotion. Successful completion and recovery SHALL require
+the final transcript and durable pointer commit.
+
+#### Scenario: A transcript flag without a pointer commit is not success
+- **WHEN** a final transcript names a staged object but the attempt was aborted before promotion
+- **THEN** recovery refuses successful completion and leaves the abort fence authoritative
+
+### Requirement: Failed completion evidence is not success
+
+A failed completion MAY omit workspace or log objects when their writes failed and
+SHALL NOT be treated as successful evidence.
+
+#### Scenario: A failed completion need not invent evidence
+- **WHEN** a failed attempt cannot write its workspace or log object
+- **THEN** the completion may record the failure without those objects and is not successful recovery evidence
+
+### Requirement: Workspace promotion remains fenced
+
+The factory SHALL refuse promotion after abort, removal or replacement. A late
+staging upload SHALL NOT overwrite the current snapshot.
+
+#### Scenario: A late staging upload cannot replace newer work
+- **WHEN** an aborted attempt finishes its staging upload after a newer attempt owns the item
+- **THEN** the old object remains unreachable from the current snapshot pointer
 
 ### Requirement: Custom runtime configuration
 
@@ -534,20 +676,84 @@ per-invocation limits. Managed harness configuration, including
 - **WHEN** factory.yaml carries removed managed harness configuration such as `dispatch-agentcore-harness`
 - **THEN** the command fails naming the custom runtime configuration instead of invoking a managed harness
 
-### Requirement: Runtime logs and stop behaviour
+### Requirement: Successful custom-runtime logs have exact locations
 
-The runtime SHALL write the attempt transcript and result to the durable log
-store, using a relative key beneath the configured prefix and recording the
-exact S3 location in the final transcript. The exact location SHALL be used for
-subsequent reads and recovery, and the logs SHALL be exposed through the existing
-work-list log API. Stopping an item SHALL cancel the runtime invocation where
-supported and fence any late completion; it SHALL NOT assume the remote agent
-has stopped.
+For a successful custom-runtime attempt, the runtime SHALL write the attempt
+transcript and result beneath the configured log prefix and record the exact S3
+location in the final transcript with the exact attempt/claim.
 
 #### Scenario: The runtime log remains available
 - **WHEN** the custom runtime attempt ends
 - **THEN** its transcript and result are available through the durable log API
 
+### Requirement: Failed runtime transcripts remain recoverable
+
+A failed transcript SHALL remain recoverable as a failure and MAY omit the log
+object when its write failed.
+
+#### Scenario: A failed runtime log does not invent an object
+- **WHEN** a failed custom-runtime attempt cannot write its log object
+- **THEN** recovery retains the failure without treating the missing object as success
+
+### Requirement: Log locations are confined and exposed
+
+Reads and recovery SHALL use the exact location only inside the configured bucket
+and prefix, SHALL NOT fall back to arbitrary local files, and SHALL expose the logs
+through the existing work-list log API.
+
+#### Scenario: A log location outside the configured prefix is refused
+- **WHEN** recovery reads an exact log location outside that prefix
+- **THEN** the location is rejected rather than read
+
+### Requirement: Runtime stop behaviour remains fenced until confirmation
+
+Stopping an item SHALL request runtime-session termination where supported, obtain
+a successful `StopRuntimeSession` response for the recorded session and commit the
+conditional durable confirmation before releasing the admission fence, and fence
+any late completion; it SHALL NOT assume the remote agent has stopped. A terminal
+item row SHALL NOT bypass a pending stop. A claimed-but-never-invoked attempt needs
+no remote stop.
+
 #### Scenario: A local stop does not claim remote termination
 - **WHEN** the factory stops an item while the runtime is still active
 - **THEN** the stop is fenced and any later completion is handled by the attempt contract
+
+### Requirement: Custom runtime stop intent is durable
+
+For a custom runtime attempt, the abort SHALL persist its attempt/claim-scoped
+remote-stop intent and abort marker before calling `StopRuntimeSession`. A pending
+stop SHALL remain a durable admission fence even after the item state returns to
+backlog, becomes terminal or is deleted.
+
+#### Scenario: A pending remote stop survives recovery
+- **WHEN** a factory restarts after writing abort intent but before stop confirmation
+- **THEN** recovery reattaches the recorded session, retains the abort marker and admission fence, and does not invoke a replacement agent
+
+### Requirement: Custom runtime stop confirmation retains fencing
+
+Recovery SHALL reattach that stop without another runtime invocation and SHALL NOT
+admit a replacement until both a successful remote stop response and its
+conditional durable confirmation commit.
+
+#### Scenario: A custom runtime stop is confirmed before replacement
+- **WHEN** an abort requests a custom runtime session stop
+- **THEN** the admission fence remains until `StopRuntimeSession` returns success and the conditional durable confirmation commits; an unconfirmed stop is retried without admitting a replacement
+
+### Requirement: Custom runtime stop calls use recorded identity
+
+Stop calls SHALL use the recorded runtime ARN, region and target qualifier with a
+bounded deadline; the default target maps to `DEFAULT`, and an unsupported
+non-default target SHALL be refused rather than replaced by `DEFAULT`.
+
+#### Scenario: A stop call uses its recorded bound
+- **WHEN** a stop call exceeds its explicit deadline
+- **THEN** it fails with that deadline instead of making an unbounded request
+
+### Requirement: Expiry requests stop confirmation
+
+An expired ambiguous invocation SHALL request `StopRuntimeSession` rather than
+polling forever or admitting work behind it.
+
+#### Scenario: Expiry does not prove remote termination
+- **WHEN** an ambiguous runtime session outlives its claim lease
+- **THEN** the running factory requests `StopRuntimeSession` and retains the fence until a successful response and durable confirmation instead of polling forever or admitting work behind it

@@ -31,6 +31,10 @@ func attemptIDFromHeartbeatPath(path string) string {
 	return attemptIDFromActionPath(path, "heartbeat")
 }
 
+func attemptIDFromStartPath(path string) string {
+	return attemptIDFromActionPath(path, "start")
+}
+
 func bearerCredential(r *http.Request) string {
 	const prefix = "Bearer "
 	authorization := r.Header.Get("Authorization")
@@ -52,22 +56,55 @@ func attemptCompletionHandler(store AttemptCompletionStore, attemptID string) ht
 			writeError(w, statusBadRequest, fmt.Errorf("the attempt completion is not JSON: %v", err))
 			return
 		}
-		record, err := store.CompleteAttempt(r.Context(), attemptID, bearerCredential(r), completion)
+		normalized, err := completion.normalized()
+		if err != nil {
+			writeError(w, statusBadRequest, err)
+			return
+		}
+		if normalized.AttemptID != "" && normalized.AttemptID != attemptID {
+			writeError(w, statusConflict, fmt.Errorf("the completion attempt identity does not match the path"))
+			return
+		}
+		key := r.Header.Get("Idempotency-Key")
+		if key == "" {
+			writeError(w, statusBadRequest, fmt.Errorf("the attempt completion requires a nonempty Idempotency-Key header"))
+			return
+		}
+		expectedKey := expectedAttemptCompletionKey(attemptID, normalized.ClaimID)
+		if key != expectedKey {
+			writeError(w, statusConflict, fmt.Errorf("the completion idempotency key does not match the attempt and claim"))
+			return
+		}
+		keyed, ok := store.(AttemptCompletionIdempotencyStore)
+		if !ok {
+			writeError(w, statusInternalServerError, fmt.Errorf("the factory does not support idempotent attempt completion retries"))
+			return
+		}
+		record, err := keyed.CompleteAttemptWithIdempotencyKey(r.Context(), attemptID, bearerCredential(r), normalized, key)
 		if err != nil {
 			writeError(w, apiStatus(err), err)
 			return
 		}
-		writeJSON(w, http.StatusAccepted, map[string]any{
+		response := map[string]any{
 			"ok": true, "attemptId": record.AttemptID, "status": record.Status,
-		})
+		}
+		if record.Completion != nil {
+			// A retry returns the recorded outcome, not a newly computed or
+			// caller-supplied substitute.
+			response["result"] = record.Completion.Result
+		}
+		writeJSON(w, http.StatusAccepted, response)
 	}
 }
 
-func authenticateAttemptCompletion(store AttemptCompletionStore, next http.HandlerFunc) http.HandlerFunc {
+func authenticateAttemptCompletion(store AttemptCredentialStore, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		attemptID := attemptIDFromCompletionPath(r.URL.Path)
 		if attemptID == "" {
 			attemptID = attemptIDFromHeartbeatPath(r.URL.Path)
+		}
+		if attemptID == "" {
+			attemptID = attemptIDFromStartPath(r.URL.Path)
 		}
 		credential := bearerCredential(r)
 		if attemptID == "" || credential == "" {
@@ -90,6 +127,22 @@ func (h *Handler) attemptStore() AttemptCompletionStore {
 	return store
 }
 
+func (h *Handler) attemptCredentialStore() AttemptCredentialStore {
+	if h.wl == nil || h.wl.attempts == nil {
+		return nil
+	}
+	store, _ := h.wl.attempts.(AttemptCredentialStore)
+	return store
+}
+
+func (h *Handler) attemptStartStore() AttemptStartStore {
+	if h.wl == nil || h.wl.attempts == nil {
+		return nil
+	}
+	store, _ := h.wl.attempts.(AttemptStartStore)
+	return store
+}
+
 func (h *Handler) handleAttemptCompletion(attemptID string) http.HandlerFunc {
 	store := h.attemptStore()
 	if store == nil {
@@ -101,7 +154,7 @@ func (h *Handler) handleAttemptCompletion(attemptID string) http.HandlerFunc {
 }
 
 func (h *Handler) authenticateAttemptCompletion(next http.HandlerFunc) http.HandlerFunc {
-	store := h.attemptStore()
+	store := h.attemptCredentialStore()
 	if store == nil {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, statusNotFound, fmt.Errorf("the factory does not carry asynchronous attempts"))
@@ -155,12 +208,94 @@ func (h *Handler) handleAttemptHeartbeat(attemptID string) http.HandlerFunc {
 	return attemptHeartbeatHandler(store, attemptID)
 }
 
+func attemptStartHandler(store AttemptStartStore, attemptID string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AttemptID string `json:"attemptId"`
+			Claim     string `json:"claim"`
+			SessionID string `json:"sessionId"`
+		}
+		data, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			writeError(w, statusBadRequest, fmt.Errorf("reading the attempt start: %v", err))
+			return
+		}
+		if err := json.Unmarshal(data, &body); err != nil {
+			writeError(w, statusBadRequest, fmt.Errorf("the attempt start is not JSON: %v", err))
+			return
+		}
+		if body.AttemptID != attemptID {
+			writeError(w, statusConflict, fmt.Errorf("the start attempt identity does not match the path"))
+			return
+		}
+		if body.Claim == "" || body.SessionID == "" {
+			writeError(w, statusBadRequest, fmt.Errorf("the start identity requires attempt, claim and session"))
+			return
+		}
+		var result AttemptStartResult
+		key := r.Header.Get("Idempotency-Key")
+		if key == "" {
+			writeError(w, statusBadRequest, fmt.Errorf("the attempt start requires a nonempty Idempotency-Key header"))
+			return
+		}
+		if len(key) > 256 {
+			writeError(w, statusBadRequest, fmt.Errorf("the attempt start idempotency key is too long"))
+			return
+		}
+		idempotent, ok := store.(AttemptStartIdempotencyStore)
+		if !ok {
+			writeError(w, statusInternalServerError, fmt.Errorf("the factory does not support idempotent attempt start retries"))
+			return
+		}
+		result, err = idempotent.StartAttemptWithIdempotencyKey(r.Context(), attemptID, body.Claim, body.SessionID, key)
+		if err != nil {
+			writeError(w, apiStatus(err), err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"started": result.Started, "duplicate": !result.Started,
+			"attemptId": result.Record.AttemptID, "status": result.Record.Status,
+			"executionState":    normalizedAttemptExecutionState(result.Record),
+			"workspaceLocation": result.Record.State.WorkspaceLocation,
+			"workspacePointer":  result.Record.State.WorkspacePointer,
+		})
+	}
+}
+
+func (h *Handler) handleAttemptStart(attemptID string) http.HandlerFunc {
+	store := h.attemptStartStore()
+	if store == nil {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, statusNotFound, fmt.Errorf("the factory does not carry asynchronous attempts"))
+		}
+	}
+	return attemptStartHandler(store, attemptID)
+}
+
 func (h *HostedHandler) attemptStoreForRequest(r *http.Request) (AttemptCompletionStore, error) {
 	state, err := h.attemptStateForRequest(r.Context())
 	if err != nil {
 		return nil, err
 	}
 	store, _ := state.(AttemptCompletionStore)
+	return store, nil
+}
+
+func (h *HostedHandler) attemptCredentialStoreForRequest(r *http.Request) (AttemptCredentialStore, error) {
+	state, err := h.attemptCredentialStateForRequest(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	store, _ := state.(AttemptCredentialStore)
+	return store, nil
+}
+
+func (h *HostedHandler) attemptStartStoreForRequest(r *http.Request) (AttemptStartStore, error) {
+	state, err := h.attemptStateForRequest(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	store, _ := state.(AttemptStartStore)
 	return store, nil
 }
 
@@ -189,11 +324,14 @@ func (h *HostedHandler) authenticateAttemptCompletion(next http.HandlerFunc) htt
 		if attemptID == "" {
 			attemptID = attemptIDFromHeartbeatPath(r.URL.Path)
 		}
+		if attemptID == "" {
+			attemptID = attemptIDFromStartPath(r.URL.Path)
+		}
 		if attemptID == "" || bearerCredential(r) == "" {
 			writeError(w, http.StatusUnauthorized, fmt.Errorf("missing attempt-scoped credential"))
 			return
 		}
-		store, err := h.attemptStoreForRequest(r)
+		store, err := h.attemptCredentialStoreForRequest(r)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
@@ -219,5 +357,20 @@ func (h *HostedHandler) handleAttemptHeartbeat(attemptID string) http.HandlerFun
 			return
 		}
 		attemptHeartbeatHandler(store, attemptID)(w, r)
+	}
+}
+
+func (h *HostedHandler) handleAttemptStart(attemptID string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		store, err := h.attemptStartStoreForRequest(r)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		if store == nil {
+			writeError(w, statusNotFound, fmt.Errorf("the hosted factory does not carry asynchronous attempts"))
+			return
+		}
+		attemptStartHandler(store, attemptID)(w, r)
 	}
 }

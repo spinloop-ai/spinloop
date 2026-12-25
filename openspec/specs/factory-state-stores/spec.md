@@ -275,13 +275,13 @@ idempotent execution and per-item fencing or leases.
   follow-up, and duplicate dispatch does not duplicate execution
 ### Requirement: Asynchronous attempts have durable identities
 
-Before admission, an asynchronous dispatch SHALL record its item/step, attempt
-ID, session, invocation state, claim/lease, dispatch state and timestamps in
-shared state. The record SHALL support recovery after either process ends. An
-active attempt SHALL fence later admission even if item state is missing or
-names another attempt. Repeating the same session and work SHALL return the
-existing active attempt for a watch; different work with that session SHALL be
-refused.
+Before admission, asynchronous dispatch SHALL record item/step, attempt ID,
+session, invocation and execution states, claim/lease and dispatch state in shared
+state. An active attempt SHALL fence admission even when item state is missing or
+stale. Repeating the same session and work SHALL return the existing attempt;
+invoking, accepted or running attempts SHALL be watched, and claimed attempts SHALL
+use the single-winner invocation transition. Different work with that session SHALL
+be refused.
 
 #### Scenario: Admission is durable before acknowledgement
 - **WHEN** the custom runtime accepts an item
@@ -297,62 +297,169 @@ refused.
 
 #### Scenario: An admission retry reattaches to its attempt
 - **WHEN** the same session and work are admitted again while the attempt is active
-- **THEN** the existing attempt and claim are returned for watching without another invocation
+- **THEN** the existing attempt and claim are returned; invoking, accepted or running attempts are watched without another invocation
 
-### Requirement: Asynchronous completion is conditional and fenced
+#### Scenario: A claimed recovery resumes with the persisted session
+- **WHEN** recovery finds a claimed attempt that has not reached invocation
+- **THEN** the same session wins the atomic invocation transition once rather than minting a new attempt or invoking twice
 
-The runtime SHALL submit completion to the factory API. The API SHALL update
-the item or step only when its attempt ID and claim still match the active
-record. Completion SHALL carry the result and durable log location. A completion
-after removal, abort or replacement of the attempt SHALL be refused without
-changing the authoritative state.
+### Requirement: Asynchronous completion is conditional
+
+The runtime SHALL submit completion to the factory API. For a new transition,
+the API SHALL update the item or step only when its attempt ID and claim still
+match the active record. A new completion transition after removal, abort or
+replacement of the attempt SHALL be refused without changing the authoritative
+state or current snapshot pointer.
 
 #### Scenario: A valid completion is committed
 - **WHEN** the runtime completes the active attempt
-- **THEN** the item or step records its result and log location and the next workflow step can be admitted
+- **THEN** the item or step records its result and durable evidence and the next workflow step can be admitted
 
 #### Scenario: A stale completion is refused
-- **WHEN** completion arrives after removal, abort or a newer attempt
+- **WHEN** a new completion arrives after removal, abort or a newer attempt
 - **THEN** the stale completion changes no state and cannot revive the item
 
-### Requirement: Final attempt logs have an exact durable location
+### Requirement: Custom-runtime completion evidence distinguishes outcomes
 
-The runtime SHALL write a relative log key beneath the configured prefix and an
-exact S3 location in its final transcript. The transcript SHALL carry the exact
-attempt ID and claim; mismatches SHALL be refused. Successful status aliases
-SHALL require `workspaceCommitted: true`. Reads SHALL prefer the exact location
-over a stale relative key. Recovery SHALL submit that result/location without
-invoking the agent again.
+A successful custom-runtime completion SHALL carry the result, exact durable log
+location and immutable staged workspace location. A failed completion MAY omit
+workspace or log objects when the corresponding writes failed and SHALL NOT be
+treated as successful recovery evidence.
+
+#### Scenario: A failed completion need not invent evidence
+- **WHEN** a failed attempt cannot write its workspace or log object
+- **THEN** the completion may record the failure without those objects and is not successful recovery evidence
+
+### Requirement: Completion retries preserve state fences
+
+An identical retry of an already recorded completion SHALL remain idempotent only
+under the factory API's no-later-fence and no-replacement rule.
+
+#### Scenario: A terminal completion retry is idempotent
+- **WHEN** the runtime retries the identical completion after the first transition committed, with no later fence or replacement
+- **THEN** the API returns the recorded success without applying another transition
+
+#### Scenario: A terminal completion retry cannot bypass a later fence
+- **WHEN** an abort, removal or replacement commits after the first completion but before its identical retry
+- **THEN** the API refuses the retry and leaves the fence authoritative
+
+### Requirement: Successful custom-runtime logs have exact locations
+
+For a successful custom-runtime attempt, the runtime SHALL write a relative log
+key beneath the configured prefix and an exact S3 location in its final
+transcript, with the exact attempt ID and claim.
+
+#### Scenario: The final transcript carries identity and location
+- **WHEN** a successful custom-runtime attempt ends
+- **THEN** its final transcript names the exact attempt, claim and durable S3 log location
+
+### Requirement: Failed transcripts remain recoverable
+
+A failed transcript SHALL remain recoverable as a failure and MAY omit objects
+when their writes failed.
+
+#### Scenario: A failed transcript does not invent an object
+- **WHEN** a failed attempt cannot write its log object
+- **THEN** recovery retains the failure without treating a missing object as success
+
+### Requirement: Log locations are confined
+
+Successful status aliases SHALL require `workspaceCommitted: true`, but that flag
+alone SHALL NOT prove pointer promotion. Reads SHALL prefer the exact location,
+refuse locations outside the configured bucket or prefix, and SHALL NOT fall back
+to arbitrary local files.
 
 #### Scenario: The final object is read exactly
 - **WHEN** an attempt record carries both an original log key and a final S3 location
 - **THEN** the final object is returned and the original object is not substituted
 
-### Requirement: A successful recovery transcript follows the workspace commit
+#### Scenario: A location outside the configured prefix is refused
+- **WHEN** recovery reads an exact location outside the configured bucket or prefix
+- **THEN** the location is rejected rather than read
 
-The runtime SHALL write a staged transcript before uploading the workspace and
-SHALL write the final successful transcript only after that upload succeeds. A
-staged transcript, or a successful transcript without `workspaceCommitted: true`,
-SHALL NOT be treated as a completed workspace/result by recovery. Failed attempt
-transcripts remain recoverable as failures.
+### Requirement: Successful log recovery is conditional
+
+Recovery of a successful result SHALL submit that result/location without
+invoking the agent again; identity mismatches SHALL be refused.
+
+#### Scenario: Recovery refuses an identity mismatch
+- **WHEN** the final transcript names a different attempt or claim
+- **THEN** recovery refuses the result instead of invoking another agent
+
+### Requirement: Workspace promotion is durable completion evidence
+
+Successful custom-runtime recovery SHALL require both a post-upload final
+transcript naming the exact staged object and the factory's durable conditional
+workspace-pointer
+commit. The factory SHALL validate the transcript and promote the pointer and
+attempt outcome in one transaction; the runtime SHALL NOT perform pointer
+promotion. Recovery SHALL submit that location through the same conditional
+completion transition and SHALL NOT trust `workspaceCommitted: true` alone.
+
+#### Scenario: A transcript without a pointer commit is not successful evidence
+- **WHEN** a final transcript names a staged object but the attempt was aborted before promotion
+- **THEN** recovery refuses successful completion and leaves the abort fence authoritative
+
+### Requirement: Runtime completion transcripts follow upload
+
+For a successful custom-runtime attempt, the runtime SHALL write a staged intent
+before the first workspace upload. After a known successful upload, it SHALL write
+a post-upload staged intent and then the final `succeeded` transcript with the
+exact attempt/claim, `logLocation` and `workspaceLocation`.
 
 #### Scenario: A staged transcript is not final evidence
 - **WHEN** recovery reads a transcript written before the workspace upload
 - **THEN** it does not complete the attempt as a successful result
 
-#### Scenario: A post-commit transcript is final evidence
-- **WHEN** recovery reads the successful transcript written after the workspace upload
-- **THEN** it can submit the recorded result and exact log location
+#### Scenario: A post-upload final transcript is recovery evidence
+- **WHEN** recovery reads the successful transcript written after a known successful upload
+- **THEN** it can submit the recorded result and exact log location for the factory's conditional pointer promotion
+
+### Requirement: Recovery rejects incomplete success evidence
+
+A staged transcript, or a successful transcript without
+`workspaceCommitted: true`, SHALL NOT be treated as a completed workspace/result
+by recovery; the flag
+alone is not proof of pointer promotion.
+
+#### Scenario: A transcript flag without a pointer commit is not success
+- **WHEN** a final transcript names a staged object but the attempt was aborted before promotion
+- **THEN** recovery refuses successful completion and leaves the abort fence authoritative
+
+### Requirement: Failed recovery evidence is not success
+
+A failed recovery transcript SHALL remain a failure and MAY omit objects when
+their writes failed; it SHALL NOT be promoted as successful evidence.
+
+#### Scenario: A failed transcript does not invent evidence
+- **WHEN** a failed attempt cannot write its workspace or log object
+- **THEN** recovery retains the failure without treating missing objects as success
+
+### Requirement: Staged intent recovery is fenced
+
+Staged or ambiguous completion evidence SHALL NOT be promoted as successful
+recovery.
+
+#### Scenario: An ambiguous workspace upload remains fenced
+- **WHEN** the runtime cannot determine whether the workspace upload succeeded
+- **THEN** recovery does not retry the upload or convert the outcome into an ordinary failure or success
+
+#### Scenario: An expired non-remote staged intent is fenced
+- **WHEN** an expired claim never reached an ambiguous invocation and only a staged transcript exists
+- **THEN** recovery conditionally fails that claim without promoting the staged workspace
+
+#### Scenario: An ambiguous staged intent awaits remote-stop recovery
+- **WHEN** an expired invocation may still have a live remote session and only a staged transcript exists
+- **THEN** recovery does not complete it successfully or fail it before remote-stop confirmation
 
 ### Requirement: Asynchronous recovery avoids duplicate execution
 
-Recovery SHALL resume an interrupted attempt, recover a final transcript, or
-mark an expired or never-invoked claim failed according to the durable record,
-and SHALL NOT start a second agent while the original attempt or its claim
-remains active. Expiry failure SHALL be conditional on the observed claim expiry
-and attempt revision so a concurrent heartbeat makes recovery retry. Retry and
-stale-dispatch handling SHALL preserve the same attempt fencing as foreground
-dispatch.
+Recovery SHALL resume an interrupted or claimed-but-never-invoked attempt with
+its persisted session and atomic invocation transition, recover a final transcript,
+or fail an expired claim. It SHALL NOT start a second agent while the original
+attempt or claim remains active. Expiry failure SHALL be conditional on the observed
+claim expiry and revision so a concurrent heartbeat makes recovery retry. Retry and
+stale-dispatch handling SHALL preserve foreground attempt fencing.
 
 #### Scenario: An interrupted attempt is recovered once
 - **WHEN** an asynchronous attempt is interrupted before completion
@@ -363,9 +470,43 @@ dispatch.
 - **THEN** the active claim prevents a second agent from starting
 
 #### Scenario: An expired claim is reconciled before failure
-- **WHEN** an accepted attempt's lease expires and its final transcript exists
-- **THEN** recovery completes that transcript before considering a stale-claim failure
+- **WHEN** an accepted attempt's lease expires and a valid post-upload final transcript with exact log and staged locations exists
+- **THEN** recovery submits it through conditional completion and commits success only if the current claim, fence and pointer promotion allow; otherwise it remains fenced
 
 #### Scenario: A heartbeat wins the expiry race
 - **WHEN** recovery has observed an expired claim but a heartbeat renews it before the failure transaction
 - **THEN** the stale failure is refused and recovery retries with the renewed record
+
+#### Scenario: A legacy document lease is expiry-fenced
+- **WHEN** an older attempt row has its lease only in the record document and no top-level expiry attribute
+- **THEN** expiry recovery can fence that observed lease while still refusing a newer heartbeat attribute
+
+### Requirement: Pending remote stops survive item transitions
+
+An aborted attempt with a pending remote-stop confirmation SHALL remain visible to
+recovery even after its item state returns to backlog, becomes terminal or is
+deleted. A terminal row SHALL NOT bypass a pending stop. A claimed-but-never-invoked
+attempt needs no remote stop.
+
+#### Scenario: A terminal row does not clear a pending stop
+- **WHEN** an attempt row is terminal while its remote-stop confirmation is still pending
+- **THEN** recovery retains the fence and completes the recorded stop instead of returning early
+
+### Requirement: Remote stop confirmation retains the fence
+
+Recovery SHALL retain the abort marker and admission fence until a successful
+`StopRuntimeSession` response for the recorded session and the conditional durable
+confirmation commit.
+
+#### Scenario: A pending remote stop survives recovery
+- **WHEN** a factory restarts after writing abort intent but before stop confirmation
+- **THEN** recovery reattaches the recorded session, retains the abort marker and admission fence, and does not invoke a replacement agent
+
+### Requirement: Expiry requests remote-stop confirmation
+
+A live watcher SHALL act on an expired ambiguous invocation by requesting
+remote-stop confirmation rather than polling forever.
+
+#### Scenario: Expiry does not prove remote termination
+- **WHEN** an ambiguous runtime session outlives its claim lease
+- **THEN** the running factory requests `StopRuntimeSession` and retains the fence until a successful response and durable confirmation instead of polling forever or admitting work behind it

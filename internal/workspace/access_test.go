@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
@@ -108,8 +109,8 @@ func TestVerifyAccessDemandsNothingItemsDoNotNeed(t *testing.T) {
 
 // The deploy's guarantee, case by case: standing is enough; a missing
 // bucket is created only on the file's word, in the client's region;
-// refusal without it names the fix both ways; and a bucket that will
-// not be inspected but might stand does not raise a scene.
+// refusal without it names the fix both ways; and a bucket that cannot
+// be inspected must still prove object-level read and write access.
 func TestEnsureBucket(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -123,7 +124,10 @@ func TestEnsureBucket(t *testing.T) {
 		{"missing, no word", false, false, nil, "does not exist", false},
 		{"missing, told to create", false, true, nil, "", true},
 		{"missing, cannot create", false, true, []string{"create-bucket"}, "s3:CreateBucket", false},
-		{"uninspectable, passes", true, false, []string{"head-bucket"}, "", false},
+		{"uninspectable, object access passes", true, false, []string{"head-bucket"}, "", false},
+		{"uninspectable, read refused", true, false, []string{"head-bucket", "get"}, "s3:GetObject", false},
+		{"uninspectable, write refused", true, false, []string{"head-bucket", "put"}, "s3:PutObject", false},
+		{"uninspectable missing, no creation inferred", false, true, []string{"head-bucket", "get"}, "s3:GetObject", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mem := newMemS3()
@@ -163,6 +167,82 @@ func TestEnsureBucket(t *testing.T) {
 				t.Errorf("no create was warranted, saw %d", mem.creates)
 			}
 		})
+	}
+}
+
+func TestEnsureBucketWithRegionAndPrefixUsesConfiguredPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		bucket      bool
+		create      bool
+		denyHead    bool
+		wantCreated bool
+		wantCreates int
+	}{
+		{name: "HeadBucket refusal", bucket: true, denyHead: true},
+		{name: "creation follows object verification", bucket: false, create: true, wantCreated: true, wantCreates: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := newMemS3()
+			mem.bucket = tc.bucket
+			if tc.denyHead {
+				mem.deny("head-bucket")
+			}
+			// Leave the empty probe behind so the test can assert its exact key;
+			// delete permission is not required for a successful verification.
+			mem.deny("delete")
+			overBucket(t, mem)
+			created, err := EnsureBucketWithRegionAndPrefix(context.Background(), "ws-bucket", "team/workspaces", tc.create, "")
+			if err != nil {
+				t.Fatalf("EnsureBucketWithRegionAndPrefix: %v", err)
+			}
+			if created != tc.wantCreated || mem.creates != tc.wantCreates {
+				t.Fatalf("created=%v creates=%d, want %v/%d", created, mem.creates, tc.wantCreated, tc.wantCreates)
+			}
+			if _, ok := mem.objects["team/workspaces/.access-probe"]; !ok {
+				t.Errorf("object probe did not use configured prefix: %v", keysOf(mem))
+			}
+			if _, ok := mem.objects["workspaces/.access-probe"]; ok {
+				t.Errorf("object probe used the default prefix instead: %v", keysOf(mem))
+			}
+		})
+	}
+}
+
+func TestEnsureBucketWithRegionAndPrefixNamesCustomPrefixOnRefusal(t *testing.T) {
+	mem := newMemS3()
+	mem.deny("head-bucket")
+	mem.deny("get")
+	overBucket(t, mem)
+	_, err := EnsureBucketWithRegionAndPrefix(context.Background(), "ws-bucket", "team/workspaces", true, "")
+	if err == nil || !strings.Contains(err.Error(), "s3:GetObject") || !strings.Contains(err.Error(), "team/workspaces/*") {
+		t.Fatalf("custom-prefix access refusal = %v", err)
+	}
+	if mem.creates != 0 {
+		t.Fatalf("an access refusal created a bucket: %d", mem.creates)
+	}
+}
+
+func TestEnsureBucketWithRegionPinsCreationRegion(t *testing.T) {
+	mem := newMemS3()
+	mem.bucket = false
+	orig := defaultS3ClientWithRegion
+	t.Cleanup(func() { defaultS3ClientWithRegion = orig })
+	var requested string
+	defaultS3ClientWithRegion = func(_ context.Context, region string) (*s3.Client, error) {
+		requested = region
+		return s3.New(s3.Options{
+			Region:      region,
+			Credentials: credentials.NewStaticCredentialsProvider("AKIDTEST", "SECRET", ""),
+			HTTPClient:  doerFunc(mem.Do),
+		}), nil
+	}
+	created, err := EnsureBucketWithRegion(context.Background(), "ws-bucket", true, "us-west-2")
+	if err != nil || !created {
+		t.Fatalf("EnsureBucketWithRegion: created=%v err=%v", created, err)
+	}
+	if requested != "us-west-2" || !strings.Contains(mem.createBody, "us-west-2") {
+		t.Fatalf("bucket creation did not use the requested region: requested=%q body=%q", requested, mem.createBody)
 	}
 }
 
