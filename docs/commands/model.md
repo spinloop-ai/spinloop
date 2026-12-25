@@ -4,15 +4,28 @@ Start, stop, inspect, and list models through a daemon's control API. These comm
 
 ## Start a model
 
+Start an alias registered on the daemon:
+
+```sh
+spinloop model serve inkling-2-mini
+# Equivalent explicit flag form:
+spinloop model serve --alias inkling-2-mini
+```
+
+The daemon resolves the alias in its own registry, including its daemon-local Spinloop, environment, and preset. The client does not read its own alias registry or source files. Alias mode sends no deploy config or engine credential and cannot be combined with the explicit deployment flags below.
+
+Alternatively, provide an explicit deployment:
+
 ```sh
 spinloop model serve --runner llamacpp --model org/model:Q4 \
   --context 128k --parallel 2 --served-name friendly
 ```
 
-`model serve` accepts an explicit deployment; it does not read a Spinloop, alias registry, preset, environment file, fleet file, or stored deployment.
+Explicit mode does not read a Spinloop, alias registry, preset, environment file, fleet file, or stored deployment.
 
 | Flag | Meaning |
 | --- | --- |
+| `--alias` | Daemon-local alias to start; may instead be supplied as the single positional argument |
 | `--runner` | Local inference runner: `llamacpp`, `omlx`, `vllm`, `mtplx`, or `unsloth` |
 | `--model` | Model reference; required where the runner needs one |
 | `--context` | Context size, using the existing human-friendly size forms |

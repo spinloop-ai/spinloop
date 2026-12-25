@@ -77,8 +77,27 @@ For HTTP(S) daemon URLs, model commands SHALL resolve the URL from `--daemon`, t
 - **WHEN** a user supplies `--context` and `--parallel` without a preset or Spinloop
 - **THEN** the request carries those explicit values without inferring preset-origin context behaviour
 
+### Requirement: Model serve starts daemon-local aliases
+`model serve` SHALL accept one daemon-local alias as a single positional argument or `--alias`. Alias mode SHALL call `POST /v1/aliases/{alias}/start` without a deploy config or engine credential, delegate resolution to the daemon, and reject explicit deployment flags rather than silently ignoring them.
+
+#### Scenario: Positional alias starts through the daemon
+- **WHEN** a user supplies one positional alias
+- **THEN** the command calls the daemon's alias-start route and returns its instance ID and initial status
+
+#### Scenario: Alias flag starts through the daemon
+- **WHEN** a user supplies `--alias` instead of a positional alias
+- **THEN** the command uses the same daemon-local alias-start route
+
+#### Scenario: Alias and explicit flags are not mixed
+- **WHEN** alias mode is combined with an explicit deployment flag or both alias forms
+- **THEN** the command fails before making a start request
+
+#### Scenario: Client registry is not read
+- **WHEN** alias mode is used with a different client registry or source files
+- **THEN** only the daemon's registered alias is resolved
+
 ### Requirement: Model serve does not read sources or stored state
-`model serve` SHALL NOT read a Spinloop, alias registry, Spinloop environment file, preset, fleet file, stored deployment, or stored key. It SHALL NOT environment-expand `--param` values or use a stored config or key as a fallback.
+In explicit deployment mode, `model serve` SHALL NOT read a Spinloop, alias registry, Spinloop environment file, preset, fleet file, stored deployment, or stored key. It SHALL NOT environment-expand `--param` values or use a stored config or key as a fallback.
 
 #### Scenario: Source files are not read
 - **WHEN** a model start is requested in a directory containing Spinloop, preset, environment, and fleet files

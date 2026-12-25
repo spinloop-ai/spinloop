@@ -20,6 +20,8 @@ const (
 type modelServeOptions struct {
 	daemonURL    string
 	daemonSocket string
+	alias        string
+	aliasSet     bool
 	runner       string
 	model        string
 	context      string
@@ -71,20 +73,29 @@ func addModelDaemonEndpointFlags(c *cobra.Command, daemonURL, daemonSocket *stri
 func modelServeCmd() *cobra.Command {
 	var opts modelServeOptions
 	c := &cobra.Command{
-		Use:           "serve",
+		Use:           "serve [alias]",
 		Short:         "start a model instance through a daemon",
-		Long:          `starts one model instance through a daemon using explicit deployment options.`,
-		Args:          cobra.NoArgs,
+		Long:          `starts one model instance through a daemon using a daemon-local alias or explicit deployment options.`,
+		Args:          cobra.MaximumNArgs(1),
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		RunE: func(c *cobra.Command, _ []string) error {
+		RunE: func(c *cobra.Command, args []string) error {
 			resolve(c)
+			opts.aliasSet = c.Flags().Changed("alias")
+			if len(args) == 1 {
+				if opts.aliasSet {
+					return fmt.Errorf("alias supplied both positionally and with --alias")
+				}
+				opts.alias = args[0]
+				opts.aliasSet = true
+			}
 			return runModelServe(c, opts)
 		},
 	}
 	c.SetErr(os.Stderr)
 	fs := c.Flags()
 	addModelDaemonEndpointFlags(c, &opts.daemonURL, &opts.daemonSocket)
+	fs.StringVar(&opts.alias, "alias", "", "daemon-local alias to start")
 	fs.StringVar(&opts.runner, "runner", "", "local inference runner")
 	fs.StringVar(&opts.model, "model", "", "model reference")
 	fs.StringVar(&opts.context, "context", "", "context size")

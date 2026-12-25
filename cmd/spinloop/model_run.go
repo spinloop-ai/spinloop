@@ -53,20 +53,51 @@ func modelClientForCommand(c *cobra.Command, file, envName string) (modelclient.
 }
 
 func runModelServe(c *cobra.Command, opts modelServeOptions) error {
-	request, err := modelStartRequest(opts)
-	if err != nil {
-		return err
+	aliasMode := opts.aliasSet || opts.alias != "" || c.Flags().Changed("alias")
+	var request daemon.StartRequest
+	if aliasMode {
+		if err := validateModelAliasStart(c); err != nil {
+			return err
+		}
+	} else {
+		var err error
+		request, err = modelStartRequest(opts)
+		if err != nil {
+			return err
+		}
 	}
 	client, err := modelClientForCommand(c, opts.apiTokenFile, opts.tokenEnv)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(c.ErrOrStderr(), "starting model instance")
-	data, err := client.Start(c.Context(), request)
+	if aliasMode {
+		fmt.Fprintln(c.ErrOrStderr(), "starting daemon model alias")
+	} else {
+		fmt.Fprintln(c.ErrOrStderr(), "starting model instance")
+	}
+	var data []byte
+	if aliasMode {
+		data, err = client.StartAlias(c.Context(), opts.alias)
+	} else {
+		data, err = client.Start(c.Context(), request)
+	}
 	if err != nil {
 		return modelRequestError(err)
 	}
 	return writeModelResult(c, data)
+}
+
+// Alias starts resolve entirely on the daemon. Explicit deployment flags have
+// no meaning in that mode and must not be silently ignored.
+func validateModelAliasStart(c *cobra.Command) error {
+	for _, name := range []string{
+		"runner", "model", "context", "parallel", "served-name", "base-url", "param", "engine-key-env",
+	} {
+		if c.Flags().Changed(name) {
+			return fmt.Errorf("--%s cannot be combined with an alias start; use an alias or explicit deployment flags", name)
+		}
+	}
+	return nil
 }
 
 func runModelStop(c *cobra.Command, opts modelStopOptions) error {

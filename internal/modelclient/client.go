@@ -17,6 +17,7 @@ import (
 
 	"github.com/spinloop-ai/spinloop/internal/daemon"
 	"github.com/spinloop-ai/spinloop/internal/daemontransport"
+	"github.com/spinloop-ai/spinloop/internal/resolver"
 )
 
 const (
@@ -39,6 +40,19 @@ type Client struct {
 // Start sends an explicit deploy config to POST /v1/start.
 func (c *Client) Start(ctx context.Context, request daemon.StartRequest) ([]byte, error) {
 	return c.do(ctx, http.MethodPost, "/v1/start", request)
+}
+
+// StartAlias asks the daemon to resolve and start one of its own aliases. The
+// client validates the name before transport, but deliberately does not read
+// the client's registry or send a deploy config or credential.
+func (c *Client) StartAlias(ctx context.Context, name string) ([]byte, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("alias must not be empty")
+	}
+	if err := resolver.ValidateAlias(name); err != nil {
+		return nil, fmt.Errorf("invalid alias: use a registered alias name, not a path or URL")
+	}
+	return c.do(ctx, http.MethodPost, "/v1/aliases/"+url.PathEscape(name)+"/start", nil)
 }
 
 // Stop sends one explicit target to POST /v1/stop.

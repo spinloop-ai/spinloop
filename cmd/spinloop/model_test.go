@@ -50,7 +50,7 @@ func TestModelCommandSurface(t *testing.T) {
 	if err := serve.Help(); err != nil {
 		t.Fatalf("model serve help: %v", err)
 	}
-	for _, want := range []string{"--daemon", "unix://", "unix:", "--runner", "--param", "--engine-key-env"} {
+	for _, want := range []string{"--daemon", "unix://", "unix:", "--alias", "--runner", "--param", "--engine-key-env"} {
 		if !strings.Contains(serveOut.String(), want) {
 			t.Errorf("model serve help does not mention %q", want)
 		}
