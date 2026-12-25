@@ -1,7 +1,7 @@
 openapi: 3.1.0
 
-# The daemon's HTTP control API — what `spinloop daemon` always exposes, and what
-# `spinloop serve --api` exposes alongside a foreground engine.
+# The daemon's HTTP control API — what `spinloop daemon` always exposes.
+# `spinloop serve` remains foreground-only and does not expose this API.
 #
 # This file is checked against the implementation by
 # internal/daemon/openapi_test.go: the routes here must match the ones the
@@ -20,22 +20,27 @@ info:
     and read each instance's status, metrics, and logs. Daemon-local aliases can
     also be inspected and started without sending a deploy config or credential.
 
-     It listens on `:4242` by default (`--api-addr` overrides; on the daemon,
-     `--loopback` binds `127.0.0.1:4242`). A non-loopback
-     listen with no bearer token configured refuses to start, since the API can
-     start and stop processes; a loopback listen may go tokenless. Remote alias
-     routes require HTTPS and bearer authentication. Loopback HTTP remains
-     available for local clients and for a reverse proxy that terminates TLS and
-     forwards to the daemon. TLS must be terminated at a reverse proxy or provided
-     by a TLS listener; the daemon's plain HTTP listener must not be exposed
-     directly to remote alias clients. Other control API routes retain the
-     `daemon-multi-engine` transport and authentication behaviour; optional
-     daemon TLS is tracked in [spinloop#368](https://github.com/spinloop-ai/spinloop/issues/368).
+    It listens on `:4242` by default (`--api-addr` overrides; on the daemon,
+    `--loopback` binds `127.0.0.1:4242`). A non-loopback TCP listen with no
+    bearer token configured refuses to start, since the API can start and stop
+    processes; a loopback listen may go tokenless. Alternatively,
+    `--api-socket [<path>]` serves the same HTTP JSON API over a filesystem Unix
+    domain socket. A bare flag uses `<resolved-config-dir>/daemon/spinloop.sock`, an
+    explicit path overrides it, and `--api-socket=` is rejected. UDS sockets and
+    their parent directories must be owner-only; clients verify that boundary for
+    tokenless and bearer-authenticated calls, and a configured bearer token is
+    still enforced. UDS is local transport, not TLS, and does not
+    replace remote alias TLS and authentication at a proxy. Remote alias routes
+    require HTTPS and bearer authentication. Loopback HTTP remains available for
+    local clients and for a reverse proxy that terminates TLS and forwards to the
+    daemon. TLS must be terminated at a reverse proxy or provided by a TLS
+    listener; the daemon's plain HTTP listener must not be exposed directly to
+    remote alias clients. Other control API routes retain the
+    `daemon-multi-engine` transport and authentication behaviour; optional daemon
+    TLS is tracked in [spinloop#368](https://github.com/spinloop-ai/spinloop/issues/368).
 
     Under `spinloop daemon` nothing runs until a start request asks, and stopping
-    the engine never ends the daemon — the API keeps answering. Under
-    `spinloop serve --api` the engine is foreground-managed, so start always
-    fails as already-running and stopping the engine ends serve itself.
+    the engine never ends the daemon — the API keeps answering.
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -64,9 +69,11 @@ paths:
       summary: List daemon-local aliases with safe deployment metadata.
       description: |
         Lists aliases from the daemon machine's own registry in deterministic
-        alias-name order. The response contains only allow-listed metadata and
-        never source contents, serve arguments, credentials, or credential-bearing
-        URLs. Remote access requires HTTPS and bearer authentication.
+        alias-name order. Every entry has status=ok when resolved or status=missing
+        when resolution failed. The response never
+        contains source contents, serve arguments, credentials, credential-bearing
+        URLs, or resolver error details. Remote access requires HTTPS and bearer
+        authentication.
       security:
         - bearerAuth: []
       responses:
@@ -77,7 +84,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/AliasListResponse"
         "400":
-          description: The alias registry or one alias resolution failed; diagnostics are sanitised and no partial list is returned.
+          description: The request is invalid, such as query parameters or insecure transport; diagnostics are sanitised.
           content:
             application/json:
               schema:
@@ -427,14 +434,14 @@ components:
   schemas:
     AliasListResponse:
       type: object
-      description: Allow-listed metadata for every alias registered on the daemon.
+      description: Allow-listed metadata for every alias registered on the daemon, including entries whose resolution failed.
       additionalProperties: false
       required: [aliases]
       properties:
         aliases:
           type: array
           items:
-            $ref: "#/components/schemas/AliasMetadataResponse"
+            $ref: "#/components/schemas/AliasListEntry"
 
     AliasMetadataResponse:
       type: object
@@ -448,6 +455,40 @@ components:
         alias:
           type: string
           description: The registered alias name.
+        sourceKind:
+          type: string
+          enum: [local, remote]
+          description: Whether the resolved Spinloop source is local or remote.
+        provider:
+          type: string
+          description: The resolved provider, or the runner when no provider is named.
+        model:
+          type: string
+          description: The resolved model identifier.
+        servedName:
+          type: string
+          description: The optional name the resolved deployment serves.
+        contextSize:
+          type: integer
+          description: The optional resolved context window.
+
+    AliasListEntry:
+      type: object
+      description: |
+        One entry in an alias list. Every entry has status=ok or status=missing.
+        Resolved entries include the same safe metadata as AliasMetadataResponse.
+        An entry that could not be resolved contains only alias and status=missing;
+        resolver details and credentials are never exposed.
+      additionalProperties: false
+      required: [alias, status]
+      properties:
+        alias:
+          type: string
+          description: The registered alias name.
+        status:
+          type: string
+          enum: [ok, missing]
+          description: ok when resolved; missing when resolution failed and metadata is omitted.
         sourceKind:
           type: string
           enum: [local, remote]

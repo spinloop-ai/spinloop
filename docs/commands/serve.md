@@ -479,7 +479,7 @@ instance's output under `daemon/instances/` in
 and tracks each instance's state
 (`idle`, `running`, `stopped`, `crashed` — a crash is reported, never
 auto-restarted), and starts **nothing** until a start request asks. Stopping
-the engine leaves the daemon answering; only a signal ends it. The daemon
+the engine leaves the daemon answering; a signal or a control-listener failure ends it. The daemon
 stays in the foreground itself; background it with tmux, systemd, launchd or
 similar.
 
@@ -495,8 +495,11 @@ model and a fleet; a node holds nothing. See
 for the whole shape on one machine.
 
 The API listens on `:4242` (change with `--api-addr`; on the daemon,
-`--loopback`/`-l` binds `127.0.0.1:4242` instead) and speaks JSON.
-See [HTTP Control API](../http-api.md) for details, or
+`--loopback`/`-l` binds `127.0.0.1:4242` instead) and speaks JSON. Alternatively,
+`--api-socket [<path>]` serves the same API over a filesystem Unix domain socket:
+a bare flag uses `<resolved-config-dir>/daemon/spinloop.sock`, an explicit path overrides
+it, and `--api-socket=` is rejected. It is mutually exclusive with `--api-addr`
+and `--loopback`. See [HTTP Control API](../http-api.md) for details, or
 [`openapi.yaml`](../openapi.yaml) for the full contract:
 
 | Endpoint | Meaning |
@@ -518,8 +521,9 @@ precedence:
 | `SPINLOOP_API_TOKEN` | The environment. |
 | `--api-token <value>` | The token itself. |
 
-A non-loopback listen with no token refuses to start; a loopback one needs
-none.
+A non-loopback TCP listen with no token refuses to start; a loopback one needs
+none. UDS clients require an owner-only socket and parent directory; tokenless access relies on that boundary, and a
+configured bearer token is still enforced.
 
 Which to use is a question about who else can log in to that machine. A command
 line is readable by every local user through `ps`, so `--api-token` discloses
@@ -598,8 +602,10 @@ output.
 | `--log-level` | `debug`, `info` (default), `warn` or `error`; overrides [`SPINLOOP_LOG_LEVEL`](../env-vars.md) |
 
 The daemon additionally accepts `--api-addr` (control API listen address,
-default `:4242`) and `--loopback`/`-l` (bind `127.0.0.1:4242`, with no token
-required). Those daemon flags are not serve flags.
+default `:4242`), `--loopback`/`-l` (bind `127.0.0.1:4242`, with no token
+required), and `--api-socket [<path>]` (serve over UDS, using the default
+`<resolved-config-dir>/daemon/spinloop.sock` when bare). Those daemon flags are not
+serve flags.
 
 ## Notes
 

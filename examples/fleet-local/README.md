@@ -145,3 +145,25 @@ and for the long-context and reasoning variants.
   without owning any.
 - [`examples/fleet/`](../fleet/) — a commented `fleet.yaml` covering tokens,
   engine overrides and `prefer`.
+
+## Unix domain socket variant
+
+`fleet-uds.yaml` is the same node with a machine-local control socket. From this
+directory, create a private socket directory and start the daemon:
+
+```sh
+mkdir -p .socket
+chmod 700 .socket
+spinloop daemon --api-socket ./.socket/api.sock
+```
+
+In another terminal, use that fleet file:
+
+```sh
+spinloop status --fleet ./fleet-uds.yaml
+spinloop fleet route ./Spinloop --fleet ./fleet-uds.yaml
+```
+
+The socket and its parent are owner-only, so no bearer token is needed. To use a
+token, start the daemon with `--api-token-file` and add `tokenEnv` to a local
+copy of the fleet file; never commit the token.

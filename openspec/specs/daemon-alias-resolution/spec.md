@@ -50,6 +50,17 @@ The daemon and CLI SHALL use the same Go Spinloop parsing, source/preset resolut
 - **WHEN** a Spinloop uses an existing instruction or environment-reference form
 - **THEN** the shared parser and resolver handle it with the established CLI behaviour
 
+### Requirement: Alias start reuses foreground command construction
+Alias start SHALL use the same argv builder as foreground `spinloop serve`, using the resolver's resolved params and parsed preset snapshot rather than a second source read or a lossy deploy-config round trip. Literal credential flags SHALL be removed from that argv and supplied through the daemon's existing key-file path.
+
+#### Scenario: Repo and file model flags survive
+- **WHEN** a Spinloop supplies `PARAM hf` and `PARAM hff`
+- **THEN** the launched argv contains both `--hf-repo` and `--hf-file`, not a standalone `--model` collapse
+
+#### Scenario: Alias credentials stay out of argv
+- **WHEN** the resolved Spinloop or preset contains an engine credential
+- **THEN** the credential is absent from argv and is handled only by the daemon's key-file mechanism
+
 ### Requirement: Remote alias access is preflighted and bounded
 Remote alias metadata/start access SHALL require TLS and authentication; other control API routes retain the `daemon-multi-engine` behaviour, with optional daemon TLS tracked in spinloop#368. Before network I/O, the daemon SHALL validate the alias, source references, and request shape; fetches SHALL have fixed timeouts and response-size limits. Diagnostics SHALL be sanitised and SHALL NOT include credentials, credential-bearing URLs, request bodies, or response bodies.
 
@@ -73,7 +84,7 @@ Alias start SHALL use the daemon's instance manager and return the new instance'
 - **THEN** the daemon rejects the request and stops nothing
 
 ### Requirement: Daemon lists aliases with safe metadata
-The daemon SHALL list aliases from its own registry through `GET /v1/aliases`, returning deterministic allow-listed metadata without reading a client's registry, source contents, credentials, serve arguments, or credential-bearing URLs.
+The daemon SHALL list aliases from its own registry through `GET /v1/aliases`, returning deterministic allow-listed metadata without reading a client's registry, source contents, credentials, serve arguments, or credential-bearing URLs. Every entry SHALL have `status: "ok"` or `"missing"`; failed entries SHALL contain only `alias` and `status`.
 
 #### Scenario: List uses the daemon registry
 - **WHEN** the client has a different alias registry or Spinloop files
@@ -85,4 +96,4 @@ The daemon SHALL list aliases from its own registry through `GET /v1/aliases`, r
 
 #### Scenario: Resolution failure returns no partial list
 - **WHEN** any registered alias cannot be resolved
-- **THEN** the response is sanitised and contains no partial alias list
+- **THEN** the response is a complete list with that alias marked `status: "missing"` and no resolver details, while other aliases remain listed

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -56,6 +57,94 @@ func TestModelServeCommand(t *testing.T) {
 	request := <-starts
 	if request.DeployConfig.Runner != "llamacpp" || request.DeployConfig.ModelID != "org/model" {
 		t.Errorf("start request = %+v", request)
+	}
+}
+
+func TestModelServeAliasCommand(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args func() []string
+	}{
+		{name: "positional alias", args: func() []string { return []string{"inkling-2-mini"} }},
+		{name: "alias flag", args: func() []string { return []string{"--alias", "inkling-2-mini"} }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/aliases/inkling-2-mini/start" {
+					http.NotFound(w, r)
+					return
+				}
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read alias start body: %v", err)
+				}
+				if len(bytes.TrimSpace(body)) != 0 {
+					t.Errorf("alias start body = %q, want empty", body)
+				}
+				fmt.Fprint(w, "{\"instanceId\":\"engine-alias\",\"state\":\"running\",\"model\":\"org/inkling\"}\n")
+			}))
+			defer server.Close()
+
+			args := append([]string{"--daemon", server.URL}, tt.args()...)
+			stdout, stderr, err := runModelCommandForTest(t, modelServeCmd(), args, "")
+			if err != nil {
+				t.Fatalf("model serve alias: %v", err)
+			}
+			if !strings.Contains(stdout, `"instanceId":"engine-alias"`) || !strings.Contains(stderr, "starting daemon model alias") {
+				t.Errorf("stdout = %q, stderr = %q", stdout, stderr)
+			}
+		})
+	}
+}
+
+func TestModelServeAliasRejectsConflictsAndInvalidNames(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		fmt.Fprint(w, "{}")
+	}))
+	defer server.Close()
+
+	for _, args := range [][]string{
+		{"inkling-2-mini", "--runner", "llamacpp"},
+		{"--alias", "inkling-2-mini", "--model", "org/model"},
+		{"inkling-2-mini", "--alias", "other"},
+		{"--alias="},
+		{"https://user:canary@example.com/Spinloop"},
+		{"--https://user:canary@example.com/Spinloop"},
+		{"-https://user:canary@example.com/Spinloop"},
+		{"https%3A%2F%2Fuser%3Acanary%40example.com%2FSpinloop"},
+		{"..%2FSpinloop"},
+		{"../Spinloop"},
+		{"--alias", "one", "--alias", "two"},
+	} {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			args := append([]string{"--daemon", server.URL}, args...)
+			stdout, stderr, err := runModelCommandForTest(t, modelServeCmd(), args, "")
+			if err == nil {
+				t.Fatal("invalid alias start was accepted")
+			}
+			if strings.Contains(err.Error(), "canary") || strings.Contains(stdout, "canary") || strings.Contains(stderr, "canary") {
+				t.Errorf("invalid alias output disclosed input: stdout %q, stderr %q, error %v", stdout, stderr, err)
+			}
+		})
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("invalid alias starts sent %d requests", hits.Load())
+	}
+}
+
+func TestModelServeAliasRejectsUnsafeResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "{\"instanceId\":\"engine-alias\",\"state\":\"running\",\"engineApiKey\":\"secret-canary\"}\n")
+	}))
+	defer server.Close()
+
+	stdout, _, err := runModelCommandForTest(t, modelServeCmd(), []string{
+		"--daemon", server.URL, "--alias", "inkling-2-mini",
+	}, "")
+	if err == nil || stdout != "" || strings.Contains(err.Error(), "secret-canary") {
+		t.Fatalf("unsafe alias response: stdout %q, error %v", stdout, err)
 	}
 }
 

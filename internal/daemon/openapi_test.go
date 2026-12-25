@@ -37,6 +37,7 @@ const openAPIPath = "../../docs/openapi.yaml"
 func schemaFor() map[string]any {
 	return map[string]any{
 		"AliasListResponse":     AliasListResponse{},
+		"AliasListEntry":        AliasListEntry{},
 		"AliasMetadataResponse": AliasMetadataResponse{},
 		"AliasStartResponse":    AliasStartResponse{},
 		"StatusResponse":        StatusResponse{},

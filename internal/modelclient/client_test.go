@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -66,6 +67,71 @@ func TestClientStartAndStop(t *testing.T) {
 	second := <-requests
 	if second.path != "/v1/stop" || !second.stop.All {
 		t.Errorf("unexpected stop request: %+v", second)
+	}
+}
+
+func TestClientStartAlias(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/aliases/inkling-2-mini/start" {
+			http.NotFound(w, r)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read alias start body: %v", err)
+		}
+		if len(body) != 0 {
+			t.Errorf("alias start body = %q, want empty", body)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer token-canary" {
+			t.Errorf("Authorization = %q", got)
+		}
+		fmt.Fprint(w, "{\"instanceId\":\"engine-alias\",\"state\":\"running\"}\n")
+	}))
+	defer server.Close()
+
+	client := Client{BaseURL: server.URL, Token: "token-canary"}
+	data, err := client.StartAlias(context.Background(), "inkling-2-mini")
+	if err != nil {
+		t.Fatalf("StartAlias: %v", err)
+	}
+	if !strings.Contains(string(data), `"instanceId":"engine-alias"`) {
+		t.Errorf("StartAlias response = %q", data)
+	}
+}
+
+func TestClientStartAliasRejectsInvalidNamesBeforeTransport(t *testing.T) {
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		fmt.Fprint(w, "{}")
+	}))
+	defer server.Close()
+	client := Client{BaseURL: server.URL}
+	for _, name := range []string{
+		"", " ", "../Spinloop", "https://user:canary@example.com/Spinloop",
+		"https%3A%2F%2Fuser%3Acanary%40example.com%2FSpinloop", "..%2FSpinloop", "bad%zz",
+	} {
+		if _, err := client.StartAlias(context.Background(), name); err == nil {
+			t.Errorf("StartAlias accepted %q", name)
+		} else if strings.Contains(err.Error(), "canary") {
+			t.Errorf("StartAlias error disclosed input: %v", err)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("invalid alias names sent %d requests", hits)
+	}
+}
+
+func TestClientStartAliasRejectsUnknownResponseFields(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "{\"instanceId\":\"engine-alias\",\"state\":\"running\",\"engineApiKey\":\"secret-canary\"}\n")
+	}))
+	defer server.Close()
+	client := Client{BaseURL: server.URL}
+	data, err := client.StartAlias(context.Background(), "inkling-2-mini")
+	if err == nil || data != nil || strings.Contains(err.Error(), "secret-canary") {
+		t.Fatalf("unsafe alias response: data %q, error %v", data, err)
 	}
 }
 

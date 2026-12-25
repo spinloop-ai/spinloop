@@ -8,6 +8,7 @@ import (
 
 type modelStatusOptions struct {
 	daemonURL    string
+	daemonSocket string
 	instanceID   string
 	apiTokenFile string
 	tokenEnv     string
@@ -15,6 +16,7 @@ type modelStatusOptions struct {
 
 type modelLsOptions struct {
 	daemonURL    string
+	daemonSocket string
 	apiTokenFile string
 	tokenEnv     string
 }
@@ -35,7 +37,7 @@ func modelStatusCmd() *cobra.Command {
 	}
 	c.SetErr(os.Stderr)
 	fs := c.Flags()
-	fs.StringVar(&opts.daemonURL, "daemon", "", "daemon control API URL (overrides "+modelDaemonEnvVar+")")
+	addModelDaemonEndpointFlags(c, &opts.daemonURL, &opts.daemonSocket)
 	fs.Var(&modelInstanceIDValue{target: &opts.instanceID}, "instance-id", "instance ID to read")
 	fs.StringVar(&opts.apiTokenFile, "api-token-file", "", "read the daemon bearer token from this file")
 	fs.StringVar(&opts.tokenEnv, "token-env", "", "name the environment variable holding the daemon bearer token")
@@ -58,7 +60,7 @@ func modelLsCmd() *cobra.Command {
 	}
 	c.SetErr(os.Stderr)
 	fs := c.Flags()
-	fs.StringVar(&opts.daemonURL, "daemon", "", "daemon control API URL (overrides "+modelDaemonEnvVar+")")
+	addModelDaemonEndpointFlags(c, &opts.daemonURL, &opts.daemonSocket)
 	fs.StringVar(&opts.apiTokenFile, "api-token-file", "", "read the daemon bearer token from this file")
 	fs.StringVar(&opts.tokenEnv, "token-env", "", "name the environment variable holding the daemon bearer token")
 	return c

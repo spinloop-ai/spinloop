@@ -17,8 +17,9 @@ import (
 )
 
 // StateDir is where a daemon's own state lives: per-instance logs, keys, and
-// legacy internal config helpers. One daemon per machine is the working
-// assumption (a second one fails to bind the API port), so the directory is unkeyed.
+// legacy internal config helpers. UDS mode enforces one daemon per state
+// directory; TCP retains its existing listener-based behaviour, so the
+// directory remains unkeyed.
 func StateDir() (string, error) {
 	home, err := config.Dir()
 	if err != nil {
@@ -42,6 +43,10 @@ type Daemon struct {
 	// New instance starts always supply a non-nil config; the nil form is kept
 	// for the foreground and older internal callers, never for the HTTP API.
 	BuildArgv func(dc *inference.DeployConfig) ([]string, error)
+	// BuildAliasArgv builds an alias start from its resolved Spinloop snapshot.
+	// The CLI supplies the same foreground argv builder used by `spinloop serve`;
+	// nil retains the deploy-config builder for tests and older callers.
+	BuildAliasArgv func(snapshot resolver.Snapshot) ([]string, error)
 	// ScrapeFor and EndpointFor let an instance derive its own observation
 	// targets without the command builder mutating the manager's state.
 	ScrapeFor   func(dc *inference.DeployConfig, argv []string) metrics.ScrapeTarget

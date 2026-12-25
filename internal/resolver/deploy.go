@@ -32,8 +32,11 @@ type engineSpec struct {
 // the serialisable deployment config. The config is what every executor shares;
 // the credential is consumed only by the alias-start snapshot.
 type derivedDeployment struct {
-	config       inference.DeployConfig
-	engineAPIKey string
+	config         inference.DeployConfig
+	engineAPIKey   string
+	resolvedParams []preset.Param
+	preset         *preset.Preset
+	presetPath     string
 }
 
 var daemonEngines = map[string]engineSpec{
@@ -151,8 +154,14 @@ func deriveDeploymentResult(selection spinloop.Selection, source string, options
 func deriveDeploymentResultWithLookup(selection spinloop.Selection, source string, options DeploymentOptions, lookup environmentLookup) (derivedDeployment, error) {
 	var deploy inference.DeployConfig
 	engineAPIKey := ""
+	var resolvedParams []preset.Param
+	var resolvedPreset *preset.Preset
+	var resolvedPresetPath string
 	result := func() derivedDeployment {
-		return derivedDeployment{config: deploy, engineAPIKey: engineAPIKey}
+		return derivedDeployment{
+			config: deploy, engineAPIKey: engineAPIKey,
+			resolvedParams: resolvedParams, preset: resolvedPreset, presetPath: resolvedPresetPath,
+		}
 	}
 
 	runner := selection.Provider
@@ -206,9 +215,12 @@ func deriveDeploymentResultWithLookup(selection spinloop.Selection, source strin
 			return result(), fmt.Errorf("%s: %w", presetLabel, err)
 		}
 		global, presetParams = parsed.Global, section.Params
+		resolvedPreset = &parsed
+		resolvedPresetPath = presetPath
 	}
 
 	paramLayer, err := selectionParamsWithLookup(selection, lookup)
+	resolvedParams = paramLayer
 	if err != nil {
 		return result(), err
 	}
@@ -322,8 +334,12 @@ func deriveAliasDeployment(selection spinloop.Selection, source string, fetch fu
 	return deriveAliasDeploymentWithLookup(selection, source, fetch, nil)
 }
 
+func deriveAliasDeploymentSnapshotWithLookup(selection spinloop.Selection, source string, fetch func(string) ([]byte, error), lookup environmentLookup) (derivedDeployment, error) {
+	return deriveDeploymentResultWithLookup(selection, source, DeploymentOptions{Fetch: fetch}, lookup)
+}
+
 func deriveAliasDeploymentWithLookup(selection spinloop.Selection, source string, fetch func(string) ([]byte, error), lookup environmentLookup) (inference.DeployConfig, string, error) {
-	result, err := deriveDeploymentResultWithLookup(selection, source, DeploymentOptions{Fetch: fetch}, lookup)
+	result, err := deriveAliasDeploymentSnapshotWithLookup(selection, source, fetch, lookup)
 	return result.config, result.engineAPIKey, err
 }
 

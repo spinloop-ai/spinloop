@@ -1,0 +1,7 @@
+# Optional Unix-domain-socket variant of fleet.yaml.
+# Run from this directory after creating a private .socket directory; see README.md.
+nodes:
+  - name: local
+    host: 127.0.0.1
+    apiSocket: ./.socket/api.sock
+    file: ./Spinloop

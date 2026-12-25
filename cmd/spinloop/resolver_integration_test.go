@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/config"
 	"github.com/spinloop-ai/spinloop/internal/inference"
 	sharedresolver "github.com/spinloop-ai/spinloop/internal/resolver"
+	"github.com/spinloop-ai/spinloop/internal/serveargv"
 )
 
 // TestSharedDerivationKeepsCloudCompanionPathsOutOfServeArgs guards the
@@ -160,5 +162,65 @@ func TestSharedDerivationCLIAndDaemonRunnerParity(t *testing.T) {
 				t.Fatalf("engine argv = %q, want binary %q and arguments %q", argv, engine.binary(), test.wantArgv)
 			}
 		})
+	}
+}
+
+func TestAliasSnapshotUsesForegroundArgvForRepoAndFile(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv(config.DirEnvVar, configDir)
+	sourceDir := t.TempDir()
+	source := filepath.Join(sourceDir, "Spinloop")
+	body := "PROVIDER llamacpp\n" +
+		"ALIAS muse-glimmer-1.5-30b\n" +
+		"PARAM hf = unsloth/Muse-Glimmer-1.5-30B-GGUF\n" +
+		"PARAM hff = Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf\n"
+	if err := os.WriteFile(source, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.SetAlias("muse-glimmer-1.5-30b", source)
+	if err := file.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot, err := sharedresolver.ResolveAlias("muse-glimmer-1.5-30b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := engineFor("llamacpp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreground, err := buildServeArgv(io.Discard, engine, snapshot.Selection, snapshot.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliasArgv, err := buildServeArgvWithOptions(io.Discard, engine, snapshot.Selection, snapshot.Source, serveargv.Options{
+		Params:     snapshot.ResolvedParams,
+		Preset:     snapshot.Preset,
+		PresetPath: snapshot.PresetPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(aliasArgv, foreground) {
+		t.Fatalf("alias argv differs from foreground:\nalias:      %q\nforeground: %q", aliasArgv, foreground)
+	}
+	joined := strings.Join(aliasArgv, " ")
+	for _, want := range []string{
+		"--hf-repo unsloth/Muse-Glimmer-1.5-30B-GGUF",
+		"--hf-file Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("argv %q does not contain %q", joined, want)
+		}
+	}
+	for i, arg := range aliasArgv {
+		if arg == "--model" {
+			t.Errorf("argv unexpectedly collapsed the model source to --model at %d: %q", i, aliasArgv)
+		}
 	}
 }

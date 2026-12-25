@@ -1,33 +1,49 @@
 # HTTP Control API
 
-When running `spinloop daemon`, a control API is exposed on `:4242` (or `--api-addr`; `--loopback` binds `127.0.0.1:4242`). It manages daemon engine instances through JSON requests. Top-level `spinloop serve` remains foreground-only and does not expose this API.
+When running `spinloop daemon`, a control API is exposed on `:4242` (or `--api-addr`; `--loopback` binds `127.0.0.1:4242`). Alternatively, `--api-socket [<path>]` serves the same HTTP JSON API over a filesystem Unix domain socket. A bare flag uses `<resolved-config-dir>/daemon/spinloop.sock`; an explicit path overrides it, and `--api-socket=` is rejected. The socket flag is mutually exclusive with `--api-addr` and `--loopback`. Top-level `spinloop serve` remains foreground-only and does not expose this API.
 
 > **The machine-readable contract is [`openapi.yaml`](openapi.yaml)**. Use it for routes, authentication, request bodies, and response schemas. `internal/daemon/openapi_test.go` checks that contract against the handler and Go JSON types.
 
-All requests must include `Authorization: Bearer $SPINLOOP_API_TOKEN` when a token is configured. The daemon token comes from `--api-token`, `--api-token-file`, or `SPINLOOP_API_TOKEN`; obtaining that token does not read a Spinloop or adjacent `.env`. Alias resolution separately uses the daemon-local Spinloop configuration described below. A non-loopback listen without a token is refused; loopback may be tokenless. Remote alias routes additionally require bearer authentication.
+All requests must include `Authorization: Bearer $SPINLOOP_API_TOKEN` when a token is configured. The daemon token comes from `--api-token`, `--api-token-file`, or `SPINLOOP_API_TOKEN`; obtaining that token does not read a Spinloop or adjacent `.env`. Alias resolution separately uses the daemon-local Spinloop configuration described below. A non-loopback TCP listen without a token is refused; loopback may be tokenless. Tokenless UDS is permitted only when the socket and its parent directory are owner-only; UDS clients verify that boundary for tokenless and bearer-authenticated calls, and a configured bearer token is still enforced. Remote alias routes additionally require bearer authentication.
 
-Remote access to the alias routes requires HTTPS. TLS must be terminated at a reverse proxy or provided by a TLS listener; the daemon's plain HTTP listener must not be exposed directly to remote alias clients. Loopback HTTP remains available for local clients and for a reverse proxy that forwards to the daemon over loopback. For remote alias access, the proxy must terminate TLS and either forward the bearer token or, with a tokenless loopback daemon, enforce authentication itself. Other control API routes retain the `daemon-multi-engine` transport and authentication behaviour; optional daemon TLS is tracked in [spinloop#368](https://github.com/spinloop-ai/spinloop/issues/368).
+Remote access to the alias routes requires HTTPS. TLS must be terminated at a reverse proxy or provided by a TLS listener; the daemon's plain HTTP listener must not be exposed directly to remote alias clients. UDS is a local transport, not TLS, and does not replace TLS or authentication at a proxy. Loopback HTTP remains available for local clients and for a reverse proxy that forwards to the daemon over loopback. For remote alias access, the proxy must terminate TLS and either forward the bearer token or, with a tokenless loopback daemon, enforce authentication itself. Other control API routes retain the `daemon-multi-engine` transport and authentication behaviour; optional daemon TLS is tracked in [spinloop#368](https://github.com/spinloop-ai/spinloop/issues/368).
+
+## Unix domain sockets
+
+```sh
+spinloop daemon --api-socket
+curl --unix-socket "$HOME/.config/spinloop/daemon/spinloop.sock" http://localhost/v1/engines
+```
+
+Use `--api-socket <path>` to choose another filesystem socket. For a token-configured daemon, add `-H "Authorization: Bearer $SPINLOOP_API_TOKEN"` to the request. UDS clients require an owner-only socket and parent directory; tokenless access relies on that boundary, and a local proxy must still enforce the remote alias TLS and authentication rules. UDS is available on supported Unix-like platforms; an unsupported platform returns an error and never opens a TCP listener.
+
+The daemon refuses every pre-existing socket path, including a stale socket, regular file, or symlink. After confirming that no daemon is using the path, remove it manually and restart; spinloop does not delete it automatically. UDS mode also requires the daemon state directory to be owner-only so its singleton lock cannot be replaced; TCP mode does not take that lock.
 
 Under `spinloop daemon`, nothing runs until a start request asks. Stopping an engine never ends the daemon.
 
 ## Daemon-local aliases
 
-Alias routes resolve only aliases registered in the daemon's own Spinloop configuration. They do not read a client's working-directory Spinloop or a fleet file. Metadata is read-only and allow-listed: responses omit source URLs, raw `.env`/`ENV`/preset contents, serve arguments, and engine credentials. The examples assume `SPINLOOP_API_TOKEN` is set; omit the authorization header for a tokenless loopback daemon.
+Alias routes resolve only aliases registered in the daemon's own Spinloop configuration. They do not read a client's working-directory Spinloop or a fleet file. Metadata is read-only and allow-listed: responses omit source URLs, raw `.env`/`ENV`/preset contents, serve arguments, and engine credentials. The examples assume `SPINLOOP_API_TOKEN` is set; omit the authorization header for a tokenless loopback or permitted UDS daemon.
 
 ### GET `/v1/aliases`
 
-Lists aliases from the daemon machine's own registry in deterministic alias-name order. The response is an `aliases` array, including an explicit empty array when no aliases are registered. Each entry uses the same allow-listed metadata as single-alias reads: `alias`, `sourceKind`, `provider`, `model`, and optional `servedName` and `contextSize`. Source contents, serve arguments, credentials, and credential-bearing URLs are omitted. If any alias cannot be resolved, the route returns a sanitised error and no partial list.
+Lists aliases from the daemon machine's own registry in deterministic alias-name order. The response is an `aliases` array, including an explicit empty array when no aliases are registered. Every entry has `status: "ok"` when resolved or `status: "missing"` when resolution failed. Resolved entries also use the same allow-listed metadata as single-alias reads: `sourceKind`, `provider`, `model`, and optional `servedName` and `contextSize`. A missing entry contains only `alias` and `status`; the remaining aliases are still listed. Source contents, serve arguments, credentials, credential-bearing URLs, and resolver error details are omitted. A failure to read the registry itself still returns an error.
 
 ```json
 {
   "aliases": [
     {
       "alias": "friendly",
+      "status": "ok",
       "sourceKind": "local",
       "provider": "llamacpp",
       "model": "org/model",
       "servedName": "friendly",
       "contextSize": 32768
+    },
+    {
+      "alias": "broken",
+      "status": "missing"
     }
   ]
 }

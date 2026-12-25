@@ -19,6 +19,7 @@ nodes:
   - name: studio           # required, unique; what you type at `fleet start <node>`
     host: studio.local     # required for a daemon node; a LAN name, tailscale name, or address
     port: 4242             # optional; the daemon's control API port (4242 when omitted)
+    apiSocket: ./api.sock  # optional; machine-local UDS control transport
     tokenEnv: STUDIO_TOKEN                    # optional; the *name* of the variable holding the daemon token
     engineTokenEnv: STUDIO_ENGINE_KEY         # optional; ditto, for the key its engine is gated with
     file: ./studio/Spinloop                   # optional; what `fleet start`/`deploy` reads for this node
@@ -66,6 +67,7 @@ file fails, naming the expected path and how to create one.
 | `name`           | yes                  | Unique in the file; what you type at `fleet start <node>`. `gateway` is reserved for the [gateway](#gateway) section. For a `kind: cloud` node, the cloud node on the control plane it drives    |
 | `host`           | for `kind: daemon`   | Where the daemon answers — a LAN name, a tailscale name, or an address                                                          |
 | `port`           | no                   | The daemon's control API port; 4242 when omitted                                                                                 |
+| `apiSocket`      | no, `kind: daemon` only | Filesystem Unix socket for the control API; relative paths resolve beside the fleet file. `host` still drives inference routing; `port` remains the TCP control API port |
 | `kind`           | no                   | `daemon` (default) or `cloud`; see [Cloud nodes](#cloud-nodes)                                                  |
 | `tokenEnv`       | no                   | The variable holding this daemon's bearer token; none means no authentication (a loopback-only daemon)                           |
 | `engineTokenEnv` | no                   | The variable holding the key this node's *engine* is gated with; see [Tokens](#tokens)                                           |
@@ -73,6 +75,8 @@ file fails, naming the expected path and how to create one.
 | `file`           | no                   | The [Spinloop](spinloop-file.md) that describes what this node runs; see [A node's Spinloop source](#a-nodes-spinloop-source)  |
 | `instance-type`  | no, `kind: cloud` only | The EC2 instance type the node launches as, e.g. `g6e.xlarge`; see [Cloud nodes](#cloud-nodes)          |
 | `tags`           | no                   | Key/value pairs describing the kind of work the node takes on; nothing reads them — see [Tags](#tags) |
+
+`apiSocket` is machine-local configuration for the daemon control API. It never replaces the node's `host` for inference routing; `port` remains the TCP control API port, and a configured socket never falls back to TCP. UDS clients verify an owner-only socket and parent directory; tokenless access relies on that boundary. Use `tokenEnv` when a bearer token is configured. An unsupported client platform is reported as a configuration error.
 
 ### The `gateway` section
 

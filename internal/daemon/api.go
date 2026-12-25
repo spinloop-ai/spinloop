@@ -122,6 +122,10 @@ func (d *Daemon) Handler(token string) http.Handler {
 		writeInvalidAliasError(w)
 	})
 	withRetiredRouteGuidance := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ShutdownRequested(r) {
+			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("daemon shutting down"))
+			return
+		}
 		if aliasPathHasDotSegment(r) {
 			if !aliasTransportSecure(r) {
 				writeAliasTransportError(w)

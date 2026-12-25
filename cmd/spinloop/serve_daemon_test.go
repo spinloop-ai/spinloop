@@ -1,14 +1,16 @@
-//go:build !windows
+//go:build darwin || dragonfly || freebsd || illumos || linux || netbsd || openbsd
 
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -99,6 +101,34 @@ func apiDo(t *testing.T, method, url, token, body string) (int, map[string]any) 
 	return resp.StatusCode, decoded
 }
 
+// apiDoUnix makes a request through a real Unix listener rather than a TCP
+// test server, using the same logical HTTP URL a UDS client would use.
+func apiDoUnix(t *testing.T, socketPath, method, path, token, body string) (int, map[string]any) {
+	t.Helper()
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
+		},
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+	req, err := http.NewRequest(method, "http://localhost"+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var decoded map[string]any
+	json.NewDecoder(resp.Body).Decode(&decoded)
+	return resp.StatusCode, decoded
+}
+
 // waitForFile polls until path holds something and returns its contents.
 func waitForFile(t *testing.T, path string) string {
 	t.Helper()
@@ -143,6 +173,21 @@ func interruptSelf(t *testing.T) {
 	t.Helper()
 	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDaemonSocketHelpHidesParseSentinel(t *testing.T) {
+	c := daemonCmd()
+	var out strings.Builder
+	c.SetOut(&out)
+	if err := c.Help(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsRune(out.String(), '\x00') {
+		t.Fatalf("daemon help contains the internal parse sentinel: %q", out.String())
+	}
+	if !strings.Contains(out.String(), "--api-socket string") {
+		t.Fatalf("daemon help does not describe --api-socket: %q", out.String())
 	}
 }
 
@@ -227,6 +272,284 @@ func TestDaemonAPIAddr(t *testing.T) {
 				t.Fatalf("daemonAPIAddr = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestDefaultAPISocketPath(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	t.Setenv("SPINLOOP_CONFIG_DIR", "")
+	got, err := daemon.DefaultAPISocketPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(configHome, "spinloop", "daemon", "spinloop.sock")
+	if got != want {
+		t.Fatalf("default socket = %q, want %q", got, want)
+	}
+
+	override := t.TempDir()
+	t.Setenv("SPINLOOP_CONFIG_DIR", override)
+	got, err = daemon.DefaultAPISocketPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = filepath.Join(override, "daemon", "spinloop.sock")
+	if got != want {
+		t.Fatalf("default socket with override = %q, want %q", got, want)
+	}
+}
+
+func TestCmdDaemon_APISocketValidation(t *testing.T) {
+	tests := []struct {
+		name  string
+		args  []string
+		wants []string
+	}{
+		{name: "loopback conflict", args: []string{"--api-socket", "--loopback"}, wants: []string{"--api-socket", "--loopback"}},
+		{name: "explicit false loopback conflict", args: []string{"--api-socket", "--loopback=false"}, wants: []string{"--api-socket", "--loopback"}},
+		{name: "address conflict", args: []string{"--api-socket", "--api-addr", "127.0.0.1:0"}, wants: []string{"--api-socket", "--api-addr"}},
+		{name: "empty value", args: []string{"--api-socket="}, wants: []string{"--api-socket"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Setenv("SPINLOOP_CONFIG_DIR", "")
+			t.Setenv(daemon.TokenEnvVar, "tok")
+			err := cmdDaemon(tt.args)
+			if err == nil {
+				t.Fatalf("cmdDaemon(%v) succeeded, want an error", tt.args)
+			}
+			for _, want := range tt.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("cmdDaemon(%v) error = %v, want it to name %s", tt.args, err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCmdDaemon_APISocketServesExistingRoute(t *testing.T) {
+	tests := []struct {
+		name       string
+		args       func(string) []string
+		useDefault bool
+		token      string
+	}{
+		{name: "bare flag uses default", args: func(string) []string { return []string{"--api-socket"} }, useDefault: true},
+		{name: "separate explicit path", args: func(path string) []string { return []string{"--api-socket", path} }, token: "tok"},
+		{name: "equals explicit path", args: func(path string) []string { return []string{"--api-socket=" + path} }, token: "tok"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			configHome := "xdg-config"
+			t.Setenv("XDG_CONFIG_HOME", configHome)
+			t.Setenv("SPINLOOP_CONFIG_DIR", "")
+			t.Setenv(daemon.TokenEnvVar, tt.token)
+			socketPath := filepath.Join("socket", "custom.sock")
+			if tt.useDefault {
+				socketPath = filepath.Join(configHome, "spinloop", "daemon", "spinloop.sock")
+			}
+
+			waitAddr := apiAddrFromStderr(t)
+			done := make(chan error, 1)
+			go func() {
+				err := cmdDaemon(tt.args(socketPath))
+				if err != nil {
+					t.Logf("daemon error: %v", err)
+				}
+				done <- err
+			}()
+			if got := waitAddr(); got != socketPath {
+				interruptSelf(t)
+				t.Fatalf("daemon socket = %q, want %q", got, socketPath)
+			}
+			code, body := apiDoUnix(t, socketPath, "GET", "/v1/engines", tt.token, "")
+			if code != http.StatusOK || len(body["instances"].([]any)) != 0 {
+				interruptSelf(t)
+				t.Fatalf("UDS engine list = %d %v, want 200 empty", code, body)
+			}
+			code, body = apiDoUnix(t, socketPath, "GET", "/v1/aliases", tt.token, "")
+			if code != http.StatusOK {
+				interruptSelf(t)
+				t.Fatalf("UDS alias list = %d %v, want 200", code, body)
+			}
+			interruptSelf(t)
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("daemon exited with %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("daemon did not exit on SIGINT")
+			}
+			if _, err := os.Lstat(socketPath); !os.IsNotExist(err) {
+				t.Errorf("socket %q still exists after shutdown: %v", socketPath, err)
+			}
+		})
+	}
+}
+
+type failingDaemonListener struct{ err error }
+
+func (l failingDaemonListener) Accept() (net.Conn, error) { return nil, l.err }
+func (l failingDaemonListener) Close() error              { return nil }
+func (l failingDaemonListener) Addr() net.Addr            { return &net.UnixAddr{Name: "test", Net: "unix"} }
+
+func TestDaemonRequestTrackerShutdownUsesAPIHandler(t *testing.T) {
+	var logs strings.Builder
+	d := &daemon.Daemon{Logger: daemon.NewLogger(&logs, 0)}
+	tracker := &daemonRequestTracker{}
+	handler := tracker.wrap(d.Handler(""))
+	tracker.close()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "http://localhost/v1/engines", nil)
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("shutdown response status = %d, want 503", rec.Code)
+	}
+	if contentType := rec.Header().Get("Content-Type"); !strings.Contains(contentType, "application/json") {
+		t.Fatalf("shutdown response content type = %q, want JSON", contentType)
+	}
+	if !strings.Contains(rec.Body.String(), "daemon shutting down") {
+		t.Fatalf("shutdown response body = %q", rec.Body.String())
+	}
+	if !strings.Contains(logs.String(), "api request") {
+		t.Fatalf("shutdown request was not logged: %s", logs.String())
+	}
+}
+
+func TestServeDaemonHTTPListenerFailure(t *testing.T) {
+	srv := &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})}
+	samplingStopped, enginesStopped := false, false
+	err := serveDaemonHTTP(srv, failingDaemonListener{err: errors.New("boom")}, make(chan os.Signal),
+		context.CancelFunc(func() { samplingStopped = true }), func() error { enginesStopped = true; return nil })
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("listener failure = %v, want the underlying error", err)
+	}
+	if !samplingStopped || !enginesStopped {
+		t.Fatalf("listener failure did not stop sampling and engines: sampling=%v engines=%v", samplingStopped, enginesStopped)
+	}
+}
+
+func TestServeDaemonHTTPDrainsBeforeStop(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(entered)
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	sigCh := make(chan os.Signal, 1)
+	done := make(chan error, 1)
+	stopped := make(chan struct{})
+	go func() {
+		done <- serveDaemonHTTP(srv, ln, sigCh, func() {}, func() error {
+			close(stopped)
+			return nil
+		})
+	}()
+	requestDone := make(chan error, 1)
+	go func() {
+		resp, err := http.Get("http://" + ln.Addr().String())
+		if err == nil {
+			resp.Body.Close()
+		}
+		requestDone <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("request did not reach the handler")
+	}
+	sigCh <- syscall.SIGINT
+	select {
+	case <-stopped:
+		t.Fatal("engines stopped before the active request finished")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if err := <-requestDone; err != nil {
+		t.Fatalf("active request: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("daemon shutdown: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("daemon did not finish shutdown")
+	}
+}
+
+func TestServeDaemonHTTPReturnsStopError(t *testing.T) {
+	srv := &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})}
+	err := serveDaemonHTTP(srv, failingDaemonListener{err: errors.New("boom")}, make(chan os.Signal),
+		context.CancelFunc(func() {}), func() error { return errors.New("stop failed") })
+	if err == nil || !strings.Contains(err.Error(), "boom") || !strings.Contains(err.Error(), "stop failed") {
+		t.Fatalf("listener and stop errors = %v, want both", err)
+	}
+}
+
+func TestCmdDaemon_APISocketStateLock(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "xdg-config")
+	t.Setenv("SPINLOOP_CONFIG_DIR", "")
+	t.Setenv(daemon.TokenEnvVar, "tok")
+	waitAddr := apiAddrFromStderr(t)
+	done := make(chan error, 1)
+	go func() { done <- cmdDaemon([]string{"--api-socket"}) }()
+	waitAddr()
+
+	if err := cmdDaemon([]string{"--api-socket"}); err == nil || !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("second daemon error = %v, want state-directory lock refusal", err)
+	}
+	interruptSelf(t)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("first daemon exited with %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("first daemon did not exit on SIGINT")
+	}
+}
+
+func TestCmdDaemon_TCPDoesNotAcquireUDSStateLock(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "xdg-config")
+	t.Setenv(daemon.TokenEnvVar, "tok")
+	stateDir, err := daemon.StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := daemon.AcquireDaemonLock(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	addr := freeAddr(t)
+	waitAddr := apiAddrFromStderr(t)
+	done := make(chan error, 1)
+	go func() { done <- cmdDaemon([]string{"--api-addr", addr}) }()
+	if got := waitAddr(); got != addr {
+		interruptSelf(t)
+		t.Fatalf("TCP daemon address = %q, want %q", got, addr)
+	}
+	interruptSelf(t)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("TCP daemon exited with %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("TCP daemon did not exit on SIGINT")
 	}
 }
 

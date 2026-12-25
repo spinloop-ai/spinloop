@@ -17,6 +17,7 @@ import (
 
 	"github.com/spinloop-ai/spinloop/internal/config"
 	"github.com/spinloop-ai/spinloop/internal/inference"
+	"github.com/spinloop-ai/spinloop/internal/preset"
 	"github.com/spinloop-ai/spinloop/internal/spinloop"
 	"github.com/spinloop-ai/spinloop/internal/spinloopsrc"
 )
@@ -52,6 +53,12 @@ type Snapshot struct {
 	Selection    spinloop.Selection
 	Environment  map[string]string
 	DeployConfig inference.DeployConfig
+	// ResolvedParams and Preset are the already resolved command inputs from
+	// this snapshot. They let the foreground argv builder run again without a
+	// second source read or a different environment expansion.
+	ResolvedParams []preset.Param
+	Preset         *preset.Preset
+	PresetPath     string
 	// EngineAPIKey is the credential resolved for this alias start only. It is
 	// resolution state, never an API response field, and must not be persisted
 	// as daemon-wide configuration or reused by a later start.
@@ -163,18 +170,21 @@ func (r *Resolver) ResolveAlias(name string) (snapshot Snapshot, err error) {
 	if fetch == nil {
 		fetch = spinloopsrc.Fetch
 	}
-	deploy, engineAPIKey, err := deriveAliasDeploymentWithLookup(resolved, source, fetch, lookup)
+	derived, err := deriveAliasDeploymentSnapshotWithLookup(resolved, source, fetch, lookup)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	return Snapshot{
-		Alias:        name,
-		Source:       source,
-		SourceKind:   sourceKind(source),
-		Selection:    resolved,
-		Environment:  environment,
-		DeployConfig: deploy,
-		EngineAPIKey: engineAPIKey,
+		Alias:          name,
+		Source:         source,
+		SourceKind:     sourceKind(source),
+		Selection:      resolved,
+		Environment:    environment,
+		DeployConfig:   derived.config,
+		ResolvedParams: derived.resolvedParams,
+		Preset:         derived.preset,
+		PresetPath:     derived.presetPath,
+		EngineAPIKey:   derived.engineAPIKey,
 	}, nil
 }
 

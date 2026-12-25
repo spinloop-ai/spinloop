@@ -4,15 +4,28 @@ Start, stop, inspect, and list models through a daemon's control API. These comm
 
 ## Start a model
 
+Start an alias registered on the daemon:
+
+```sh
+spinloop model serve inkling-2-mini
+# Equivalent explicit flag form:
+spinloop model serve --alias inkling-2-mini
+```
+
+The daemon resolves the alias in its own registry, including its daemon-local Spinloop, environment, and preset. The client does not read its own alias registry or source files. Alias mode sends no deploy config or engine credential and cannot be combined with the explicit deployment flags below.
+
+Alternatively, provide an explicit deployment:
+
 ```sh
 spinloop model serve --runner llamacpp --model org/model:Q4 \
   --context 128k --parallel 2 --served-name friendly
 ```
 
-`model serve` accepts an explicit deployment; it does not read a Spinloop, alias registry, preset, environment file, fleet file, or stored deployment.
+Explicit mode does not read a Spinloop, alias registry, preset, environment file, fleet file, or stored deployment.
 
 | Flag | Meaning |
 | --- | --- |
+| `--alias` | Daemon-local alias to start; may instead be supplied as the single positional argument |
 | `--runner` | Local inference runner: `llamacpp`, `omlx`, `vllm`, `mtplx`, or `unsloth` |
 | `--model` | Model reference; required where the runner needs one |
 | `--context` | Context size, using the existing human-friendly size forms |
@@ -55,18 +68,26 @@ spinloop model ls
 - `provider`
 - `model`
 - optional `servedName` and `contextSize`
+- `status: "ok"` for resolved aliases or `status: "missing"` for failures; missing entries contain only `alias` and `status`
 
-Credentials, source contents, serve arguments, and credential-bearing URLs are never included. If any alias cannot be resolved, the daemon returns a sanitised error rather than a partial list.
+Credentials, source contents, serve arguments, credential-bearing URLs, and resolver error details are never included. A missing alias does not prevent the other aliases from being listed.
 
-## Daemon URL and authentication
+## Daemon endpoint and authentication
 
-Every model command resolves its daemon URL in this order:
+Model commands accept one endpoint setting: `--daemon <endpoint>` or `SPINLOOP_DAEMON_URL`. The flag overrides the environment, followed by the default `http://127.0.0.1:4242`.
 
-1. `--daemon <url>`
-2. `SPINLOOP_DAEMON_URL`
-3. `http://127.0.0.1:4242`
+- **TCP:** use an absolute HTTP(S) URL.
+- **Unix domain socket:** use `unix://<path>` or `unix:<path>`. For an absolute path, use `unix:///absolute/path` or `unix:/absolute/path`; relative paths are also accepted.
 
-The URL must be absolute HTTP(S), without userinfo, query, or fragment. Non-loopback calls require HTTPS and an explicitly selected bearer token; loopback HTTP may be tokenless.
+For example:
+
+```sh
+spinloop model status --daemon "unix://$HOME/.config/spinloop/daemon/spinloop.sock"
+# Equivalent opaque form:
+spinloop model status --daemon "unix:$HOME/.config/spinloop/daemon/spinloop.sock"
+```
+
+A TCP URL must not contain userinfo, query, or fragment. Non-loopback calls require HTTPS and an explicitly selected bearer token; loopback HTTP may be tokenless. UDS clients verify an owner-only socket and parent directory; tokenless access relies on that filesystem boundary. The original `--daemon-socket` and `SPINLOOP_DAEMON_SOCKET` settings remain accepted for compatibility but are hidden from help; they cannot be combined with a daemon URL.
 
 Select a daemon token with exactly one of:
 

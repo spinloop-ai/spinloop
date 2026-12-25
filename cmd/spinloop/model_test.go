@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/spinloop-ai/spinloop/internal/daemontransport"
 )
 
 func TestModelCommandSurface(t *testing.T) {
@@ -49,7 +50,7 @@ func TestModelCommandSurface(t *testing.T) {
 	if err := serve.Help(); err != nil {
 		t.Fatalf("model serve help: %v", err)
 	}
-	for _, want := range []string{"--daemon", "--runner", "--param", "--engine-key-env"} {
+	for _, want := range []string{"--daemon", "unix://", "unix:", "--alias", "--runner", "--param", "--engine-key-env"} {
 		if !strings.Contains(serveOut.String(), want) {
 			t.Errorf("model serve help does not mention %q", want)
 		}
@@ -61,7 +62,7 @@ func TestModelCommandSurface(t *testing.T) {
 	if err := stop.Help(); err != nil {
 		t.Fatalf("model stop help: %v", err)
 	}
-	for _, want := range []string{"--instance-id", "--all", "--yes"} {
+	for _, want := range []string{"--daemon", "unix://", "unix:", "--instance-id", "--all", "--yes"} {
 		if !strings.Contains(stopOut.String(), want) {
 			t.Errorf("model stop help does not mention %q", want)
 		}
@@ -73,7 +74,7 @@ func TestModelCommandSurface(t *testing.T) {
 	if err := status.Help(); err != nil {
 		t.Fatalf("model status help: %v", err)
 	}
-	for _, want := range []string{"--daemon", "--instance-id", "--api-token-file", "--token-env"} {
+	for _, want := range []string{"--daemon", "unix://", "unix:", "--instance-id", "--api-token-file", "--token-env"} {
 		if !strings.Contains(statusOut.String(), want) {
 			t.Errorf("model status help does not mention %q", want)
 		}
@@ -85,9 +86,17 @@ func TestModelCommandSurface(t *testing.T) {
 	if err := ls.Help(); err != nil {
 		t.Fatalf("model ls help: %v", err)
 	}
-	for _, want := range []string{"--daemon", "--api-token-file", "--token-env"} {
+	for _, want := range []string{"--daemon", "unix://", "unix:", "--api-token-file", "--token-env"} {
 		if !strings.Contains(lsOut.String(), want) {
 			t.Errorf("model ls help does not mention %q", want)
+		}
+	}
+	for name, output := range map[string]string{
+		"serve": serveOut.String(), "stop": stopOut.String(),
+		"status": statusOut.String(), "ls": lsOut.String(),
+	} {
+		if strings.Contains(output, "--daemon-socket") {
+			t.Errorf("model %s help exposes the hidden compatibility flag", name)
 		}
 	}
 }
@@ -124,12 +133,138 @@ func TestModelDaemonURLPrecedence(t *testing.T) {
 	}
 }
 
+func TestModelDaemonUnixURL(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "absolute authority", raw: "unix:///tmp/daemon.sock", want: "/tmp/daemon.sock"},
+		{name: "relative authority", raw: "unix://socket/daemon.sock", want: "socket/daemon.sock"},
+		{name: "absolute opaque", raw: "unix:/tmp/daemon.sock", want: "/tmp/daemon.sock"},
+		{name: "relative opaque", raw: "unix:socket/daemon.sock", want: "socket/daemon.sock"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(modelDaemonEnvVar, "")
+			t.Setenv(modelDaemonSocketEnvVar, "")
+			c := modelStopCmd()
+			if err := c.Flags().Set("daemon", tt.raw); err != nil {
+				t.Fatalf("set daemon flag: %v", err)
+			}
+			resolve(c)
+			baseURL, err := modelDaemonURL(c)
+			if err != nil {
+				t.Fatalf("modelDaemonURL: %v", err)
+			}
+			if baseURL != daemontransport.LogicalBaseURL {
+				t.Fatalf("daemon URL = %q, want logical UDS URL", baseURL)
+			}
+			socket, err := modelDaemonSocket(c)
+			if err != nil {
+				t.Fatalf("modelDaemonSocket: %v", err)
+			}
+			if socket != tt.want {
+				t.Fatalf("socket = %q, want %q", socket, tt.want)
+			}
+		})
+	}
+
+	t.Run("environment selects UDS", func(t *testing.T) {
+		t.Setenv(modelDaemonEnvVar, "unix://env.sock")
+		t.Setenv(modelDaemonSocketEnvVar, "")
+		c := modelStopCmd()
+		resolve(c)
+		socket, err := modelDaemonSocket(c)
+		if err != nil || socket != "env.sock" {
+			t.Fatalf("socket = %q, %v; want env.sock", socket, err)
+		}
+	})
+}
+
+func TestModelDaemonSocketPrecedence(t *testing.T) {
+	t.Run("flag overrides environment", func(t *testing.T) {
+		t.Setenv(modelDaemonSocketEnvVar, "env.sock")
+		t.Setenv(modelDaemonEnvVar, "")
+		c := modelStopCmd()
+		if err := c.Flags().Set("daemon-socket", "flag.sock"); err != nil {
+			t.Fatal(err)
+		}
+		resolve(c)
+		socket, err := modelDaemonSocket(c)
+		if err != nil || socket != "flag.sock" {
+			t.Fatalf("socket = %q, %v; want flag.sock", socket, err)
+		}
+		baseURL, err := modelDaemonURL(c)
+		if err != nil || baseURL != daemontransport.LogicalBaseURL {
+			t.Fatalf("daemon URL = %q, %v; want logical UDS URL", baseURL, err)
+		}
+	})
+
+	t.Run("environment selects UDS", func(t *testing.T) {
+		t.Setenv(modelDaemonSocketEnvVar, "env.sock")
+		t.Setenv(modelDaemonEnvVar, "")
+		c := modelStopCmd()
+		resolve(c)
+		socket, err := modelDaemonSocket(c)
+		if err != nil || socket != "env.sock" {
+			t.Fatalf("socket = %q, %v; want env.sock", socket, err)
+		}
+	})
+}
+
+func TestModelDaemonSocketConflicts(t *testing.T) {
+	t.Run("URL flag with socket environment", func(t *testing.T) {
+		t.Setenv(modelDaemonSocketEnvVar, "env.sock")
+		t.Setenv(modelDaemonEnvVar, "")
+		c := modelStopCmd()
+		if err := c.Flags().Set("daemon", "http://127.0.0.1:4242"); err != nil {
+			t.Fatal(err)
+		}
+		resolve(c)
+		if _, err := modelDaemonURL(c); err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+			t.Fatalf("URL/socket conflict error = %v", err)
+		}
+	})
+
+	t.Run("URL environment with socket flag", func(t *testing.T) {
+		t.Setenv(modelDaemonSocketEnvVar, "")
+		t.Setenv(modelDaemonEnvVar, "http://127.0.0.1:4242")
+		c := modelStopCmd()
+		if err := c.Flags().Set("daemon-socket", "flag.sock"); err != nil {
+			t.Fatal(err)
+		}
+		resolve(c)
+		if _, err := modelDaemonURL(c); err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+			t.Fatalf("URL/socket conflict error = %v", err)
+		}
+	})
+
+	t.Run("empty socket flag", func(t *testing.T) {
+		t.Setenv(modelDaemonSocketEnvVar, "")
+		t.Setenv(modelDaemonEnvVar, "")
+		c := modelStopCmd()
+		if err := c.Flags().Set("daemon-socket", ""); err != nil {
+			t.Fatal(err)
+		}
+		resolve(c)
+		if _, err := modelDaemonSocket(c); err == nil {
+			t.Fatal("empty daemon socket was accepted")
+		}
+	})
+}
+
 func TestModelDaemonURLValidation(t *testing.T) {
 	for _, raw := range []string{
 		"http://example.com:4242",
 		"http://user:password@127.0.0.1:4242",
 		"http://127.0.0.1:4242?token=secret",
 		"ftp://127.0.0.1:4242",
+		"unix://",
+		"unix:",
+		"unix://socket/daemon.sock?token=secret",
+		"unix://user@socket/daemon.sock",
+		"unix://socket/daemon.sock#fragment",
 	} {
 		t.Run(raw, func(t *testing.T) {
 			t.Setenv(modelDaemonEnvVar, "")

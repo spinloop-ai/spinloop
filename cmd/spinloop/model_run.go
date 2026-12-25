@@ -15,6 +15,31 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/modelclient"
 )
 
+// modelAliasValue rejects repeated alias flags instead of silently keeping the
+// last value, which would make a mutating start target ambiguous.
+type modelAliasValue struct {
+	target *string
+	set    *bool
+}
+
+func (v *modelAliasValue) Set(value string) error {
+	if *v.set {
+		return fmt.Errorf("alias may be supplied only once")
+	}
+	*v.set = true
+	*v.target = value
+	return nil
+}
+
+func (v *modelAliasValue) String() string {
+	if v.target == nil {
+		return ""
+	}
+	return *v.target
+}
+
+func (v *modelAliasValue) Type() string { return "string" }
+
 // modelInstanceIDValue rejects repeated instance flags instead of silently
 // keeping the last value.
 type modelInstanceIDValue struct {
@@ -40,22 +65,64 @@ func (v *modelInstanceIDValue) String() string {
 
 func (v *modelInstanceIDValue) Type() string { return "string" }
 
+func modelClientForCommand(c *cobra.Command, file, envName string) (modelclient.Client, error) {
+	baseURL, token, err := modelClientConfig(c, file, envName)
+	if err != nil {
+		return modelclient.Client{}, err
+	}
+	socket, err := modelDaemonSocket(c)
+	if err != nil {
+		return modelclient.Client{}, err
+	}
+	return modelclient.Client{BaseURL: baseURL, Socket: socket, Token: token}, nil
+}
+
 func runModelServe(c *cobra.Command, opts modelServeOptions) error {
-	request, err := modelStartRequest(opts)
+	aliasMode := opts.aliasSet || opts.alias != "" || c.Flags().Changed("alias")
+	var request daemon.StartRequest
+	if aliasMode {
+		if err := validateModelAliasStart(c); err != nil {
+			return err
+		}
+	} else {
+		var err error
+		request, err = modelStartRequest(opts)
+		if err != nil {
+			return err
+		}
+	}
+	client, err := modelClientForCommand(c, opts.apiTokenFile, opts.tokenEnv)
 	if err != nil {
 		return err
 	}
-	baseURL, token, err := modelClientConfig(c, opts.apiTokenFile, opts.tokenEnv)
-	if err != nil {
-		return err
+	if aliasMode {
+		fmt.Fprintln(c.ErrOrStderr(), "starting daemon model alias")
+	} else {
+		fmt.Fprintln(c.ErrOrStderr(), "starting model instance")
 	}
-	client := modelclient.Client{BaseURL: baseURL, Token: token}
-	fmt.Fprintln(c.ErrOrStderr(), "starting model instance")
-	data, err := client.Start(c.Context(), request)
+	var data []byte
+	if aliasMode {
+		data, err = client.StartAlias(c.Context(), opts.alias)
+	} else {
+		data, err = client.Start(c.Context(), request)
+	}
 	if err != nil {
 		return modelRequestError(err)
 	}
 	return writeModelResult(c, data)
+}
+
+// Alias starts resolve entirely on the daemon. Explicit deployment flags have
+// no meaning in that mode and must not be silently ignored.
+func validateModelAliasStart(c *cobra.Command) error {
+	for _, name := range []string{
+		"runner", "model", "context", "parallel", "served-name", "base-url", "param", "engine-key-env",
+	} {
+		if c.Flags().Changed(name) {
+			return fmt.Errorf("--%s cannot be combined with an alias start; use an alias or explicit deployment flags", name)
+		}
+	}
+	return nil
 }
 
 func runModelStop(c *cobra.Command, opts modelStopOptions) error {
@@ -70,11 +137,10 @@ func runModelStop(c *cobra.Command, opts modelStopOptions) error {
 	if !confirmed {
 		return nil
 	}
-	baseURL, token, err := modelClientConfig(c, opts.apiTokenFile, opts.tokenEnv)
+	client, err := modelClientForCommand(c, opts.apiTokenFile, opts.tokenEnv)
 	if err != nil {
 		return err
 	}
-	client := modelclient.Client{BaseURL: baseURL, Token: token}
 	if opts.all {
 		fmt.Fprintln(c.ErrOrStderr(), "stopping all model instances")
 	} else {
@@ -147,11 +213,10 @@ func runModelStatus(c *cobra.Command, opts modelStatusOptions) error {
 	if c.Flags().Changed("instance-id") && instanceID == "" {
 		return fmt.Errorf("instance ID must not be blank")
 	}
-	baseURL, token, err := modelClientConfig(c, opts.apiTokenFile, opts.tokenEnv)
+	client, err := modelClientForCommand(c, opts.apiTokenFile, opts.tokenEnv)
 	if err != nil {
 		return err
 	}
-	client := modelclient.Client{BaseURL: baseURL, Token: token}
 	if instanceID == "" {
 		fmt.Fprintln(c.ErrOrStderr(), "reading model instances")
 	} else {
@@ -165,11 +230,10 @@ func runModelStatus(c *cobra.Command, opts modelStatusOptions) error {
 }
 
 func runModelLs(c *cobra.Command, opts modelLsOptions) error {
-	baseURL, token, err := modelClientConfig(c, opts.apiTokenFile, opts.tokenEnv)
+	client, err := modelClientForCommand(c, opts.apiTokenFile, opts.tokenEnv)
 	if err != nil {
 		return err
 	}
-	client := modelclient.Client{BaseURL: baseURL, Token: token}
 	fmt.Fprintln(c.ErrOrStderr(), "listing daemon model aliases")
 	data, err := client.ListAliases(c.Context())
 	if err != nil {

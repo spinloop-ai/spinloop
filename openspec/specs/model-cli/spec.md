@@ -18,7 +18,7 @@ Defines the detailed `spinloop model` command family for explicit daemon operati
 - **THEN** the existing foreground engine launcher runs with its existing signal and supervision behaviour
 
 ### Requirement: Daemon URL resolution has explicit precedence
-Model commands SHALL resolve the daemon URL from `--daemon`, then `SPINLOOP_DAEMON_URL`, then `http://127.0.0.1:4242`. An explicit flag SHALL override the environment variable, and the environment variable SHALL override the loopback default.
+For HTTP(S) daemon URLs, model commands SHALL resolve the URL from `--daemon`, then `SPINLOOP_DAEMON_URL`, then `http://127.0.0.1:4242`. An explicit flag SHALL override the environment variable, and the environment variable SHALL override the loopback default. UDS endpoint selection is defined separately below.
 
 #### Scenario: Flag overrides environment
 - **WHEN** `--daemon` and `SPINLOOP_DAEMON_URL` are both supplied
@@ -48,7 +48,7 @@ Model commands SHALL resolve the daemon URL from `--daemon`, then `SPINLOOP_DAEM
 - **THEN** the command fails before making a request
 
 ### Requirement: Model ls lists daemon aliases
-`model ls` SHALL be read-only and SHALL use the daemon's alias-list route rather than reading the client's alias registry. It SHALL return the daemon's raw JSON alias list with safe deployment metadata.
+`model ls` SHALL be read-only and SHALL use the daemon's alias-list route rather than reading the client's alias registry. It SHALL return the daemon's raw JSON alias list with safe deployment metadata and per-alias resolution status.
 
 #### Scenario: List aliases
 - **WHEN** a user runs `spinloop model ls`
@@ -77,19 +77,38 @@ Model commands SHALL resolve the daemon URL from `--daemon`, then `SPINLOOP_DAEM
 - **WHEN** a user supplies `--context` and `--parallel` without a preset or Spinloop
 - **THEN** the request carries those explicit values without inferring preset-origin context behaviour
 
-### Requirement: Model serve does not read sources or stored state
-`model serve` SHALL NOT read a Spinloop, alias registry, Spinloop environment file, preset, fleet file, stored deployment, or stored key. It SHALL NOT environment-expand `--param` values or use a stored config or key as a fallback.
+### Requirement: Model serve starts daemon-local aliases
+`model serve` SHALL accept one daemon-local alias as a single positional argument or `--alias`. Alias mode SHALL call `POST /v1/aliases/{alias}/start` without a deploy config or engine credential, delegate resolution to the daemon, and reject explicit deployment flags rather than silently ignoring them.
 
-#### Scenario: Source files are not read
-- **WHEN** a model start is requested in a directory containing Spinloop, preset, environment, and fleet files
-- **THEN** none of those files is read and no stored deployment or key is used
+#### Scenario: Positional alias starts through the daemon
+- **WHEN** a user supplies one positional alias
+- **THEN** the command calls the daemon's alias-start route and returns its instance ID and initial status
+
+#### Scenario: Alias flag starts through the daemon
+- **WHEN** a user supplies `--alias` instead of a positional alias
+- **THEN** the command uses the same daemon-local alias-start route
+
+#### Scenario: Alias and explicit flags are not mixed
+- **WHEN** alias mode is combined with an explicit deployment flag or both alias forms
+- **THEN** the command fails before making a start request
+
+#### Scenario: Client registry is not read
+- **WHEN** alias mode is used with a different client registry or source files
+- **THEN** only the daemon's registered alias is resolved
+
+### Requirement: Explicit model serve does not read sources or stored state
+In explicit deployment mode, `model serve` SHALL NOT read a Spinloop, alias registry, Spinloop environment file, preset, fleet file, stored deployment, or stored key. It SHALL NOT environment-expand `--param` values or use a stored config or key as a fallback.
+
+#### Scenario: Explicit source files are not read
+- **WHEN** an explicit model start is requested in a directory containing Spinloop, preset, environment, and fleet files
+- **THEN** the client reads none of those files and uses no stored deployment or key
 
 #### Scenario: Engine key is explicit
 - **WHEN** `--engine-key-env` names a variable containing an engine key
 - **THEN** the key is sent only in the start request and the CLI does not write it to output, URLs, logs, or disk; existing daemon-side per-instance handling is unchanged
 
 ### Requirement: Model commands authenticate explicitly
-Model commands SHALL accept mutually exclusive `--api-token-file` and `--token-env` daemon credential sources and SHALL NOT use ambient `SPINLOOP_API_TOKEN` as an implicit client fallback. Loopback HTTP may be tokenless; non-loopback calls SHALL require HTTPS and an explicitly selected bearer token.
+Model commands SHALL accept mutually exclusive `--api-token-file` and `--token-env` daemon credential sources and SHALL NOT use ambient `SPINLOOP_API_TOKEN` as an implicit client fallback. Loopback HTTP and permitted owner-only UDS may be tokenless; non-loopback calls SHALL require HTTPS and an explicitly selected bearer token. A configured bearer token SHALL be enforced on UDS requests.
 
 #### Scenario: Explicit token source is used
 - **WHEN** a user supplies `--api-token-file` or `--token-env`
@@ -104,7 +123,7 @@ Model commands SHALL accept mutually exclusive `--api-token-file` and `--token-e
 - **THEN** it fails before transport
 
 ### Requirement: Model commands use safe bounded transport
-The resolved daemon URL SHALL be an absolute HTTP(S) URL without userinfo, query, fragment, or credential references. Model commands SHALL refuse redirects, bound response handling, and sanitise daemon errors so credentials and response bodies are not disclosed.
+For HTTP(S) endpoints, the resolved daemon URL SHALL be an absolute HTTP(S) URL without userinfo, query, fragment, or credential references. UDS endpoints SHALL follow the Unix socket endpoint and authentication requirements below. Model commands SHALL refuse redirects, bound response handling, and sanitise daemon errors so credentials and response bodies are not disclosed.
 
 #### Scenario: Credential-bearing URL is refused
 - **WHEN** the resolved daemon URL contains userinfo or another credential reference
@@ -199,3 +218,45 @@ Model command help SHALL use the existing lowercase imperative, British-English 
 #### Scenario: Completion fails silently
 - **WHEN** completion is requested while the daemon or configuration cannot be read
 - **THEN** no candidates, error, or diagnostic is written
+
+### Requirement: Model Unix socket endpoint selection
+Model commands SHALL accept `--daemon` and `SPINLOOP_DAEMON_URL` with HTTP(S) or `unix://`/`unix:` endpoints, with the flag overriding the environment and the loopback default when neither is set. The legacy `--daemon-socket` and `SPINLOOP_DAEMON_SOCKET` settings SHALL remain supported as hidden compatibility options; a daemon URL together with either legacy socket setting SHALL fail as a conflict.
+
+#### Scenario: Daemon flag accepts UDS URL forms
+- **WHEN** `--daemon` is `unix://<path>` or `unix:<path>`
+- **THEN** the command uses that socket path without TCP fallback
+
+#### Scenario: Daemon URL environment accepts UDS forms
+- **WHEN** `SPINLOOP_DAEMON_URL` is a `unix:` endpoint and no `--daemon` flag is supplied
+- **THEN** the command uses the environment socket path
+
+#### Scenario: Socket flag overrides socket environment
+- **WHEN** both `--daemon-socket` and `SPINLOOP_DAEMON_SOCKET` are supplied
+- **THEN** the command uses the flag value
+
+#### Scenario: URL and socket settings conflict
+- **WHEN** a daemon URL is supplied together with either socket setting
+- **THEN** the command fails before transport rather than choosing a transport silently
+
+#### Scenario: URL behaviour is preserved without sockets
+- **WHEN** neither socket setting is supplied
+- **THEN** `--daemon`, `SPINLOOP_DAEMON_URL`, and the loopback default retain their existing precedence
+
+### Requirement: Model Unix socket authentication and transport
+UDS model calls SHALL use the existing bounded HTTP JSON behaviour, including redirect refusal and explicit token sources. Tokenless UDS SHALL be allowed only when the client verifies that the socket and parent directory are owner-only; a configured bearer token SHALL be used when explicitly selected, and ambient `SPINLOOP_API_TOKEN` SHALL NOT be used implicitly.
+
+#### Scenario: Private tokenless UDS is allowed
+- **WHEN** no token source is selected and the model client verifies an owner-only UDS socket and parent directory
+- **THEN** the command sends the request without an Authorization header
+
+#### Scenario: Unsafe tokenless UDS is refused
+- **WHEN** no token source is selected and the socket or parent directory is not owner-only
+- **THEN** the command fails before transport
+
+#### Scenario: Explicit UDS token is used
+- **WHEN** a user selects `--api-token-file` or `--token-env` for a UDS daemon
+- **THEN** the token is sent only in the Authorization header and is not disclosed
+
+#### Scenario: Ambient token is not sent implicitly
+- **WHEN** only ambient `SPINLOOP_API_TOKEN` is available for a UDS request
+- **THEN** the command does not use that value as an implicit credential

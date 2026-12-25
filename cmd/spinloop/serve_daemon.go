@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -29,6 +31,8 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/inference"
 	"github.com/spinloop-ai/spinloop/internal/metrics"
 	"github.com/spinloop-ai/spinloop/internal/opencode"
+	"github.com/spinloop-ai/spinloop/internal/resolver"
+	"github.com/spinloop-ai/spinloop/internal/serveargv"
 	"github.com/spinloop-ai/spinloop/internal/spinloop"
 )
 
@@ -61,8 +65,10 @@ func commandLogger(logLevel string) (*slog.Logger, error) {
 // reads no client Spinloop, preset or fleet file. Alias routes resolve only the
 // daemon's own registry; explicit starts carry their complete config. Nothing
 // starts on boot either: each engine runs only when a start request asks.
+const apiSocketDefaultValue = "\x00"
+
 func daemonCmd() *cobra.Command {
-	var apiAddr, apiToken, apiTokenFile, logLevel string
+	var apiAddr, apiToken, apiTokenFile, logLevel, apiSocket string
 	var loopback bool
 	c := &cobra.Command{
 		Use:   "daemon",
@@ -76,11 +82,28 @@ takes no Spinloop path.`,
 		SilenceUsage:  true,
 		RunE: func(c *cobra.Command, args []string) error {
 			resolve(c)
-			return runDaemonCommand(args, apiAddr, apiToken, apiTokenFile, logLevel, loopback, c.Flags())
+			return runDaemonCommand(args, apiAddr, apiToken, apiTokenFile, logLevel, apiSocket, loopback, c.Flags())
 		},
 	}
 	fs := c.Flags()
 	fs.StringVar(&apiAddr, "api-addr", daemon.DefaultAPIAddr, "control API listen address")
+	fs.StringVar(&apiSocket, "api-socket", "", "control API Unix socket path (bare uses the default in the daemon state directory)")
+	fs.Lookup("api-socket").NoOptDefVal = apiSocketDefaultValue
+	// pflag prints NoOptDefVal in help. The NUL sentinel is an internal parse
+	// marker, not user-facing syntax; hide it while rendering and restore it
+	// immediately so bare-flag parsing keeps working.
+	defaultHelp := c.HelpFunc()
+	c.SetHelpFunc(func(cmd *cobra.Command, args []string) {
+		flag := cmd.Flags().Lookup("api-socket")
+		if flag == nil {
+			defaultHelp(cmd, args)
+			return
+		}
+		noOptDefVal := flag.NoOptDefVal
+		flag.NoOptDefVal = ""
+		defer func() { flag.NoOptDefVal = noOptDefVal }()
+		defaultHelp(cmd, args)
+	})
 	fs.BoolVarP(&loopback, "loopback", "l", false, "bind the control API to loopback on the default port ("+daemon.LoopbackAPIAddr+"); needs no token")
 	fs.StringVar(&apiTokenFile, "api-token-file", "", "read the control API's bearer token from this file")
 	fs.StringVar(&apiToken, "api-token", "", "the control API's bearer token")
@@ -91,7 +114,28 @@ takes no Spinloop path.`,
 }
 
 // runDaemonCommand is the body of `spinloop daemon`.
-func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel string, loopback bool, flags *pflag.FlagSet) error {
+func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel, apiSocket string, loopback bool, flags *pflag.FlagSet) error {
+	socketExplicit := flags.Changed("api-socket")
+	// Whether --api-addr was typed at all, not whether it differs from the
+	// default: --api-addr :4242 --loopback is still a conflict, and a
+	// compare-against-default check would let it pass.
+	addrExplicit := flags.Changed("api-addr")
+	if socketExplicit && addrExplicit {
+		return fmt.Errorf("--api-socket and --api-addr both given: pass one")
+	}
+	if socketExplicit && flags.Changed("loopback") {
+		return fmt.Errorf("--api-socket and --loopback both given: pass one")
+	}
+	if socketExplicit && strings.TrimSpace(apiSocket) == "" {
+		return fmt.Errorf("--api-socket requires a path or a bare flag for the default")
+	}
+	// pflag's optional-value form leaves a following path in args. Consume it
+	// here so both --api-socket /path and bare --api-socket work, while any
+	// remaining positional argument is still rejected as a Spinloop path.
+	if socketExplicit && apiSocket == apiSocketDefaultValue && len(args) > 0 {
+		apiSocket = args[0]
+		args = args[1:]
+	}
 	if len(args) > 0 {
 		return fmt.Errorf(
 			"spinloop daemon takes no Spinloop path (got %q): use POST /v1/aliases/{alias}/start "+
@@ -99,13 +143,26 @@ func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel s
 				"Alias starts resolve the daemon's own registry; explicit starts carry a deploy config.",
 			args[0])
 	}
-	// Whether --api-addr was typed at all, not whether it differs from the
-	// default: --api-addr :4242 --loopback is still a conflict, and a
-	// compare-against-default check would let it pass.
-	addrExplicit := flags.Changed("api-addr")
-	apiAddr, err := daemonAPIAddr(apiAddr, addrExplicit, loopback)
-	if err != nil {
-		return err
+
+	if socketExplicit && !daemon.UnixSocketSupported() {
+		return fmt.Errorf("--api-socket is unsupported on this platform; use --api-addr or --loopback")
+	}
+
+	var err error
+	useDefaultSocket := false
+	if socketExplicit {
+		if apiSocket == apiSocketDefaultValue {
+			apiSocket, err = daemon.DefaultAPISocketPath()
+			if err != nil {
+				return err
+			}
+			useDefaultSocket = true
+		}
+	} else {
+		apiAddr, err = daemonAPIAddr(apiAddr, addrExplicit, loopback)
+		if err != nil {
+			return err
+		}
 	}
 
 	token, err := daemonToken(apiToken, apiTokenFile)
@@ -131,6 +188,18 @@ func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel s
 	if err != nil {
 		return err
 	}
+	if socketExplicit && useDefaultSocket {
+		if err := daemon.EnsurePrivateDir(stateDir); err != nil {
+			return err
+		}
+	}
+	if socketExplicit {
+		releaseDaemonLock, lockErr := daemon.AcquireDaemonLock(stateDir)
+		if lockErr != nil {
+			return lockErr
+		}
+		defer releaseDaemonLock()
+	}
 	// The manager has no supervisor of its own: every API start creates an
 	// instance with its own supervisor and observation state.
 	d := &daemon.Daemon{
@@ -154,6 +223,22 @@ func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel s
 		}
 		return withMetricsArgs(argv, engine), nil
 	}
+	d.BuildAliasArgv = func(snapshot resolver.Snapshot) ([]string, error) {
+		engine, err := engineFor(snapshot.Selection.Provider)
+		if err != nil {
+			return nil, err
+		}
+		argv, err := buildServeArgvWithOptions(io.Discard, engine, snapshot.Selection, snapshot.Source, serveargv.Options{
+			Params:          snapshot.ResolvedParams,
+			Preset:          snapshot.Preset,
+			PresetPath:      snapshot.PresetPath,
+			DropCredentials: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return withMetricsArgs(argv, engine), nil
+	}
 	d.ScrapeFor = func(dc *inference.DeployConfig, argv []string) metrics.ScrapeTarget {
 		engine, err := engineFor(dc.Runner)
 		if err != nil {
@@ -170,12 +255,21 @@ func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel s
 	}
 	d.EngineKeyArgs = engineKeyArgs
 	// Nothing starts on boot; the listener is the daemon's whole job, so a
-	// port conflict or the tokenless non-loopback refusal fails immediately.
-	ln, err := daemon.Listen(apiAddr, token)
+	// port conflict, socket error, or tokenless non-loopback refusal fails immediately.
+	var ln net.Listener
+	if socketExplicit {
+		ln, err = daemon.ListenUnix(apiSocket, token)
+	} else {
+		ln, err = daemon.Listen(apiAddr, token)
+	}
 	if err != nil {
 		return err
 	}
+	defer ln.Close()
 	srv := &http.Server{Handler: d.Handler(token)}
+	if socketExplicit {
+		srv.ConnContext = daemon.UnixConnContext
+	}
 	// The daemon is a service, so its startup goes to the log rather than to a
 	// terminal nobody is watching. (`spinloop serve`'s narration of the command
 	// it is about to run stays on stdout — that is read by a person.) The
@@ -184,24 +278,107 @@ func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel s
 	logger.Info("daemon ready: nothing runs until a start request arrives",
 		slog.String("api", ln.Addr().String()),
 		slog.String("version", d.Version))
-	go srv.Serve(ln)
-
 	// Activity sampling runs for as long as the daemon does, independently of
 	// anyone calling the API — that frequent, unprompted sampling is what
 	// makes the idle time in /v1/engines/{instanceId} trustworthy.
 	sampleCtx, stopSampling := context.WithCancel(context.Background())
 	go d.SampleActivity(sampleCtx)
 
-	// Foreground until signalled; a running engine is stopped before the
-	// daemon exits. Backgrounding is the user's business (tmux, systemd,
-	// launchd).
-	<-sigCh
-	stopSampling()
-	_, _ = d.StopAllForShutdown()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	srv.Shutdown(shutdownCtx)
-	cancel()
-	return nil
+	// Foreground until signalled or the listener fails; a running engine is
+	// stopped before the daemon exits. Backgrounding is the user's business
+	// (tmux, systemd, launchd).
+	return serveDaemonHTTP(srv, ln, sigCh, stopSampling, func() error {
+		_, err := d.StopAllForShutdown()
+		return err
+	})
+}
+
+// daemonRequestTracker prevents new requests from entering during shutdown
+// and waits for handlers that were already active. The mutex makes the
+// closing transition and WaitGroup.Add mutually exclusive with Wait.
+type daemonRequestTracker struct {
+	mu      sync.Mutex
+	wg      sync.WaitGroup
+	closing bool
+}
+
+func (t *daemonRequestTracker) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.mu.Lock()
+		if t.closing {
+			t.mu.Unlock()
+			next.ServeHTTP(w, r.WithContext(daemon.WithShutdown(r.Context())))
+			return
+		}
+		t.wg.Add(1)
+		t.mu.Unlock()
+		defer t.wg.Done()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (t *daemonRequestTracker) close() {
+	t.mu.Lock()
+	t.closing = true
+	t.mu.Unlock()
+}
+
+func (t *daemonRequestTracker) wait() { t.wg.Wait() }
+
+// serveDaemonHTTP runs the API until a signal or listener failure. Shutdown
+// stops accepting new requests and drains active ones before the final engine
+// stop, so a concurrent start cannot race the final engine stop.
+func serveDaemonHTTP(srv *http.Server, ln net.Listener, sigCh <-chan os.Signal, stopSampling context.CancelFunc, stopAll func() error) error {
+	tracker := &daemonRequestTracker{}
+	handler := srv.Handler
+	if handler == nil {
+		handler = http.DefaultServeMux
+	}
+	srv.Handler = tracker.wrap(handler)
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.Serve(ln) }()
+
+	select {
+	case <-sigCh:
+		tracker.close()
+		stopSampling()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		shutdownErr := srv.Shutdown(shutdownCtx)
+		_ = srv.Close()
+		serveErrValue := <-serveErr
+		// A shutdown timeout does not mean handlers have finished. Wait for
+		// them before stopping engines; otherwise a start could race StopAll.
+		tracker.wait()
+		stopErr := stopAll()
+		var result error
+		// The previous TCP lifecycle ignored a shutdown deadline after closing
+		// the server. Preserve that behaviour, but never skip the drain above.
+		if shutdownErr != nil && !errors.Is(shutdownErr, context.DeadlineExceeded) {
+			result = shutdownErr
+		}
+		if serveErrValue != nil && !errors.Is(serveErrValue, http.ErrServerClosed) && !errors.Is(serveErrValue, net.ErrClosed) {
+			result = errors.Join(result, serveErrValue)
+		}
+		if stopErr != nil {
+			result = errors.Join(result, fmt.Errorf("stopping engines: %w", stopErr))
+		}
+		return result
+	case err := <-serveErr:
+		tracker.close()
+		stopSampling()
+		_ = srv.Close()
+		tracker.wait()
+		stopErr := stopAll()
+		if err == nil {
+			err = errors.New("control API listener stopped")
+		}
+		listenerErr := fmt.Errorf("control API listener stopped: %w", err)
+		if stopErr != nil {
+			return errors.Join(listenerErr, fmt.Errorf("stopping engines: %w", stopErr))
+		}
+		return listenerErr
+	}
 }
 
 // supervisedForeground is one foreground engine serve supervises — the view

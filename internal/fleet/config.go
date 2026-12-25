@@ -203,6 +203,66 @@ type planeInventory struct {
 	err error
 }
 
+// yamlHasAPISocket reports whether a node or any YAML merge/alias it contains
+// names apiSocket. Looking only at direct mapping keys misses merged nulls and
+// whole-node aliases, which would otherwise silently select TCP.
+func yamlHasAPISocket(node *yaml.Node) bool {
+	if node == nil {
+		return false
+	}
+	if node.Kind == yaml.AliasNode {
+		return yamlHasAPISocket(node.Alias)
+	}
+	if node.Kind == yaml.DocumentNode || node.Kind == yaml.SequenceNode {
+		for _, child := range node.Content {
+			if yamlHasAPISocket(child) {
+				return true
+			}
+		}
+		return false
+	}
+	if node.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, value := node.Content[i], node.Content[i+1]
+		if key.Value == "apiSocket" {
+			return true
+		}
+		if key.Value == "<<" && yamlHasAPISocket(value) {
+			return true
+		}
+	}
+	return false
+}
+
+// UnmarshalYAML inspects the mapping keys as well as decoding the fields:
+// yaml.v3 does not invoke a field's unmarshaler for a null value, but an
+// explicit null apiSocket still counts as present and must be rejected during
+// validation. APISocketPresent also lets programmatic callers use the original
+// *string field without needing a separate presence flag.
+func (n *NodeConfig) UnmarshalYAML(node *yaml.Node) error {
+	type plainNodeConfig NodeConfig
+	var decoded plainNodeConfig
+	if err := node.Decode(&decoded); err != nil {
+		return err
+	}
+	*n = NodeConfig(decoded)
+	if yamlHasAPISocket(node) {
+		n.APISocketPresent = true
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == "apiSocket" && node.Content[i+1].Tag == "!!null" {
+			n.APISocket = nil
+		}
+	}
+	return nil
+}
+
+func (n NodeConfig) hasAPISocket() bool {
+	return n.APISocketPresent || n.APISocket != nil
+}
+
 // NodeConfig is one machine as the fleet file describes it. The live node the
 // client talks to is a Node (see node.go); this is just the entry.
 type NodeConfig struct {
@@ -221,6 +281,11 @@ type NodeConfig struct {
 	Host string `yaml:"host"`
 	// Port is the daemon's control API port; zero means the daemon default.
 	Port int `yaml:"port"`
+	// APISocket optionally selects a filesystem Unix socket for the daemon
+	// control API instead of host/port. It is machine-local and never changes
+	// the host/port used for inference routing.
+	APISocket        *string `yaml:"apiSocket,omitempty"`
+	APISocketPresent bool    `yaml:"-"`
 	// Kind is the node kind, defaulting to daemon.
 	Kind string `yaml:"kind"`
 	// TokenEnv names the environment variable holding this node's bearer
@@ -574,12 +639,37 @@ func (c *Config) validate() error {
 			if n.Host == "" {
 				return fmt.Errorf("node %q has no host", n.Name)
 			}
+			if n.hasAPISocket() {
+				raw := ""
+				if n.APISocket != nil {
+					raw = strings.TrimSpace(*n.APISocket)
+				}
+				if raw == "" {
+					return fmt.Errorf("node %q has an empty apiSocket", n.Name)
+				}
+				if !filepath.IsAbs(raw) {
+					if c.Dir == "" {
+						return fmt.Errorf("node %q has a relative apiSocket but no fleet directory", n.Name)
+					}
+					raw = filepath.Join(c.Dir, raw)
+				}
+				if err := daemon.ValidateSocketPath(raw); err != nil {
+					return fmt.Errorf("node %q: %w", n.Name, err)
+				}
+				if n.APISocket == nil {
+					n.APISocket = new(string)
+				}
+				*n.APISocket = raw
+			}
 			if n.InstanceType != "" {
 				return fmt.Errorf(
 					"node %q is kind %q: instance-type names a cloud node's machine, and a daemon's hardware is the operator's to choose, not the fleet file's",
 					n.Name, KindDaemon)
 			}
 		case KindCloud:
+			if n.hasAPISocket() {
+				return fmt.Errorf("node %q: apiSocket is only valid for kind daemon", n.Name)
+			}
 			// The node's name *is* the cloud node's name on the control plane,
 			// so it must wear the plane's grammar; a name outside it could
 			// never be one, and would send the fleet hunting for a node
