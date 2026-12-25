@@ -188,8 +188,12 @@ func (t *awsTable) transact(ctx context.Context, ns string, writes []durableWrit
 			check := &types.ConditionCheck{TableName: aws.String(t.table), Key: key}
 			if write.condition != "" {
 				check.ConditionExpression = aws.String(write.condition)
-				check.ExpressionAttributeNames = write.names
-				check.ExpressionAttributeValues = write.values
+				if len(write.names) > 0 {
+					check.ExpressionAttributeNames = write.names
+				}
+				if len(write.values) > 0 {
+					check.ExpressionAttributeValues = write.values
+				}
 			}
 			items = append(items, types.TransactWriteItem{ConditionCheck: check})
 			continue
@@ -198,8 +202,12 @@ func (t *awsTable) transact(ctx context.Context, ns string, writes []durableWrit
 			del := &types.Delete{TableName: aws.String(t.table), Key: key}
 			if write.condition != "" {
 				del.ConditionExpression = aws.String(write.condition)
-				del.ExpressionAttributeNames = write.names
-				del.ExpressionAttributeValues = write.values
+				if len(write.names) > 0 {
+					del.ExpressionAttributeNames = write.names
+				}
+				if len(write.values) > 0 {
+					del.ExpressionAttributeValues = write.values
+				}
 			}
 			items = append(items, types.TransactWriteItem{Delete: del})
 			continue
@@ -211,8 +219,12 @@ func (t *awsTable) transact(ctx context.Context, ns string, writes []durableWrit
 		put := &types.Put{TableName: aws.String(t.table), Item: item}
 		if write.condition != "" {
 			put.ConditionExpression = aws.String(write.condition)
-			put.ExpressionAttributeNames = write.names
-			put.ExpressionAttributeValues = write.values
+			if len(write.names) > 0 {
+				put.ExpressionAttributeNames = write.names
+			}
+			if len(write.values) > 0 {
+				put.ExpressionAttributeValues = write.values
+			}
 		}
 		items = append(items, types.TransactWriteItem{Put: put})
 	}
