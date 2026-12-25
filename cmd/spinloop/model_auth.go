@@ -39,23 +39,35 @@ func modelToken(file, envName string) (string, error) {
 	return "", nil
 }
 
-// modelClientConfig resolves the endpoint and its explicitly selected token.
-// Non-loopback daemons require a bearer token; loopback may remain tokenless.
-func modelClientConfig(c *cobra.Command, file, envName string) (string, string, error) {
-	baseURL, err := modelDaemonURL(c)
+// daemonEndpointConfig resolves the logical endpoint, optional Unix socket,
+// and explicitly selected token. Non-loopback daemons require a bearer token;
+// loopback HTTP and owner-only UDS may remain tokenless.
+func daemonEndpointConfig(c *cobra.Command, file, envName string) (baseURL, socket, token string, err error) {
+	baseURL, socket, err = modelDaemonEndpoint(c)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	token, err := modelToken(file, envName)
+	token, err = modelToken(file, envName)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	u, err := url.Parse(baseURL)
 	if err != nil {
-		return "", "", fmt.Errorf("invalid daemon URL")
+		return "", "", "", fmt.Errorf("invalid daemon URL")
 	}
 	if !modelLoopbackHost(u.Hostname()) && token == "" {
-		return "", "", fmt.Errorf("non-loopback daemon requires an explicit bearer token")
+		return "", "", "", fmt.Errorf("non-loopback daemon requires an explicit bearer token")
 	}
-	return baseURL, token, nil
+	return baseURL, socket, token, nil
+}
+
+// daemonClientConfig retains the URL/token-only form used by existing callers.
+func daemonClientConfig(c *cobra.Command, file, envName string) (string, string, error) {
+	baseURL, _, token, err := daemonEndpointConfig(c, file, envName)
+	return baseURL, token, err
+}
+
+// modelClientConfig retains the model commands' existing entry point.
+func modelClientConfig(c *cobra.Command, file, envName string) (string, string, error) {
+	return daemonClientConfig(c, file, envName)
 }

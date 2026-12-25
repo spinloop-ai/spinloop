@@ -66,11 +66,7 @@ func (v *modelInstanceIDValue) String() string {
 func (v *modelInstanceIDValue) Type() string { return "string" }
 
 func modelClientForCommand(c *cobra.Command, file, envName string) (modelclient.Client, error) {
-	baseURL, token, err := modelClientConfig(c, file, envName)
-	if err != nil {
-		return modelclient.Client{}, err
-	}
-	socket, err := modelDaemonSocket(c)
+	baseURL, socket, token, err := daemonEndpointConfig(c, file, envName)
 	if err != nil {
 		return modelclient.Client{}, err
 	}

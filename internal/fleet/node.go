@@ -303,6 +303,21 @@ func (n *daemonNode) LogsInstance(ctx context.Context, instanceID string, offset
 	return n.client.LogsInstance(ctx, instanceID, offset, limit)
 }
 
+// NewDaemonNode builds a daemon node from an already validated control API
+// endpoint, optional Unix socket, and token. It is used for explicit daemon
+// targets that do not have a fleet-file entry; the caller supplies the stable
+// display name. A socket is never replaced by a TCP fallback.
+func NewDaemonNode(name, baseURL, socket, token string) Node {
+	return &daemonNode{
+		name: name,
+		client: &Client{
+			BaseURL: baseURL,
+			Socket:  socket,
+			Token:   token,
+		},
+	}
+}
+
 // NewNode builds the live Node for one fleet-file entry. A daemon node resolves
 // its bearer token here — a reference that resolves to nothing fails before any
 // call is attempted, naming the variable rather than surfacing later as a 401.

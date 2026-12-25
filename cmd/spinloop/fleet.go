@@ -114,7 +114,7 @@ func fleetRow(r fleet.NodeResult) (state, serving string) {
 // runFleetMetricsWatch redraws the fleet until interrupted. Each refresh is
 // rendered into a buffer first, so the screen is cleared and rewritten in one
 // go — a slow node delays a refresh but never tears the display.
-func runFleetMetricsWatch(cfg *fleet.Config, format string, call fleet.Call) error {
+func runFleetMetricsWatch(cfg observationFanOut, format string, call fleet.Call) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

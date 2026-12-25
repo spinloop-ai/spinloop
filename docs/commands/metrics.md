@@ -7,20 +7,26 @@ request counters, and what the node it runs on is.
 spinloop metrics                      # the fleet.yaml in this directory
 spinloop metrics --fleet ./cluster.yaml
 spinloop metrics --node prod           # one cloud node, no file needed
+spinloop metrics --daemon http://127.0.0.1:4242 --instance-id engine-1
+spinloop metrics --daemon "unix://$HOME/.config/spinloop/daemon/spinloop.sock" --watch
 spinloop metrics -w                   # redraw in place every 60 seconds
 spinloop metrics --cost               # add what each priceable node has spent
 ```
 
 ## Which target
 
-The four ways every command that reads engines takes one:
+The target can be named in these ways:
 
 | | target |
 | --- | --- |
 | `--node <name>` (`-n`) | that node of the fleet in force; with no fleet named, a cloud node on the control plane when none holds the name |
 | `--fleet <path>` (`-f`) | that fleet file |
+| `--daemon <endpoint>` | one daemon directly, using an HTTP(S) URL or a `unix://<path>`/`unix:<path>` endpoint |
+| `--daemon-socket <path>` | legacy explicit Unix socket target; prefer `--daemon unix:<path>` |
 | `SPINLOOP_FLEET` | that fleet file, where the flag is absent |
 | neither | the `fleet.yaml` in the working directory |
+
+An explicit `--daemon` or `--daemon-socket` selects direct mode and cannot be combined with `--node` or `--fleet`. Ambient `SPINLOOP_DAEMON_URL` and `SPINLOOP_DAEMON_SOCKET` do not select direct mode on their own. Use `--api-token-file` or `--token-env` for an explicit bearer token; ambient `SPINLOOP_API_TOKEN` is not a fallback. UDS requires an owner-only socket and parent directory and never falls back to TCP. `--watch` works with a direct daemon; `--cost` remains cloud-only and is ignored for it.
 
 `--fleet` names the fleet and `--node` the node within it, so the pair
 narrows the read to that node alone — and a name the named file lacks fails

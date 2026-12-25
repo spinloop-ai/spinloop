@@ -8,6 +8,8 @@ spinloop logs                         # every node in this directory's fleet.yam
 spinloop logs studio                  # just that node
 spinloop logs --node prod              # one cloud node, no file needed
 spinloop logs --node gateway           # the fleet's gateway itself
+spinloop logs --daemon http://127.0.0.1:4242
+spinloop logs --daemon "unix://$HOME/.config/spinloop/daemon/spinloop.sock" --instance-id engine-1
 spinloop logs -f                      # follow
 spinloop logs --node prod --source boot --since 30m
 ```
@@ -24,8 +26,12 @@ that node's own log.
 | --- | --- |
 | `--node <name>` (`-n`) | that node of the fleet in force; with no fleet named, a cloud node on the control plane when none holds the name |
 | `--fleet <path>` | that fleet file |
+| `--daemon <endpoint>` | one daemon directly, using an HTTP(S) URL or a `unix://<path>`/`unix:<path>` endpoint |
+| `--daemon-socket <path>` | legacy explicit Unix socket target; prefer `--daemon unix:<path>` |
 | `SPINLOOP_FLEET` | that fleet file, where the flag is absent |
 | neither | the `fleet.yaml` in the working directory |
+
+An explicit `--daemon` or `--daemon-socket` selects direct mode and cannot be combined with a positional node, `--node`, or `--fleet`. Ambient `SPINLOOP_DAEMON_URL` and `SPINLOOP_DAEMON_SOCKET` do not select direct mode on their own. Direct reads use `--api-token-file` or `--token-env` for an explicit bearer token; ambient `SPINLOOP_API_TOKEN` is not a fallback. UDS requires an owner-only socket and parent directory and never falls back to TCP.
 
 **`--fleet` has no `-f` here.** `-f` is `--follow`, as it is on every other
 tool that follows something, and a flag cannot carry two meanings on one

@@ -7,7 +7,6 @@
 package main
 
 import (
-	"context"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -16,6 +15,7 @@ import (
 
 func statusCmd() *cobra.Command {
 	var path, nodeName, spinloopPath, instanceID string
+	var daemonOpts daemonTargetOptions
 	c := &cobra.Command{
 		Use:   "status",
 		Short: "report every engine's state",
@@ -35,20 +35,36 @@ applies to every node.`,
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		RunE: func(c *cobra.Command, _ []string) error {
+		RunE: func(c *cobra.Command, args []string) error {
 			resolve(c)
-			if err := applyReadSpinloopEnv(spinloopPath); err != nil {
+			if err := validateDirectDaemonTarget(c, nodeName, args); err != nil {
 				return err
 			}
-			cfg, err := resolveFleetTarget(c.Context(), fleetTarget{nodeName: nodeName, fleetPath: resolvedFleetFile()})
-			if err != nil {
+			if err := validateDirectInstanceID(c, instanceID); err != nil {
 				return err
+			}
+			var target observationFanOut
+			if directDaemonRequested(c) {
+				direct, err := newDirectObservationTarget(c, daemonOpts)
+				if err != nil {
+					return err
+				}
+				target = direct
+			} else {
+				if err := applyReadSpinloopEnv(spinloopPath); err != nil {
+					return err
+				}
+				cfg, err := resolveFleetTarget(c.Context(), fleetTarget{nodeName: nodeName, fleetPath: resolvedFleetFile()})
+				if err != nil {
+					return err
+				}
+				target = narrowedTarget(cfg, nodeName)
 			}
 			call := fleet.StatusCall
 			if instanceID != "" {
 				call = fleet.StatusCallForInstance(instanceID)
 			}
-			results := narrowedTarget(cfg, nodeName).FanOut(context.Background(), call)
+			results := target.FanOut(c.Context(), call)
 			renderFleetStatus(os.Stdout, results)
 			return nil
 		},
@@ -57,6 +73,7 @@ applies to every node.`,
 	fs.StringVarP(&path, "fleet", "f", "", fleetFileUsage)
 	fs.StringVarP(&nodeName, "node", "n", "", nodeFlagTargetUsage)
 	fs.StringVar(&instanceID, "instance-id", "", "read one daemon engine instanceId (multiple instances otherwise require a selection)")
+	registerDaemonTargetFlags(fs, &daemonOpts)
 	registerSpinloopEnvFlag(fs, &spinloopPath)
 	c.ValidArgsFunction = noPositionals
 	compRegister(c, "fleet", compFiles)
