@@ -824,3 +824,66 @@ func TestLeaseWritesSpeakWhatTheySend(t *testing.T) {
 		t.Errorf("a renewal does not bound itself to its term: %q", cond)
 	}
 }
+
+// DynamoDB rejects expression values that no condition mentions. Exercise the
+// exact abort-marker and item-row guards through the real AWS serializer so a
+// stale :id entry cannot hide behind an in-memory table double.
+func TestDurableExactConditionsDoNotSendUnusedIDValue(t *testing.T) {
+	var request map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decoding transaction: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+	tbl := &awsTable{table: "t", client: dynamodb.NewFromConfig(aws.Config{
+		Region:      "us-east-1",
+		Credentials: credentials.StaticCredentialsProvider{Value: aws.Credentials{AccessKeyID: "t", SecretAccessKey: "t"}},
+	}, func(o *dynamodb.Options) { o.BaseEndpoint = aws.String(srv.URL) })}
+	abortRow := map[string]types.AttributeValue{
+		"id": sAttr("a"), "attemptId": sAttr("att_a"), "targetAttemptId": sAttr("att_a"),
+		"claimId": sAttr("claim_a"), "requestedAt": sAttr("2026-01-01T00:00:00Z"),
+	}
+	stateRow := map[string]types.AttributeValue{
+		"id": sAttr("a"), "updatedAt": sAttr("2026-01-01T00:00:00Z"),
+		"attemptId": sAttr("att_a"), "claimId": sAttr("claim_a"),
+	}
+	condition, names, values := stateRowExactCondition(stateRow, "", "")
+	emptyCondition, emptyNames, emptyValues := stateRowExactCondition(map[string]types.AttributeValue{"id": sAttr("empty")}, "", "")
+	writes := []durableWrite{
+		exactAbortMarkerGuard(abortRow),
+		{kind: "item#a", delete: true, condition: condition, names: names, values: values},
+		{kind: "item#empty", delete: true, condition: emptyCondition, names: emptyNames, values: emptyValues},
+	}
+	if err := tbl.transact(context.Background(), "ns", writes); err != nil {
+		t.Fatal(err)
+	}
+	items, ok := request["TransactItems"].([]any)
+	if !ok || len(items) != 3 {
+		t.Fatalf("transaction items = %#v", request["TransactItems"])
+	}
+	for _, raw := range items {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			t.Fatalf("transaction item has type %T", raw)
+		}
+		for _, actionName := range []string{"Put", "Delete", "ConditionCheck"} {
+			action, ok := item[actionName].(map[string]any)
+			if !ok {
+				continue
+			}
+			expression, _ := action["ConditionExpression"].(string)
+			values, _ := action["ExpressionAttributeValues"].(map[string]any)
+			if values != nil && len(values) == 0 {
+				t.Errorf("%s sent an empty ExpressionAttributeValues map", actionName)
+			}
+			for name := range values {
+				if !strings.Contains(expression, name) {
+					t.Errorf("%s sends unused value %s in condition %q", actionName, name, expression)
+				}
+			}
+		}
+	}
+}

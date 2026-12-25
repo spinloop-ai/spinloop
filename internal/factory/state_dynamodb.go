@@ -675,7 +675,7 @@ func (b *dynamoBacklog) AskAbortMarker(marker AttemptAbortMarker) error {
 func exactAbortMarkerCondition(row map[string]types.AttributeValue) (string, map[string]string, map[string]types.AttributeValue) {
 	condition := "attribute_exists(#id)"
 	names := map[string]string{"#id": "id"}
-	values := map[string]types.AttributeValue{":id": sAttr(attrStr(row, "id"))}
+	values := map[string]types.AttributeValue{}
 	for i, field := range []string{"attemptId", "targetAttemptId", "claimId", "requestedAt"} {
 		name := fmt.Sprintf("#identity%d", i)
 		valueName := fmt.Sprintf(":identity%d", i)
@@ -958,7 +958,7 @@ func stateAttemptClaim(row map[string]types.AttributeValue, current ItemState) (
 func stateRowExactCondition(row map[string]types.AttributeValue, _ string, _ string) (string, map[string]string, map[string]types.AttributeValue) {
 	condition := "attribute_exists(#id)"
 	names := map[string]string{"#id": "id"}
-	values := map[string]types.AttributeValue{":id": sAttr(attrStr(row, "id"))}
+	values := map[string]types.AttributeValue{}
 	if updated, present := row["updatedAt"]; present {
 		condition += " AND #updated = :updated"
 		names["#updated"] = "updatedAt"
