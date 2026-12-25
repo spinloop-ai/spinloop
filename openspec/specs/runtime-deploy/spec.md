@@ -59,17 +59,59 @@ API secret reference with a partial deployment record.
 - **WHEN** a previously deployed custom runtime fails its replacement deployment
 - **THEN** the recorded deployed metadata remains available for dispatch and status
 
-### Requirement: Runtime log destinations are resolved before state opens
+### Requirement: Runtime destinations resolve before state opens
 
 The factory SHALL apply missing workspace and log destinations from the custom
-runtime deployment before opening its state and attempt log stores. Explicit
-`factory.yaml` values SHALL win. A separate deployment logs bucket SHALL be used
-by both the runtime and the factory, and a completion's exact S3 location SHALL
-take precedence over the original relative log key.
+runtime deployment before opening its state and attempt log stores. An omitted
+workspace or log prefix SHALL inherit the recorded canonical prefix. A
+completion's exact S3 location SHALL take precedence over the original relative
+log key.
+
+#### Scenario: Matching explicit destinations are accepted
+- **WHEN** factory.yaml and deployment metadata name the same destinations
+- **THEN** the explicit factory.yaml values are used
+
+#### Scenario: An omitted prefix inherits the recorded destination
+- **WHEN** factory.yaml omits a workspace or log prefix but deployment metadata records one
+- **THEN** the factory and runtime payload use the recorded canonical prefix
+
+### Requirement: Runtime destination conflicts are refused
+
+Only explicitly authored `factory.yaml` destinations SHALL be compared with the
+recorded deployment. A conflicting authored destination SHALL be refused before
+resource access rather than silently overriding either side.
+
+#### Scenario: A conflicting explicit destination is refused
+- **WHEN** factory.yaml and deployment metadata name different authored destinations
+- **THEN** factory startup fails before workspace, state or secret access
+
+### Requirement: Runtime destinations use canonical prefixes
+
+Workspace and log prefixes SHALL be normalized once, and the same canonical
+values SHALL be used in deployment metadata, runtime environment, object keys and
+IAM policies.
+
+#### Scenario: Prefixes are canonical everywhere
+- **WHEN** a prefix contains deployment-only leading or trailing slashes
+- **THEN** metadata, environment, object keys and IAM use the same normalized prefix
+
+### Requirement: Separate logs destinations require shared state
+
+A separate deployment logs bucket SHALL be used by both the runtime and the
+factory only with an existing DynamoDB state section containing table and
+namespace; otherwise factory startup SHALL refuse rather than silently falling
+back to the workspace bucket.
 
 #### Scenario: Deployment supplies a separate logs destination
-- **WHEN** factory.yaml omits the logs destination but deployment metadata names one
+- **WHEN** factory.yaml omits the logs destination, deployment metadata names one,
+  and the DynamoDB state section contains table and namespace
 - **THEN** the runtime writes there and the factory reads the same durable object
+
+#### Scenario: A separate logs bucket without shared state is refused
+- **WHEN** deployment metadata names a separate logs bucket but factory.yaml has
+  no DynamoDB state section with table and namespace
+- **THEN** factory startup fails naming the state requirement instead of using the
+  workspace bucket
 
 ### Requirement: Custom runtime configuration resolution
 
@@ -86,17 +128,41 @@ required configuration SHALL fail before resources are changed.
 - **WHEN** the custom runtime project or required model configuration is missing
 - **THEN** the command names the missing setting and creates no resources
 
-### Requirement: Custom runtime tools and AWS access
+### Requirement: Custom runtime tools use the execution role
 
 The custom agent SHALL be able to wrap its agent loop and tools with code that
 accesses S3 and the fleet gateway through its runtime execution role and calls
 the factory API for state transitions. Deployment SHALL grant only the required
-actions, SHALL NOT grant direct DynamoDB state-table access, and SHALL NOT write
-credentials into the project, deployment package, arguments or output.
+actions.
+
+#### Scenario: Tools use the execution role
+- **WHEN** the custom agent wraps its loop and tools
+- **THEN** S3, gateway and factory API access comes through the execution role
+
+### Requirement: Runtime execution role has scoped S3 and secret access
+
+The runtime execution role SHALL receive workspace reads, attempt staging and log
+writes, prefix-conditioned `ListBucket`, and reads of the two secret ARNs only; it
+SHALL NOT receive canonical snapshot writes, direct DynamoDB state-table access,
+or a broad AgentCore invoke grant.
 
 #### Scenario: The runtime role has scoped access
 - **WHEN** the custom runtime needs S3, factory API or gateway access
-- **THEN** its execution role receives only those permissions and no direct DynamoDB state-table permission
+- **THEN** its execution role receives only those permissions and no direct DynamoDB state-table permission or broad AgentCore invoke permission
+
+### Requirement: Factory host has scoped AgentCore permissions
+
+The factory host identity SHALL separately receive scoped `InvokeAgentRuntime`
+and `StopRuntimeSession` permissions for the recorded runtime ARN and qualifier.
+
+#### Scenario: The factory host can invoke and stop the recorded runtime
+- **WHEN** the factory dispatches or stops an attempt
+- **THEN** its identity has only the scoped permissions for that runtime ARN and qualifier
+
+### Requirement: Deployment does not persist credentials
+
+Deployment SHALL NOT write credentials into the project, deployment package,
+arguments or output.
 
 #### Scenario: Credentials are not persisted
 - **WHEN** the custom runtime is deployed
@@ -105,26 +171,39 @@ credentials into the project, deployment package, arguments or output.
 ### Requirement: Invocation credentials use secret references
 
 Invocation payloads SHALL carry secret references, not credential values. The
-runtime SHALL derive attempt-scoped credentials in memory and SHALL NOT persist
-those values in generated files, deployment packages or logs.
+factory SHALL persist the attempt credential's hash and the deployment secret
+reference. The runtime SHALL read the referenced secret and derive the raw
+attempt-scoped credential in memory for `/start`, `/heartbeat` and `/completion`;
+it SHALL NOT persist that raw value in generated files, deployment packages,
+durable attempt rows or logs.
 
 #### Scenario: The invocation carries only a reference
 - **WHEN** the factory invokes the custom runtime
 - **THEN** the payload names the factory API secret ARN and no credential value
 
-### Requirement: Custom runtime workspace and status
+### Requirement: Deployment validates workspace before provisioning
 
 Deployment SHALL validate the configured S3 workspace before creating runtime
-resources and SHALL apply the workspace bucket creation permission only when
-explicitly configured. `spinloop runtime status` SHALL report the custom
-runtime project, name, target, region, live state, ARN, model and endpoint;
-when live status is unavailable it SHALL note the reason and still print the
-local facts. Verbose status SHALL include invocation limits and deployed
-resources without printing credentials.
+resources and SHALL apply bucket creation permission only when explicitly
+configured. A bucket known to be missing follows that creation permission. A
+`HeadBucket` 403 SHALL NOT be treated as proof of absence or sufficient workspace
+validation; deployment SHALL perform object-level access validation and fail
+before runtime or secret resources if the workspace cannot be used.
 
 #### Scenario: Workspace validation precedes provisioning
 - **WHEN** the configured workspace bucket is missing and creation is not permitted
 - **THEN** deployment fails before creating runtime resources and names both fixes
+
+#### Scenario: A bucket inspection refusal is not workspace proof
+- **WHEN** `HeadBucket` returns 403
+- **THEN** deployment requires object-level access validation and does not provision runtime or secret resources if that validation fails
+
+### Requirement: Runtime status reports live and local facts
+
+`spinloop runtime status` SHALL report project, name, target, region, live state,
+ARN, model and endpoint; when live status is unavailable it SHALL note the reason
+and still print local facts. A successful live reply for a different requested
+runtime SHALL be refused rather than treated as an unavailable-status fallback.
 
 #### Scenario: Status reports the custom runtime
 - **WHEN** the custom runtime is deployed
@@ -133,3 +212,230 @@ resources without printing credentials.
 #### Scenario: Live status failure preserves local diagnostics
 - **WHEN** live runtime status cannot be read
 - **THEN** the reason is noted and the project's local runtime facts are still printed
+
+#### Scenario: A different live runtime is not a status outage
+- **WHEN** a successful live reply names a different requested runtime
+- **THEN** status fails instead of falling back to local facts
+
+### Requirement: Verbose status omits credentials
+
+Verbose status SHALL include invocation limits and deployed resources without
+printing credentials.
+
+#### Scenario: Verbose status excludes credentials
+- **WHEN** the operator requests verbose status
+- **THEN** limits and resources are shown without tokens, secret values or credential-provider details
+
+### Requirement: Deployment target and region are coherent
+
+Deployment SHALL resolve one AgentCore target, region and optional account and
+pass that selection to `add runtime`, `build`, `deploy` and `status` where supported.
+A named target's region SHALL be authoritative; conflicting explicit regions and
+ambiguous targets SHALL be refused. Workspace operations SHALL use the selected
+region, and live status target, region and runtime ARN SHALL be validated before
+metadata is replaced.
+
+#### Scenario: A named non-default target is used everywhere
+- **WHEN** deployment selects a recorded non-default target and region
+- **THEN** deploy and status name that target and the workspace uses the same region
+
+### Requirement: Deployment verifies caller and recorded identity
+
+Deployment SHALL verify the AWS caller account before bucket or secret mutation
+and SHALL refuse a named target in another account. Where a recorded deployment
+exists, its identity SHALL be validated before subsequent AWS calls.
+
+#### Scenario: A target in another account causes no provisioning
+- **WHEN** the selected target and ambient AWS caller name different accounts
+- **THEN** deployment fails before any bucket or secret operation
+
+### Requirement: Deployment AWS calls are bounded
+
+Every AWS call SHALL carry an explicit bounded deadline, including STS, secret,
+workspace and deployment/status operations.
+
+#### Scenario: An AWS call cannot outlive its bound
+- **WHEN** an STS, secret, workspace or deployment call exceeds its explicit deadline
+- **THEN** the operation fails with that deadline and performs no unbounded follow-up
+
+### Requirement: Deployment identities are validated
+
+Live and recorded runtime ARNs SHALL be parsed as base Bedrock AgentCore Runtime
+V2 resources, never endpoint, managed-harness, wrong-service or wrong-runtime
+identities. Secret references SHALL name the selected region, account, runtime
+and gateway or factory-api kind.
+
+#### Scenario: An incompatible identity is refused
+- **WHEN** a runtime ARN or secret reference names another service, runtime, region or account
+- **THEN** deployment fails before replacing the last good deployment
+
+### Requirement: Status uses the resolved fleet and validates live identity
+
+Deploy and status SHALL resolve `--fleet`, `SPINLOOP_FLEET` and the working
+directory fleet in that precedence order. Status SHALL pass the selected target
+and region to the CLI, resolve a sole project target when metadata is absent,
+and SHALL refuse live target, region, runtime or ARN mismatches rather than mix
+records from different deployments. A successful reply for a different requested
+runtime SHALL be an error; local facts SHALL be used only when live status cannot
+be obtained.
+
+#### Scenario: Status refuses a different live runtime identity
+- **WHEN** the live status reply names another target, region, runtime or ARN
+- **THEN** status fails instead of printing a mixture of deployment facts
+
+### Requirement: Deployment subprocesses do not inherit gateway credentials
+
+AgentCore and npm subprocesses SHALL receive an explicit environment that
+removes the resolved gateway token variable and copies of its value while
+preserving required AWS and Node settings. Status SHALL use a restricted
+fallback environment when gateway resolution fails rather than passing an
+unfiltered environment.
+
+#### Scenario: A token loaded from the fleet file is not inherited
+- **WHEN** deployment or status starts AgentCore or npm with a token loaded from `.env`
+- **THEN** neither the token variable nor its value reaches the subprocess
+
+### Requirement: Deployed runtime compatibility is preserved
+
+A deployed runtime SHALL NOT change its target, region, account, gateway, factory
+API endpoint or S3 destinations in place. Redeploy SHALL inherit omitted
+destinations and refuse changes before provisioning; the operator SHALL drain
+active work and use a new runtime name or project. Factory API secret ARNs SHALL
+match the runtime, factory-api kind, region and account; malformed or incompatible
+ARNs SHALL be refused.
+
+#### Scenario: An omitted separate logs destination is inherited
+- **WHEN** a redeploy omits the previous separate logs bucket and prefix
+- **THEN** the previous destinations are retained rather than reset to the workspace bucket
+
+#### Scenario: An in-place destination change is refused
+- **WHEN** a deployed runtime is asked to change its S3 destinations
+- **THEN** the command fails before writing policy, scaffold, registry or deployment resources
+
+### Requirement: Runtime workspace writes are attempt-scoped
+
+The generated runtime SHALL upload workspace snapshots only beneath the configured
+staging prefix using the exact attempt and claim identity. It SHALL NOT write the
+canonical per-item snapshot. The factory's conditional completion transaction SHALL
+promote the staged object and current pointer together; a late old-attempt upload
+SHALL remain unreachable.
+
+#### Scenario: An old attempt cannot overwrite a newer snapshot
+- **WHEN** an old attempt uploads after a newer attempt has promoted its snapshot
+- **THEN** the old staging object does not replace the current pointer
+
+### Requirement: Runtime execution claims are atomic
+
+The generated runtime SHALL obtain a durable execution claim through
+`POST /v1/attempts/{attemptID}/start` before workspace or agent work, supplying
+the attempt, claim, session and idempotency key. The first eligible execution
+claim SHALL return `started: true`.
+
+#### Scenario: A start claim precedes workspace work
+- **WHEN** a runtime process receives an attempt delivery
+- **THEN** it obtains the durable execution claim before workspace or agent work
+
+### Requirement: Runtime start retries are idempotent
+
+A retry with the same delivery idempotency key while the original attempt remains
+active SHALL return the original decision without another execution or
+lease/revision renewal.
+
+#### Scenario: A same-key start replay does not renew the claim
+- **WHEN** a runtime retries the original start with the same idempotency key while the original attempt remains active
+- **THEN** it receives the original decision without another execution or lease/revision renewal
+
+### Requirement: Runtime start decisions fence duplicates
+
+A different delivery, or a terminal, aborted, removed, expired or fenced attempt,
+SHALL return `started: false` without workspace, agent, log or completion side
+effects or lease renewal; a terminal or fenced replay SHALL NOT authorize another
+execution. The runtime SHALL NOT execute after an unknown or no-start decision.
+
+#### Scenario: A duplicate delivery after completion does no work
+- **WHEN** the same invocation arrives after the attempt completed in another runtime process
+- **THEN** no workspace, agent, log or completion side effect occurs
+
+#### Scenario: A terminal start replay does not authorize execution
+- **WHEN** a start delivery arrives after the attempt became terminal or fenced
+- **THEN** it returns `started: false` without side effects or lease renewal, even if an earlier delivery used the same key
+
+### Requirement: Invocation and delivery deadlines are independent
+
+A payload `timeoutSeconds` SHALL bound credential resolution, start, workspace and
+agent work through the outer invocation signal. `SPINLOOP_TIMEOUT_SECONDS` SHALL
+be only an agent-loop fallback when that field is absent; it SHALL NOT bound
+start, workspace or finalization. Start/completion retries and final log/delivery
+operations SHALL use independent bounded deadlines, so an expired invocation does
+not suppress recovery delivery.
+
+#### Scenario: An expired invocation does not suppress delivery
+- **WHEN** the payload invocation deadline expires before final delivery
+- **THEN** final log and completion delivery use their independent bounded deadline
+
+### Requirement: Workspace I/O is confined
+
+Untrusted archives SHALL NOT contain symbolic or hard links; workspace I/O SHALL
+use real-path confinement.
+
+#### Scenario: A workspace link cannot escape the scratch directory
+- **WHEN** a snapshot or workspace path contains a symbolic-link escape
+- **THEN** extraction or the workspace operation is refused rather than following it outside the workspace
+
+### Requirement: Runtime completion transcripts follow upload
+
+The runtime SHALL write a staged intent before the first workspace upload. After
+a known successful upload, it SHALL write a post-upload staged intent and then
+the final `succeeded` transcript with the exact attempt/claim, `logLocation` and
+`workspaceLocation`. Workspace snapshots SHALL be uploaded only to immutable
+attempt/claim staging keys; the runtime SHALL NOT write the canonical per-item
+snapshot.
+
+#### Scenario: A staged transcript is not final evidence
+- **WHEN** recovery reads a transcript written before the workspace upload
+- **THEN** it does not complete the attempt as a successful result
+
+#### Scenario: A post-upload final transcript is recovery evidence
+- **WHEN** recovery reads the successful transcript written after a known successful upload
+- **THEN** it can submit the recorded result and exact log location for factory promotion
+
+### Requirement: Factory promotes workspace atomically
+
+`workspaceCommitted: true` SHALL NOT be treated as proof of pointer promotion.
+The factory SHALL validate the final transcript, exact log location and exact
+staged key, then promote the current snapshot pointer and commit the attempt
+outcome in one conditional transaction. Successful completion and recovery
+SHALL require the final transcript and that durable pointer commit.
+
+#### Scenario: A transcript flag without a pointer commit is not success
+- **WHEN** a final transcript names a staged object but the attempt was aborted before promotion
+- **THEN** recovery refuses successful completion and leaves the abort fence authoritative
+
+### Requirement: Completion evidence distinguishes failure
+
+A failed completion MAY omit workspace or log objects when the corresponding
+writes failed and SHALL NOT be treated as successful recovery evidence.
+
+#### Scenario: A failed completion need not invent evidence
+- **WHEN** a failed attempt cannot write its workspace or log object
+- **THEN** the completion may record the failure without those objects and is not successful recovery evidence
+
+### Requirement: Ambiguous finalization remains fenced
+
+Ambiguous upload, final-write or completion outcomes SHALL remain fenced for
+recovery; an ambiguous upload SHALL NOT be retried or converted into an ordinary
+failure or success. An expired claim that never reached an ambiguous invocation
+SHALL be conditionally fenced when only a staged intent remains; an ambiguous
+session SHALL follow remote-stop confirmation.
+
+#### Scenario: An ambiguous upload remains fenced
+- **WHEN** the runtime cannot determine whether the workspace upload succeeded
+- **THEN** the attempt remains fenced for recovery and is not retried or reported as an ordinary failure or success
+
+#### Scenario: An expired non-remote staged intent is fenced
+- **WHEN** an expired claim never reached an ambiguous invocation and only a staged intent remains
+- **THEN** recovery conditionally fails that claim without promoting the staged workspace
+
+#### Scenario: An ambiguous staged intent awaits remote-stop recovery
+- **WHEN** an expired invocation may still have a live remote session and only a staged intent remains
+- **THEN** recovery does not complete it successfully or fail it before remote-stop confirmation

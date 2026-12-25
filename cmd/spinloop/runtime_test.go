@@ -18,6 +18,7 @@ import (
 type recordedCall struct {
 	Args []string
 	Dir  string
+	Env  []string
 }
 
 // stubRuntimeSeams keeps deploy tests hermetic. The fake add-runtime command
@@ -27,12 +28,15 @@ func stubRuntimeSeams(t *testing.T) *[]recordedCall {
 	var calls []recordedCall
 	origStep, origCapture, origNPM := runRuntimeStep, runRuntimeCapture, runRuntimeNPM
 	origBucket, origSecret, origFactorySecret := ensureWorkspaceBucket, ensureGatewaySecret, ensureFactoryAPISecret
+	origCallerAccount := runtimeCallerAccountFn
 	t.Cleanup(func() {
 		runRuntimeStep, runRuntimeCapture, runRuntimeNPM = origStep, origCapture, origNPM
 		ensureWorkspaceBucket, ensureGatewaySecret, ensureFactoryAPISecret = origBucket, origSecret, origFactorySecret
+		runtimeCallerAccountFn = origCallerAccount
 	})
-	runRuntimeStep = func(project string, args []string, _ []byte) error {
-		calls = append(calls, recordedCall{Args: append([]string(nil), args...), Dir: project})
+	runtimeCallerAccountFn = func(context.Context, string) (string, error) { return "123456789012", nil }
+	runRuntimeStep = func(project string, args []string, _ []byte, env []string) error {
+		calls = append(calls, recordedCall{Args: append([]string(nil), args...), Dir: project, Env: append([]string(nil), env...)})
 		if len(args) >= 2 && args[0] == "add" && args[1] == "runtime" {
 			name := ""
 			for i, arg := range args {
@@ -58,7 +62,8 @@ func stubRuntimeSeams(t *testing.T) *[]recordedCall {
 		}
 		return nil
 	}
-	runRuntimeCapture = func(project string, _ []string) (string, error) {
+	runRuntimeCapture = func(project string, args []string, env []string) (string, error) {
+		calls = append(calls, recordedCall{Args: append([]string{"agentcore"}, args...), Dir: project, Env: append([]string(nil), env...)})
 		data, err := os.ReadFile(filepath.Join(project, "agentcore", "agentcore.json"))
 		if err != nil {
 			return "", err
@@ -77,21 +82,21 @@ func stubRuntimeSeams(t *testing.T) *[]recordedCall {
 		}
 		return fmt.Sprintf(`{"projectName":"p","target":"default","region":"us-east-1","resources":[{"resourceType":"runtime","name":%q,"deploymentState":"deployed","arn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/%s-abc"}]}`, name, name), nil
 	}
-	runRuntimeNPM = func(dir string, args []string) error {
-		calls = append(calls, recordedCall{Args: append([]string{"npm"}, args...), Dir: dir})
+	runRuntimeNPM = func(dir string, args []string, env []string) error {
+		calls = append(calls, recordedCall{Args: append([]string{"npm"}, args...), Dir: dir, Env: append([]string(nil), env...)})
 		return nil
 	}
-	ensureWorkspaceBucket = func(bucket string, create bool) error {
-		calls = append(calls, recordedCall{Args: []string{"workspace-bucket", bucket, fmt.Sprintf("create=%v", create)}})
+	ensureWorkspaceBucket = func(bucket, _ string, create bool, region string) error {
+		calls = append(calls, recordedCall{Args: []string{"workspace-bucket", bucket, fmt.Sprintf("create=%v", create), region}})
 		return nil
 	}
 	ensureGatewaySecret = func(_ context.Context, region, name, _ string) (string, error) {
 		calls = append(calls, recordedCall{Args: []string{"gateway-secret", name, region}})
-		return "arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop-runtime-strands-gateway", nil
+		return fmt.Sprintf("arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/%s/gateway-abc123", name), nil
 	}
 	ensureFactoryAPISecret = func(_ context.Context, region, name string) (string, error) {
 		calls = append(calls, recordedCall{Args: []string{"factory-api-secret", name, region}})
-		return "arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop-runtime-strands-factory-api", nil
+		return fmt.Sprintf("arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/%s/factory-api-abc123", name), nil
 	}
 	return &calls
 }
@@ -167,6 +172,18 @@ func TestRuntimeDeploy_CustomHappyPath(t *testing.T) {
 		if strings.Contains(strings.Join(call.Args, " "), "the-gateway-token") {
 			t.Errorf("credential appeared in an external argument: %v", call.Args)
 		}
+		if call.Env == nil {
+			continue
+		}
+		for _, entry := range call.Env {
+			name, value, ok := strings.Cut(entry, "=")
+			if ok && (name == "FLEET_GATEWAY_TOKEN" || value == "the-gateway-token") {
+				t.Errorf("credential appeared in subprocess environment variable %s", name)
+			}
+		}
+		if region, ok := envValue(call.Env, "AWS_REGION"); !ok || region != "us-east-1" {
+			t.Errorf("AWS_REGION was not preserved for %v", call.Args)
+		}
 	}
 	for _, want := range []string{"add runtime", "--language typescript", "--platform-version V2", "npm install", "build", "deploy"} {
 		if !strings.Contains(joined, want) {
@@ -188,6 +205,74 @@ func TestRuntimeDeploy_CustomHappyPath(t *testing.T) {
 	}
 	if deployment.State != runtime.DeployedState || !strings.Contains(deployment.RuntimeArn, ":runtime/") || deployment.Region != "us-east-1" || deployment.Target != "default" {
 		t.Errorf("deployment metadata = %+v", deployment)
+	}
+}
+
+func TestRuntimeDeploy_PropagatesSelectedTargetAndRegion(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	project := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	writeRuntimeFactory(t, project, "dispatch-agentcore-target: prod\n"+
+		"dispatch-agentcore-region: eu-west-1\n"+
+		"dispatch-agentcore-factory-api-url: https://factory.example\n")
+	targets := `[{"name":"prod","region":"eu-west-1","account":"123456789012"}]`
+	if err := os.WriteFile(filepath.Join(project, "agentcore", "aws-targets.json"), []byte(targets), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ensureGatewaySecret = func(_ context.Context, region, name, _ string) (string, error) {
+		*calls = append(*calls, recordedCall{Args: []string{"gateway-secret", name, region}})
+		return "arn:aws:secretsmanager:eu-west-1:123456789012:secret:spinloop/runtime/strands/gateway-abc123", nil
+	}
+	ensureFactoryAPISecret = func(_ context.Context, region, name string) (string, error) {
+		*calls = append(*calls, recordedCall{Args: []string{"factory-api-secret", name, region}})
+		return "arn:aws:secretsmanager:eu-west-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123", nil
+	}
+	runRuntimeCapture = func(project string, args []string, env []string) (string, error) {
+		*calls = append(*calls, recordedCall{Args: append([]string{"agentcore"}, args...), Dir: project, Env: append([]string(nil), env...)})
+		return `{"projectName":"p","target":"prod","region":"eu-west-1","resources":[{"resourceType":"runtime","name":"strands","deploymentState":"deployed","arn":"arn:aws:bedrock-agentcore:eu-west-1:123456789012:runtime/strands-abc"}]}`, nil
+	}
+	captureStdout(t, func() {
+		if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err != nil {
+			t.Fatalf("runRuntimeDeploy: %v", err)
+		}
+	})
+	joined := ""
+	for _, call := range *calls {
+		joined += strings.Join(call.Args, " ") + "\n"
+	}
+	for _, want := range []string{
+		"build --region eu-west-1",
+		"deploy --target prod --region eu-west-1",
+		"status --target prod --region eu-west-1 --json",
+		"workspace-bucket ws-bucket create=false eu-west-1",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("deploy calls missing %q:\n%s", want, joined)
+		}
+	}
+	deployment, err := runtime.ReadDeployment(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deployment.Target != "prod" || deployment.Region != "eu-west-1" {
+		t.Fatalf("deployment target/region = %+v", deployment)
+	}
+}
+
+func TestRuntimeDeploy_AccountMismatchFailsBeforeProvisioning(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	runtimeCallerAccountFn = func(context.Context, string) (string, error) { return "999999999999", nil }
+	project := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	writeRuntimeFactory(t, project, "dispatch-agentcore-target: prod\ndispatch-agentcore-region: eu-west-1\n")
+	mustWrite(t, filepath.Join(project, "agentcore", "aws-targets.json"), `[{"name":"prod","region":"eu-west-1","account":"123456789012"}]`)
+	if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err == nil || !strings.Contains(err.Error(), "AWS caller is account 999999999999") {
+		t.Fatalf("account mismatch error = %v", err)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("provisioning occurred after account mismatch: %+v", *calls)
 	}
 }
 
@@ -217,13 +302,107 @@ func TestRuntimeDeploy_RedeployInheritsFactoryAPIURL(t *testing.T) {
 	}
 }
 
+func TestRuntimeDeploy_RedeployPreservesDestinationsAndRefusesChanges(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	project := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	mustWrite(t, "factory.yaml", "dispatch: agentcore\n"+
+		"dispatch-agentcore-project: "+project+"\n"+
+		"dispatch-agentcore-runtime: strands\n"+
+		"model: qwen3.6-27b\n"+
+		"state:\n  store: dynamodb\n  table: state\n  namespace: ns\n"+
+		"  logs-bucket: logs-bucket\n  logs-prefix: custom-logs\n"+
+		"workspace:\n  store: s3\n  bucket: ws-bucket\n  prefix: custom-workspaces\n")
+	captureStdout(t, func() {
+		if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err != nil {
+			t.Fatalf("first deploy: %v", err)
+		}
+	})
+	writeRuntimeFactory(t, project, "")
+	captureStdout(t, func() {
+		if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err != nil {
+			t.Fatalf("redeploy with omitted destinations: %v", err)
+		}
+	})
+	deployment, err := runtime.ReadDeployment(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deployment.Workspace.LogsBucket != "logs-bucket" || deployment.Workspace.LogsPrefix != "custom-logs" || deployment.Workspace.Prefix != "custom-workspaces" {
+		t.Fatalf("redeploy did not inherit destinations: %+v", deployment.Workspace)
+	}
+
+	// An explicit destination change is refused before any new provisioning
+	// call and leaves the last good metadata untouched.
+	*calls = nil
+	mustWrite(t, "factory.yaml", "dispatch: agentcore\n"+
+		"dispatch-agentcore-project: "+project+"\n"+
+		"dispatch-agentcore-runtime: strands\n"+
+		"model: qwen3.6-27b\n"+
+		"state:\n  store: dynamodb\n  table: state\n  namespace: ns\n"+
+		"  logs-bucket: other-logs\n  logs-prefix: custom-logs\n"+
+		"workspace:\n  store: s3\n  bucket: ws-bucket\n  prefix: custom-workspaces\n")
+	if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err == nil || !strings.Contains(err.Error(), "cannot change in place") {
+		t.Fatalf("destination change error = %v", err)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("provisioning occurred after destination refusal: %+v", *calls)
+	}
+	after, err := runtime.ReadDeployment(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Workspace.LogsBucket != "logs-bucket" {
+		t.Fatalf("destination refusal changed metadata: %+v", after.Workspace)
+	}
+}
+
+func TestRuntimeDeploy_PrefixOnlyDestinationChangeIsRefused(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	project := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	factoryBody := func(prefix string) string {
+		return "dispatch: agentcore\n" +
+			"dispatch-agentcore-project: " + project + "\n" +
+			"dispatch-agentcore-runtime: strands\nmodel: m\n" +
+			"state:\n  store: dynamodb\n  table: state\n  namespace: ns\n" +
+			"  logs-bucket: logs-bucket\n  logs-prefix: " + prefix + "\n" +
+			"workspace:\n  store: s3\n  bucket: ws-bucket\n"
+	}
+	mustWrite(t, "factory.yaml", factoryBody("custom-logs"))
+	captureStdout(t, func() {
+		if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err != nil {
+			t.Fatalf("first deploy: %v", err)
+		}
+	})
+	*calls = nil
+	// Omit logs-bucket but explicitly change only its prefix. This must not be
+	// silently ignored in favour of the recorded destination.
+	mustWrite(t, "factory.yaml", "dispatch: agentcore\n"+
+		"dispatch-agentcore-project: "+project+"\n"+
+		"dispatch-agentcore-runtime: strands\nmodel: m\n"+
+		"state:\n  store: dynamodb\n  table: state\n  namespace: ns\n"+
+		"  logs-prefix: other-logs\n"+
+		"workspace:\n  store: s3\n  bucket: ws-bucket\n")
+	if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err == nil || !strings.Contains(err.Error(), "cannot change in place") {
+		t.Fatalf("prefix-only destination change error = %v", err)
+	}
+	for _, call := range *calls {
+		if len(call.Args) > 0 && (call.Args[0] == "workspace-bucket" || call.Args[0] == "gateway-secret" || call.Args[0] == "add" || call.Args[0] == "npm") {
+			t.Fatalf("provisioning occurred after prefix-only refusal: %+v", call.Args)
+		}
+	}
+}
+
 func TestRuntimeDeploy_WorkspaceFailurePrecedesProvisioning(t *testing.T) {
 	calls := stubRuntimeSeams(t)
 	project := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
 	t.Chdir(t.TempDir())
 	writeRuntimeFactory(t, project, "")
-	ensureWorkspaceBucket = func(_ string, _ bool) error {
+	ensureWorkspaceBucket = func(_, _ string, _ bool, _ string) error {
 		return errors.New(`the workspace bucket "ws-bucket" does not exist — create it, or set workspace.create-if-not-exists: true`)
 	}
 	err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath})
@@ -234,6 +413,20 @@ func TestRuntimeDeploy_WorkspaceFailurePrecedesProvisioning(t *testing.T) {
 		if call.Args[0] == "gateway-secret" || call.Args[0] == "add" || call.Args[0] == "npm" {
 			t.Errorf("provisioning happened after workspace refusal: %v", call.Args)
 		}
+	}
+}
+
+func TestRuntimeDeploy_OmittedWorkspaceIsRefusedWithoutProvisioning(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	project := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	mustWrite(t, "factory.yaml", "dispatch: agentcore\ndispatch-agentcore-project: "+project+"\ndispatch-agentcore-runtime: strands\nmodel: m\n")
+	if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err == nil || !strings.Contains(err.Error(), "needs an S3 workspace") {
+		t.Fatalf("omitted workspace error = %v", err)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("provisioning occurred without a workspace: %+v", *calls)
 	}
 }
 
@@ -289,7 +482,7 @@ func TestRuntimeDeploy_FlagsWinOverCustomFactoryFields(t *testing.T) {
 
 func TestRuntimeDeploy_MissingRuntimeARNIsAnError(t *testing.T) {
 	stubRuntimeSeams(t)
-	runRuntimeCapture = func(_ string, _ []string) (string, error) {
+	runRuntimeCapture = func(_ string, _ []string, _ []string) (string, error) {
 		return `{"projectName":"p","resources":[]}`, nil
 	}
 	project := runtimeProject(t)
@@ -321,7 +514,7 @@ func TestRuntimeDeploy_FailedRedeployPreservesLastGoodMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runRuntimeCapture = func(_ string, _ []string) (string, error) {
+	runRuntimeCapture = func(_ string, _ []string, _ []string) (string, error) {
 		return `{"projectName":"p","resources":[]}`, nil
 	}
 	if err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath}); err == nil {

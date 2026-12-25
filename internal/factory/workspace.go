@@ -41,7 +41,29 @@ var workspaceSyncTimeout = 10 * time.Minute
 // touches nothing.
 func WithWorkspace(inner Launcher, store workspace.Store, baseDir string, createDirs bool) Launcher {
 	_, session := inner.(sessionSyncedLauncher)
-	return &workspaceLauncher{inner: inner, store: store, baseDir: baseDir, createDirs: createDirs, sessionSynced: session}
+	launcher := &workspaceLauncher{inner: inner, store: store, baseDir: baseDir, createDirs: createDirs, sessionSynced: session}
+	if _, ok := inner.(AttemptWatcher); ok {
+		// Keep the optional watcher capability on the decorated launcher. A
+		// method on workspaceLauncher itself would make every ordinary backend
+		// look watch-capable and could hide the durable fallback.
+		return &workspaceAttemptWatcherLauncher{workspaceLauncher: launcher}
+	}
+	return launcher
+}
+
+// workspaceAttemptWatcherLauncher is used only when the wrapped backend can
+// reattach an existing invocation. ConfigureAttemptDispatch unwraps this type
+// just like workspaceLauncher when it injects the durable attempt store.
+type workspaceAttemptWatcherLauncher struct {
+	*workspaceLauncher
+}
+
+func (l *workspaceAttemptWatcherLauncher) WatchAttempt(item Item, logPath string, record AttemptRecord) (Child, string, error) {
+	watcher, ok := l.inner.(AttemptWatcher)
+	if !ok {
+		return nil, "", fmt.Errorf("the dispatch backend does not support watching durable attempts")
+	}
+	return watcher.WatchAttempt(item, logPath, record)
 }
 
 type workspaceLauncher struct {

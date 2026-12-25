@@ -65,6 +65,11 @@ type ItemState struct {
 	// for records between workflow steps.
 	AttemptID string `json:"attemptId,omitempty"`
 	ClaimID   string `json:"claimId,omitempty"`
+	// WorkspaceLocation is the immutable staged snapshot currently owned by
+	// the item. WorkspacePointer distinguishes that pointer from legacy
+	// fixed-key snapshots, which remain readable for older deployments.
+	WorkspaceLocation string `json:"workspaceLocation,omitempty"`
+	WorkspacePointer  bool   `json:"workspacePointer,omitempty"`
 	// Step is the step a workflow item is on: the step in flight where one
 	// runs, the failed step where one stands failed, the next pending step
 	// otherwise. Empty for an item that names no workflow, and synced from
@@ -434,18 +439,22 @@ func recoverStore(s Store) error {
 			byItem[record.ItemID] = append(byItem[record.ItemID], record)
 		}
 		for id, st := range items {
-			if st.State != StateRunning {
+			records := byItem[id]
+			if len(records) == 0 {
 				continue
 			}
-			for _, record := range byItem[id] {
-				if st.AttemptID != "" && st.AttemptID != record.AttemptID {
-					continue
-				}
-				protected[id] = st
-				delete(items, id)
-				break
+			if st.State != StateRunning {
+				return fmt.Errorf("active attempt %s belongs to item %s, but its state is %s", records[0].AttemptID, id, st.State)
 			}
+			for _, record := range records {
+				if st.AttemptID != record.AttemptID || st.ClaimID != "" && st.ClaimID != record.ClaimID {
+					return fmt.Errorf("active attempt %s does not match item %s state (attempt %s, claim %s)", record.AttemptID, id, st.AttemptID, st.ClaimID)
+				}
+			}
+			protected[id] = st
+			delete(items, id)
 		}
+
 	}
 	changed, recovered, resumed := recoverRecords(items)
 	for id, st := range protected {

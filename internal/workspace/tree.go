@@ -14,6 +14,22 @@ import (
 // excluded reports whether a name pattern from the store's excludes set
 // matches one path element: the patterns match names, not paths, so
 // "node_modules" omits the tree at any depth.
+// safeWorkspaceSymlinkTarget is deliberately conservative. Absolute targets
+// and any `..` component are rejected rather than cleaned: cleaning can hide a
+// chain such as x -> . followed by a -> x/.., whose effective target is outside
+// the workspace even though the cleaned string looks local.
+func safeWorkspaceSymlinkTarget(target string) bool {
+	if target == "" || path.IsAbs(target) || filepath.IsAbs(target) {
+		return false
+	}
+	for _, elem := range strings.Split(strings.ReplaceAll(target, "\\", "/"), "/") {
+		if elem == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 func excluded(excludes []string, elem string) bool {
 	for _, pattern := range excludes {
 		if ok, err := filepath.Match(pattern, elem); err == nil && ok {
@@ -109,6 +125,9 @@ func copyTree(src, dst string) (int64, error) {
 			if err != nil {
 				return err
 			}
+			if !safeWorkspaceSymlinkTarget(target) {
+				return fmt.Errorf("the workspace contains an escaping symlink: %q", rel)
+			}
 			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 				return err
 			}
@@ -181,6 +200,9 @@ func tarGz(w io.Writer, dir string, excludes []string) (int64, error) {
 			if err != nil {
 				return err
 			}
+			if !safeWorkspaceSymlinkTarget(target) {
+				return fmt.Errorf("the workspace contains an escaping symlink: %q", rel)
+			}
 			hdr.Typeflag = tar.TypeSymlink
 			hdr.Linkname = target
 		default:
@@ -211,6 +233,65 @@ func tarGz(w io.Writer, dir string, excludes []string) (int64, error) {
 	return total, nil
 }
 
+// snapshotDirs creates the parent directories of a snapshot entry without
+// ever following a symlink. A snapshot is untrusted input: MkdirAll alone is
+// insufficient because an earlier tar entry may have created a link at any
+// parent component.
+func snapshotDirs(root, rel string) error {
+	if rel == "." || rel == "" {
+		return nil
+	}
+	current := root
+	for _, elem := range strings.Split(filepath.Clean(rel), string(filepath.Separator)) {
+		if elem == "" || elem == "." {
+			continue
+		}
+		current = filepath.Join(current, elem)
+		info, err := os.Lstat(current)
+		if os.IsNotExist(err) {
+			if err := os.Mkdir(current, 0o700); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("the snapshot path crosses a non-directory or symlink: %q", rel)
+		}
+	}
+	return nil
+}
+
+// snapshotEntryPath validates and returns one entry path, creating only its
+// safe parent directories. The final component is checked by the caller because
+// regular files, directories and links have different existing-path rules.
+func snapshotEntryPath(root, rel string) (string, error) {
+	rel = filepath.Clean(filepath.FromSlash(rel))
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("the snapshot escapes its directory: %q", rel)
+	}
+	if err := snapshotDirs(root, filepath.Dir(rel)); err != nil {
+		return "", err
+	}
+	return filepath.Join(root, rel), nil
+}
+
+func snapshotRejectSymlink(p string) error {
+	info, err := os.Lstat(p)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("the snapshot path crosses a symlink: %q", p)
+	}
+	return nil
+}
+
 // untarGz reads one gzipped tar into dir — which it wipes first, the way
 // every mirror wipes its scratch — and returns the bytes its files hold.
 func untarGz(r io.Reader, dir string) (int64, error) {
@@ -236,29 +317,38 @@ func untarGz(r io.Reader, dir string) (int64, error) {
 			return 0, err
 		}
 		// Confine every entry under dir: a snapshot is read, not trusted.
-		rel := filepath.Clean(filepath.FromSlash(hdr.Name))
-		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			return 0, fmt.Errorf("the snapshot escapes its directory: %q", hdr.Name)
+		p, err := snapshotEntryPath(dir, hdr.Name)
+		if err != nil {
+			return 0, err
 		}
-		p := filepath.Join(dir, rel)
+		rel := filepath.Clean(filepath.FromSlash(hdr.Name))
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(p, os.FileMode(hdr.Mode)|0o700); err != nil {
+			if err := snapshotRejectSymlink(p); err != nil {
 				return 0, err
+			}
+			info, err := os.Lstat(p)
+			if os.IsNotExist(err) {
+				if err := os.Mkdir(p, os.FileMode(hdr.Mode)|0o700); err != nil {
+					return 0, err
+				}
+			} else if err != nil {
+				return 0, err
+			} else if !info.IsDir() {
+				return 0, fmt.Errorf("the snapshot directory entry is not a directory: %q", rel)
 			}
 		case tar.TypeSymlink:
-			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			if err := snapshotRejectSymlink(p); err != nil {
 				return 0, err
 			}
-			target := path.Clean(hdr.Linkname)
-			if path.IsAbs(target) || strings.HasPrefix(target, "..") {
+			if !safeWorkspaceSymlinkTarget(hdr.Linkname) {
 				continue // a link out of the workspace is not workspace state
 			}
 			if err := os.Symlink(hdr.Linkname, p); err != nil {
 				return 0, err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			if err := snapshotRejectSymlink(p); err != nil {
 				return 0, err
 			}
 			data, err := io.ReadAll(tr)

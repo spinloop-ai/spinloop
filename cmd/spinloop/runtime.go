@@ -9,13 +9,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsarn "github.com/aws/aws-sdk-go-v2/aws/arn"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/spf13/cobra"
 	"github.com/spinloop-ai/spinloop/internal/factory"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
@@ -103,6 +107,7 @@ model: qwen3.6-27b
 # dispatch-agentcore-gateway: https://abc123.lambda-url.us-east-1.on.aws
 # dispatch-agentcore-gateway-token-env: FLEET_GATEWAY_TOKEN
 # dispatch-agentcore-region: us-east-1
+# dispatch-agentcore-target: default
 
 # Optional factory completion API address. The factory can also provide it per
 # attempt; no API credential is written to this file or the runtime scaffold.
@@ -228,6 +233,7 @@ type runtimeDeployFlags struct {
 	gateway         string
 	gatewayTokenEnv string
 	region          string
+	target          string
 	model           string
 	instructions    string
 	factoryAPIURL   string
@@ -258,6 +264,8 @@ credentials are supplied per attempt and are never written to the project.`,
 		SilenceUsage:      true,
 		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, _ []string) error {
+			resolve(c)
+			f.fleet = resolvedFleetFile()
 			return runRuntimeDeploy(f)
 		},
 	}
@@ -269,6 +277,7 @@ credentials are supplied per attempt and are never written to the project.`,
 	fs.StringVar(&f.gateway, "gateway", "", "the gateway endpoint override; factory.yaml's dispatch-agentcore-gateway where not given")
 	fs.StringVar(&f.gatewayTokenEnv, "gateway-token-env", "", "environment variable holding the gateway token for --gateway; never the token itself")
 	fs.StringVar(&f.region, "region", "", "the AWS region; factory.yaml's dispatch-agentcore-region, AWS_REGION, or a recorded target where not given")
+	fs.StringVar(&f.target, "target", "", "the AgentCore deployment target; factory.yaml's dispatch-agentcore-target or the recorded target where not given")
 	fs.StringVar(&f.model, "model", "", "the model alias the runtime asks the gateway for; factory.yaml's model where not given")
 	fs.StringVar(&f.instructions, "instructions", "", "the custom agent's system prompt; factory.yaml's instructions where not given")
 	fs.StringVar(&f.factoryAPIURL, "factory-api-url", "", "the factory completion API address; factory.yaml's dispatch-agentcore-factory-api-url where not given")
@@ -281,11 +290,61 @@ credentials are supplied per attempt and are never written to the project.`,
 	return c
 }
 
+// runtimeGatewayCredential is the resolved gateway credential metadata. The
+// token stays in memory for the secret write; tokenEnv lets every local
+// subprocess remove both the named variable and copies of the token value.
+type runtimeGatewayCredential struct {
+	tokenEnv string
+	token    string
+}
+
+// sanitizeRuntimeSubprocessEnv removes the gateway credential without
+// rebuilding the environment from an allowlist. PATH, AWS settings and unrelated
+// variables therefore retain their existing values.
+func sanitizeRuntimeSubprocessEnv(env []string, tokenEnv, token string) []string {
+	filtered := make([]string, 0, len(env))
+	for _, entry := range env {
+		name, value, hasValue := strings.Cut(entry, "=")
+		if hasValue && tokenEnv != "" && name == tokenEnv {
+			continue
+		}
+		if hasValue && token != "" && value == token {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return filtered
+}
+
+// runtimeSubprocessEnv takes an explicit snapshot for one subprocess. In
+// particular, a token read from the fleet's .env is removed by value even when
+// it was not present in the parent process environment under that name.
+func runtimeSubprocessEnv(tokenEnv, token string) []string {
+	return sanitizeRuntimeSubprocessEnv(os.Environ(), tokenEnv, token)
+}
+
+// runtimeCallerAccountFn verifies the ambient credential identity before any
+// bucket or secret mutation. Tests replace this seam; production uses STS.
+var runtimeCallerAccountFn = func(ctx context.Context, region string) (string, error) {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
+	if err != nil {
+		return "", err
+	}
+	out, err := sts.NewFromConfig(cfg).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
+	if err != nil {
+		return "", err
+	}
+	return aws.ToString(out.Account), nil
+}
+
 // runRuntimeStep runs one `agentcore <args...>` invocation in project. The
-// seam tests replace it; credentials are never passed through this function.
-var runRuntimeStep = func(project string, args []string, stdin []byte) error {
-	cmd := exec.Command("agentcore", args...)
+// seam tests replace it; the token value is never passed as an argument.
+var runRuntimeStep = func(project string, args []string, stdin []byte, env []string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "agentcore", args...)
 	cmd.Dir = project
+	cmd.Env = env
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	} else {
@@ -304,9 +363,12 @@ var runRuntimeStep = func(project string, args []string, stdin []byte) error {
 
 // runRuntimeCapture runs one `agentcore <args...>` invocation and captures
 // stdout. CLI notices stay on stderr so JSON parsing never sees them.
-var runRuntimeCapture = func(project string, args []string) (string, error) {
-	cmd := exec.Command("agentcore", args...)
+var runRuntimeCapture = func(project string, args []string, env []string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "agentcore", args...)
 	cmd.Dir = project
+	cmd.Env = env
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = os.Stderr
@@ -319,9 +381,12 @@ var runRuntimeCapture = func(project string, args []string) (string, error) {
 // runRuntimeNPM installs the generated application's dependencies. It is a
 // separate seam so deploy tests remain hermetic and no credentials can ride in
 // an AgentCore CLI argument.
-var runRuntimeNPM = func(dir string, args []string) error {
-	cmd := exec.Command("npm", args...)
+var runRuntimeNPM = func(dir string, args []string, env []string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "npm", args...)
 	cmd.Dir = dir
+	cmd.Env = env
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
@@ -332,17 +397,18 @@ var runRuntimeNPM = func(dir string, args []string) error {
 
 // ensureWorkspaceBucket validates or explicitly creates the S3 workspace
 // before any runtime or secret resource is provisioned.
-var ensureWorkspaceBucket = func(bucket string, create bool) error {
+var ensureWorkspaceBucket = func(bucket, prefix string, create bool, region string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	created, err := workspace.EnsureBucket(ctx, bucket, create)
+	normalizedPrefix, err := runtime.NormalizeS3Prefix(prefix, runtime.DefaultWorkspacePrefix)
 	if err != nil {
 		return err
 	}
+	created, err := workspace.EnsureBucketWithRegionAndPrefix(ctx, bucket, normalizedPrefix, create, region)
 	if created {
 		fmt.Printf("Created workspace bucket %s — to make every step boundary a restore point, turn on versioning:\n  aws s3api put-bucket-versioning --bucket %s --versioning-configuration Status=Enabled\n", bucket, bucket)
 	}
-	return nil
+	return err
 }
 
 // ensureGatewaySecret is the AWS SDK seam used by deploy tests.
@@ -357,6 +423,42 @@ var ensureFactoryAPISecret = func(ctx context.Context, region, name string) (str
 }
 
 var runtimeNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,47}$`)
+var runtimeAccountPattern = regexp.MustCompile(`^[0-9]{12}$`)
+
+// normalizeRuntimeDeploymentIdentity fills fields that older spinloop records
+// did not carry when the runtime ARN already proves them. It never overwrites a
+// supplied field: a conflicting region, account or target is still rejected by
+// ValidateDeploymentIdentity rather than being silently repaired.
+func normalizeRuntimeDeploymentIdentity(deployment runtime.Deployment) runtime.Deployment {
+	return runtime.NormalizeDeploymentIdentity(deployment)
+}
+
+type runtimeTargetFileEntry struct {
+	Name      string `json:"name"`
+	Region    string `json:"region"`
+	Account   string `json:"account"`
+	AccountID string `json:"accountId"`
+}
+
+// readRuntimeTargetFile reads the AgentCore target inventory without treating
+// an absent file as an empty inventory. The boolean reports whether the file
+// exists; an existing empty inventory is still distinguishable from a legacy
+// project with no inventory at all.
+func readRuntimeTargetFile(project string) ([]runtimeTargetFileEntry, bool, error) {
+	path := filepath.Join(project, "agentcore", "aws-targets.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("reading the AgentCore deployment targets: %v", err)
+	}
+	var entries []runtimeTargetFileEntry
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return nil, true, fmt.Errorf("reading the AgentCore deployment targets: %v", err)
+	}
+	return entries, true, nil
+}
 
 // runtimeFactoryFields are the custom runtime fields not yet needed by the
 // generic factory loader. Keeping this small YAML view here lets the runtime
@@ -368,7 +470,14 @@ type runtimeFactoryFields struct {
 	Gateway         string `yaml:"dispatch-agentcore-gateway"`
 	GatewayTokenEnv string `yaml:"dispatch-agentcore-gateway-token-env"`
 	Region          string `yaml:"dispatch-agentcore-region"`
+	Target          string `yaml:"dispatch-agentcore-target"`
 	FactoryAPIURL   string `yaml:"dispatch-agentcore-factory-api-url"`
+
+	// The factory loader applies defaults while validating its config. Keep
+	// whether the raw file explicitly named these values so a redeploy can
+	// distinguish an omitted destination from an explicit change.
+	WorkspacePrefixExplicit bool `yaml:"-"`
+	LogsPrefixExplicit      bool `yaml:"-"`
 }
 
 func loadRuntimeFactoryConfig(path string) (factory.FactoryConfig, runtimeFactoryFields, error) {
@@ -391,6 +500,17 @@ func loadRuntimeFactoryConfig(path string) (factory.FactoryConfig, runtimeFactor
 	if err := yaml.Unmarshal(data, &raw); err != nil {
 		return factory.FactoryConfig{}, runtimeFactoryFields{}, fmt.Errorf("parsing %s: %v", configPath, err)
 	}
+	var rawDestinations struct {
+		Workspace *struct {
+			Prefix *string `yaml:"prefix"`
+		} `yaml:"workspace"`
+		State *struct {
+			LogsPrefix *string `yaml:"logs-prefix"`
+		} `yaml:"state"`
+	}
+	if err := yaml.Unmarshal(data, &rawDestinations); err != nil {
+		return factory.FactoryConfig{}, runtimeFactoryFields{}, fmt.Errorf("parsing %s: %v", configPath, err)
+	}
 	if _, stale := raw["dispatch-agentcore-harness"]; stale {
 		return factory.FactoryConfig{}, runtimeFactoryFields{}, fmt.Errorf("%s carries dispatch-agentcore-harness, which configured a managed harness; use dispatch-agentcore-runtime for the custom Runtime V2 agent", configPath)
 	}
@@ -398,6 +518,10 @@ func loadRuntimeFactoryConfig(path string) (factory.FactoryConfig, runtimeFactor
 	if err := yaml.Unmarshal(data, &fields); err != nil {
 		return factory.FactoryConfig{}, runtimeFactoryFields{}, fmt.Errorf("parsing %s: %v", configPath, err)
 	}
+	fields.WorkspacePrefixExplicit = rawDestinations.Workspace != nil &&
+		rawDestinations.Workspace.Prefix != nil && *rawDestinations.Workspace.Prefix != ""
+	fields.LogsPrefixExplicit = rawDestinations.State != nil &&
+		rawDestinations.State.LogsPrefix != nil && *rawDestinations.State.LogsPrefix != ""
 	return hc, fields, nil
 }
 
@@ -405,10 +529,10 @@ func loadRuntimeFactoryConfig(path string) (factory.FactoryConfig, runtimeFactor
 // returning the token to an AgentCore CLI argument. An explicit endpoint uses
 // --gateway-token-env (or the named file field); otherwise the fleet gateway
 // section supplies both.
-func resolveDeployGateway(fleetPath, endpoint, tokenEnv string) (string, string, error) {
+func resolveDeployGateway(fleetPath, endpoint, tokenEnv string) (string, runtimeGatewayCredential, error) {
 	if endpoint != "" {
 		if tokenEnv == "" {
-			return "", "", fmt.Errorf("--gateway-token-env is required with --gateway (name the environment variable, never the token)")
+			return "", runtimeGatewayCredential{}, fmt.Errorf("--gateway-token-env is required with --gateway (name the environment variable, never the token)")
 		}
 		token := os.Getenv(tokenEnv)
 		if token == "" {
@@ -419,95 +543,144 @@ func resolveDeployGateway(fleetPath, endpoint, tokenEnv string) (string, string,
 			if cfg, err := fleet.Load(path); err == nil {
 				token, err = cfg.GatewayToken(tokenEnv)
 				if err != nil {
-					return "", "", err
+					return "", runtimeGatewayCredential{}, err
 				}
 			}
 		}
 		if token == "" {
-			return "", "", fmt.Errorf("the gateway token is not set in %s", tokenEnv)
+			return "", runtimeGatewayCredential{}, fmt.Errorf("the gateway token is not set in %s", tokenEnv)
 		}
-		return endpoint, token, nil
+		return endpoint, runtimeGatewayCredential{tokenEnv: tokenEnv, token: token}, nil
 	}
 	path := fleetPath
 	if path == "" {
 		path = fleet.DefaultFile
 	}
 	if _, err := os.Stat(path); err != nil {
-		return "", "", fmt.Errorf("the fleet file %s does not exist: name one with --fleet <path> or set --gateway", path)
+		return "", runtimeGatewayCredential{}, fmt.Errorf("the fleet file %s does not exist: name one with --fleet <path> or set --gateway", path)
 	}
 	cfg, err := fleet.Load(path)
 	if err != nil {
-		return "", "", err
+		return "", runtimeGatewayCredential{}, err
 	}
 	gw, ok := cfg.GatewaySection()
 	if !ok {
-		return "", "", fmt.Errorf("the fleet file %s names no gateway: add a gateway section or set --gateway", path)
+		return "", runtimeGatewayCredential{}, fmt.Errorf("the fleet file %s names no gateway: add a gateway section or set --gateway", path)
 	}
 	token, err := cfg.GatewayToken(gw.TokenEnv)
 	if err != nil {
-		return "", "", err
+		return "", runtimeGatewayCredential{}, err
 	}
-	return gw.URL, token, nil
+	return gw.URL, runtimeGatewayCredential{tokenEnv: gw.TokenEnv, token: token}, nil
 }
 
 // resolveRuntimeDeploy resolves and validates everything before provisioning.
 func validateRuntimeHTTPURL(raw, label string) error {
-	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return fmt.Errorf("%s must be an absolute HTTP(S) URL without userinfo, query or fragment", label)
-	}
-	return nil
+	return runtime.ValidateHTTPURL(raw, label)
 }
 
-func resolveRuntimeDeploy(f runtimeDeployFlags) (runtime.DeployOptions, string, error) {
+func resolveRuntimeDeploy(f runtimeDeployFlags) (runtime.DeployOptions, runtimeGatewayCredential, error) {
 	hc, fields, err := loadRuntimeFactoryConfig(f.factoryConfig)
 	if err != nil {
-		return runtime.DeployOptions{}, "", err
+		return runtime.DeployOptions{}, runtimeGatewayCredential{}, err
 	}
 	project := f.project
 	if project == "" {
 		project = hc.DispatchAgentcoreProject
 	}
 	if project == "" {
-		return runtime.DeployOptions{}, "", fmt.Errorf("--project is required (the existing AgentCore project), or carry dispatch-agentcore-project in factory.yaml")
+		return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("--project is required (the existing AgentCore project), or carry dispatch-agentcore-project in factory.yaml")
 	}
 	if err := runtime.ValidateRuntimeProject(project); err != nil {
-		return runtime.DeployOptions{}, "", err
+		return runtime.DeployOptions{}, runtimeGatewayCredential{}, err
 	}
 	name := f.name
 	if name == "" {
 		name = fields.Runtime
 	}
 	if !runtimeNamePattern.MatchString(name) {
-		return runtime.DeployOptions{}, "", fmt.Errorf("--name %q is not a valid custom runtime name (a letter followed by letters, numbers or underscores, up to 48 characters), or carry dispatch-agentcore-runtime in factory.yaml", name)
+		return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("--name %q is not a valid custom runtime name (a letter followed by letters, numbers or underscores, up to 48 characters), or carry dispatch-agentcore-runtime in factory.yaml", name)
 	}
 	model := f.model
 	if model == "" {
 		model = hc.Model
 	}
 	if model == "" {
-		return runtime.DeployOptions{}, "", fmt.Errorf("--model is required (the model alias the runtime asks the gateway for), or carry model in factory.yaml")
+		return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("--model is required (the model alias the runtime asks the gateway for), or carry model in factory.yaml")
 	}
-	if hc.Workspace.StoreName() != "s3" || hc.Workspace.Bucket == "" {
-		return runtime.DeployOptions{}, "", fmt.Errorf("the custom runtime needs an S3 workspace: set workspace.store: s3 and workspace.bucket in factory.yaml")
+	var previous *runtime.Deployment
+	if existing, readErr := runtime.ReadDeployment(project); readErr == nil {
+		if existing.Runtime != name {
+			return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("the project deployment record names runtime %q, not %q", existing.Runtime, name)
+		}
+		if existing.Project != "" && existing.Project != project {
+			return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("the project deployment record names project %q, not %q", existing.Project, project)
+		}
+		existing = normalizeRuntimeDeploymentIdentity(existing)
+		if err := runtime.ValidateDeploymentIdentity(existing); err != nil {
+			return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("the recorded custom runtime deployment is invalid: %v", err)
+		}
+		previous = &existing
+	} else if readErr != nil && !os.IsNotExist(readErr) {
+		return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("reading the existing custom runtime deployment: %v", readErr)
 	}
-	prefix := hc.Workspace.Prefix
-	if prefix == "" {
-		prefix = runtime.DefaultWorkspacePrefix
+	var workspaceBucket, workspacePrefix string
+	var excludes []string
+	createBucket := false
+	if hc.Workspace != nil {
+		workspaceBucket = hc.Workspace.Bucket
+		workspacePrefix = hc.Workspace.Prefix
+		excludes = hc.Workspace.Excludes
+		createBucket = hc.Workspace.CreateIfNotExists
 	}
-	logsBucket := hc.Workspace.Bucket
+	if previous != nil {
+		if workspaceBucket == "" {
+			workspaceBucket = previous.Workspace.Bucket
+		}
+		// LoadFactoryConfig may have supplied the default prefix. Only an
+		// explicit nonempty YAML value is a redeploy destination change.
+		if workspacePrefix == "" || hc.Workspace != nil && !fields.WorkspacePrefixExplicit {
+			workspacePrefix = previous.Workspace.Prefix
+		}
+		if excludes == nil {
+			excludes = previous.Workspace.Excludes
+		}
+	}
+	if workspaceBucket == "" || hc.Workspace != nil && hc.Workspace.StoreName() != "s3" || hc.Workspace == nil && previous == nil {
+		return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("the custom runtime needs an S3 workspace: set workspace.store: s3 and workspace.bucket in factory.yaml")
+	}
+	if workspacePrefix == "" {
+		workspacePrefix = runtime.DefaultWorkspacePrefix
+	}
+	logsBucket := workspaceBucket
 	logsPrefix := runtime.DefaultLogPrefix
-	if hc.State != nil && hc.State.LogsBucket != "" {
-		logsBucket = hc.State.LogsBucket
-		if hc.State.LogsPrefix != "" {
+	if previous != nil {
+		if previous.Workspace.LogsBucket != "" {
+			logsBucket = previous.Workspace.LogsBucket
+		}
+		if previous.Workspace.LogsPrefix != "" {
+			logsPrefix = previous.Workspace.LogsPrefix
+		}
+	}
+	if hc.State != nil {
+		if hc.State.LogsBucket != "" {
+			logsBucket = hc.State.LogsBucket
+		}
+		// As with the workspace prefix, an omitted logs prefix may have been
+		// defaulted by the shared loader; it is not an explicit redeploy change.
+		if hc.State.LogsPrefix != "" && (previous == nil || fields.LogsPrefixExplicit) {
 			logsPrefix = hc.State.LogsPrefix
 		}
 	}
 	workspaceConfig := runtime.WorkspaceConfig{
-		Bucket: hc.Workspace.Bucket, Prefix: prefix,
+		Bucket: workspaceBucket, Prefix: workspacePrefix,
 		LogsBucket: logsBucket, LogsPrefix: logsPrefix,
-		Excludes:          hc.Workspace.Excludes,
-		CreateIfNotExists: hc.Workspace.CreateIfNotExists,
+		Excludes:          excludes,
+		CreateIfNotExists: createBucket,
+	}
+	workspaceConfig, err = runtime.NormalizeWorkspaceConfig(workspaceConfig)
+	if err != nil {
+		return runtime.DeployOptions{}, runtimeGatewayCredential{}, err
 	}
 	gateway := f.gateway
 	if gateway == "" {
@@ -517,13 +690,13 @@ func resolveRuntimeDeploy(f runtimeDeployFlags) (runtime.DeployOptions, string, 
 	if tokenEnv == "" {
 		tokenEnv = fields.GatewayTokenEnv
 	}
-	gatewayURL, token, err := resolveDeployGateway(f.fleet, gateway, tokenEnv)
+	gatewayURL, credential, err := resolveDeployGateway(f.fleet, gateway, tokenEnv)
 	if err != nil {
-		return runtime.DeployOptions{}, "", err
+		return runtime.DeployOptions{}, runtimeGatewayCredential{}, err
 	}
 	gatewayURL = fleet.EndpointBaseURL(gatewayURL)
 	if err := validateRuntimeHTTPURL(gatewayURL, "the gateway URL"); err != nil {
-		return runtime.DeployOptions{}, "", err
+		return runtime.DeployOptions{}, runtimeGatewayCredential{}, err
 	}
 	instructions := f.instructions
 	if instructions == "" {
@@ -534,18 +707,38 @@ func resolveRuntimeDeploy(f runtimeDeployFlags) (runtime.DeployOptions, string, 
 		factoryAPIURL = fields.FactoryAPIURL
 	}
 	if factoryAPIURL != "" {
-		if err := validateRuntimeHTTPURL(factoryAPIURL, "the factory API URL"); err != nil {
-			return runtime.DeployOptions{}, "", err
+		normalized, err := agentcoreFactoryAPIURL(factoryAPIURL, "")
+		if err != nil {
+			return runtime.DeployOptions{}, runtimeGatewayCredential{}, err
 		}
+		factoryAPIURL = normalized
 	}
 	region := f.region
 	if region == "" {
 		region = fields.Region
 	}
-	region, err = runtime.ResolveRegion(project, region)
-	if err != nil {
-		return runtime.DeployOptions{}, "", err
+	targetName := f.target
+	if targetName == "" {
+		targetName = fields.Target
 	}
+	if previous != nil {
+		if targetName == "" {
+			targetName = previous.Target
+		}
+		if region == "" {
+			region = previous.Region
+		}
+	}
+	resolvedTarget, err := runtime.ResolveDeploymentTarget(project, targetName, region)
+	if err != nil {
+		return runtime.DeployOptions{}, runtimeGatewayCredential{}, err
+	}
+	if previous != nil && previous.State == runtime.DeployedState && targetName == previous.Target {
+		if err := validateRuntimeRecordedTarget(project, *previous, resolvedTarget); err != nil {
+			return runtime.DeployOptions{}, runtimeGatewayCredential{}, err
+		}
+	}
+	region = resolvedTarget.Region
 	maxIterations := f.maxIterations
 	if maxIterations == 0 {
 		maxIterations = hc.MaxIterations
@@ -559,29 +752,114 @@ func resolveRuntimeDeploy(f runtimeDeployFlags) (runtime.DeployOptions, string, 
 		timeoutSeconds = hc.TimeoutSeconds
 	}
 	if maxIterations < 0 || maxTokens < 0 || timeoutSeconds < 0 {
-		return runtime.DeployOptions{}, "", fmt.Errorf("invocation limits must be positive when supplied")
+		return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("invocation limits must be positive when supplied")
 	}
 	opts := runtime.DeployOptions{
 		Project: project, Name: name, Model: model, GatewayURL: gatewayURL,
-		FactoryAPIURL: factoryAPIURL, Region: region, Instructions: instructions,
-		Workspace: workspaceConfig, MaxIterations: maxIterations,
+		FactoryAPIURL: factoryAPIURL, Region: region, Target: resolvedTarget.Name, Account: resolvedTarget.Account,
+		Instructions: instructions, Workspace: workspaceConfig, MaxIterations: maxIterations,
 		MaxTokens: maxTokens, TimeoutSeconds: timeoutSeconds,
 	}
-	return opts, token, nil
+	if err := runtime.ValidateDeployOptions(opts); err != nil {
+		return runtime.DeployOptions{}, runtimeGatewayCredential{}, err
+	}
+	return opts, credential, nil
+}
+
+// validateRuntimeRecordedTarget prevents the legacy implicit-default fallback
+// in ResolveDeploymentTarget from hiding a stale recorded target when an
+// inventory now exists. A missing inventory remains valid legacy behavior.
+func validateRuntimeRecordedTarget(project string, previous runtime.Deployment, resolved runtime.DeploymentTarget) error {
+	entries, exists, err := readRuntimeTargetFile(project)
+	if err != nil {
+		return err
+	}
+	if !exists || len(entries) == 0 {
+		return nil
+	}
+	found := false
+	for _, entry := range entries {
+		if entry.Name == previous.Target {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("the recorded deployment target %q is not present in agentcore/aws-targets.json", previous.Target)
+	}
+	if resolved.Name != previous.Target || previous.Region != "" && resolved.Region != previous.Region {
+		return fmt.Errorf("the recorded target %q in %s conflicts with the resolved target %q in %s", previous.Target, previous.Region, resolved.Name, resolved.Region)
+	}
+	if previous.Account != "" && resolved.Account != "" && previous.Account != resolved.Account {
+		return fmt.Errorf("the recorded account %q conflicts with the resolved target account %q", previous.Account, resolved.Account)
+	}
+	return nil
+}
+
+func sameRuntimeWorkspaceDestination(a, b runtime.WorkspaceConfig) bool {
+	if a.Bucket == "" {
+		a.Bucket = b.Bucket
+	}
+	if b.Bucket == "" {
+		b.Bucket = a.Bucket
+	}
+	normalizedA, errA := runtime.NormalizeWorkspaceConfig(a)
+	normalizedB, errB := runtime.NormalizeWorkspaceConfig(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return normalizedA.Bucket == normalizedB.Bucket && normalizedA.Prefix == normalizedB.Prefix &&
+		normalizedA.LogsBucket == normalizedB.LogsBucket && normalizedA.LogsPrefix == normalizedB.LogsPrefix
+}
+
+// validateRuntimeRedeploy refuses compatibility-changing in-place redeploys.
+// Active attempts and workflow gaps can still hold the old payload and object
+// destinations, and this command has no drain/migration protocol. Use a new
+// runtime name or project after draining instead.
+func validateRuntimeRedeploy(previous *runtime.Deployment, opts runtime.DeployOptions) error {
+	if previous == nil || previous.State != runtime.DeployedState {
+		return nil
+	}
+	previousTarget := previous.Target
+	if previousTarget == "" {
+		previousTarget = "default"
+	}
+	previousAccount := previous.Account
+	if previousAccount == "" && previous.RuntimeArn != "" {
+		if parsed, parseErr := awsarn.Parse(previous.RuntimeArn); parseErr == nil {
+			previousAccount = parsed.AccountID
+		}
+	}
+	previousEndpoint := fleet.EndpointBaseURL(previous.Endpoint)
+	previousFactoryAPIURL := strings.TrimRight(previous.FactoryAPIURL, "/")
+	if opts.Target != previousTarget || opts.Region != previous.Region || previousAccount != "" && opts.Account != previousAccount || opts.GatewayURL != previousEndpoint || opts.FactoryAPIURL != previousFactoryAPIURL || !sameRuntimeWorkspaceDestination(opts.Workspace, previous.Workspace) {
+		return fmt.Errorf("the deployed runtime's target, region, gateway, factory API or S3 destinations cannot change in place; drain active work and use a new runtime name or project")
+	}
+	return nil
 }
 
 // runRuntimeDeploy is the body of `spinloop runtime deploy`.
 func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
-	opts, token, err := resolveRuntimeDeploy(f)
+	opts, credential, err := resolveRuntimeDeploy(f)
 	if err != nil {
 		return err
 	}
+	normalizedWorkspace, err := runtime.NormalizeWorkspaceConfig(opts.Workspace)
+	if err != nil {
+		return err
+	}
+	opts.Workspace = normalizedWorkspace
+	env := runtimeSubprocessEnv(credential.tokenEnv, credential.token)
 	var previous *runtime.Deployment
 	existing, readErr := runtime.ReadDeployment(opts.Project)
 	if readErr == nil {
 		if existing.Runtime != opts.Name {
 			return fmt.Errorf("the project deployment record names runtime %q, not %q; use a separate project or choose the recorded runtime", existing.Runtime, opts.Name)
 		}
+		if existing.Project != "" && existing.Project != opts.Project {
+			return fmt.Errorf("the project deployment record names project %q, not %q", existing.Project, opts.Project)
+		}
+		existing = normalizeRuntimeDeploymentIdentity(existing)
 		previous = &existing
 	} else if !os.IsNotExist(readErr) {
 		return fmt.Errorf("reading the existing custom runtime deployment: %v", readErr)
@@ -590,30 +868,101 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 		// Redeployment must not silently remove the completion endpoint when the
 		// current factory.yaml omits it. The previous non-secret metadata is the
 		// fallback, just as it is for the factory API secret reference.
-		opts.FactoryAPIURL = previous.FactoryAPIURL
-		if err := validateRuntimeHTTPURL(opts.FactoryAPIURL, "the factory API URL"); err != nil {
-			return err
-		}
-	}
-	// This is deliberately before add runtime, build, deploy, or secret
-	// creation. A missing bucket and no creation permission costs no resources.
-	if err := ensureWorkspaceBucket(opts.Workspace.Bucket, opts.Workspace.CreateIfNotExists); err != nil {
-		return err
-	}
-	secretARN, err := ensureGatewaySecret(context.Background(), opts.Region, opts.Name, token)
-	if err != nil {
-		return err
-	}
-	opts.GatewaySecretArn = secretARN
-	factorySecretARN := ""
-	if previous != nil {
-		factorySecretARN = previous.FactoryAPISecretArn
-	}
-	if factorySecretARN == "" {
-		factorySecretARN, err = ensureFactoryAPISecret(context.Background(), opts.Region, opts.Name)
+		normalized, err := agentcoreFactoryAPIURL(previous.FactoryAPIURL, "")
 		if err != nil {
 			return err
 		}
+		opts.FactoryAPIURL = normalized
+	}
+	if previous != nil {
+		// Validate the complete recorded identity locally before STS, bucket or
+		// state access. A damaged record is never a reason to call AWS.
+		if err := runtime.ValidateDeploymentIdentity(*previous); err != nil {
+			return fmt.Errorf("the recorded custom runtime deployment is invalid: %v", err)
+		}
+		if previous.State == runtime.DeployedState && previous.FactoryAPISecretArn == "" {
+			return fmt.Errorf("the deployed runtime record has no factory API secret reference; redeploy with a new runtime name")
+		}
+		if opts.Account == "" {
+			opts.Account = previous.Account
+		}
+		if opts.Account == "" && previous.RuntimeArn != "" {
+			if parsed, parseErr := awsarn.Parse(previous.RuntimeArn); parseErr == nil {
+				opts.Account = parsed.AccountID
+			}
+		}
+		opts.FactoryAPISecretArn = previous.FactoryAPISecretArn
+		if err := runtime.ValidateDeployOptions(opts); err != nil {
+			return err
+		}
+		if err := validateRuntimeRedeploy(previous, opts); err != nil {
+			return err
+		}
+		if previous.State == runtime.DeployedState && opts.Target == previous.Target {
+			resolved := runtime.DeploymentTarget{Name: opts.Target, Region: opts.Region, Account: opts.Account}
+			if err := validateRuntimeRecordedTarget(opts.Project, *previous, resolved); err != nil {
+				return err
+			}
+		}
+		if previous.FactoryAPISecretArn != "" {
+			if err := runtime.ValidateSecretARN(previous.FactoryAPISecretArn, opts.Region, opts.Account, opts.Name, "factory-api"); err != nil {
+				return fmt.Errorf("the recorded factory API secret is incompatible with this deployment: %v", err)
+			}
+		}
+	} else if err := runtime.ValidateDeployOptions(opts); err != nil {
+		return err
+	}
+	identityCtx, identityCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	callerAccount, err := runtimeCallerAccountFn(identityCtx, opts.Region)
+	identityCancel()
+	if err != nil {
+		return fmt.Errorf("verifying the AWS caller for the selected deployment target: %v", err)
+	}
+	if !runtimeAccountPattern.MatchString(callerAccount) {
+		return fmt.Errorf("verifying the AWS caller for the selected deployment target returned an invalid account")
+	}
+	if opts.Account != "" && callerAccount != opts.Account {
+		return fmt.Errorf("the selected deployment target belongs to account %s, but the AWS caller is account %s; choose the matching target or credentials", opts.Account, callerAccount)
+	}
+	if opts.Account == "" {
+		opts.Account = callerAccount
+	}
+	if err := runtime.ValidateDeployOptions(opts); err != nil {
+		return err
+	}
+	// This is deliberately before add runtime, build, deploy, or secret
+	// creation. A missing bucket and no creation permission costs no resources.
+	if err := ensureWorkspaceBucket(opts.Workspace.Bucket, opts.Workspace.Prefix, opts.Workspace.CreateIfNotExists, opts.Region); err != nil {
+		return err
+	}
+	secretCtx, secretCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	secretARN, err := ensureGatewaySecret(secretCtx, opts.Region, opts.Name, credential.token)
+	secretCancel()
+	if err != nil {
+		message := err.Error()
+		if credential.token != "" {
+			message = strings.ReplaceAll(message, credential.token, "[redacted]")
+		}
+		return errors.New(message)
+	}
+	if err := runtime.ValidateSecretARN(secretARN, opts.Region, opts.Account, opts.Name, "gateway"); err != nil {
+		return fmt.Errorf("the gateway secret ARN does not belong to the selected deployment target: %v", err)
+	}
+	opts.GatewaySecretArn = secretARN
+	factorySecretARN := ""
+	if previous != nil && previous.FactoryAPISecretArn != "" {
+		factorySecretARN = previous.FactoryAPISecretArn
+	}
+	if factorySecretARN == "" {
+		factoryCtx, factoryCancel := context.WithTimeout(context.Background(), 60*time.Second)
+		factorySecretARN, err = ensureFactoryAPISecret(factoryCtx, opts.Region, opts.Name)
+		factoryCancel()
+		if err != nil {
+			return err
+		}
+	}
+	if err := runtime.ValidateSecretARN(factorySecretARN, opts.Region, opts.Account, opts.Name, "factory-api"); err != nil {
+		return fmt.Errorf("the factory API secret ARN does not belong to the selected deployment target: %v", err)
 	}
 	opts.FactoryAPISecretArn = factorySecretARN
 	policyPath, err := runtime.WritePolicy(opts.Project, opts)
@@ -631,7 +980,7 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 		// A deployed record remains the on-disk source of truth throughout a
 		// redeploy. Do not replace it with "deploying" and then attempt a
 		// best-effort rollback if the new deployment fails.
-		preservePrevious = previous.State == runtime.DeployedState && previous.RuntimeArn != ""
+		preservePrevious = previous.State == runtime.DeployedState
 	}
 	metadataWritten := false
 	if !preservePrevious {
@@ -654,7 +1003,7 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 		if err != nil {
 			return err
 		}
-		if err := runRuntimeStep(opts.Project, args, nil); err != nil {
+		if err := runRuntimeStep(opts.Project, args, nil, env); err != nil {
 			return err
 		}
 	}
@@ -665,17 +1014,17 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 		return err
 	}
 	appDir := filepath.Join(opts.Project, "app", opts.Name)
-	if err := runRuntimeNPM(appDir, []string{"install", "--no-audit", "--no-fund"}); err != nil {
+	if err := runRuntimeNPM(appDir, []string{"install", "--no-audit", "--no-fund"}, env); err != nil {
 		return err
 	}
-	if err := runRuntimeStep(opts.Project, []string{"build"}, nil); err != nil {
+	if err := runRuntimeStep(opts.Project, []string{"build", "--region", opts.Region}, nil, env); err != nil {
 		return err
 	}
-	if err := runRuntimeStep(opts.Project, []string{"deploy"}, nil); err != nil {
+	if err := runRuntimeStep(opts.Project, []string{"deploy", "--target", opts.Target, "--region", opts.Region}, nil, env); err != nil {
 		return err
 	}
 
-	out, err := runRuntimeCapture(opts.Project, []string{"status", "--json"})
+	out, err := runRuntimeCapture(opts.Project, []string{"status", "--target", opts.Target, "--region", opts.Region, "--json"}, env)
 	if err != nil {
 		return fmt.Errorf("the runtime was deployed but its ARN could not be read — rerun `spinloop runtime deploy` to reconcile it: %v", err)
 	}
@@ -684,18 +1033,24 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 		return fmt.Errorf("the runtime was deployed but its status reply was unreadable: %v", err)
 	}
 	resource, found := report.Runtime(opts.Name)
-	arn := resource.Arn
 	if !found {
-		var doc any
-		if json.Unmarshal([]byte(out), &doc) == nil {
-			arn = runtime.FindRuntimeARN(doc, opts.Name)
-		}
-	}
-	if arn == "" {
 		return fmt.Errorf("the runtime was deployed but the status reply names no Runtime V2 ARN for %q — rerun `spinloop runtime deploy`", opts.Name)
 	}
-	if found && resource.State != "" && resource.State != runtime.DeployedState {
+	if resource.State != runtime.DeployedState {
 		return fmt.Errorf("the runtime status is %s, not deployed — rerun `spinloop runtime deploy`", resource.State)
+	}
+	arn := resource.Arn
+	if arn == "" {
+		return fmt.Errorf("the runtime was deployed but its matching Runtime V2 resource has no ARN — rerun `spinloop runtime deploy`")
+	}
+	if report.Target == "" || report.Region == "" {
+		return fmt.Errorf("the runtime was deployed but its status reply omits the target or region — rerun `spinloop runtime deploy`")
+	}
+	if err := runtime.ValidateStatusTarget(report, opts.Target, opts.Region); err != nil {
+		return fmt.Errorf("the runtime was deployed but its status does not match the selected target: %v", err)
+	}
+	if err := runtime.ValidateRuntimeARNIdentity(arn, opts.Region, opts.Account, opts.Name); err != nil {
+		return fmt.Errorf("the runtime was deployed but its status ARN is invalid: %v", err)
 	}
 	deployment.RuntimeArn = arn
 	deployment.State = runtime.DeployedState

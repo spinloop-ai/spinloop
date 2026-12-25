@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -51,7 +52,7 @@ func stubRuntimeStatusRead(t *testing.T, doc string, err error) *[]string {
 	var calls []string
 	orig := runRuntimeCapture
 	t.Cleanup(func() { runRuntimeCapture = orig })
-	runRuntimeCapture = func(_ string, args []string) (string, error) {
+	runRuntimeCapture = func(_ string, args []string, _ []string) (string, error) {
 		calls = append(calls, strings.Join(args, " "))
 		return doc, err
 	}
@@ -76,7 +77,7 @@ func TestRuntimeStatus_DeployedCustomRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runtime status: %v", err)
 	}
-	if len(*calls) != 1 || (*calls)[0] != "status --json" {
+	if len(*calls) != 1 || (*calls)[0] != "status --target default --region us-east-1 --json" {
 		t.Errorf("status calls = %v", *calls)
 	}
 	for _, want := range []string{
@@ -202,6 +203,175 @@ func TestRuntimeStatus_VerboseAddsNonSecretDetails(t *testing.T) {
 		if strings.Contains(out, forbidden) {
 			t.Errorf("verbose output contains %q:\n%s", forbidden, out)
 		}
+	}
+}
+
+func TestRuntimeStatus_PropagatesSelectedTargetAndRegion(t *testing.T) {
+	isolateConfig(t)
+	project := statusProject(t)
+	deployment, err := runtime.ReadDeployment(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployment.Target = "prod"
+	deployment.Region = "eu-west-1"
+	deployment.RuntimeArn = "arn:aws:bedrock-agentcore:eu-west-1:123456789012:runtime/strands-abc"
+	if err := runtime.WriteDeployment(project, deployment); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(project, "agentcore", "aws-targets.json"), `[{"name":"prod","region":"eu-west-1","account":"123456789012"}]`)
+	calls := stubRuntimeStatusRead(t, `{"projectName":"myproject","target":"prod","region":"eu-west-1","resources":[{"resourceType":"runtime","name":"strands","deploymentState":"deployed","arn":"arn:aws:bedrock-agentcore:eu-west-1:123456789012:runtime/strands-abc"}]}`, nil)
+	out, _, err := execStatus(t, "--project", project, "--name", "strands", "--target", "prod", "--region", "eu-west-1")
+	if err != nil {
+		t.Fatalf("runtime status: %v", err)
+	}
+	if len(*calls) != 1 || (*calls)[0] != "status --target prod --region eu-west-1 --json" {
+		t.Errorf("status calls = %v", *calls)
+	}
+	for _, want := range []string{"target:      prod", "region:      eu-west-1", "arn:         arn:aws:bedrock-agentcore:eu-west-1:123456789012:runtime/strands-abc"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestRuntimeStatus_RejectsMismatchedLiveIdentity(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		doc  string
+		want string
+	}{
+		{
+			name: "target and region",
+			doc:  `{"projectName":"myproject","target":"prod","region":"eu-west-1","resources":[{"resourceType":"runtime","name":"strands","deploymentState":"deployed","arn":"arn:aws:bedrock-agentcore:eu-west-1:123456789012:runtime/strands-abc"}]}`,
+			want: "does not match the recorded runtime",
+		},
+		{
+			name: "runtime ARN",
+			doc:  strings.Replace(statusDocument("deployed"), "runtime/strands-abc", "runtime/strands-other", 1),
+			want: "is not the recorded ARN",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			isolateConfig(t)
+			project := statusProject(t)
+			stubRuntimeStatusRead(t, test.doc, nil)
+			_, _, err := execStatus(t, "--project", project, "--name", "strands")
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("status error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestRuntimeStatus_ResolvesSoleTargetWithoutMetadata(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("AWS_REGION", "")
+	t.Setenv("AWS_DEFAULT_REGION", "")
+	project := runtimeProject(t)
+	mustWrite(t, filepath.Join(project, "agentcore", "aws-targets.json"), `[{"name":"prod","region":"eu-west-1","account":"123456789012"}]`)
+	calls := stubRuntimeStatusRead(t, `{"projectName":"myproject","target":"prod","region":"eu-west-1","resources":[{"resourceType":"runtime","name":"strands","deploymentState":"deployed","arn":"arn:aws:bedrock-agentcore:eu-west-1:123456789012:runtime/strands-abc"}]}`, nil)
+	out, _, err := execStatus(t, "--project", project, "--name", "strands")
+	if err != nil {
+		t.Fatalf("runtime status: %v", err)
+	}
+	if len(*calls) != 1 || (*calls)[0] != "status --target prod --region eu-west-1 --json" {
+		t.Errorf("status calls = %v", *calls)
+	}
+	if !strings.Contains(out, "target:      prod") || !strings.Contains(out, "region:      eu-west-1") {
+		t.Errorf("status did not use the sole target:\n%s", out)
+	}
+}
+
+func TestRuntimeStatus_RejectsRecordedRuntimeMismatch(t *testing.T) {
+	isolateConfig(t)
+	project := statusProject(t)
+	stubRuntimeStatusRead(t, statusDocument("deployed"), nil)
+	_, _, err := execStatus(t, "--project", project, "--name", "other")
+	if err == nil || !strings.Contains(err.Error(), "recorded custom runtime") {
+		t.Fatalf("runtime mismatch error = %v", err)
+	}
+}
+
+func TestRuntimeStatus_RejectsDeployedResourceWithoutARN(t *testing.T) {
+	isolateConfig(t)
+	project := statusProject(t)
+	stubRuntimeStatusRead(t, `{"projectName":"myproject","target":"default","region":"us-east-1","resources":[{"resourceType":"runtime","name":"strands","deploymentState":"deployed"}]}`, nil)
+	_, _, err := execStatus(t, "--project", project, "--name", "strands")
+	if err == nil || !strings.Contains(err.Error(), "has no ARN") {
+		t.Fatalf("missing live ARN error = %v", err)
+	}
+}
+
+func TestRuntimeStatus_LiveReplyWithoutRequestedRuntimeFailsWithLocalRecord(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		doc  string
+	}{
+		{
+			name: "absent",
+			doc:  `{"projectName":"myproject","target":"default","region":"us-east-1","resources":[]}`,
+		},
+		{
+			name: "different runtime",
+			doc:  `{"projectName":"myproject","target":"default","region":"us-east-1","resources":[{"resourceType":"runtime","name":"other","deploymentState":"deployed","arn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/other-abc"}]}`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			isolateConfig(t)
+			project := statusProject(t)
+			stubRuntimeStatusRead(t, test.doc, nil)
+			_, _, err := execStatus(t, "--project", project, "--name", "strands")
+			if err == nil || !strings.Contains(err.Error(), "does not name requested runtime") || !strings.Contains(err.Error(), "spinloop runtime deploy") {
+				t.Fatalf("missing live runtime error = %v", err)
+			}
+		})
+	}
+}
+
+func TestRuntimeStatus_RejectsInvalidRecordedIdentityBeforeLiveRead(t *testing.T) {
+	isolateConfig(t)
+	project := statusProject(t)
+	deployment, err := runtime.ReadDeployment(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployment.Account = "999999999999"
+	if err := runtime.WriteDeployment(project, deployment); err != nil {
+		t.Fatal(err)
+	}
+	calls := stubRuntimeStatusRead(t, statusDocument("deployed"), nil)
+	_, _, err = execStatus(t, "--project", project, "--name", "strands")
+	if err == nil || !strings.Contains(err.Error(), "recorded custom runtime deployment is invalid") {
+		t.Fatalf("invalid recorded identity error = %v", err)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("live status was read before recorded identity validation: %v", *calls)
+	}
+}
+
+func TestRuntimeStatus_RejectsTargetAccountMismatchBeforeLiveRead(t *testing.T) {
+	isolateConfig(t)
+	project := statusProject(t)
+	mustWrite(t, filepath.Join(project, "agentcore", "aws-targets.json"), `[{"name":"default","region":"us-east-1","account":"999999999999"}]`)
+	calls := stubRuntimeStatusRead(t, statusDocument("deployed"), nil)
+	_, _, err := execStatus(t, "--project", project, "--name", "strands")
+	if err == nil || !strings.Contains(err.Error(), "account") {
+		t.Fatalf("target account mismatch error = %v", err)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("live status was read after target account mismatch: %v", *calls)
+	}
+}
+
+func TestRuntimeStatus_RejectsLiveAccountMismatch(t *testing.T) {
+	isolateConfig(t)
+	project := statusProject(t)
+	doc := strings.Replace(statusDocument("deployed"), "123456789012", "999999999999", 1)
+	stubRuntimeStatusRead(t, doc, nil)
+	_, _, err := execStatus(t, "--project", project, "--name", "strands")
+	if err == nil || !strings.Contains(err.Error(), "account") {
+		t.Fatalf("live account mismatch error = %v", err)
 	}
 }
 

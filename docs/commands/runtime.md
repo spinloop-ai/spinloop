@@ -33,8 +33,12 @@ the AgentCore CLI as an argument or written into the scaffold.
 The custom runtime requires an S3 workspace. Set `workspace.store: s3` and
 `workspace.bucket`; a local workspace is refused before provisioning. Deployment
 checks the bucket before creating the secret, runtime, or other resources. A
-missing bucket is created only when `workspace.create-if-not-exists: true` is
-explicitly configured; otherwise the error names both fixes.
+bucket known to be missing is created only when
+`workspace.create-if-not-exists: true` is explicitly configured; otherwise the
+error names both fixes. A `HeadBucket` 403 is not proof of absence and is not
+sufficient workspace validation: deployment must perform object-level access
+validation and fail before runtime or secret resources if the workspace cannot
+be used.
 
 ## Configuration
 
@@ -49,11 +53,20 @@ explicitly configured; otherwise the error names both fixes.
 | `dispatch-agentcore-gateway` | `--gateway` | Optional gateway endpoint override. Without it, `--fleet` supplies the gateway section. |
 | `dispatch-agentcore-gateway-token-env` | `--gateway-token-env` | Environment variable holding the token for an explicit gateway; never the token itself. |
 | `dispatch-agentcore-region` | `--region` | AWS region. Otherwise `AWS_REGION`, a recorded target, or standard AWS configuration is used. |
-| `dispatch-agentcore-factory-api-url` | `--factory-api-url` | Optional default factory completion API address; the factory may provide it per attempt. |
+| `dispatch-agentcore-target` | `--target` | AgentCore deployment target. The recorded target is reused on redeploy; conflicting regions and ambiguous targets are refused. |
+| `dispatch-agentcore-factory-api-url` | `--factory-api-url` | Optional default factory attempt API address; the factory may provide it per attempt. |
 | `instructions` | `--instructions` | Custom agent system prompt. |
 | `max-iterations`, `max-tokens`, `timeout-seconds` | matching flags | Per-invocation agent limits. |
-| `workspace` | — | Required S3 bucket, optional prefix/excludes, and explicit bucket-creation permission. |
-| `state.logs-bucket`, `state.logs-prefix` | — | Optional separate S3 destination for attempt transcripts and results; requires the DynamoDB state section. Deployment metadata can supply these when omitted. |
+| `workspace` | — | Required S3 bucket; normalized relative prefix (default `workspaces`), optional excludes, and explicit bucket-creation permission. The normalized prefix is shared by metadata, runtime environment, object keys and IAM. |
+| `state.logs-bucket`, `state.logs-prefix` | — | Optional separate S3 destination for attempt transcripts and results; requires an existing DynamoDB state section with table and namespace. Deployment metadata can supply missing values only when that section exists; otherwise factory startup refuses rather than falling back to the workspace bucket. |
+
+Workspace and log prefixes are normalized once and the same canonical values are
+used in deployment metadata, runtime environment, object keys and IAM policies.
+At factory startup, only explicitly authored destinations are compared with the
+recorded deployment: omitted workspace and log prefixes inherit its canonical
+values, while a conflicting authored destination is refused before resource
+access. A separate logs bucket without that DynamoDB state section is refused;
+it is not silently replaced by the workspace bucket.
 
 An explicit flag wins over the file field by field. The same file's `dispatch`,
 `harness`, `env`, `baseDir`, `startup`, and `shutdown` fields configure the
@@ -61,25 +74,39 @@ factory's other backends; the custom runtime carries its own remote configuratio
 
 ## What deploy does
 
-1. Resolves and validates the project, runtime name, model, gateway, region,
-   instructions, limits, and S3 workspace. Invalid or missing configuration fails
-   before resources are changed.
-2. Validates or explicitly creates the workspace bucket.
+1. Resolves and validates the project, runtime name, model, gateway, target,
+   region, account, instructions, limits, and S3 workspace. Invalid or missing
+   configuration fails before resources are changed. The selected region is
+   passed to `add runtime` and `build`; the selected target and region are passed
+   to `deploy` and `status` (and to `add runtime` only where the CLI supports
+   `--target`). Workspace operations use the selected region. Recorded deployment
+   identity is validated, and the AWS caller account is verified with a bounded
+   STS call before any bucket or secret mutation; subsequent AWS calls also carry
+   explicit deadlines.
+2. Validates or explicitly creates the workspace bucket in the selected region.
 3. Creates or updates the deterministic Secrets Manager secrets
    `spinloop/runtime/<runtime>/gateway` and
    `spinloop/runtime/<runtime>/factory-api` through the AWS SDK. Only their ARNs
    are supplied to the runtime; tokens and secret values are not logged or
-   persisted in project files. A redeploy reuses the recorded factory API secret
-   and, when the current configuration omits the URL, the recorded factory API
-   URL so active attempts keep their credential derivation key and completion
-   endpoint.
+   persisted in project files. Returned and recorded ARNs are checked for the
+   selected region, account, runtime and secret kind. A redeploy reuses the
+   recorded factory API secret only when it matches, and inherits an omitted
+   factory API URL and normalized workspace/log destinations from the last good
+   metadata. A separate logs destination is used by the factory only with an
+   existing DynamoDB state section; otherwise startup refuses rather than silently
+   using the workspace bucket. A deployed runtime's target, region, account,
+   gateway, factory endpoint or S3 destinations cannot change in place; drain
+   active work and use a new runtime name or project.
 4. Writes a scoped policy document and, on first deployment, runs
    `agentcore add runtime --language typescript --protocol HTTP --platform-version V2`.
    On redeploy it reconciles the existing runtime entry while preserving unrelated
    resources and environment entries.
 5. Writes the spinloop-managed application under `app/<runtime>/`, installs its
-   npm dependencies, and runs `agentcore build` and `agentcore deploy`.
-6. Reads `agentcore status --json` and records the Runtime V2 ARN, region, target,
+   npm dependencies with the gateway credential removed from the subprocess
+   environment, and runs `agentcore build --region <region>` and
+   `agentcore deploy --target <target> --region <region>`.
+6. Reads `agentcore status --target <target> --region <region> --json`, validates
+   the returned target, region and Runtime V2 ARN, and records the Runtime V2 ARN, region, target,
    model, endpoint, and secret references in **`agentcore/spinloop-runtime.json`**.
    If the ARN cannot be read, deploy reports an error rather than claiming a usable
    deployment. A previously deployed metadata record is left untouched until the
@@ -88,45 +115,86 @@ factory's other backends; the custom runtime carries its own remote configuratio
 The generated application contains real TypeScript code, not a placeholder:
 
 - `POST /invocations` validates the attempt and returns `202 Accepted` immediately,
-  then starts the Strands agent loop as a background task.
+  then starts a background task. Before any workspace or agent work, that task
+  obtains an atomic execution claim through `POST /v1/attempts/{attemptID}/start`.
+  A different duplicate, or a terminal, aborted, removed, expired or fenced
+  delivery, performs no workspace, agent, log or completion side effects and does
+  not renew the lease; a same-key retry while the original attempt remains active
+  returns the original decision without another execution or lease/revision
+  renewal. A terminal or fenced replay never authorizes another execution. A
+  payload `timeoutSeconds` creates
+  the outer invocation signal for credential resolution, start, workspace and
+  agent work. `SPINLOOP_TIMEOUT_SECONDS` is only an agent-loop fallback when the
+  payload field is absent; it does not bound start, workspace or finalization.
+  Start/completion retries and final log/delivery operations use independent
+  bounded deadlines (240-second delivery/retry signals in the scaffold, with
+  10-second HTTP request timeouts), so an expired invocation does not suppress
+  recovery delivery.
 - `GET /ping` returns `Healthy` or `HealthyBusy` while background attempts are
   active. Health timestamps change only on a health transition.
 - The agent uses the fleet gateway through `OpenAIModel` and refreshes its token
-  from Secrets Manager. S3 workspace tools read and write attempt files.
+  from Secrets Manager. S3 workspace tools read and write attempt files using
+  real-path confinement. Untrusted snapshots containing symbolic or hard links
+  are refused rather than followed outside the scratch workspace.
 - The completion client writes transcript/result objects to S3 and calls
-  `POST /v1/attempts/{attemptID}/completion`. A staged transcript is written
-  before the workspace upload; only the post-upload transcript marked
-  `workspaceCommitted: true` is final recovery evidence. Once an upload starts,
-  an ambiguous S3 outcome is not reported as an ordinary failed attempt; the
-  factory's abort/removal fences remain authoritative and recovery reconciles
-  the attempt. The client retries the same body and idempotency key after
-  transient failures within a bounded deadline. While the agent runs it also
-  extends the durable claim through
-  `POST /v1/attempts/{attemptID}/heartbeat`; heartbeat and completion use the
-  same attempt-scoped credential. The runtime has no DynamoDB client.
+  `POST /v1/attempts/{attemptID}/completion`. It writes a staged intent before
+  the first workspace upload. After a known successful upload it writes a
+  post-upload staged intent and then the final `succeeded` transcript with the
+  exact attempt/claim, `logLocation` and `workspaceLocation`. Workspace snapshots
+  are uploaded only to immutable
+  `<prefix>/staging/<PathEscape(item)>/<PathEscape(attempt)>/<PathEscape(claim)>.tar.gz`
+  objects; the runtime never writes the canonical per-item snapshot.
+  `workspaceCommitted: true` is a runtime assertion, not proof of pointer
+  promotion. The factory validates the final transcript, exact log location and
+  exact staged key, then promotes the current snapshot pointer and commits the
+  attempt outcome in one conditional transaction. Successful recovery requires
+  both the final transcript and that durable pointer commit; a staged transcript
+  alone is never successful evidence. A failed completion may have no workspace
+  or log object when the corresponding write failed, and is not successful
+  recovery evidence. Ambiguous upload, final-write or completion outcomes remain
+  fenced for recovery; an ambiguous upload is not retried or converted into an
+  ordinary failure or success. An expired claim that never reached an ambiguous
+  invocation is conditionally fenced when only a staged intent remains; an
+  ambiguous session instead follows remote-stop confirmation. The client retries
+  the same body and idempotency key after transient failures and
+  revision/heartbeat conflicts within independent bounded deadlines. While the
+  agent runs it extends the durable claim through
+  `POST /v1/attempts/{attemptID}/heartbeat`; start, heartbeat and completion use
+  the same attempt-scoped credential. The runtime has no DynamoDB client.
 
-The runtime execution policy grants only the required S3 object operations
-and `secretsmanager:GetSecretValue` on the gateway and factory API secrets. It
-grants no direct DynamoDB state-table permission. Factory API and fleet gateway HTTP calls use
-their bearer credentials; spinloop does not invent broad IAM invoke permissions
-for those endpoints. If an operator uses IAM-authenticated HTTP endpoints, the
-factory/deployment integration must supply a separately scoped invoke policy.
+The runtime execution policy grants `s3:GetObject` on the workspace prefix,
+`s3:PutObject` only beneath the attempt staging prefix and log prefix in their
+respective buckets, prefix-conditioned `s3:ListBucket`, and
+`secretsmanager:GetSecretValue` on the gateway and factory API secrets. It grants
+no canonical snapshot write or direct DynamoDB state-table permission. Factory API
+and fleet gateway HTTP calls use their bearer credentials; spinloop does not
+invent broad IAM invoke permissions for those HTTP endpoints. The factory host's
+AWS identity separately needs scoped `bedrock-agentcore:InvokeAgentRuntime` and
+`bedrock-agentcore:StopRuntimeSession` permissions for the recorded runtime ARN
+and qualifier; the runtime execution role receives no broad AgentCore invoke
+grant.
 
 ## Factory invocation contract
 
 The factory workstream supplies the following JSON payload to `InvokeAgentRuntime`.
-`attemptId` and `claim` are the durable identity and active claim. The runtime
-reads the deployment's factory API secret through `factoryApiSecretArn` and derives
-an attempt-scoped HMAC credential in memory. Neither the secret nor the derived
-credential is written to the project, deployment package, or invocation payload.
+`attemptId`, `claim` and `sessionId` are the durable identity, active claim and
+runtime session. For credential delivery, the payload carries only the
+deployment's factory API secret reference, `factoryApiSecretArn`; it carries
+neither the secret nor a derived credential. The factory persists the attempt
+credential's hash and that reference. The runtime reads the referenced secret
+and derives the raw attempt-scoped HMAC credential in memory for `/start`,
+`/heartbeat` and
+`/completion`. Neither the secret nor the derived credential is written to the
+project, deployment package, durable attempt row, or invocation payload.
 
 ```json
 {
   "attemptId": "attempt-123",
   "claim": "claim-456",
+  "sessionId": "session-789",
   "prompt": "Implement the requested change",
   "factoryApiUrl": "https://factory.example",
-  "factoryApiSecretArn": "arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop-runtime-factory-api",
+  "factoryApiSecretArn": "arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123",
   "itemId": "item-789",
   "workspaceBucket": "my-workspaces",
   "workspacePrefix": "workspaces",
@@ -139,13 +207,20 @@ credential is written to the project, deployment package, or invocation payload.
 ```
 
 The optional bucket, prefix, exclusion and limit fields default to the values
-recorded at deployment. Completion is durable factory state, not the
-`/invocations` response or the `/ping` health state. The final S3 transcript
-includes its exact `logLocation`; a staged or uncommitted transcript is not a
-successful recovery result. If the completion response or runtime process is
-lost, factory recovery can submit the final result without invoking the agent
-again. An ambiguous invocation is watched until its claim lease expires rather
-than assumed dead.
+recorded at deployment. Before execution, the runtime calls
+`POST /v1/attempts/{attemptID}/start` with the attempt, claim, session identity
+and idempotency key, and uses only a `started: true` decision. Completion is
+durable factory state, not the `/invocations` response or the `/ping` health
+state. A successful final S3 transcript includes its exact `logLocation`; a
+staged or uncommitted transcript is not a successful recovery result. A failed
+transcript remains recoverable as a failure and may omit an object when its write
+failed. If the completion response or runtime process is lost, factory recovery
+can submit the final result
+without invoking the agent again. An ambiguous invocation is watched while its
+claim is live. If the lease expires, the factory requests `StopRuntimeSession`
+for the recorded session and retains the abort marker and admission fence until
+a successful stop response and the conditional durable confirmation commit; it
+does not assume the remote process died or admit a replacement behind it.
 
 ## Deployment metadata
 
@@ -160,11 +235,12 @@ contains no credential values:
   "runtimeArn": "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc",
   "region": "us-east-1",
   "target": "default",
+  "account": "123456789012",
   "state": "deployed",
   "model": "qwen3.6-27b",
   "endpoint": "https://abc123.lambda-url.us-east-1.on.aws/v1",
   "factoryApiUrl": "https://factory.example",
-  "factoryApiSecretArn": "arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop-runtime-factory-api",
+  "factoryApiSecretArn": "arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123",
   "workspace": {
     "bucket": "my-workspaces",
     "prefix": "workspaces",
@@ -190,9 +266,14 @@ spinloop runtime status --verbose
 
 Status resolves `--project` and `--name` exactly as deploy does and prints the
 custom runtime's project, name, target, region, live state, ARN, model, and
-endpoint. `state` and `arn` come from `agentcore status --json` when available.
-If the CLI or credentials cannot answer, the reason is noted on stderr and the
-local `agentcore/spinloop-runtime.json` facts are still printed. A project with
+endpoint. `--target` and `--region` select the CLI deployment; without metadata,
+a sole project target is resolved instead of silently using the CLI default.
+`--fleet`, `SPINLOOP_FLEET` and `./fleet.yaml` follow the same precedence as
+deploy for gateway credential lookup. Live target, region, runtime and ARN
+mismatches are refused rather than mixing facts. A successful live reply for a
+different requested runtime is an error, not a status outage. Only when the CLI
+or credentials cannot obtain live status is the reason noted on stderr and the
+local `agentcore/spinloop-runtime.json` facts still printed. A project with
 neither a recorded nor registered custom runtime fails naming
 `spinloop runtime deploy`.
 
@@ -205,4 +286,7 @@ managed credential-provider details.
 | `--factory-config <path>` | The factory.yaml to read, defaulting to `./factory.yaml`, where one exists. |
 | `--project <dir>` | The AgentCore project to report on; `dispatch-agentcore-project` where not given. |
 | `--name <name>` | The custom runtime to report on; `dispatch-agentcore-runtime` where not given. |
+| `--target <target>` | AgentCore deployment target; recorded target or factory.yaml where not given. |
+| `--region <region>` | AWS region; recorded region or factory.yaml where not given. |
+| `--fleet <path>` | Fleet file used for gateway credential resolution; `SPINLOOP_FLEET` then `./fleet.yaml`. |
 | `-v`, `--verbose` | Add limits, workspace/log locations, factory API address, and resources without credentials. |

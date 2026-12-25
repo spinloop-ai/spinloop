@@ -97,6 +97,9 @@ type fargateWorkspaceAccessVerifier interface {
 // returned before any durable claim, leaving the intent available for a later
 // delivery or the outbox reconciler rather than recording a false attempt.
 func verifyFargateSpecAccess(ctx context.Context, spec fargateLaunchSpec) error {
+	if err := validateFargateLaunchSpec(&spec); err != nil {
+		return err
+	}
 	if spec.WorkspaceStore != "" && spec.WorkspaceStore != "local" {
 		store, err := newFargateWorkspace(spec)
 		if err != nil {
@@ -132,6 +135,12 @@ func verifyFargateSpecAccess(ctx context.Context, spec fargateLaunchSpec) error 
 // the durable S3 log mirror. CloudWatch receives stdout/stderr continuously;
 // the final object makes the log available to a cold API host as well.
 func executeFargateSpec(ctx context.Context, spec fargateLaunchSpec) error {
+	if err := validateFargateLaunchSpec(&spec); err != nil {
+		return err
+	}
+	if spec.LogBucket != "" && spec.LogKey == "" {
+		return fmt.Errorf("item %q: the fargate log bucket requires a relative log key", spec.ItemID)
+	}
 	if len(spec.Command) == 0 || spec.Command[0] == "" {
 		return fmt.Errorf("item %q: the fargate supervisor has no harness command", spec.ItemID)
 	}
@@ -507,6 +516,9 @@ func sameDispatchLaunch(got, want DispatchItem) bool {
 // directory is deliberately replaced by /item: a Fargate task cannot use the
 // factory host's path.
 func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep, intent DispatchIntent) (fargateLaunchSpec, error) {
+	if err := validateFactoryConfigDestinations(hc); err != nil {
+		return fargateLaunchSpec{}, err
+	}
 	if err := validateFargateIntentIdentity(hc, intent); err != nil {
 		return fargateLaunchSpec{}, err
 	}
@@ -645,6 +657,14 @@ func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep,
 		spec.StateStore = hc.State.StoreName()
 		spec.StateTable = hc.State.Table
 		spec.StateNamespace = hc.State.Namespace
+	}
+	if spec.LogBucket == "" {
+		// A prefix without a bucket is not a destination and must not be
+		// inherited from an otherwise file-only state section.
+		spec.LogPrefix = ""
+	}
+	if err := validateFargateLaunchSpec(&spec); err != nil {
+		return fargateLaunchSpec{}, err
 	}
 	return spec, nil
 }
@@ -1001,8 +1021,13 @@ type hostedFargateRun struct {
 
 	// attemptRecord is non-nil only for a custom asynchronous runtime attempt.
 	// Hosted Fargate runs leave it nil and retain their original transaction.
-	attemptRecord *AttemptRecord
-	completion    *AttemptCompletion
+	attemptRecord  *AttemptRecord
+	completion     *AttemptCompletion
+	completionKey  string
+	completionHash string
+	// workspaceLocation is promoted only by the custom attempt's conditional
+	// completion transaction; hosted Fargate leaves it empty.
+	workspaceLocation string
 	// expectedAttemptRevision and expectedClaimExpiry are set only by the
 	// factory's conditional attempt completion/fencing path.
 	expectedAttemptRevision *int64
@@ -1333,6 +1358,13 @@ func finishHostedFargateRun(ctx context.Context, tx dynamoTransactor, run *hoste
 	}
 	st.EndedAt = now
 	st.Session = ""
+	if runErr == nil && run.workspaceLocation != "" && run.completion != nil && run.completion.WorkspaceCommitted {
+		// The pointer and terminal attempt state commit in this same
+		// transaction. A late staging upload from an aborted or replaced
+		// attempt therefore cannot become the item's current snapshot.
+		st.WorkspaceLocation = run.workspaceLocation
+		st.WorkspacePointer = true
+	}
 	if run.intent.Item.Workflow != "" {
 		if run.stepIndex < 0 || run.stepIndex >= len(st.Steps) {
 			return fmt.Errorf("the workflow step record for %q is invalid", run.intent.ItemID)
@@ -1353,9 +1385,16 @@ func finishHostedFargateRun(ctx context.Context, tx dynamoTransactor, run *hoste
 		return err
 	}
 	stateWrite := durablePutWrite(dynamoRowState+run.intent.ItemID, stateAttrs, map[string]types.AttributeValue{"updatedAt": sAttr(run.startedAt)}, true)
-	stateWrite.condition += " AND #a = :a"
-	stateWrite.names["#a"] = "attemptId"
-	stateWrite.values[":a"] = sAttr(run.intent.AttemptID)
+	if run.attemptRecord != nil {
+		// Older custom-attempt rows may carry ownership only in the document.
+		// The completion preflight has checked that document; this condition
+		// still rejects a concurrently introduced indexed owner.
+		durableAttemptConditionAllowMissingRow(&stateWrite, run.stateRow, run.intent.AttemptID)
+	} else {
+		stateWrite.condition += " AND #a = :a"
+		stateWrite.names["#a"] = "attemptId"
+		stateWrite.values[":a"] = sAttr(run.intent.AttemptID)
+	}
 	outboxAttrs, err := durableIntentRow(run.intent, status)
 	if err != nil {
 		return err
@@ -1419,6 +1458,12 @@ func finishHostedFargateRun(ctx context.Context, tx dynamoTransactor, run *hoste
 		record.UpdatedAt = now
 		record.CompletedAt = now
 		record.Completion = run.completion
+		record.CompletionKey = run.completionKey
+		record.CompletionHash = run.completionHash
+		if runErr == nil && run.workspaceLocation != "" && run.completion != nil && run.completion.WorkspaceCommitted {
+			record.WorkspaceLocation = run.workspaceLocation
+			record.WorkspaceCommitted = true
+		}
 		if run.completion != nil && run.completion.location() != "" {
 			record.LogLocation = run.completion.location()
 			// A completion may name a different durable object. Prefer that
@@ -1444,7 +1489,10 @@ func finishHostedFargateRun(ctx context.Context, tx dynamoTransactor, run *hoste
 			attemptWrite.values[":revision"] = nAttr(*run.expectedAttemptRevision)
 		}
 		if run.expectedClaimExpiry != "" {
-			attemptWrite.condition += " AND #expiry = :expiry"
+			// Legacy rows may carry the lease only in the document. An absent
+			// top-level attribute is therefore compatible with the observed
+			// expiry; a newer heartbeat attribute still fails the condition.
+			attemptWrite.condition += " AND (attribute_not_exists(#expiry) OR #expiry = :expiry)"
 			attemptWrite.names["#expiry"] = "claimExpiresAt"
 			attemptWrite.values[":expiry"] = sAttr(run.expectedClaimExpiry)
 		}
