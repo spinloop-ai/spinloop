@@ -688,6 +688,21 @@ The daemon SHALL list every engine instance and expose status, metrics, and logs
 - **WHEN** a stop request has neither an instance ID nor `all: true`
 - **THEN** the response is 400 and no engine is stopped
 
+### Requirement: Explicit stop acknowledges a crashed instance
+An explicit stop request SHALL acknowledge a crashed engine instance as `stopped`, for both a named `instanceId` and `{ "all": true }`. It SHALL NOT restart the engine or discard its captured log or activity history.
+
+#### Scenario: A named crashed instance is acknowledged
+- **WHEN** an engine instance has crashed and a stop request names its `instanceId`
+- **THEN** the response and subsequent status report `stopped`, and the captured log remains readable
+
+#### Scenario: Stop all acknowledges crashed instances
+- **WHEN** a stop-all request includes a crashed instance
+- **THEN** that instance is reported as `stopped` in the stop-all response and subsequent instance list
+
+#### Scenario: The original crash remains diagnosable
+- **WHEN** a crashed instance is explicitly stopped
+- **THEN** the original crash record and captured output remain available, and a later start requires an explicit start request
+
 ### Requirement: Singular control routes are retired
 The `/v1/status`, `/v1/metrics`, `/v1/logs`, and global `/v1/deploy-config` routes SHALL NOT be served by this alpha API revision.
 

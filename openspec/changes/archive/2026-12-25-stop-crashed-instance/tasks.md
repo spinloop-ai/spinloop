@@ -13,7 +13,7 @@
 ## 3. Verification and release
 
 - [x] 3.1 Run formatting, the full Go suite, vet, coverage, and strict OpenSpec validation; verify all commands pass and total coverage remains at least 80%
-- [ ] 3.2 Cut the patch release from `main` with `since project release`, push the branch and tag, and verify the tag, release workflow, and Homebrew update
+- [x] 3.2 Cut the patch release from `main` with `since project release`, push the branch and tag, and verify the tag, release workflow, and Homebrew update
 
 ## Workflow follow-up
 
