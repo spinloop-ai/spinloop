@@ -7,6 +7,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -26,6 +27,7 @@ func logsCmd() *cobra.Command {
 		instance     string
 		instanceID   string
 		spinloopPath string
+		daemonOpts   daemonTargetOptions
 	)
 	const followUsage = "keep printing new output as it arrives"
 	c := &cobra.Command{
@@ -55,10 +57,29 @@ only --since means anything: it is the window the tail is read from.`,
 		SilenceUsage:  true,
 		RunE: func(c *cobra.Command, args []string) error {
 			resolve(c)
-			if err := applyReadSpinloopEnv(spinloopPath); err != nil {
+			if err := validateDirectDaemonTarget(c, nodeName, args); err != nil {
 				return err
 			}
 			q := fleet.LogQuery{Source: source, Since: since, Instance: instance, EngineInstance: instanceID}
+			if directDaemonRequested(c) {
+				if err := validateLogQuery(q, format, limit); err != nil {
+					return err
+				}
+				if err := validateDirectInstanceID(c, instanceID); err != nil {
+					return err
+				}
+				target, err := newDirectObservationTarget(c, daemonOpts)
+				if err != nil {
+					return err
+				}
+				if follow {
+					return followFleetLogs(target, limit, format, q.EngineInstance)
+				}
+				return runFleetLogsOnce(c.Context(), target, q, limit, format, os.Stdout)
+			}
+			if err := applyReadSpinloopEnv(spinloopPath); err != nil {
+				return err
+			}
 			return runLogs(fleetTarget{nodeName: nodeName, fleetPath: resolvedFleetFile()}, q, follow, limit, format, args)
 		},
 	}
@@ -75,6 +96,7 @@ only --since means anything: it is the window the tail is read from.`,
 	fs.DurationVar(&since, "since", time.Hour, "how far back to read on a node whose log can be queried (30m, 2h)")
 	fs.StringVar(&instance, "instance", "", "restrict a cloud log-store query to one EC2 instance id")
 	fs.StringVar(&instanceID, "instance-id", "", "restrict to one daemon engine instanceId")
+	registerDaemonTargetFlags(fs, &daemonOpts)
 	c.ValidArgsFunction = noPositionals
 	compRegister(c, "fleet", compFiles)
 	compRegister(c, "node", compLogNodes)

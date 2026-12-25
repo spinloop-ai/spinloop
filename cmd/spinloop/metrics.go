@@ -8,7 +8,6 @@
 package main
 
 import (
-	"context"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -24,6 +23,7 @@ func metricsCmd() *cobra.Command {
 		watch        bool
 		withCost     bool
 		instanceID   string
+		daemonOpts   daemonTargetOptions
 	)
 	c := &cobra.Command{
 		Use:   "metrics",
@@ -45,32 +45,48 @@ cost at all.`,
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		RunE: func(c *cobra.Command, _ []string) error {
+		RunE: func(c *cobra.Command, args []string) error {
 			resolve(c)
-			if err := applyReadSpinloopEnv(spinloopPath); err != nil {
+			if err := validateDirectDaemonTarget(c, nodeName, args); err != nil {
+				return err
+			}
+			if err := validateDirectInstanceID(c, instanceID); err != nil {
 				return err
 			}
 			if err := validateMetricsFormat(format); err != nil {
 				return err
 			}
-			cfg, err := resolveFleetTarget(c.Context(), fleetTarget{nodeName: nodeName, fleetPath: resolvedFleetFile()})
-			if err != nil {
-				return err
+			direct := directDaemonRequested(c)
+			var target observationFanOut
+			if direct {
+				directTarget, err := newDirectObservationTarget(c, daemonOpts)
+				if err != nil {
+					return err
+				}
+				target = directTarget
+			} else {
+				if err := applyReadSpinloopEnv(spinloopPath); err != nil {
+					return err
+				}
+				cfg, err := resolveFleetTarget(c.Context(), fleetTarget{nodeName: nodeName, fleetPath: resolvedFleetFile()})
+				if err != nil {
+					return err
+				}
+				target = narrowedTarget(cfg, nodeName)
 			}
 			call := fleet.MetricsCall
 			if instanceID != "" {
 				call = fleet.MetricsCallForInstance(instanceID)
-				if withCost {
+				if withCost && !direct {
 					call = fleet.PricedMetricsCallForInstance(instanceID)
 				}
-			} else if withCost {
+			} else if withCost && !direct {
 				call = fleet.PricedMetricsCall
 			}
-			cfg = narrowedTarget(cfg, nodeName)
 			if watch {
-				return runFleetMetricsWatch(cfg, format, call)
+				return runFleetMetricsWatch(target, format, call)
 			}
-			results := cfg.FanOut(context.Background(), call)
+			results := target.FanOut(c.Context(), call)
 			return renderFleetMetrics(os.Stdout, results, format)
 		},
 	}
@@ -78,6 +94,7 @@ cost at all.`,
 	fs.StringVarP(&path, "fleet", "f", "", fleetFileUsage)
 	fs.StringVarP(&nodeName, "node", "n", "", nodeFlagTargetUsage)
 	fs.StringVar(&instanceID, "instance-id", "", "read one daemon engine instanceId (multiple instances otherwise require a selection)")
+	registerDaemonTargetFlags(fs, &daemonOpts)
 	registerSpinloopEnvFlag(fs, &spinloopPath)
 	fs.StringVar(&format, "format", "gauge", "output format: gauge (default), bar, table or json")
 	fs.BoolVarP(&watch, "watch", "w", false, "redraw every 60 seconds")

@@ -141,6 +141,21 @@ func TestNodeCallsSucceed(t *testing.T) {
 	}
 }
 
+func TestNewDaemonNodeUsesValidatedEndpointAndToken(t *testing.T) {
+	srv := stubDaemon(t, "sekrit", "running")
+	node := NewDaemonNode("daemon", srv.URL, "", "sekrit")
+	if node.Name() != "daemon" {
+		t.Fatalf("node name = %q, want daemon", node.Name())
+	}
+	status, err := node.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.InstanceID != "engine-1" || status.State != "running" {
+		t.Fatalf("status = %+v, want the authenticated engine-1 status", status)
+	}
+}
+
 func TestOutcomeOK(t *testing.T) {
 	srv := stubDaemon(t, "sekrit", "running")
 	t.Setenv("BOX_TOKEN", "sekrit")

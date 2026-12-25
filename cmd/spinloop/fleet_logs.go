@@ -65,7 +65,7 @@ func runLogs(target fleetTarget, q fleet.LogQuery, follow bool, limit int, forma
 }
 
 // runFleetLogsOnce reads each node's backlog and prints it.
-func runFleetLogsOnce(ctx context.Context, cfg *fleet.Config, q fleet.LogQuery, limit int, format string, w io.Writer) error {
+func runFleetLogsOnce(ctx context.Context, cfg observationFanOut, q fleet.LogQuery, limit int, format string, w io.Writer) error {
 	results := cfg.FanOut(ctx, fleet.QueriedLogsCall(q, limit*bytesPerLineGuess))
 	for i := range results {
 		if results[i].OK() {
@@ -184,7 +184,7 @@ func lastLines(s string, n int) string {
 // followFleetLogs prints each node's backlog, then whatever those nodes append.
 // Every node carries its own cursor: each log is its own file with its own
 // position, so there is no fleet-wide offset to hold.
-func followFleetLogs(cfg *fleet.Config, limit int, format string, instanceID ...string) error {
+func followFleetLogs(cfg observationFanOut, limit int, format string, instanceID ...string) error {
 	return followUntilInterrupted(func(ctx context.Context) error {
 		return followFleetLogsLoop(ctx, cfg, limit, format, os.Stdout, instanceID...)
 	})
@@ -192,7 +192,7 @@ func followFleetLogs(cfg *fleet.Config, limit int, format string, instanceID ...
 
 // followFleetLogsLoop is the polling itself, with the interrupt wiring left to
 // its caller so it can be driven directly.
-func followFleetLogsLoop(ctx context.Context, cfg *fleet.Config, limit int,
+func followFleetLogsLoop(ctx context.Context, cfg observationFanOut, limit int,
 	format string, w io.Writer, instanceID ...string) error {
 	offsets := map[string]int64{}
 	selected := ""
