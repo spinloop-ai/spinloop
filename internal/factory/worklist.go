@@ -249,8 +249,13 @@ func (w *WorkList) run(ctx context.Context, cfg Config) error {
 
 // refreshItems re-reads the backlog where it has changed: a new item
 // enters the backlog, and an item dropped from it keeps its recorded end.
-// The read is outside the lock; the view it returns goes in under it.
+// The read and the view replacement share the work-list mutex with Add,
+// Remove and the other API mutations. Otherwise a refresh can read an older
+// file and overwrite a concurrent add with a stale item list.
 func (w *WorkList) refreshItems() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
 	changed, err := w.backlog.Changed()
 	if err != nil {
 		return err
@@ -268,10 +273,8 @@ func (w *WorkList) refreshItems() error {
 	if err := w.resolveItems(items); err != nil {
 		return err
 	}
-	w.mu.Lock()
 	w.items = items
 	w.written = authoredModels(items)
-	w.mu.Unlock()
 	return nil
 }
 
