@@ -3,7 +3,15 @@
 ## ADDED Requirements
 
 ### Requirement: Model Unix socket endpoint selection
-Model commands SHALL accept `--daemon-socket <path>` and `SPINLOOP_DAEMON_SOCKET` as an alternative to the daemon URL settings. An explicit socket flag SHALL override the socket environment variable; supplying a daemon URL together with a socket setting SHALL fail as a conflict. When no socket setting is present, the existing daemon URL precedence SHALL apply unchanged.
+Model commands SHALL accept `--daemon` and `SPINLOOP_DAEMON_URL` with HTTP(S) or `unix://`/`unix:` endpoints, with the flag overriding the environment and the loopback default when neither is set. The legacy `--daemon-socket` and `SPINLOOP_DAEMON_SOCKET` settings SHALL remain supported as hidden compatibility options; a daemon URL together with either legacy socket setting SHALL fail as a conflict.
+
+#### Scenario: Daemon flag accepts UDS URL forms
+- **WHEN** `--daemon` is `unix://<path>` or `unix:<path>`
+- **THEN** the command uses that socket path without TCP fallback
+
+#### Scenario: Daemon URL environment accepts UDS forms
+- **WHEN** `SPINLOOP_DAEMON_URL` is a `unix:` endpoint and no `--daemon` flag is supplied
+- **THEN** the command uses the environment socket path
 
 #### Scenario: Socket flag overrides socket environment
 - **WHEN** both `--daemon-socket` and `SPINLOOP_DAEMON_SOCKET` are supplied

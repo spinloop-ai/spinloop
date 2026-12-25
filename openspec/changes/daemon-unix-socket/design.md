@@ -2,7 +2,7 @@
 
 ## Context
 
-The daemon currently exposes one HTTP JSON control API over TCP. Its routes and supervisor are transport-neutral, but listener creation, alias peer checks, request logging, and client configuration assume TCP. Existing model and fleet clients already accept injectable HTTP clients, so UDS can be added without changing the API schema. See `proposal.md` for motivation and the delta specs for observable requirements.
+The daemon currently exposes one HTTP JSON control API over TCP. Its routes and supervisor are transport-neutral, but listener creation, alias peer checks, request logging, and client configuration assume TCP. Existing model and fleet clients already accept injectable HTTP clients, so UDS can be added while preserving existing routes and resolved-alias metadata. Alias-list responses intentionally add an explicit resolution-status field. See `proposal.md` for motivation and the delta specs for observable requirements.
 
 ## Goals / Non-Goals
 
@@ -15,7 +15,7 @@ The daemon currently exposes one HTTP JSON control API over TCP. Its routes and 
 
 **Non-Goals:**
 
-- A new non-HTTP control protocol or changes to route and response schemas.
+- A new non-HTTP control protocol or removal/renaming of existing routes. The alias-list `status` field is an intentional additive schema change.
 - Dual TCP/UDS listeners in one daemon invocation or replacement of TCP for remote/cloud clients.
 - Changes to inference engine endpoints, fleet routing, gateways, harness launches, or Lambda control-plane calls.
 - Desktop-repository implementation or automatic stale-socket recovery beyond safe refusal and cleanup of sockets owned by the daemon.
@@ -28,9 +28,9 @@ Add `--api-socket [<path>]` to `spinloop daemon`, mutually exclusive with `--api
 
 **Alternatives considered:** dual listeners would complicate shutdown and client selection; replacing TCP would break remote fleet and cloud control-plane access. Neither is included.
 
-### 2. HTTP over UDS, not a new protocol or `unix://` URL
+### 2. HTTP over UDS, with explicit model endpoint forms
 
-The existing JSON routes, bearer header, response bounds, and OpenAPI schemas remain the wire contract. Clients use a valid logical HTTP URL and a transport that dials `unix`; they do not accept `unix://` as a daemon URL. A small shared client-transport helper can serve model and fleet callers, while the desktop app implements the equivalent transport in its own HTTP stack.
+The existing JSON routes, bearer header, response bounds, and OpenAPI schemas remain the wire contract except for the additive alias-list status field. Model `--daemon` and `SPINLOOP_DAEMON_URL` accept `unix://<path>` and `unix:<path>` endpoints and use a valid logical HTTP URL with a transport that dials `unix`. These forms are client endpoint syntax, not a new network protocol or a `unix://` daemon listener URL. A small shared client-transport helper can serve model and fleet callers, while the desktop app implements the equivalent transport in its own HTTP stack.
 
 **Alternatives considered:** a new protocol would duplicate the API contract; overloading existing URL fields would weaken validation and create transport-authentication ambiguity.
 
@@ -48,7 +48,7 @@ Mark UDS connections through server connection context so alias and logging midd
 
 ### 5. Explicit client configuration
 
-Model commands add `--daemon-socket` and `SPINLOOP_DAEMON_SOCKET`; the flag overrides the environment, while URL and socket settings conflict. Fleet daemon nodes add `apiSocket`; relative paths resolve beside the fleet file, and `host`/`port` remain required for inference routing. A configured socket never falls back to TCP. Invalid configuration is a configuration error; a valid socket that cannot be connected to is unreachable.
+Model commands accept `--daemon` and `SPINLOOP_DAEMON_URL` with HTTP(S) or `unix://`/`unix:` endpoints; the flag overrides the environment. The original `--daemon-socket` and `SPINLOOP_DAEMON_SOCKET` settings remain hidden compatibility options and conflict with a daemon URL. Fleet daemon nodes add `apiSocket`; relative paths resolve beside the fleet file, and `host`/`port` remain required for inference routing. A configured socket never falls back to TCP. Invalid configuration is a configuration error; a valid socket that cannot be connected to is unreachable.
 
 **Alternative considered:** putting a socket path in `host` or accepting it in existing URL fields would conflate control transport with inference addressing and shared fleet-file portability.
 
@@ -57,6 +57,10 @@ Model commands add `--daemon-socket` and `SPINLOOP_DAEMON_SOCKET`; the flag over
 Create the listener only after validation. Close it on every exit path with explicit unlink-on-close behaviour, stop accepting new requests before the final engine stop, and surface listener failures. Initially refuse any pre-existing socket path; automatic stale-socket deletion is deferred because it can destroy a live or unrelated endpoint. Enforce the one-daemon-per-state-directory policy for UDS mode so different socket paths cannot accidentally share logs, keys, or instance state; TCP behaviour remains unchanged.
 
 **Alternatives considered:** blindly unlinking stale paths and allowing multiple sockets per state directory are unsafe without additional locking and ownership verification.
+
+### 7. Alias lists report resolution status
+
+`GET /v1/aliases` returns every registered alias in deterministic name order. Resolved entries have `status: "ok"` and the existing allow-listed metadata; failed entries contain only `alias` and `status: "missing"`. A registry-read failure remains an error, and single-alias metadata or start failures retain their existing behaviour. Resolver error text, source references, and credentials are never exposed.
 
 ## Risks / Trade-offs
 
@@ -69,4 +73,4 @@ Create the listener only after validation. Close it on every exit path with expl
 
 ## Migration Plan
 
-The change is additive. Existing TCP daemons and clients need no configuration changes. Operators opt in with `--api-socket`, model socket flags/environment, or fleet `apiSocket`; documentation and OpenAPI transport notes explain tokenless permissions and explicit token configuration. Rollback is to stop using the socket settings and return to the existing TCP mode. Desktop clients can migrate independently to the same HTTP/JSON contract over UDS.
+The change is additive. Existing TCP daemons and clients need no configuration changes. Operators opt in with `--api-socket`, model `--daemon` UDS endpoints or legacy socket settings, or fleet `apiSocket`; documentation and OpenAPI transport notes explain tokenless permissions and explicit token configuration. Rollback is to stop using the socket settings and return to the existing TCP mode. Desktop clients can migrate independently to the same HTTP/JSON contract over UDS.

@@ -15,8 +15,8 @@
 
 ## 3. Model CLI socket configuration
 
-- [x] 3.1 Add `--daemon-socket` and `SPINLOOP_DAEMON_SOCKET` to model commands with flag-over-environment precedence and URL/socket conflicts; verify with model CLI tests for precedence, conflicts, and unchanged URL behaviour.
-- [x] 3.2 Wire model operations through the UDS transport and update `docs/commands/model.md` and `docs/env-vars.md`; verify with model command tests and the documented socket invocation.
+- [x] 3.1 Add `--daemon` and `SPINLOOP_DAEMON_URL` UDS endpoint forms with flag-over-environment precedence, hidden legacy `--daemon-socket`/`SPINLOOP_DAEMON_SOCKET` compatibility, and URL/socket conflicts; verify with model CLI tests for precedence, conflicts, and unchanged HTTP behaviour.
+- [x] 3.2 Wire model operations through the UDS transport for both `unix://` and `unix:` endpoints and update `docs/commands/model.md` and `docs/env-vars.md`; verify with model command tests and documented socket invocations.
 
 ## 4. Fleet socket configuration and client support
 
@@ -28,6 +28,12 @@
 - [x] 5.1 Run a real UDS daemon with model and fleet clients and verify existing routes, private tokenless access, configured bearer authentication, and failure behaviour; verify with integration tests.
 - [x] 5.2 Run `gofmt`, `go vet ./...`, `go test ./... -cover`, and `go build -o spinloop ./cmd/spinloop`; verify all commands pass with total coverage of at least 80%.
 - [x] 5.3 Run `openspec validate daemon-unix-socket --type change --strict` and documentation consistency checks; verify validation passes and documentation links and commands are current.
+
+## 6. Alias list status reporting
+
+- [x] 6.1 Return every alias with `status: "ok"` for resolved entries and `status: "missing"` for failed resolutions, preserving sorted order and sanitised metadata; verify mixed-list, registry-failure, authentication, and single-alias behaviour.
+- [x] 6.2 Update OpenAPI and user documentation for the status field and missing-entry shape; verify OpenAPI drift tests and the strict documentation build.
+- [x] 6.3 Synchronise the delta specs with the implemented behaviour and validate the change before archive.
 
 ## Workflow follow-up
 

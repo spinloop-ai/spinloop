@@ -61,3 +61,25 @@ Local alias operations over a UDS connection SHALL be treated as local only unde
 #### Scenario: Remote alias security is unchanged
 - **WHEN** a non-local alias request lacks the required TLS or bearer authentication
 - **THEN** it is refused before alias resolution, source fetching, or engine allocation
+
+## MODIFIED Requirements
+
+### Requirement: Alias list route
+
+The daemon SHALL expose `GET /v1/aliases` for safe alias listing, returning an `aliases` array in deterministic alias-name order and an empty array for an empty registry. Every entry SHALL have `status: "ok"` or `"missing"`. Resolved entries SHALL contain allow-listed metadata without credentials or source contents; failed entries SHALL contain only `alias` and `status`. Registry-read failures SHALL return a sanitised error.
+
+#### Scenario: List aliases
+- **WHEN** a caller requests `GET /v1/aliases` with registered aliases
+- **THEN** the response contains every alias in deterministic order with `status: "ok"` for resolved entries and no credentials or source contents
+
+#### Scenario: Empty alias registry
+- **WHEN** the daemon has no registered aliases
+- **THEN** the response contains an empty `aliases` array
+
+#### Scenario: Resolution failure is sanitised
+- **WHEN** any registered alias cannot be resolved
+- **THEN** the response is a complete list with that alias marked `status: "missing"` and no resolver details, while other aliases remain listed
+
+#### Scenario: Registry read failure is sanitised
+- **WHEN** the daemon cannot read its alias registry
+- **THEN** the response is a sanitised error and contains no partial alias list
