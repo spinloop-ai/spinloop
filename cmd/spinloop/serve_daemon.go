@@ -275,7 +275,7 @@ func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel, 
 	// it is about to run stays on stdout — that is read by a person.) The
 	// version rides the record rather than a line of its own: it is the same
 	// string /v1/engines/{instanceId} reports, so the log and the API name one build.
-	logger.Info("daemon ready: nothing runs until a start request arrives",
+	logger.Info("daemon ready: standing by to manage engines over the control API",
 		slog.String("api", ln.Addr().String()),
 		slog.String("version", d.Version))
 	// Activity sampling runs for as long as the daemon does, independently of
