@@ -24,7 +24,7 @@ The daemon currently exposes one HTTP JSON control API over TCP. Its routes and 
 
 ### 1. UDS is an alternative listener mode
 
-Add `--api-socket [<path>]` to `spinloop daemon`, mutually exclusive with `--api-addr` and `--loopback` using explicit flag-presence checks. A bare flag resolves to `<resolved-config-dir>/daemon/api.sock`, using the existing daemon state directory and honouring `SPINLOOP_CONFIG_DIR` and `XDG_CONFIG_HOME`; an explicit path overrides it, while `--api-socket=` is rejected as empty. With no socket flag, the existing TCP defaults remain unchanged. A separate listener helper can create a filesystem Unix listener and pass it to the same HTTP server and handler.
+Add `--api-socket [<path>]` to `spinloop daemon`, mutually exclusive with `--api-addr` and `--loopback` using explicit flag-presence checks. A bare flag resolves to `<resolved-config-dir>/daemon/spinloop.sock`, using the existing daemon state directory and honouring `SPINLOOP_CONFIG_DIR` and `XDG_CONFIG_HOME`; an explicit path overrides it, while `--api-socket=` is rejected as empty. With no socket flag, the existing TCP defaults remain unchanged. A separate listener helper can create a filesystem Unix listener and pass it to the same HTTP server and handler.
 
 **Alternatives considered:** dual listeners would complicate shutdown and client selection; replacing TCP would break remote fleet and cloud control-plane access. Neither is included.
 
@@ -36,7 +36,7 @@ The existing JSON routes, bearer header, response bounds, and OpenAPI schemas re
 
 ### 3. Tokenless UDS relies on owner-only filesystem access
 
-The initial UDS implementation creates a private parent directory (`0700`) and owner-only socket (`0600`), with ownership checks where the platform supports them. Tokenless operation is refused unless that boundary holds. A configured bearer token is still enforced and may provide defence in depth; the initial mode does not rely on shared sockets. Abstract sockets, unsupported platforms, and unsafe paths are rejected rather than silently falling back to TCP.
+The initial UDS implementation creates a private parent directory (`0700`) and owner-only socket (`0600`), with ownership checks where the platform supports them. Tokenless operation is refused unless that boundary holds. A configured bearer token is still enforced, and every client verifies the boundary before sending credentials so an impostor socket cannot receive a bearer token; the initial mode does not rely on shared sockets. Abstract sockets, unsupported platforms, and unsafe paths are rejected rather than silently falling back to TCP.
 
 **Alternatives considered:** requiring a token everywhere would be simpler but did not match the requested local tokenless mode; allowing shared tokenless sockets would make local users able to start, stop, and read engines.
 
@@ -54,7 +54,7 @@ Model commands add `--daemon-socket` and `SPINLOOP_DAEMON_SOCKET`; the flag over
 
 ### 6. Conservative socket lifecycle and singleton state
 
-Create the listener only after validation. Close it on every exit path with explicit unlink-on-close behaviour, stop accepting new requests before the final engine stop, and surface listener failures. Initially refuse any pre-existing socket path; automatic stale-socket deletion is deferred because it can destroy a live or unrelated endpoint. Enforce the existing one-daemon-per-state-directory policy so different socket paths cannot accidentally share logs, keys, or instance state.
+Create the listener only after validation. Close it on every exit path with explicit unlink-on-close behaviour, stop accepting new requests before the final engine stop, and surface listener failures. Initially refuse any pre-existing socket path; automatic stale-socket deletion is deferred because it can destroy a live or unrelated endpoint. Enforce the one-daemon-per-state-directory policy for UDS mode so different socket paths cannot accidentally share logs, keys, or instance state; TCP behaviour remains unchanged.
 
 **Alternatives considered:** blindly unlinking stale paths and allowing multiple sockets per state directory are unsafe without additional locking and ownership verification.
 
@@ -62,7 +62,7 @@ Create the listener only after validation. Close it on every exit path with expl
 
 - **Filesystem permissions are not a portable authentication mechanism** → use private directories, owner-only sockets, and ownership checks on supported Unix-like platforms; refuse unsupported tokenless configurations.
 - **A local proxy can forward remote requests** → UDS does not replace TLS or authentication at a proxy; remote alias clients must still use the existing TLS/bearer boundary.
-- **A logical `localhost` URL is not proof of a private socket** → clients apply the same owner-only check before tokenless UDS transport.
+- **A logical `localhost` URL is not proof of a private socket** → clients apply the same owner-only check before any UDS transport, including bearer-authenticated requests.
 - **Socket paths can be too long or unsupported** → validate paths and return actionable platform errors instead of falling back.
 - **Crashes can leave stale sockets** → refuse pre-existing paths initially and document safe operator recovery; normal shutdown removes only the daemon's own socket.
 - **Multiple daemons could share state** → enforce the state-directory singleton policy before serving UDS.

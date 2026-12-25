@@ -40,16 +40,27 @@ func (v *modelInstanceIDValue) String() string {
 
 func (v *modelInstanceIDValue) Type() string { return "string" }
 
+func modelClientForCommand(c *cobra.Command, file, envName string) (modelclient.Client, error) {
+	baseURL, token, err := modelClientConfig(c, file, envName)
+	if err != nil {
+		return modelclient.Client{}, err
+	}
+	socket, err := modelDaemonSocket(c)
+	if err != nil {
+		return modelclient.Client{}, err
+	}
+	return modelclient.Client{BaseURL: baseURL, Socket: socket, Token: token}, nil
+}
+
 func runModelServe(c *cobra.Command, opts modelServeOptions) error {
 	request, err := modelStartRequest(opts)
 	if err != nil {
 		return err
 	}
-	baseURL, token, err := modelClientConfig(c, opts.apiTokenFile, opts.tokenEnv)
+	client, err := modelClientForCommand(c, opts.apiTokenFile, opts.tokenEnv)
 	if err != nil {
 		return err
 	}
-	client := modelclient.Client{BaseURL: baseURL, Token: token}
 	fmt.Fprintln(c.ErrOrStderr(), "starting model instance")
 	data, err := client.Start(c.Context(), request)
 	if err != nil {
@@ -70,11 +81,10 @@ func runModelStop(c *cobra.Command, opts modelStopOptions) error {
 	if !confirmed {
 		return nil
 	}
-	baseURL, token, err := modelClientConfig(c, opts.apiTokenFile, opts.tokenEnv)
+	client, err := modelClientForCommand(c, opts.apiTokenFile, opts.tokenEnv)
 	if err != nil {
 		return err
 	}
-	client := modelclient.Client{BaseURL: baseURL, Token: token}
 	if opts.all {
 		fmt.Fprintln(c.ErrOrStderr(), "stopping all model instances")
 	} else {
@@ -147,11 +157,10 @@ func runModelStatus(c *cobra.Command, opts modelStatusOptions) error {
 	if c.Flags().Changed("instance-id") && instanceID == "" {
 		return fmt.Errorf("instance ID must not be blank")
 	}
-	baseURL, token, err := modelClientConfig(c, opts.apiTokenFile, opts.tokenEnv)
+	client, err := modelClientForCommand(c, opts.apiTokenFile, opts.tokenEnv)
 	if err != nil {
 		return err
 	}
-	client := modelclient.Client{BaseURL: baseURL, Token: token}
 	if instanceID == "" {
 		fmt.Fprintln(c.ErrOrStderr(), "reading model instances")
 	} else {
@@ -165,11 +174,10 @@ func runModelStatus(c *cobra.Command, opts modelStatusOptions) error {
 }
 
 func runModelLs(c *cobra.Command, opts modelLsOptions) error {
-	baseURL, token, err := modelClientConfig(c, opts.apiTokenFile, opts.tokenEnv)
+	client, err := modelClientForCommand(c, opts.apiTokenFile, opts.tokenEnv)
 	if err != nil {
 		return err
 	}
-	client := modelclient.Client{BaseURL: baseURL, Token: token}
 	fmt.Fprintln(c.ErrOrStderr(), "listing daemon model aliases")
 	data, err := client.ListAliases(c.Context())
 	if err != nil {

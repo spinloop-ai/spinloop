@@ -18,11 +18,11 @@
 - **THEN** the existing `--api-addr` and `--loopback` behaviour is unchanged
 
 ### Requirement: Default Unix socket path
-A bare `--api-socket` SHALL use `<resolved-config-dir>/daemon/api.sock`, honouring `SPINLOOP_CONFIG_DIR` and `XDG_CONFIG_HOME`. An explicitly empty `--api-socket=` value SHALL be rejected rather than treated as the default.
+A bare `--api-socket` SHALL use `<resolved-config-dir>/daemon/spinloop.sock`, honouring `SPINLOOP_CONFIG_DIR` and `XDG_CONFIG_HOME`. An explicitly empty `--api-socket=` value SHALL be rejected rather than treated as the default.
 
 #### Scenario: Bare flag uses the default path
 - **WHEN** a daemon is started with bare `--api-socket` and no path
-- **THEN** it listens at `<resolved-config-dir>/daemon/api.sock`
+- **THEN** it listens at `<resolved-config-dir>/daemon/spinloop.sock`
 
 #### Scenario: Config directory overrides the default
 - **WHEN** `SPINLOOP_CONFIG_DIR` or `XDG_CONFIG_HOME` changes the resolved config directory

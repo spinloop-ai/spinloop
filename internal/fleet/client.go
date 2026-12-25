@@ -4,16 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spinloop-ai/spinloop/internal/daemon"
+	"github.com/spinloop-ai/spinloop/internal/daemontransport"
 	"github.com/spinloop-ai/spinloop/internal/inference"
 	"github.com/spinloop-ai/spinloop/internal/metrics"
 )
@@ -27,16 +30,34 @@ var RequestTimeout = 5 * time.Second
 // what a caller wants of a node is the Node interface below.
 type Client struct {
 	BaseURL string
+	Socket  string
 	Token   string
 	// HTTP is the client used for calls; nil means one with RequestTimeout.
 	HTTP *http.Client
 }
 
-func (c *Client) httpClient() *http.Client {
+// configError identifies a node configuration or transport-support failure,
+// distinct from a daemon that simply cannot be reached.
+type configError struct{ err error }
+
+func (e *configError) Error() string { return e.err.Error() }
+func (e *configError) Unwrap() error { return e.err }
+
+func (c *Client) httpClient() (*http.Client, error) {
 	if c.HTTP != nil {
-		return c.HTTP
+		return c.HTTP, nil
 	}
-	return &http.Client{Timeout: RequestTimeout}
+	if c.Socket != "" {
+		client, err := daemontransport.NewUnixClient(c.Socket, RequestTimeout)
+		if err != nil {
+			return nil, err
+		}
+		// Fleet clients historically follow redirects; retain that behaviour
+		// rather than inheriting the model client's stricter policy.
+		client.CheckRedirect = nil
+		return client, nil
+	}
+	return &http.Client{Timeout: RequestTimeout}, nil
 }
 
 // do performs one API call, decoding a JSON reply into out when given.
@@ -49,7 +70,17 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		}
 		payload = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, payload)
+	baseURL := c.BaseURL
+	if c.Socket != "" {
+		if baseURL != "" && baseURL != daemontransport.LogicalBaseURL {
+			return &configError{fmt.Errorf("node socket and daemon URL are mutually exclusive")}
+		}
+		if c.HTTP != nil {
+			return &configError{fmt.Errorf("node socket and custom HTTP client are mutually exclusive")}
+		}
+		baseURL = daemontransport.LogicalBaseURL
+	}
+	req, err := http.NewRequestWithContext(ctx, method, baseURL+path, payload)
 	if err != nil {
 		return err
 	}
@@ -59,7 +90,20 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.httpClient().Do(req)
+	httpClient, err := c.httpClient()
+	if err != nil {
+		if c.Socket != "" {
+			if errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return &configError{err}
+		}
+		return err
+	}
+	if c.Socket != "" {
+		defer httpClient.CloseIdleConnections()
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
 	}

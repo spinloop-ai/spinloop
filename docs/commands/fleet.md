@@ -100,6 +100,8 @@ nodes:
     tokenEnv: GPU_BOX_TOKEN   # the *name* of the variable, never the token
 ```
 
+For a local daemon, `apiSocket: ./api.sock` selects a filesystem Unix socket for control calls instead of TCP. Relative paths resolve beside the fleet file; `host` remains required for inference routing; `port` remains the optional TCP control API port, and UDS clients verify an owner-only socket and parent directory.
+
 The file is found the way a `Spinloop` is: `./fleet.yaml` in the working
 directory, `--fleet <path>`, or `SPINLOOP_FLEET` where the flag is absent.
 The full format reference — every field, a

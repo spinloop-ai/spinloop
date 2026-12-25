@@ -9,6 +9,7 @@ import (
 
 	"github.com/spinloop-ai/spinloop/internal/cloud"
 	"github.com/spinloop-ai/spinloop/internal/daemon"
+	"github.com/spinloop-ai/spinloop/internal/daemontransport"
 	"github.com/spinloop-ai/spinloop/internal/inference"
 	"github.com/spinloop-ai/spinloop/internal/metrics"
 )
@@ -335,9 +336,21 @@ func (c *Config) NewNode(ctx context.Context, entry NodeConfig) (Node, error) {
 	if err != nil {
 		return nil, err
 	}
+	client := &Client{BaseURL: entry.BaseURL(), Token: token}
+	if entry.hasAPISocket() {
+		socket := ""
+		if entry.APISocket != nil {
+			socket = *entry.APISocket
+		}
+		if err := daemon.ValidateSocketPath(socket); err != nil {
+			return nil, fmt.Errorf("node %q: %w", entry.Name, err)
+		}
+		client.Socket = socket
+		client.BaseURL = daemontransport.LogicalBaseURL
+	}
 	return &daemonNode{
 		name:   entry.Name,
-		client: &Client{BaseURL: entry.BaseURL(), Token: token},
+		client: client,
 	}, nil
 }
 
@@ -403,6 +416,10 @@ func (r NodeResult) Detail() string {
 func classify(err error) Outcome {
 	if err == nil {
 		return OutcomeOK
+	}
+	var ce *configError
+	if errors.As(err, &ce) {
+		return OutcomeConfigError
 	}
 	var he *httpError
 	if errors.As(err, &he) {

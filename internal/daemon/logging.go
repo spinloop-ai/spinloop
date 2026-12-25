@@ -159,7 +159,7 @@ func summarize(logger *slog.Logger, next http.Handler) http.Handler {
 			// Host and port as the connection reports them. Behind a proxy
 			// this is the proxy: spinloop does not trust X-Forwarded-For, since
 			// the API is meant to be reached directly.
-			slog.String("remote", r.RemoteAddr),
+			slog.String("remote", requestRemote(r)),
 		)
 	})
 }

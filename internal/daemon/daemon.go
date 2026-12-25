@@ -17,8 +17,9 @@ import (
 )
 
 // StateDir is where a daemon's own state lives: per-instance logs, keys, and
-// legacy internal config helpers. One daemon per machine is the working
-// assumption (a second one fails to bind the API port), so the directory is unkeyed.
+// legacy internal config helpers. UDS mode enforces one daemon per state
+// directory; TCP retains its existing listener-based behaviour, so the
+// directory remains unkeyed.
 func StateDir() (string, error) {
 	home, err := config.Dir()
 	if err != nil {

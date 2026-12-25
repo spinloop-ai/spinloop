@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -306,6 +307,7 @@ func (d *Daemon) stopAll(explicit bool) ([]StatusResponse, error) {
 	d.instanceMu.RUnlock()
 	sort.Slice(items, func(i, j int) bool { return items[i].id < items[j].id })
 	out := make([]StatusResponse, 0, len(items))
+	var stopErrors []error
 	for _, inst := range items {
 		var err error
 		if explicit {
@@ -314,13 +316,16 @@ func (d *Daemon) stopAll(explicit bool) ([]StatusResponse, error) {
 			err = inst.daemon.Sup.Stop()
 		}
 		if err != nil {
-			return nil, err
+			// A failure on one engine must not leave the others running during
+			// shutdown or an explicit stop-all. Return all failures together.
+			stopErrors = append(stopErrors, fmt.Errorf("stopping instance %s: %w", inst.id, err))
+			continue
 		}
 		status := inst.daemon.Status()
 		status.InstanceID = inst.id
 		out = append(out, status)
 	}
-	return out, nil
+	return out, errors.Join(stopErrors...)
 }
 
 // AnyRunning reports whether any instance on the node is running. Fleet and

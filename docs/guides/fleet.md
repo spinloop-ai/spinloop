@@ -51,7 +51,8 @@ that works one fleet all day.
 
 The daemon's port is not the engine's: a node's `host` and `port` name its
 *daemon*, and the daemon reports where its *engine* answers, so most nodes
-need nothing more.
+need nothing more. A local node may instead declare `apiSocket` for its control
+API; the socket is machine-local and does not change inference routing.
 
 ## Try it without any hardware
 

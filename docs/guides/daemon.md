@@ -14,6 +14,17 @@ on request. A fleet is daemons, named.
 ```sh
 spinloop daemon                      # listens on :4242, binds all interfaces
 spinloop daemon --loopback           # 127.0.0.1:4242; needs no token
+spinloop daemon --api-socket         # default <resolved-config-dir>/daemon/spinloop.sock
+spinloop daemon --api-socket <path>  # explicit filesystem socket
+```
+
+A bare `--api-socket` honours `SPINLOOP_CONFIG_DIR` and `XDG_CONFIG_HOME`.
+UDS clients require an owner-only socket and parent directory; tokenless access relies on that boundary, and a configured
+bearer token is still enforced. UDS is local transport, not TLS, and does not
+replace the remote alias TLS and authentication rules at a proxy.
+
+```sh
+curl --unix-socket "$HOME/.config/spinloop/daemon/spinloop.sock" http://localhost/v1/engines
 ```
 
 The daemon stays in the foreground itself — background it with tmux, systemd,

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/spinloop-ai/spinloop/internal/daemon"
+	"github.com/spinloop-ai/spinloop/internal/daemontransport"
 )
 
 const (
@@ -29,6 +30,7 @@ const (
 // the Authorization header; HTTP is optional and primarily a test seam.
 type Client struct {
 	BaseURL string
+	Socket  string
 	Token   string
 	HTTP    *http.Client
 	Timeout time.Duration
@@ -99,9 +101,20 @@ func (c *Client) ListAliases(ctx context.Context) ([]byte, error) {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any) ([]byte, error) {
-	baseURL, err := validateBaseURL(c.BaseURL)
-	if err != nil {
-		return nil, err
+	baseURL := daemontransport.LogicalBaseURL
+	if c.Socket != "" {
+		if c.BaseURL != "" && c.BaseURL != daemontransport.LogicalBaseURL {
+			return nil, fmt.Errorf("daemon socket and daemon URL are mutually exclusive")
+		}
+		if c.HTTP != nil {
+			return nil, fmt.Errorf("daemon socket and custom HTTP client are mutually exclusive")
+		}
+	} else {
+		var err error
+		baseURL, err = validateBaseURL(c.BaseURL)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var payload io.Reader
 	if body != nil {
@@ -122,7 +135,14 @@ func (c *Client) do(ctx context.Context, method, path string, body any) ([]byte,
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	resp, err := c.httpClient().Do(req)
+	httpClient, err := c.httpClient()
+	if err != nil {
+		return nil, err
+	}
+	if c.Socket != "" {
+		defer httpClient.CloseIdleConnections()
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("daemon request failed: %w", err)
 	}
@@ -143,20 +163,31 @@ func (c *Client) do(ctx context.Context, method, path string, body any) ([]byte,
 	return data, nil
 }
 
-func (c *Client) httpClient() *http.Client {
-	client := http.Client{Timeout: DefaultTimeout}
+func (c *Client) httpClient() (*http.Client, error) {
+	timeout := c.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
 	if c.HTTP != nil {
-		client = *c.HTTP
+		client := *c.HTTP
+		if c.Timeout > 0 {
+			client.Timeout = c.Timeout
+		} else if client.Timeout == 0 {
+			client.Timeout = DefaultTimeout
+		}
+		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		return &client, nil
 	}
-	if c.Timeout > 0 {
-		client.Timeout = c.Timeout
-	} else if client.Timeout == 0 {
-		client.Timeout = DefaultTimeout
+	if c.Socket != "" {
+		return daemontransport.NewUnixClient(c.Socket, timeout)
 	}
+	client := http.Client{Timeout: timeout}
 	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-	return &client
+	return &client, nil
 }
 
 func validateBaseURL(raw string) (string, error) {

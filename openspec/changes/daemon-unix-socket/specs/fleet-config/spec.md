@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Fleet node control socket configuration
-A `kind: daemon` node SHALL be able to declare `apiSocket` as its control API transport. The field SHALL identify a filesystem socket on the client machine; a relative path SHALL resolve beside the fleet file. It SHALL NOT replace the node's `host` or `port`, which remain required for inference routing, and an explicitly empty value SHALL be a configuration error.
+A `kind: daemon` node SHALL be able to declare `apiSocket` as its control API transport. The field SHALL identify a filesystem socket on the client machine; a relative path SHALL resolve beside the fleet file. It SHALL NOT replace the node's `host`, which remains required for inference routing; `port` remains the TCP control API port and is not used for inference routing. An explicitly empty value SHALL be a configuration error.
 
 #### Scenario: Relative socket path resolves beside fleet file
 - **WHEN** a daemon node declares a relative `apiSocket` path

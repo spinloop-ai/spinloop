@@ -203,7 +203,7 @@ func validAliasStartRequest(r *http.Request) bool {
 // TLS for every non-loopback alias request. Other control routes retain the
 // multi-engine base's transport behaviour.
 func requestTransportSecure(r *http.Request) bool {
-	return r.TLS != nil || requestLoopback(r)
+	return r.TLS != nil || requestLocal(r)
 }
 
 // aliasTransportSecure is retained for the alias handlers' defence in depth.
@@ -220,7 +220,7 @@ func aliasAuthenticated(token string, next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if (r.URL.Path == "/v1/aliases" || strings.HasPrefix(r.URL.Path, "/v1/aliases/")) && !requestLoopback(r) {
+		if (r.URL.Path == "/v1/aliases" || strings.HasPrefix(r.URL.Path, "/v1/aliases/")) && !requestLocal(r) {
 			writeError(w, http.StatusUnauthorized, fmt.Errorf("missing or invalid bearer token"))
 			return
 		}
@@ -229,6 +229,9 @@ func aliasAuthenticated(token string, next http.Handler) http.Handler {
 }
 
 func requestLoopback(r *http.Request) bool {
+	if requestFromUnix(r) {
+		return false
+	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr

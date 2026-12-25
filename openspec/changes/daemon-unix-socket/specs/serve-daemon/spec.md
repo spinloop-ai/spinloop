@@ -36,11 +36,11 @@ UDS mode SHALL fail explicitly on platforms that cannot provide the requested fi
 - **THEN** startup fails with an actionable state-ownership error rather than allowing unsafe shared state
 
 ### Requirement: Default socket path and state directory
-When a bare `--api-socket` selects the default path, the daemon SHALL use `<daemon-state-dir>/api.sock` within the existing daemon state directory and apply the same owner-only permission and singleton-state rules as an explicit socket path.
+When a bare `--api-socket` selects the default path, the daemon SHALL use `<daemon-state-dir>/spinloop.sock` within the existing daemon state directory and apply the same owner-only permission and singleton-state rules as an explicit socket path.
 
 #### Scenario: Default socket uses daemon state directory
 - **WHEN** a daemon starts with bare `--api-socket`
-- **THEN** the socket is created at `<daemon-state-dir>/api.sock` with the required permissions
+- **THEN** the socket is created at `<daemon-state-dir>/spinloop.sock` with the required permissions
 
 #### Scenario: Explicit path does not rekey state
 - **WHEN** a daemon starts with an explicit `--api-socket <path>`

@@ -58,15 +58,22 @@ spinloop model ls
 
 Credentials, source contents, serve arguments, and credential-bearing URLs are never included. If any alias cannot be resolved, the daemon returns a sanitised error rather than a partial list.
 
-## Daemon URL and authentication
+## Daemon endpoint and authentication
 
-Every model command resolves its daemon URL in this order:
+Model commands accept one endpoint setting: `--daemon <endpoint>` or `SPINLOOP_DAEMON_URL`. The flag overrides the environment, followed by the default `http://127.0.0.1:4242`.
 
-1. `--daemon <url>`
-2. `SPINLOOP_DAEMON_URL`
-3. `http://127.0.0.1:4242`
+- **TCP:** use an absolute HTTP(S) URL.
+- **Unix domain socket:** use `unix://<path>` or `unix:<path>`. For an absolute path, use `unix:///absolute/path` or `unix:/absolute/path`; relative paths are also accepted.
 
-The URL must be absolute HTTP(S), without userinfo, query, or fragment. Non-loopback calls require HTTPS and an explicitly selected bearer token; loopback HTTP may be tokenless.
+For example:
+
+```sh
+spinloop model status --daemon "unix://$HOME/.config/spinloop/daemon/spinloop.sock"
+# Equivalent opaque form:
+spinloop model status --daemon "unix:$HOME/.config/spinloop/daemon/spinloop.sock"
+```
+
+A TCP URL must not contain userinfo, query, or fragment. Non-loopback calls require HTTPS and an explicitly selected bearer token; loopback HTTP may be tokenless. UDS clients verify an owner-only socket and parent directory; tokenless access relies on that filesystem boundary. The original `--daemon-socket` and `SPINLOOP_DAEMON_SOCKET` settings remain accepted for compatibility but are hidden from help; they cannot be combined with a daemon URL.
 
 Select a daemon token with exactly one of:
 
