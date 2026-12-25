@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/spinloop-ai/spinloop/internal/inference"
 )
 
 func multiEngineTestDaemon(t *testing.T) *Daemon {
@@ -201,6 +203,15 @@ func TestStopAllAcknowledgesCrashedInstance(t *testing.T) {
 		}
 	}
 	t.Fatalf("instance list did not report %s as stopped: %v", id, list)
+}
+
+func TestConfigKeyWithArgvDistinguishesResolvedCommands(t *testing.T) {
+	dc := inference.DeployConfig{Runner: "llamacpp", ModelID: "model.gguf"}
+	first := configKeyWithArgv(dc, []string{"llama-server", "--hf-repo", "org/one", "--hf-file", "model.gguf"})
+	second := configKeyWithArgv(dc, []string{"llama-server", "--hf-repo", "org/two", "--hf-file", "model.gguf"})
+	if first == second {
+		t.Fatal("different resolved argv produced the same instance key")
+	}
 }
 
 func TestRetiredRoutes(t *testing.T) {

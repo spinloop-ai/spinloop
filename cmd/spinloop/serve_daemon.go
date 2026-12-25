@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -30,6 +31,8 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/inference"
 	"github.com/spinloop-ai/spinloop/internal/metrics"
 	"github.com/spinloop-ai/spinloop/internal/opencode"
+	"github.com/spinloop-ai/spinloop/internal/resolver"
+	"github.com/spinloop-ai/spinloop/internal/serveargv"
 	"github.com/spinloop-ai/spinloop/internal/spinloop"
 )
 
@@ -215,6 +218,22 @@ func runDaemonCommand(args []string, apiAddr, apiToken, apiTokenFile, logLevel, 
 			return nil, err
 		}
 		argv, err := argvFromDeployConfig(engine, *dc)
+		if err != nil {
+			return nil, err
+		}
+		return withMetricsArgs(argv, engine), nil
+	}
+	d.BuildAliasArgv = func(snapshot resolver.Snapshot) ([]string, error) {
+		engine, err := engineFor(snapshot.Selection.Provider)
+		if err != nil {
+			return nil, err
+		}
+		argv, err := buildServeArgvWithOptions(io.Discard, engine, snapshot.Selection, snapshot.Source, serveargv.Options{
+			Params:          snapshot.ResolvedParams,
+			Preset:          snapshot.Preset,
+			PresetPath:      snapshot.PresetPath,
+			DropCredentials: true,
+		})
 		if err != nil {
 			return nil, err
 		}

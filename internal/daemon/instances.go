@@ -117,6 +117,19 @@ func configKey(dc inference.DeployConfig) string {
 	return string(data)
 }
 
+// configKeyWithArgv keeps alias instances distinct when two resolved
+// Spinloops have the same lossy deploy-config summary but different commands.
+func configKeyWithArgv(dc inference.DeployConfig, argv []string) string {
+	data, err := json.Marshal(struct {
+		Config inference.DeployConfig `json:"config"`
+		Argv   []string               `json:"argv"`
+	}{Config: dc, Argv: argv})
+	if err != nil {
+		return fmt.Sprintf("%+v %+v", dc, argv)
+	}
+	return string(data)
+}
+
 func (d *Daemon) instanceDir(id string) string {
 	if d.Dir == "" {
 		return filepath.Join(os.TempDir(), "spinloop-daemon", id)
@@ -175,6 +188,13 @@ func (d *Daemon) allocateInstanceLocked() (string, *Daemon, error) {
 // Equivalent running starts are idempotent; different configs create independent
 // instances. No stored config or key is consulted.
 func (d *Daemon) StartInstance(req StartRequest) (StatusResponse, error) {
+	return d.startInstance(req, nil)
+}
+
+// startInstance accepts argv built from a resolved alias snapshot. A nil argv
+// retains the ordinary deploy-config path used by the HTTP API.
+func (d *Daemon) startInstance(req StartRequest, argv []string) (StatusResponse, error) {
+	prebuiltArgv := argv != nil
 	// Stops use the same lock. Holding it from before validation through the
 	// supervisor start means a stop arriving during allocation waits for the
 	// instance to exist, then stops it instead of returning a no-op.
@@ -188,14 +208,17 @@ func (d *Daemon) StartInstance(req StartRequest) (StatusResponse, error) {
 			return StatusResponse{}, err
 		}
 	}
-	if d.BuildArgv == nil {
-		return StatusResponse{}, fmt.Errorf("deploy config cannot be built: no engine command builder is configured")
-	}
-	// Build argv before allocating an ID, log, key file, or supervisor. The CLI
-	// builder is pure; observation targets are attached to the child afterwards.
-	argv, err := d.BuildArgv(&req.DeployConfig)
-	if err != nil {
-		return StatusResponse{}, err
+	if argv == nil {
+		if d.BuildArgv == nil {
+			return StatusResponse{}, fmt.Errorf("deploy config cannot be built: no engine command builder is configured")
+		}
+		// Build argv before allocating an ID, log, key file, or supervisor. The CLI
+		// builder is pure; observation targets are attached to the child afterwards.
+		var err error
+		argv, err = d.BuildArgv(&req.DeployConfig)
+		if err != nil {
+			return StatusResponse{}, err
+		}
 	}
 	if req.EngineAPIKey != "" {
 		if d.EngineKeyArgs == nil {
@@ -207,8 +230,14 @@ func (d *Daemon) StartInstance(req StartRequest) (StatusResponse, error) {
 	}
 
 	// Credentials are part of coalescing identity: the same model with a
-	// different key must not silently reuse the first instance's gate.
-	key := configKey(req.DeployConfig) + "\x00" + req.EngineAPIKey
+	// different key must not silently reuse the first instance's gate. Alias
+	// starts also include their resolved argv, since DeployConfig alone cannot
+	// represent every model-source flag.
+	key := configKey(req.DeployConfig)
+	if prebuiltArgv {
+		key = configKeyWithArgv(req.DeployConfig, argv)
+	}
+	key += "\x00" + req.EngineAPIKey
 	d.ensureInstances()
 	d.instanceMu.RLock()
 	for _, inst := range d.instances {

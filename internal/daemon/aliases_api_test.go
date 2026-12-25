@@ -235,6 +235,34 @@ func TestAliasRoutesRejectUnknownMalformedAndFailedResolutionWithoutAllocation(t
 	}
 }
 
+func TestAliasStartUsesSnapshotArgvBuilder(t *testing.T) {
+	d := multiEngineTestDaemon(t)
+	d.ResolveAlias = func(name string) (resolver.Snapshot, error) {
+		return aliasSnapshot(name), nil
+	}
+	engine := stubEngine(t, `trap 'exit 0' TERM
+while true; do sleep 0.05; done`)
+	d.BuildArgv = func(*inference.DeployConfig) ([]string, error) {
+		return nil, fmt.Errorf("deploy config builder must not rebuild an alias")
+	}
+	var got resolver.Snapshot
+	d.BuildAliasArgv = func(snapshot resolver.Snapshot) ([]string, error) {
+		got = snapshot
+		return []string{engine}, nil
+	}
+	srv := httptest.NewServer(d.Handler("sekrit"))
+	defer srv.Close()
+	defer func() { _, _ = d.StopAll() }()
+
+	code, _, raw := aliasRouteRequest(t, srv, http.MethodPost, "/v1/aliases/friendly/start", "sekrit", "")
+	if code != http.StatusOK {
+		t.Fatalf("alias start = %d %s", code, raw)
+	}
+	if got.Alias != "friendly" {
+		t.Errorf("snapshot alias = %q, want friendly", got.Alias)
+	}
+}
+
 func TestAliasStartRouteReturnsAllowListedInitialStatus(t *testing.T) {
 	d := multiEngineTestDaemon(t)
 	d.ResolveAlias = func(name string) (resolver.Snapshot, error) {

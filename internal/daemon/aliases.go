@@ -176,10 +176,22 @@ func (d *Daemon) handleAliasStart(w http.ResponseWriter, r *http.Request) {
 		writeAliasResolutionError(w, name, err)
 		return
 	}
-	status, err := d.StartInstance(StartRequest{
+	var argv []string
+	if d.BuildAliasArgv != nil {
+		var err error
+		argv, err = d.BuildAliasArgv(snapshot)
+		if err == nil && len(argv) == 0 {
+			err = fmt.Errorf("alias command builder returned no command")
+		}
+		if err != nil {
+			writeAliasStartError(w, d, err)
+			return
+		}
+	}
+	status, err := d.startInstance(StartRequest{
 		DeployConfig: snapshot.DeployConfig,
 		EngineAPIKey: snapshot.EngineAPIKey,
-	})
+	}, argv)
 	if err != nil {
 		writeAliasStartError(w, d, err)
 		return

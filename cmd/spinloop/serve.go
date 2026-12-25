@@ -21,8 +21,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spinloop-ai/spinloop/internal/contextsize"
 	"github.com/spinloop-ai/spinloop/internal/daemon"
-	"github.com/spinloop-ai/spinloop/internal/envref"
 	"github.com/spinloop-ai/spinloop/internal/preset"
+	"github.com/spinloop-ai/spinloop/internal/serveargv"
 	"github.com/spinloop-ai/spinloop/internal/spinloop"
 	"github.com/spinloop-ai/spinloop/internal/spinloopsrc"
 	"golang.org/x/term"
@@ -378,70 +378,23 @@ func runServe(args []string, dryRun bool, logLevel string) error {
 
 // buildServeArgv turns a Spinloop into the engine command, from its PRESET
 // section when it names one and from the Spinloop's own instructions otherwise,
-// narrating which source it used to w. The Spinloop's PARAMs ride along either
-// way, standing over the preset and under its typed instructions. It is
-// `spinloop serve`'s alone: the daemon reads no Spinloop, so nothing else
-// builds a command this way.
+// narrating which source it used to w. The shared implementation is also used
+// by daemon alias starts with an already resolved snapshot.
 func buildServeArgv(w io.Writer, engine serveEngine, sel spinloop.Selection, spinloopPath string) ([]string, error) {
-	// Anything the Spinloop states overrides its PARAMs, which override the
-	// preset's own values.
-	params, err := engine.params(sel)
-	if err != nil {
-		return nil, err
-	}
-	selParams, err := selectionParams(sel)
-	if err != nil {
-		return nil, err
-	}
+	return buildServeArgvWithOptions(w, engine, sel, spinloopPath, serveargv.Options{Fetch: spinloopsrc.Fetch})
+}
 
-	if sel.Preset != "" {
-		presetPath, err := resolvePresetPath(sel.Preset, spinloopPath)
-		if err != nil {
-			return nil, err
-		}
-		data, err := spinloopsrc.Fetch(presetPath)
-		if err != nil {
-			return nil, fmt.Errorf("reading preset %s: %w", presetPath, err)
-		}
-		pre, err := preset.Parse(data)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", presetPath, err)
-		}
-		// The preset's sections are named by the friendly ALIAS, not the
-		// provider-native MODEL, so that is what selects one.
-		sec, err := pre.Select(sel.Alias)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", presetPath, err)
-		}
-		// The engine's defaults sit under the preset's own globals, so a
-		// preset can switch one off.
-		pre.Global = append(append([]preset.Param{}, engine.defaults...), pre.Global...)
-		argv := pre.CommandIn(engine.dialect, engine.binary(), subcommandFor(engine, sel), sec, selParams, params)
-		fmt.Fprintf(w, "Using preset %s (model %s)\n\n", presetPath, sec.Name)
-		return argv, nil
-	}
-
-	model := sel.Model
-	if model == "" {
-		// For an engine that takes its model as a flag, a PARAM naming the
-		// model serves in place of a MODEL.
-		model, _ = paramModel(engine, selParams)
-	}
-	if engine.needsModel && model == "" {
-		if len(engine.modelFlags) == 0 {
-			return nil, fmt.Errorf("serve needs a PRESET or a MODEL: %s takes its model positionally, where a PARAM cannot stand in", sel.Provider)
-		}
-		return nil, fmt.Errorf("serve needs a PRESET, a MODEL (an HF repo like org/model:quant, or a path to a .gguf), or a PARAM naming the model")
-	}
-	argv := assembleEngineArgv(engine, subcommandFor(engine, sel), engine.dialect.Merge(selParams, params), nil)
-	if model != "" {
-		fmt.Fprintf(w, "Serving %s from %s\n\n", model, spinloopPath)
-	} else {
-		// An engine that needs no model to start (oMLX serves a whole
-		// directory) has nothing to name but itself.
-		fmt.Fprintf(w, "Starting %s from %s\n\n", sel.Provider, spinloopPath)
-	}
-	return argv, nil
+func buildServeArgvWithOptions(w io.Writer, engine serveEngine, sel spinloop.Selection, spinloopPath string, options serveargv.Options) ([]string, error) {
+	return serveargv.Build(w, serveargv.Engine{
+		Binary:     engine.binary,
+		Subcommand: engine.subcommand,
+		Dialect:    engine.dialect,
+		Params:     engine.params,
+		NeedsModel: engine.needsModel,
+		ModelFlags: engine.modelFlags,
+		Positional: engine.positional,
+		Defaults:   engine.defaults,
+	}, sel, spinloopPath, options)
 }
 
 // selectionParams converts the Spinloop's PARAM instructions into the preset
@@ -452,15 +405,7 @@ func buildServeArgv(w io.Writer, engine serveEngine, sel spinloop.Selection, spi
 // so resolution happens exactly where a value is about to reach an engine and
 // a failure can name the PARAM it came from.
 func selectionParams(sel spinloop.Selection) ([]preset.Param, error) {
-	var params []preset.Param
-	for _, p := range sel.Params {
-		value, err := envref.Expand(p.Value)
-		if err != nil {
-			return nil, fmt.Errorf("PARAM %s: %w", p.Key, err)
-		}
-		params = append(params, preset.Param{Key: p.Key, Value: value})
-	}
-	return params, nil
+	return serveargv.SelectionParams(sel, nil)
 }
 
 // paramModel returns the model a PARAM layer names for this engine, if any:
@@ -469,28 +414,14 @@ func selectionParams(sel spinloop.Selection) ([]preset.Param, error) {
 // model is positional have no model flags and so never find one. The deploy
 // path shares it, reading the same PARAMs in the same runner's dialect.
 func paramModel(engine serveEngine, params []preset.Param) (string, bool) {
-	var model string
-	found := false
-	for _, p := range params {
-		key := engine.dialect.CanonicalKey(p.Key)
-		for _, flag := range engine.modelFlags {
-			if key == flag && p.Value != "" {
-				model, found = p.Value, true
-			}
-		}
-	}
-	return model, found
+	return serveargv.ParamModel(engine.dialect, engine.modelFlags, params)
 }
 
 // subcommandFor returns the engine's subcommand with the positional model riding
 // along right after it (before any flags). It copies the engine's own subcommand
 // before appending, so a positional never aliases that slice.
 func subcommandFor(engine serveEngine, sel spinloop.Selection) []string {
-	sub := append([]string{}, engine.subcommand...)
-	if engine.positional != nil {
-		sub = append(sub, engine.positional(sel)...)
-	}
-	return sub
+	return serveargv.Subcommand(serveargv.Engine{Subcommand: engine.subcommand, Positional: engine.positional}, sel)
 }
 
 // assembleEngineArgv is the one place that turns an engine and its params into a
@@ -500,10 +431,7 @@ func subcommandFor(engine serveEngine, sel spinloop.Selection) []string {
 // The preset-less `serve` path and the daemon's deploy-config path both draw from
 // here, and the preset path uses subcommandFor for its subcommand.
 func assembleEngineArgv(engine serveEngine, subcommand []string, params []preset.Param, trailing []string) []string {
-	argv := append([]string{engine.binary()}, subcommand...)
-	argv = append(argv, engine.dialect.Flags(engine.defaults, params)...)
-	argv = append(argv, trailing...)
-	return argv
+	return serveargv.Assemble(serveargv.Engine{Binary: engine.binary, Dialect: engine.dialect, Defaults: engine.defaults}, subcommand, params, trailing)
 }
 
 // resolvePresetPath resolves a Spinloop's PRESET value against the Spinloop's
@@ -511,7 +439,7 @@ func assembleEngineArgv(engine serveEngine, subcommand []string, params []preset
 // or against its URL when the Spinloop was fetched from one, so a Spinloop and
 // its preset travel together either way.
 func resolvePresetPath(presetValue, spinloopPath string) (string, error) {
-	return spinloopsrc.Resolve(spinloopPath, presetValue)
+	return serveargv.ResolvePresetPath(presetValue, spinloopPath)
 }
 
 // parseParallel validates a Spinloop's PARALLEL value: a plain positive

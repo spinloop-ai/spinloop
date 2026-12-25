@@ -50,6 +50,17 @@ The daemon and CLI SHALL use the same Go Spinloop parsing, source/preset resolut
 - **WHEN** a Spinloop uses an existing instruction or environment-reference form
 - **THEN** the shared parser and resolver handle it with the established CLI behaviour
 
+### Requirement: Alias start reuses foreground command construction
+Alias start SHALL use the same argv builder as foreground `spinloop serve`, using the resolver's resolved params and parsed preset snapshot rather than a second source read or a lossy deploy-config round trip. Literal credential flags SHALL be removed from that argv and supplied through the daemon's existing key-file path.
+
+#### Scenario: Repo and file model flags survive
+- **WHEN** a Spinloop supplies `PARAM hf` and `PARAM hff`
+- **THEN** the launched argv contains both `--hf-repo` and `--hf-file`, not a standalone `--model` collapse
+
+#### Scenario: Alias credentials stay out of argv
+- **WHEN** the resolved Spinloop or preset contains an engine credential
+- **THEN** the credential is absent from argv and is handled only by the daemon's key-file mechanism
+
 ### Requirement: Remote alias access is preflighted and bounded
 Remote alias metadata/start access SHALL require TLS and authentication; other control API routes retain the `daemon-multi-engine` behaviour, with optional daemon TLS tracked in spinloop#368. Before network I/O, the daemon SHALL validate the alias, source references, and request shape; fetches SHALL have fixed timeouts and response-size limits. Diagnostics SHALL be sanitised and SHALL NOT include credentials, credential-bearing URLs, request bodies, or response bodies.
 
