@@ -19,8 +19,12 @@ import (
 // do not send a deploy config or an engine credential.
 const maxAliasStartRequestBytes = 4096
 
-// AliasStatusMissing marks a list entry whose alias could not be resolved.
-const AliasStatusMissing = "missing"
+const (
+	// AliasStatusOK marks a successfully resolved list entry.
+	AliasStatusOK = "ok"
+	// AliasStatusMissing marks a list entry whose alias could not be resolved.
+	AliasStatusMissing = "missing"
+)
 
 // AliasMetadataResponse is the allow-listed metadata reply for an alias. It
 // deliberately contains neither the resolver snapshot nor its environment,
@@ -34,12 +38,13 @@ type AliasMetadataResponse struct {
 	ContextSize int                 `json:"contextSize,omitempty"`
 }
 
-// AliasListEntry is one entry in GET /v1/aliases. Resolved entries carry the
-// same safe metadata as AliasMetadataResponse; failed resolutions carry only
-// Alias and Status=missing.
+// AliasListEntry is one entry in GET /v1/aliases. Every entry has a status:
+// AliasStatusOK for resolved aliases and AliasStatusMissing for failures.
+// Resolved entries also carry the same safe metadata as AliasMetadataResponse;
+// failed resolutions carry only Alias and Status=missing.
 type AliasListEntry struct {
 	Alias       string              `json:"alias"`
-	Status      string              `json:"status,omitempty"`
+	Status      string              `json:"status"`
 	SourceKind  resolver.SourceKind `json:"sourceKind,omitempty"`
 	Provider    string              `json:"provider,omitempty"`
 	Model       string              `json:"model,omitempty"`
@@ -99,6 +104,7 @@ func aliasListEntry(name string, snapshot resolver.Snapshot) AliasListEntry {
 	metadata := aliasMetadata(name, snapshot)
 	return AliasListEntry{
 		Alias:       metadata.Alias,
+		Status:      AliasStatusOK,
 		SourceKind:  metadata.SourceKind,
 		Provider:    metadata.Provider,
 		Model:       metadata.Model,

@@ -33,6 +33,9 @@ func TestAliasListRouteReturnsSortedSafeMetadata(t *testing.T) {
 	if first["alias"] != "alpha" || second["alias"] != "zeta" {
 		t.Errorf("alias order = %v, %v", first["alias"], second["alias"])
 	}
+	if first["status"] != AliasStatusOK || second["status"] != AliasStatusOK {
+		t.Errorf("resolved alias statuses = %v, %v", first["status"], second["status"])
+	}
 	for _, secret := range []string{"canary-source", "canary-preset", "canary-environment", "canary-serve-arg"} {
 		if strings.Contains(raw, secret) {
 			t.Errorf("alias list disclosed %q: %s", secret, raw)
@@ -100,8 +103,8 @@ func TestAliasListRouteMarksFailedAliasesMissing(t *testing.T) {
 	if missing["status"] != AliasStatusMissing || len(missing) != 2 {
 		t.Errorf("missing alias entry = %v, want only alias and status", missing)
 	}
-	if first["status"] != nil || last["status"] != nil {
-		t.Errorf("resolved aliases unexpectedly have a status: %v, %v", first, last)
+	if first["status"] != AliasStatusOK || last["status"] != AliasStatusOK {
+		t.Errorf("resolved alias statuses = %v, %v", first["status"], last["status"])
 	}
 	if strings.Contains(raw, "canary") {
 		t.Errorf("missing alias disclosed resolver data: %s", raw)

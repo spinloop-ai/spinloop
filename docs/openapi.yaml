@@ -69,8 +69,8 @@ paths:
       summary: List daemon-local aliases with safe deployment metadata.
       description: |
         Lists aliases from the daemon machine's own registry in deterministic
-        alias-name order. Resolved entries contain only allow-listed metadata;
-        failed aliases are included with status=missing. The response never
+        alias-name order. Every entry has status=ok when resolved or status=missing
+        when resolution failed. The response never
         contains source contents, serve arguments, credentials, credential-bearing
         URLs, or resolver error details. Remote access requires HTTPS and bearer
         authentication.
@@ -475,19 +475,20 @@ components:
     AliasListEntry:
       type: object
       description: |
-        One entry in an alias list. Resolved entries include the same safe metadata
-        as AliasMetadataResponse. An entry that could not be resolved contains only
-        alias and status=missing; resolver details and credentials are never exposed.
+        One entry in an alias list. Every entry has status=ok or status=missing.
+        Resolved entries include the same safe metadata as AliasMetadataResponse.
+        An entry that could not be resolved contains only alias and status=missing;
+        resolver details and credentials are never exposed.
       additionalProperties: false
-      required: [alias]
+      required: [alias, status]
       properties:
         alias:
           type: string
           description: The registered alias name.
         status:
           type: string
-          enum: [missing]
-          description: Present when a list entry could not be resolved; metadata is omitted.
+          enum: [ok, missing]
+          description: ok when resolved; missing when resolution failed and metadata is omitted.
         sourceKind:
           type: string
           enum: [local, remote]

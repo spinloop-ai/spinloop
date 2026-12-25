@@ -55,7 +55,7 @@ spinloop model ls
 - `provider`
 - `model`
 - optional `servedName` and `contextSize`
-- `status: "missing"` for an alias that could not be resolved; missing entries contain only `alias` and `status`
+- `status: "ok"` for resolved aliases or `status: "missing"` for failures; missing entries contain only `alias` and `status`
 
 Credentials, source contents, serve arguments, credential-bearing URLs, and resolver error details are never included. A missing alias does not prevent the other aliases from being listed.
 

@@ -66,7 +66,7 @@ func TestClientListAliases(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		fmt.Fprint(w, "{\"aliases\":[{\"alias\":\"friendly\",\"sourceKind\":\"local\",\"provider\":\"llamacpp\",\"model\":\"org/model\"},{\"alias\":\"broken\",\"status\":\"missing\"}]}\n")
+		fmt.Fprint(w, "{\"aliases\":[{\"alias\":\"friendly\",\"status\":\"ok\",\"sourceKind\":\"local\",\"provider\":\"llamacpp\",\"model\":\"org/model\"},{\"alias\":\"broken\",\"status\":\"missing\"}]}\n")
 	}))
 	defer server.Close()
 	client := Client{BaseURL: server.URL}
@@ -74,7 +74,7 @@ func TestClientListAliases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAliases: %v", err)
 	}
-	if !strings.Contains(string(data), `"alias":"friendly"`) || !strings.Contains(string(data), `"status":"missing"`) {
+	if !strings.Contains(string(data), `"alias":"friendly"`) || !strings.Contains(string(data), `"status":"ok"`) || !strings.Contains(string(data), `"status":"missing"`) {
 		t.Errorf("alias response = %q", data)
 	}
 }
