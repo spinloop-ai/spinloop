@@ -54,6 +54,8 @@ security:
   - bearerAuth: []
 
 tags:
+  - name: daemon
+    description: Daemon liveness and control-plane metadata.
   - name: alias
     description: Resolving daemon-local Spinloop aliases without exposing credentials.
   - name: engine
@@ -62,6 +64,27 @@ tags:
     description: What the engine serves.
 
 paths:
+  /v1/ping:
+    get:
+      tags: [daemon]
+      operationId: pingDaemon
+      summary: Check daemon liveness.
+      description: |
+        Returns a small read-only response when the daemon is alive. Ping uses
+        the control API's existing authentication and transport policy and does
+        not start, stop, restart, or inspect an engine or alias.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The daemon is alive.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PingResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
   /v1/aliases:
     get:
       tags: [alias]
@@ -432,6 +455,20 @@ components:
             $ref: "#/components/schemas/Error"
 
   schemas:
+    PingResponse:
+      type: object
+      description: Read-only daemon liveness response.
+      additionalProperties: false
+      required: [status, version]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+          description: Always ok when the daemon is alive.
+        version:
+          type: string
+          description: The daemon's build-time Spinloop version for client compatibility checks.
+
     AliasListResponse:
       type: object
       description: Allow-listed metadata for every alias registered on the daemon, including entries whose resolution failed.

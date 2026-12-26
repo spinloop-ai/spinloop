@@ -76,6 +76,7 @@ type Route struct {
 // and the OpenAPI drift test checks docs/openapi.yaml against it.
 func Routes() []Route {
 	return []Route{
+		{"GET /v1/ping", "PingResponse"},
 		{"GET /v1/aliases", "AliasListResponse"},
 		{"GET /v1/aliases/{alias}", "AliasMetadataResponse"},
 		{"POST /v1/aliases/{alias}/start", "AliasStartResponse"},
@@ -93,6 +94,7 @@ func Routes() []Route {
 // replacement without keeping global deploy-config semantics alive.
 func (d *Daemon) Handler(token string) http.Handler {
 	handlers := map[string]http.HandlerFunc{
+		"GET /v1/ping":                         d.handlePing,
 		"GET /v1/aliases":                      d.handleAliasList,
 		"GET /v1/aliases/{alias}":              d.handleAliasMetadata,
 		"POST /v1/aliases/{alias}/start":       d.handleAliasStart,
@@ -145,6 +147,10 @@ func (d *Daemon) Handler(token string) http.Handler {
 	// responses are recorded as well as ordinary requests. Alias authentication
 	// is scoped to alias paths; the other routes retain their base behaviour.
 	return summarize(d.Logger, authenticated(token, aliasAuthenticated(token, withRetiredRouteGuidance)))
+}
+
+func (d *Daemon) handlePing(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, PingResponse{Status: "ok", Version: d.Version})
 }
 
 func (d *Daemon) handleEngines(w http.ResponseWriter, _ *http.Request) {
@@ -334,6 +340,12 @@ func int64Param(r *http.Request, name string, missing int64) (int64, error) {
 		return 0, fmt.Errorf("%s must be a whole number, got %q", name, raw)
 	}
 	return v, nil
+}
+
+// PingResponse is the daemon's read-only liveness reply.
+type PingResponse struct {
+	Status  string `json:"status"`
+	Version string `json:"version"`
 }
 
 // Message is retained for API consumers that use a plain acknowledgement.

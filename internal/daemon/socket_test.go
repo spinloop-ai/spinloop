@@ -17,6 +17,11 @@ import (
 
 func unixStatus(t *testing.T, socketPath, token string) int {
 	t.Helper()
+	return unixRequestStatus(t, socketPath, token, "/v1/engines")
+}
+
+func unixRequestStatus(t *testing.T, socketPath, token, path string) int {
+	t.Helper()
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
@@ -24,7 +29,7 @@ func unixStatus(t *testing.T, socketPath, token string) int {
 	}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
-	req, err := http.NewRequest(http.MethodGet, "http://localhost/v1/engines", nil)
+	req, err := http.NewRequest(http.MethodGet, "http://localhost"+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +117,26 @@ func TestUnixSocketBearerAuthentication(t *testing.T) {
 	}
 	if code := unixStatus(t, path, "tok"); code != http.StatusOK {
 		t.Fatalf("correct token request = %d, want 200", code)
+	}
+}
+
+func TestUnixPing(t *testing.T) {
+	t.Chdir(t.TempDir())
+	path := filepath.Join("socket", "api.sock")
+	ln, err := ListenUnix(path, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := multiEngineTestDaemon(t)
+	srv := &http.Server{Handler: d.Handler("tok")}
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	if code := unixRequestStatus(t, path, "tok", "/v1/ping"); code != http.StatusOK {
+		t.Fatalf("authenticated UDS ping = %d, want 200", code)
+	}
+	if code := unixRequestStatus(t, path, "", "/v1/ping"); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated UDS ping = %d, want 401", code)
 	}
 }
 
