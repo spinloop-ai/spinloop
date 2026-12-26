@@ -6,7 +6,7 @@ The desktop app needs a lightweight way to verify that a daemon is actually reac
 
 ## What Changes
 
-- Add `GET /v1/ping` to the daemon control API as a lightweight liveness response with no engine state changes or sensitive payload.
+- Add `GET /v1/ping` to the daemon control API as a lightweight liveness response containing `status` and the daemon `version`, with no engine state changes or sensitive payload.
 - Apply the daemon's existing authentication and transport policy to ping, including UDS operation, so a successful response represents an authorised active connection.
 - Include the route and response schema in the published OpenAPI contract and route/contract tests.
 

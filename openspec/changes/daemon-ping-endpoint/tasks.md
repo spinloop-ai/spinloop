@@ -2,8 +2,8 @@
 
 ## 1. Ping endpoint
 
-- [x] 1.1 Add the read-only `GET /v1/ping` route, response model, and handler using existing authentication and transport middleware, and verify daemon tests cover success, `401`, UDS, and no engine/alias side effects
-- [x] 1.2 Add the ping path and response schema to `docs/openapi.yaml` and related API prose, and verify the daemon route/OpenAPI drift tests pass
+- [x] 1.1 Add the read-only `GET /v1/ping` route, response model, and handler using existing authentication and transport middleware, including the daemon version, and verify daemon tests cover success, `401`, UDS, and no engine/alias side effects
+- [x] 1.2 Add the ping path and response schema, including `version`, to `docs/openapi.yaml` and related API prose, and verify the daemon route/OpenAPI drift tests pass
 
 ## 2. Verification
 

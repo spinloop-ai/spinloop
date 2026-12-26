@@ -150,7 +150,7 @@ func (d *Daemon) Handler(token string) http.Handler {
 }
 
 func (d *Daemon) handlePing(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, PingResponse{Status: "ok"})
+	writeJSON(w, http.StatusOK, PingResponse{Status: "ok", Version: d.Version})
 }
 
 func (d *Daemon) handleEngines(w http.ResponseWriter, _ *http.Request) {
@@ -344,7 +344,8 @@ func int64Param(r *http.Request, name string, missing int64) (int64, error) {
 
 // PingResponse is the daemon's read-only liveness reply.
 type PingResponse struct {
-	Status string `json:"status"`
+	Status  string `json:"status"`
+	Version string `json:"version"`
 }
 
 // Message is retained for API consumers that use a plain acknowledgement.

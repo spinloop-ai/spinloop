@@ -25,7 +25,7 @@ Under `spinloop daemon`, nothing runs until a start request asks. Stopping an en
 
 ### GET `/v1/ping`
 
-Returns `200` with `{"status":"ok"}` when the daemon is alive. Ping uses the same bearer authentication and transport policy as the other control API routes, including permitted Unix domain sockets. It is read-only: it does not start, stop, restart, or inspect an engine or alias, and it does not return configuration or credentials.
+Returns `200` with `{"status":"ok","version":"<daemon version>"}` when the daemon is alive. The version supports client compatibility checks. Ping uses the same bearer authentication and transport policy as the other control API routes, including permitted Unix domain sockets. It is read-only: it does not start, stop, restart, or inspect an engine or alias, and it does not return configuration or credentials.
 
 ## Daemon-local aliases
 

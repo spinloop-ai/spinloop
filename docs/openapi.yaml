@@ -459,12 +459,15 @@ components:
       type: object
       description: Read-only daemon liveness response.
       additionalProperties: false
-      required: [status]
+      required: [status, version]
       properties:
         status:
           type: string
           enum: [ok]
           description: Always ok when the daemon is alive.
+        version:
+          type: string
+          description: The daemon's build-time Spinloop version for client compatibility checks.
 
     AliasListResponse:
       type: object

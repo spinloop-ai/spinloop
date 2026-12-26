@@ -3,11 +3,11 @@
 ## ADDED Requirements
 
 ### Requirement: Daemon ping endpoint
-The daemon SHALL expose `GET /v1/ping` as a lightweight liveness endpoint that SHALL NOT change engine state or return credentials, configuration, or source contents.
+The daemon SHALL expose `GET /v1/ping` as a lightweight liveness endpoint returning `status` and the daemon `version`, without changing engine state or returning credentials, configuration, or source contents.
 
 #### Scenario: Successful ping
 - **WHEN** a client requests `GET /v1/ping` with the required authentication and transport
-- **THEN** the daemon returns `200` with a JSON body containing `status: "ok"`
+- **THEN** the daemon returns `200` with a JSON body containing `status: "ok"` and the daemon's `version`
 
 #### Scenario: Authentication is enforced
 - **WHEN** a ping request lacks the configured bearer token or supplies an incorrect token

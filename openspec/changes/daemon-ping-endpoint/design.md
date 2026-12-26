@@ -16,7 +16,7 @@ The daemon registers routes from `Routes()` and checks `docs/openapi.yaml` again
 
 ## Decisions
 
-- **Add a small `PingResponse` and handler.** Return `200` with `{"status":"ok"}`; register `GET /v1/ping` in both the route list and handler map so existing drift tests enforce the contract.
+- **Add a small `PingResponse` and handler.** Return `200` with `{"status":"ok","version":"<daemon version>"}`; register `GET /v1/ping` in both the route list and handler map so existing drift tests enforce the contract. The version lets desktop clients perform compatibility checks without another request.
 - **Reuse the existing middleware.** Ping goes through the same bearer authentication and transport wrappers as other control routes, and therefore works over permitted UDS without a separate security path. An unauthenticated ping was rejected because it could report connectivity without proving authorised access.
 - **Update the published contract and tests together.** Add the path and schema to `docs/openapi.yaml`, with success, authentication, and read-only behaviour covered by daemon tests.
 

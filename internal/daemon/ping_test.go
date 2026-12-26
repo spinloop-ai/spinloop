@@ -11,6 +11,7 @@ import (
 
 func TestPingRouteReturnsLivenessWithoutAliasResolution(t *testing.T) {
 	d := multiEngineTestDaemon(t)
+	d.Version = "1.68.0"
 	d.ListAliases = func() ([]string, error) {
 		t.Fatal("ping called the alias registry")
 		return nil, nil
@@ -23,8 +24,8 @@ func TestPingRouteReturnsLivenessWithoutAliasResolution(t *testing.T) {
 	defer srv.Close()
 
 	code, body, raw := aliasRouteRequest(t, srv, http.MethodGet, "/v1/ping", "sekrit", "")
-	if code != http.StatusOK || body["status"] != "ok" {
-		t.Fatalf("ping = %d %s, want 200 with status ok", code, raw)
+	if code != http.StatusOK || body["status"] != "ok" || body["version"] != "1.68.0" {
+		t.Fatalf("ping = %d %s, want 200 with status ok and version 1.68.0", code, raw)
 	}
 	if strings.Contains(raw, "canary") {
 		t.Fatalf("ping disclosed sensitive data: %s", raw)
