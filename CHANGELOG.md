@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.68.0] - 2026-12-26
+### Added
+- feat(daemon): add Unix domain socket support (#371)
+- feat: add direct daemon observation targets (#374)
+
+### Changed
+- chore(daemon): reword the ready log line (#373)
+- docs(openspec): archive stop-crashed-instance
+
+### Fixed
+- fix(factory): serialize backlog refreshes (#375)
+
 ## [1.67.1] - 2026-12-24
 ### Fixed
 - fix(daemon): acknowledge crashed instances on explicit stop
