@@ -21,6 +21,12 @@ The daemon refuses every pre-existing socket path, including a stale socket, reg
 
 Under `spinloop daemon`, nothing runs until a start request asks. Stopping an engine never ends the daemon.
 
+## Daemon liveness
+
+### GET `/v1/ping`
+
+Returns `200` with `{"status":"ok"}` when the daemon is alive. Ping uses the same bearer authentication and transport policy as the other control API routes, including permitted Unix domain sockets. It is read-only: it does not start, stop, restart, or inspect an engine or alias, and it does not return configuration or credentials.
+
 ## Daemon-local aliases
 
 Alias routes resolve only aliases registered in the daemon's own Spinloop configuration. They do not read a client's working-directory Spinloop or a fleet file. Metadata is read-only and allow-listed: responses omit source URLs, raw `.env`/`ENV`/preset contents, serve arguments, and engine credentials. The examples assume `SPINLOOP_API_TOKEN` is set; omit the authorization header for a tokenless loopback or permitted UDS daemon.
