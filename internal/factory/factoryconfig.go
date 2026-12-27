@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -92,6 +93,11 @@ type FactoryConfig struct {
 	// items are admitted under. Nil means the file declares no limits, and
 	// the run admits without a declared bound.
 	Concurrency *Concurrency `yaml:"concurrency"`
+	// GatewayPatience is factory.yaml's bound on how long a degraded run
+	// waits for the gateway — a time.ParseDuration string such as "10m",
+	// the way --gateway-patience names it. Empty waits indefinitely. An
+	// explicit flag wins over it.
+	GatewayPatience string `yaml:"gateway-patience"`
 }
 
 // Concurrency is the pace the run works its backlog at: the most items it
@@ -354,11 +360,30 @@ func LoadFactoryConfig(flagPath, itemsPath string) (FactoryConfig, error) {
 			return FactoryConfig{}, fmt.Errorf("%s: state: %v", path, err)
 		}
 	}
+	if cfg.GatewayPatience != "" {
+		if d, err := time.ParseDuration(cfg.GatewayPatience); err != nil {
+			return FactoryConfig{}, fmt.Errorf("%s: gateway-patience %q is not a duration: %v", path, cfg.GatewayPatience, err)
+		} else if d < 0 {
+			return FactoryConfig{}, fmt.Errorf("%s: gateway-patience %q must not be negative", path, cfg.GatewayPatience)
+		}
+	}
 	if cfg.BaseDir != "" && !filepath.IsAbs(cfg.BaseDir) {
 		cfg.BaseDir = filepath.Join(filepath.Dir(path), cfg.BaseDir)
 	}
 	cfg.Path = path
 	return cfg, nil
+}
+
+// GatewayPatienceDuration resolves the file's patience for the run: zero
+// where the file declares none, which waits indefinitely. LoadFactoryConfig
+// has already refused an unparseable or negative value, so the parse here
+// cannot fail.
+func (hc FactoryConfig) GatewayPatienceDuration() time.Duration {
+	if hc.GatewayPatience == "" {
+		return 0
+	}
+	d, _ := time.ParseDuration(hc.GatewayPatience)
+	return d
 }
 
 // CheckFactoryEnvCollision refuses a factory.yaml env entry that names the

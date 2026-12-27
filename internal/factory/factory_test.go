@@ -130,6 +130,13 @@ func (f *fakeHealth) failWith(err error) {
 	f.err = err
 }
 
+// heal answers again: the outage the test held is over.
+func (f *fakeHealth) heal() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fail = false
+}
+
 func (f *fakeHealth) Healthy(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1263,64 +1270,381 @@ func TestLoop_NoLimitsAdmitsWithoutABound(t *testing.T) {
 	}
 }
 
-func TestLoop_AGatewayThatDoesNotAnswerEndsTheRunNamingIt(t *testing.T) {
+func TestLoop_AGatewaySilentAtStartupWarnsAndWaits(t *testing.T) {
 	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
 		return newFakeChild(nil, nil), nil
 	}}
 	cfg, _ := testConfig(t, health, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+	var logs bytes.Buffer
+	cfg.Log = slog.New(slog.NewTextHandler(&logs, nil))
 
 	health.failWith(errors.New("connection refused"))
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	err := Run(ctx, cfg)
-	if err == nil {
-		t.Fatal("a gateway that does not answer should end the run")
-	}
-	if !strings.Contains(err.Error(), "http://gateway:4000") {
-		t.Errorf("the failure should name the gateway, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "did not answer") {
-		t.Errorf("a gateway that never answered is reported as such, got %v", err)
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg) }()
+
+	// The run waits out the silence: no launch, no exit, and a warning
+	// naming the gateway and the check's error.
+	time.Sleep(30 * time.Millisecond) // several passes at the 2ms tick
+	select {
+	case err := <-done:
+		t.Fatalf("a gateway silent at startup should not end the run, got %v", err)
+	default:
 	}
 	if rec.launchCount() != 0 {
 		t.Errorf("no item is launched into a gateway that does not answer, got %d", rec.launchCount())
 	}
+	if !strings.Contains(logs.String(), "gateway stopped answering") || !strings.Contains(logs.String(), "http://gateway:4000") {
+		t.Errorf("the warning names the gateway and the outage, got %q", logs.String())
+	}
+
+	// The gateway answers: the backlog is worked by itself.
+	health.heal()
+	deadline := time.Now().Add(10 * time.Second)
+	for rec.launchCount() < 1 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if rec.launchCount() != 1 {
+		t.Fatalf("the recovered run admits the backlog by itself, got %d launches", rec.launchCount())
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("the run ends on the cancel without an error: %v", err)
+	}
 }
 
-func TestLoop_AMidRunGatewayFailureEndsTheRunNamingIt(t *testing.T) {
+func TestLoop_AMidRunGatewayFailurePausesAndRecovers(t *testing.T) {
 	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
-	var launched *fakeChild
+	var mu sync.Mutex
+	var releases []chan struct{}
 	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
-		c := newFakeChild(nil, make(chan struct{}))
-		launched = c
-		return c, nil
+		release := make(chan struct{})
+		mu.Lock()
+		releases = append(releases, release)
+		mu.Unlock()
+		return newFakeChild(nil, release), nil
+	}}
+	cfg, path := testConfig(t, health, h, rec, itemsFile(
+		itemSpec{id: "a", dir: t.TempDir()},
+		itemSpec{id: "b", dir: t.TempDir()},
+	))
+	cfg.Concurrency = &Concurrency{Total: total(1)}
+	var logs bytes.Buffer
+	cfg.Log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg) }()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for rec.launchCount() < 1 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if err := waitForState(t, path, "a", StateRunning); err != nil {
+		t.Fatal(err)
+	}
+
+	// The gateway stops answering: the run pauses, and says so.
+	health.failWith(errors.New("connection refused"))
+	deadline = time.Now().Add(10 * time.Second)
+	for !strings.Contains(logs.String(), "gateway stopped answering") && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond) // several passes while down
+
+	select {
+	case err := <-done:
+		t.Fatalf("a gateway that stops answering should not end the run, got %v", err)
+	default:
+	}
+	if got := rec.launchCount(); got != 1 {
+		t.Errorf("no new item is admitted while the gateway is down, got %d launches", got)
+	}
+	if got := strings.Count(logs.String(), "gateway stopped answering"); got != 1 {
+		t.Errorf("the outage is warned once, not on every pass, got %d warnings", got)
+	}
+	if st := readState(t, path).Items["a"]; st.State != StateRunning {
+		t.Errorf("the running agent is left alone, got %+v", st)
+	}
+
+	// The gateway answers again: once the running item's slot frees, the
+	// waiting backlog is admitted by itself.
+	health.heal()
+	mu.Lock()
+	r := releases[0]
+	mu.Unlock()
+	close(r)
+	deadline = time.Now().Add(10 * time.Second)
+	for rec.launchCount() < 2 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if rec.launchCount() != 2 {
+		t.Fatalf("the recovered run resumes admission by itself, got %d launches", rec.launchCount())
+	}
+	if !strings.Contains(logs.String(), "gateway answered again") {
+		t.Errorf("the recovery is logged, got %q", logs.String())
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("the interrupt ends the run cleanly: %v", err)
+	}
+	sf := readState(t, path)
+	if sf.Items["a"].State != StateDone {
+		t.Errorf("the first item ended done, got %+v", sf.Items["a"])
+	}
+	if _, ok := sf.Items["b"]; ok {
+		t.Errorf("the interrupted second item is back in the backlog: no record stands, got %+v", sf.Items)
+	}
+}
+
+func TestLoop_AGatewayOutageOutlastedEndsTheRun(t *testing.T) {
+	t.Run("at startup", func(t *testing.T) {
+		health := &fakeHealth{}
+		h := &fakeHarness{name: "opencode", bin: "unused"}
+		rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
+			return newFakeChild(nil, nil), nil
+		}}
+		cfg, _ := testConfig(t, health, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+		cfg.GatewayPatience = 20 * time.Millisecond
+
+		health.failWith(errors.New("connection refused"))
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		err := Run(ctx, cfg)
+		if err == nil {
+			t.Fatal("an outage outlasted should end the run")
+		}
+		if !strings.Contains(err.Error(), "http://gateway:4000") {
+			t.Errorf("the failure names the gateway, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "has not answered for") {
+			t.Errorf("the failure says how long the gateway was silent, got %v", err)
+		}
+		if rec.launchCount() != 0 {
+			t.Errorf("no item is launched into a gateway that does not answer, got %d", rec.launchCount())
+		}
+	})
+
+	t.Run("mid-run", func(t *testing.T) {
+		health := &fakeHealth{}
+		h := &fakeHarness{name: "opencode", bin: "unused"}
+		var launched *fakeChild
+		rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
+			c := newFakeChild(nil, make(chan struct{}))
+			launched = c
+			return c, nil
+		}}
+		cfg, path := testConfig(t, health, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+		cfg.GatewayPatience = 20 * time.Millisecond
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- Run(ctx, cfg) }()
+		deadline := time.Now().Add(10 * time.Second)
+		for rec.launchCount() < 1 && time.Now().Before(deadline) {
+			time.Sleep(2 * time.Millisecond)
+		}
+
+		// The gateway stops answering, and the patience is outlasted: the
+		// run ends the clean way — agents stopped, items back in the
+		// backlog — naming the gateway and its silence.
+		health.failWith(errors.New("connection refused"))
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "has not answered for") {
+				t.Errorf("the failure says how long the gateway was silent, got %v", err)
+			}
+			if !strings.Contains(err.Error(), "http://gateway:4000") {
+				t.Errorf("the failure names the gateway, got %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the outage outlasted should end the run")
+		}
+		if launched == nil || !launched.wasStopped() {
+			t.Error("the run stops the agents it launched when the patience is outlasted")
+		}
+		if sf := readState(t, path); len(sf.Items) != 0 {
+			t.Errorf("the in-flight item is back in the backlog: no record stands, got %+v", sf.Items)
+		}
+	})
+}
+
+func TestLoop_AnAgentThatDiesInTheOutageReturnsToTheBacklog(t *testing.T) {
+	health := &fakeHealth{}
+	h := &fakeHarness{name: "opencode", bin: "unused"}
+	release := make(chan struct{})
+	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
+		return newFakeChild(errors.New("agent died"), release), nil
 	}}
 	cfg, path := testConfig(t, health, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+	var logs bytes.Buffer
+	cfg.Log = slog.New(slog.NewTextHandler(&logs, nil))
 
-	// Let the first pass work, then the gateway stops answering.
-	go func() {
-		time.Sleep(10 * time.Millisecond)
-		health.failWith(errors.New("connection refused"))
-	}()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	err := Run(ctx, cfg)
-	if err == nil || !strings.Contains(err.Error(), "http://gateway:4000") {
-		t.Errorf("a gateway that stops answering ends the run, naming it, got %v", err)
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg) }()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for rec.launchCount() < 1 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
 	}
-	if !strings.Contains(err.Error(), "stopped answering") {
-		t.Errorf("the failure should say the gateway stopped answering, got %v", err)
+	if err := waitForState(t, path, "a", StateRunning); err != nil {
+		t.Fatal(err)
 	}
-	// The run ends the clean way: its agent stopped, its item back in the
-	// backlog for a restarted run to pick up — no work lost, none run twice.
-	if launched == nil || !launched.wasStopped() {
-		t.Error("the run stops the agents it launched when the gateway goes")
+
+	// The gateway goes down; wait for the run to say so.
+	health.failWith(errors.New("connection refused"))
+	deadline = time.Now().Add(10 * time.Second)
+	for !strings.Contains(logs.String(), "gateway stopped answering") && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
 	}
-	if sf := readState(t, path); len(sf.Items) != 0 {
-		t.Errorf("the in-flight item is back in the backlog: no record stands, got %+v", sf.Items)
+
+	// The agent dies in the outage: the item returns to the backlog rather
+	// than standing failed.
+	close(release)
+	if err := waitForState(t, path, "a", ""); err != nil {
+		t.Fatalf("the outage-blamed death should leave no record: %v", err)
+	}
+	if rec.launchCount() != 1 {
+		t.Errorf("nothing is re-admitted while the gateway is down, got %d launches", rec.launchCount())
+	}
+	data, err := os.ReadFile(LogPathFor(path, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "gateway down, back in the backlog") {
+		t.Errorf("the item's log notes the outage's return, got %q", string(data))
+	}
+
+	// The gateway answers: the recovered run works the item again by
+	// itself, and this time the agent's death is an ordinary failure.
+	health.heal()
+	deadline = time.Now().Add(10 * time.Second)
+	for rec.launchCount() < 2 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if rec.launchCount() != 2 {
+		t.Fatalf("the recovered run re-admits the item by itself, got %d launches", rec.launchCount())
+	}
+	if err := waitForState(t, path, "a", StateFailed); err != nil {
+		t.Fatalf("an error while the gateway answers still stands failed: %v", err)
+	}
+	if st := readState(t, path).Items["a"]; !strings.Contains(st.Why, "agent died") {
+		t.Errorf("the failure keeps its reason, got %+v", st)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("the interrupt ends the run cleanly: %v", err)
+	}
+}
+
+func TestLoop_AWorkflowStepThatDiesInTheOutageKeepsItsProgress(t *testing.T) {
+	health := &fakeHealth{}
+	h := &fakeHarness{name: "opencode", bin: "unused"}
+	var mu sync.Mutex
+	var releases []chan struct{}
+	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
+		release := make(chan struct{})
+		mu.Lock()
+		releases = append(releases, release)
+		n := len(releases)
+		mu.Unlock()
+		var err error
+		if n == 2 {
+			err = errors.New("agent died")
+		}
+		return newFakeChild(err, release), nil
+	}}
+	cfg, path := testConfig(t, health, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir(), workflow: "design-build"}))
+	cfg.Workflows = twoStepWorkflows()
+	var logs bytes.Buffer
+	cfg.Log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg) }()
+
+	end := func(n int) {
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			if len(releases) >= n {
+				r := releases[n-1]
+				mu.Unlock()
+				close(r)
+				return
+			}
+			mu.Unlock()
+			time.Sleep(2 * time.Millisecond)
+		}
+		t.Fatalf("launch %d never happened", n)
+	}
+
+	// The design step runs and ends done; the implement step goes in
+	// flight.
+	end(1)
+	if err := waitForState(t, path, "a", StateRunning); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for rec.launchCount() < 2 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if rec.launchCount() != 2 {
+		t.Fatalf("the second step is admitted after the first ends, got %d launches", rec.launchCount())
+	}
+
+	// The gateway goes down, and the implement step's agent dies in the
+	// outage.
+	health.failWith(errors.New("connection refused"))
+	deadline = time.Now().Add(10 * time.Second)
+	for !strings.Contains(logs.String(), "gateway stopped answering") && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	end(2)
+
+	// The item is back in the backlog at the died-on step: the completed
+	// step stands done, the step pending.
+	deadline = time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		st := readState(t, path).Items["a"]
+		if st.State == StateBacklog && len(st.Steps) == 2 &&
+			st.Steps[0].State == StepDone && st.Steps[1].State == StepPending {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	st := readState(t, path).Items["a"]
+	if st.State != StateBacklog || len(st.Steps) != 2 || st.Steps[0].State != StepDone || st.Steps[1].State != StepPending {
+		t.Errorf("the item returns to the backlog at the died-on step, got %+v", st)
+	}
+	data, err := os.ReadFile(LogPathFor(path, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "gateway down, back in the backlog at step") {
+		t.Errorf("the item's log notes the outage's return, got %q", string(data))
+	}
+
+	// The recovered run resumes at the step it died on.
+	health.heal()
+	deadline = time.Now().Add(10 * time.Second)
+	for rec.launchCount() < 3 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if rec.launchCount() != 3 {
+		t.Fatalf("the recovered run resumes the item at its pending step, got %d launches", rec.launchCount())
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("the interrupt ends the run cleanly: %v", err)
 	}
 }
 

@@ -17,9 +17,10 @@ spinloop factory --fleet ./fleet.yaml -H pi
 ```
 
 It runs in the foreground, the way [`spinloop gateway`](gateway.md) does: the
-signal is the only exit, and a clean interrupt stops its agents and puts their
-items back in the backlog — none lost, none run twice. An item that has ended
-is not run again on a restart.
+signal stops its agents and puts their items back in the backlog — none
+lost, none run twice. A gateway that does not answer degrades the run with
+a warning rather than ending it, unless `--gateway-patience` is outlasted.
+An item that has ended is not run again on a restart.
 
 While it works, it serves the [work list API](#the-work-list-api) on its own
 listener, the gateway's server pattern: an address and a token, and loopback
@@ -400,7 +401,7 @@ shows in that state, not `backlog`.
 
 | Path | Meaning |
 | ---- | ------- |
-| `GET /health` | That the factory is up. It touches no file and no work on purpose — it is how you tell the factory down from the fleet down. |
+| `GET /health` | That the factory is up, and whether the gateway is answering: `{"ok":true,"gateway":"ok"}` when it is, or `{"ok":true,"gateway":"down","gatewayDownSince":"<RFC3339>"}` while the run waits out an outage. It touches no file and no work on purpose — it is how you tell the factory down from the fleet down, or merely degraded. |
 | `GET /v1/items` | The work list: every item the file carries, in the file's order, each with its record — the item's fields, its `backlog`/`running`/`done`/`failed` state, the model it runs against, when it started and ended, and the reason a failed one failed. A workflow item's view also carries its `workflow`, the `step` it is on, and its `steps` — each one's name, state and times. An item with no record is `backlog`. |
 | `GET /v1/items/{id}/log` | The item's kept output, as it was kept — the agent's own, plus the run's `spinloop: `-prefixed state notes. An item that wrote none is answered as having none (`"log": null`), not as a fault. |
 | `POST /v1/items` | Add an item to the file and the backlog: the file's validation on its fields, and the file stays a valid items file after the write. An add naming a workflow is refused a `400`: workflow items enter through the items file — the add path carries plain items. |
@@ -758,6 +759,12 @@ shutdown: |
   wins over the total — the per-tag limits, which a scalar flag cannot
   express, stand whatever the flag says. A total the run cannot honour is
   refused before an item is worked.
+- **`gateway-patience`** — how long a degraded run waits for the gateway
+  before ending, as a duration such as `10m`, at startup included. Empty
+  waits indefinitely. `--gateway-patience` on the command line wins over
+  it. An outage that outlasts it ends the run the clean way, naming the
+  gateway and its silence; a value that does not parse, or is negative, is
+  refused before an item is worked.
 - **`baseDir`** — the directory an item's own relative `dir` (see [The
   items file](#the-items-file)) resolves against, in place of the
   directory the factory command happens to be started from. An
@@ -791,9 +798,16 @@ lifecycle contract as Docker.
   the engine behind a model is started by the gateway's own machinery, the
   same as any other gateway request would.
 - The run holds no fleet file and no node credential: the file, where read,
-  gives the gateway's address and nothing else. A gateway that stops
-  answering ends the run, naming the gateway — the items are safe in the
-  file and the state, and a restarted run picks them up.
+  gives the gateway's address and nothing else. A gateway that does not
+  answer — at startup or mid-run — degrades the run with a warning rather
+  than ending it: admission pauses, the agents already running are left
+  alone, and admission resumes by itself when the gateway answers.
+  `--gateway-patience` (or factory.yaml's `gateway-patience`) bounds that
+  wait; by default the run waits indefinitely, and an outage that outlasts
+  a declared patience ends the run the clean way — agents stopped, items
+  back in the backlog — naming the gateway and its silence. An item whose
+  agent dies while the gateway is down returns to the backlog rather than
+  standing `failed`.
 - It never re-runs an ended item. `done` stands, and a `failed` one —
   including the ones a crash left in flight — stands, except a workflow
   item a crash left `running`, which a restart resumes at its first step
@@ -811,6 +825,7 @@ lifecycle contract as Docker.
 | `--items <path>` | The work items file (default `./work.yaml`) |
 | `--create-item-dirs` | Create an item's working directory if it does not exist (default off) |
 | `--concurrency <total>` | The most items in flight at once, winning over factory.yaml's `concurrency.total`; the section's per-tag limits stand whatever the flag says |
+| `--gateway-patience <duration>` | How long a degraded run waits for the gateway before ending, at startup included (default: wait indefinitely); factory.yaml's `gateway-patience` under it |
 | `--token-env <variable>` | The environment variable holding the gateway's bearer token (default `OPENAI_API_KEY`, or the fleet file's section where the gateway comes from it and no flag is given; the value, on that path, also from the `.env` beside the file) |
 | `--listen <address>` | The address to serve the work list API on (default `:4010`) |
 | `-l`, `--loopback` | Serve the work list API on loopback on the default port (`127.0.0.1:4010`); needs no token |

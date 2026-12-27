@@ -231,11 +231,18 @@ func (h *Handler) notFound(r *http.Request) http.HandlerFunc {
 	}
 }
 
-// handleHealth answers that the factory is up. It touches no file and
+// handleHealth answers that the factory is up, and — beside that — whether
+// the gateway the run dispatches to is answering. It touches no file and
 // no work on purpose: it is how an operator tells the factory down from
-// the fleet down.
+// the fleet down, and now from the fleet merely degraded.
 func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	down, since := h.wl.GatewayState()
+	body := map[string]any{"ok": true, "gateway": "ok"}
+	if down {
+		body["gateway"] = "down"
+		body["gatewayDownSince"] = since.UTC().Format(time.RFC3339)
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // handleList answers the work list: every item the items file carries, in

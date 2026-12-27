@@ -237,6 +237,36 @@ func TestAPI_TheHealthCheckTouchesNoWork(t *testing.T) {
 	}
 }
 
+func TestAPI_TheHealthCheckReportsTheGatewayState(t *testing.T) {
+	wl, _, _ := testWorkList(t, itemsFile(itemSpec{id: "a", instr: "do a", dir: "./a"}), nil)
+	srv := workListServer(t, wl, "")
+	defer srv.Close()
+
+	code, body, raw := apiGet(t, srv, "", "/health")
+	if code != http.StatusOK || body["gateway"] != "ok" {
+		t.Fatalf("a healthy run reports the gateway ok, got %d: %s", code, raw)
+	}
+
+	wl.degrade(errors.New("connection refused"))
+	code, body, raw = apiGet(t, srv, "", "/health")
+	if code != http.StatusOK || body["ok"] != true {
+		t.Fatalf("the factory itself is still up while degraded, got %d: %s", code, raw)
+	}
+	if body["gateway"] != "down" {
+		t.Errorf("the degraded run reports the gateway down, got %v", body)
+	}
+	since, _ := body["gatewayDownSince"].(string)
+	if _, err := time.Parse(time.RFC3339, since); err != nil {
+		t.Errorf("gatewayDownSince says since when, as RFC 3339, got %q", since)
+	}
+
+	wl.recover()
+	_, body, _ = apiGet(t, srv, "", "/health")
+	if body["gateway"] != "ok" {
+		t.Errorf("the recovered run reports the gateway ok again, got %v", body)
+	}
+}
+
 // --- 2.2: the bearer ---------------------------------------------------------
 
 func TestAPI_ABearerTokenGatesEveryPath(t *testing.T) {

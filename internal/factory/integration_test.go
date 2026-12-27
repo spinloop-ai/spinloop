@@ -289,6 +289,38 @@ func TestIntegration_AChangingFleetChangesNothingForTheRun(t *testing.T) {
 	}
 }
 
+// TestIntegration_AGatewaySilentAtStartupWaits is the startup half of the
+// degraded contract, end to end: a gateway that does not answer when the
+// run starts is a warning and a wait, not an exit — nothing is worked, and
+// the interrupt ends the run cleanly.
+func TestIntegration_AGatewaySilentAtStartupWaits(t *testing.T) {
+	agent := argsAgent(t)
+	n := newFakeNode(t, string(daemon.StateRunning), "org/m")
+	gw := startLiveGateway(t, "nodes:\n"+nodeEntry("n", addrOf(n.srv), nil))
+	gw.Close() // nothing answers at the address now
+
+	workdir := t.TempDir()
+	itemsPath := writeItems(t, itemsFile(itemSpec{
+		id: "a", dir: workdir, model: "org/m",
+	}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, liveConfig(t, gw, itemsPath, agent, false)) }()
+	select {
+	case err := <-done:
+		t.Fatalf("a gateway silent at startup should not end the run, got %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if sf := readState(t, itemsPath); len(sf.Items) != 0 {
+		t.Fatalf("nothing is worked into a gateway that does not answer, got %v", sf.Items)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("the interrupt ends the run cleanly: %v", err)
+	}
+}
+
 // TestIntegration_TheLifecycleEndsTheSpecSays is 5.3: the run's end — a
 // gateway gone mid-run, a clean interrupt, a bad working directory — ends
 // the way the spec says, with the loop restarted in the test to prove the
@@ -305,9 +337,9 @@ func TestIntegration_TheLifecycleEndsTheSpecSays(t *testing.T) {
 		}))
 
 		// The first run: the agent takes its time, then the gateway stops
-		// answering while the agent is still in flight — the run ends in an
-		// error naming the gateway, its agent stopped and its item back in
-		// the backlog, the way a clean interrupt's does.
+		// answering while the agent is still in flight. The run degrades
+		// rather than ending: no error, the agent left alone, the item
+		// still running.
 		t.Setenv("AGENT_SLEEP", "30")
 		ctx1, cancel1 := context.WithCancel(context.Background())
 		defer cancel1()
@@ -315,12 +347,20 @@ func TestIntegration_TheLifecycleEndsTheSpecSays(t *testing.T) {
 		go func() { errCh <- Run(ctx1, liveConfig(t, gw, itemsPath, agent, false)) }()
 		waitFor(t, itemsPath, func(sf stateFile) bool { return sf.Items["a"].State == StateRunning })
 		gw.Close()
-		err := <-errCh
-		if err == nil {
-			t.Fatal("a gateway that stops answering should end the run in an error")
+		select {
+		case err := <-errCh:
+			t.Fatalf("a gateway that stops answering should not end the run, got %v", err)
+		case <-time.After(300 * time.Millisecond):
 		}
-		if !strings.Contains(err.Error(), "stopped answering") {
-			t.Errorf("the error should say the gateway stopped answering, got %v", err)
+		if sf := readState(t, itemsPath); sf.Items["a"].State != StateRunning {
+			t.Fatalf("the outage leaves the in-flight item running, got %v", sf.Items)
+		}
+
+		// The interrupt ends the run the clean way: the agent stopped, the
+		// item back in the backlog for the next start to pick up.
+		cancel1()
+		if err := <-errCh; err != nil {
+			t.Fatalf("the clean interrupt should end the run without an error, got %v", err)
 		}
 		if sf := readState(t, itemsPath); len(sf.Items) != 0 {
 			t.Fatalf("the gateway gone mid-run should put its in-flight item back in the backlog, got %v", sf.Items)

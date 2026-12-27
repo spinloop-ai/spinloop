@@ -38,6 +38,7 @@ func factoryCmd() *cobra.Command {
 	var dispatchBackend, dispatchImage, factoryConfigPath, workflowsPath string
 	var dispatchAgentcoreProject, dispatchAgentcoreHarness string
 	var concurrencyFlag int
+	var gatewayPatienceFlag time.Duration
 	c := &cobra.Command{
 		Use:   "factory",
 		Short: "work a backlog of items against the fleet, at the run's own pace",
@@ -54,8 +55,11 @@ The run knows the fleet only as the gateway it dispatches to: it reads no
 topology, holds no node token and no engine key, and contacts no node. The
 gateway routes each agent's requests by the model the item names, waking a
 node where the fleet allows. The gateway is checked only for whether it
-answers — at startup and on each pass — and a gateway that stops answering
-ends the run, its in-flight items back in the backlog.
+answers — at startup and on each pass. Where it does not answer, the run
+degrades with a warning rather than ending: admission pauses, the agents
+already running are left alone, and admission resumes by itself when the
+gateway answers. --gateway-patience (or factory.yaml's gateway-patience)
+bounds that wait; by default the run waits indefinitely.
 
 It reads the fleet file, where there is one, only to find the gateway: its
 address, and the section's token variable where no flag names one. The items
@@ -106,7 +110,7 @@ without a separate call to spinloop work list.`,
 			if err != nil {
 				return err
 			}
-			return runFactoryCommand(gateway, gatewayLabel, itemsPath, token, harnessName, c.Flags().Changed("harness"), logLevel, createItemDirs, listenAddr, apiToken, apiTokenFile, dispatchBackend, c.Flags().Changed("dispatch"), dispatchImage, factoryConfigPath, workflowsPath, dispatchAgentcoreProject, c.Flags().Changed("dispatch-agentcore-project"), dispatchAgentcoreHarness, c.Flags().Changed("dispatch-agentcore-harness"), concurrencyFlag, c.Flags().Changed("concurrency"))
+			return runFactoryCommand(gateway, gatewayLabel, itemsPath, token, harnessName, c.Flags().Changed("harness"), logLevel, createItemDirs, listenAddr, apiToken, apiTokenFile, dispatchBackend, c.Flags().Changed("dispatch"), dispatchImage, factoryConfigPath, workflowsPath, dispatchAgentcoreProject, c.Flags().Changed("dispatch-agentcore-project"), dispatchAgentcoreHarness, c.Flags().Changed("dispatch-agentcore-harness"), concurrencyFlag, c.Flags().Changed("concurrency"), gatewayPatienceFlag, c.Flags().Changed("gateway-patience"))
 		},
 	}
 
@@ -130,6 +134,7 @@ without a separate call to spinloop work list.`,
 	fs.StringVar(&factoryConfigPath, "factory-config", "", "the factory.yaml to read (default: factory.yaml beside the items file, where one exists)")
 	fs.StringVar(&workflowsPath, "workflows", "", "the workflows.yaml to read (default: workflows.yaml beside factory.yaml, where one exists)")
 	fs.IntVar(&concurrencyFlag, "concurrency", 0, "the most items the run may have in flight at once, overriding factory.yaml's concurrency total (per-tag limits are factory.yaml's alone)")
+	fs.DurationVar(&gatewayPatienceFlag, "gateway-patience", 0, "how long a degraded run waits for the gateway before ending, at startup included (default: wait indefinitely); factory.yaml's gateway-patience under it")
 	compRegister(c, "items", compFiles)
 	compRegister(c, "harness", compHarnessNames)
 	compRegister(c, "log-level", compLogLevel)
@@ -219,7 +224,7 @@ var verifyWorkspaceStore = func(store workspace.Store) error {
 	return v.VerifyAccess(ctx)
 }
 
-func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName string, harnessChanged bool, logLevel string, createItemDirs bool, listenAddr, apiToken, apiTokenFile, dispatchBackend string, dispatchChanged bool, dispatchImage, factoryConfigPath, workflowsPath, dispatchAgentcoreProject string, dispatchAgentcoreProjectChanged bool, dispatchAgentcoreHarness string, dispatchAgentcoreHarnessChanged bool, concurrencyFlag int, concurrencyChanged bool) error {
+func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName string, harnessChanged bool, logLevel string, createItemDirs bool, listenAddr, apiToken, apiTokenFile, dispatchBackend string, dispatchChanged bool, dispatchImage, factoryConfigPath, workflowsPath, dispatchAgentcoreProject string, dispatchAgentcoreProjectChanged bool, dispatchAgentcoreHarness string, dispatchAgentcoreHarnessChanged bool, concurrencyFlag int, concurrencyChanged bool, gatewayPatienceFlag time.Duration, gatewayPatienceChanged bool) error {
 	hc, err := factory.LoadFactoryConfig(factoryConfigPath, itemsPath)
 	if err != nil {
 		return err
@@ -250,6 +255,11 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	if err != nil {
 		return err
 	}
+
+	// --gateway-patience, given explicitly, wins over factory.yaml's
+	// gateway-patience; where neither declares one, the run waits for the
+	// gateway indefinitely.
+	gatewayPatience := resolveGatewayPatience(hc, gatewayPatienceFlag, gatewayPatienceChanged)
 
 	// --harness, given explicitly, wins outright; otherwise factory.yaml's
 	// own harness: is tried before harness.Resolve's own env-var/stored-
@@ -459,13 +469,14 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 
 	go srv.Serve(ln)
 	runErr := factory.Run(ctx, factory.Config{
-		Gateway:     gatewayAddr,
-		ItemsPath:   itemsPath,
-		Health:      factory.NewGatewayHealth(gatewayAddr, token),
-		Concurrency: limits,
-		Dispatcher:  dispatch,
-		Log:         logger,
-		WorkList:    wl,
+		Gateway:         gatewayAddr,
+		ItemsPath:       itemsPath,
+		Health:          factory.NewGatewayHealth(gatewayAddr, token),
+		GatewayPatience: gatewayPatience,
+		Concurrency:     limits,
+		Dispatcher:      dispatch,
+		Log:             logger,
+		WorkList:        wl,
 	})
 	// The run is over — a clean interrupt, or a gateway that stopped
 	// answering: take the server down before the store's lock goes.
@@ -498,6 +509,16 @@ func resolveConcurrency(hc factory.FactoryConfig, flag int, changed bool) (*fact
 		}
 	}
 	return limits, nil
+}
+
+// resolveGatewayPatience resolves how long a degraded run waits for the
+// gateway: --gateway-patience where given, factory.yaml's gateway-patience
+// otherwise, and zero — wait indefinitely — where neither declares one.
+func resolveGatewayPatience(hc factory.FactoryConfig, flag time.Duration, changed bool) time.Duration {
+	if changed {
+		return flag
+	}
+	return hc.GatewayPatienceDuration()
 }
 
 // printFactoryStartupWorkList prints the run's view of the items the

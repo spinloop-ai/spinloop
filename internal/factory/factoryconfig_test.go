@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadFactoryConfig_DefaultBesideItemsFile(t *testing.T) {
@@ -347,5 +348,38 @@ func TestCheckFactoryEnvCollision(t *testing.T) {
 	}
 	if err := CheckFactoryEnvCollision(map[string]string{"SOME_OTHER_VAR": "x"}); err != nil {
 		t.Errorf("an unrelated entry should not be refused: %v", err)
+	}
+}
+
+func TestLoadFactoryConfig_GatewayPatience(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "factory.yaml")
+	itemsPath := filepath.Join(dir, "work.yaml")
+	if err := os.WriteFile(path, []byte("gateway-patience: 10m\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hc, err := LoadFactoryConfig(path, itemsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := hc.GatewayPatienceDuration(); got != 10*time.Minute {
+		t.Errorf("the file's patience resolves for the run, got %v", got)
+	}
+
+	for _, content := range []string{"gateway-patience: soon\n", "gateway-patience: -5m\n"} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadFactoryConfig(path, itemsPath); err == nil || !strings.Contains(err.Error(), "gateway-patience") {
+			t.Errorf("%q is refused naming the field, got %v", content, err)
+		}
+	}
+
+	empty, err := LoadFactoryConfig("", filepath.Join(t.TempDir(), "work.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := empty.GatewayPatienceDuration(); got != 0 {
+		t.Errorf("no file and no section waits indefinitely, got %v", got)
 	}
 }
