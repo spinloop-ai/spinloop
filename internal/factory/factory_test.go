@@ -137,6 +137,25 @@ func (f *fakeHealth) heal() {
 	f.fail = false
 }
 
+// syncBuffer is a bytes.Buffer a logger can write to from the run's
+// goroutine while the test reads it: a plain buffer races under -race.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
 func (f *fakeHealth) Healthy(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1277,7 +1296,7 @@ func TestLoop_AGatewaySilentAtStartupWarnsAndWaits(t *testing.T) {
 		return newFakeChild(nil, nil), nil
 	}}
 	cfg, _ := testConfig(t, health, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
-	var logs bytes.Buffer
+	var logs syncBuffer
 	cfg.Log = slog.New(slog.NewTextHandler(&logs, nil))
 
 	health.failWith(errors.New("connection refused"))
@@ -1332,7 +1351,7 @@ func TestLoop_AMidRunGatewayFailurePausesAndRecovers(t *testing.T) {
 		itemSpec{id: "b", dir: t.TempDir()},
 	))
 	cfg.Concurrency = &Concurrency{Total: total(1)}
-	var logs bytes.Buffer
+	var logs syncBuffer
 	cfg.Log = slog.New(slog.NewTextHandler(&logs, nil))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1482,7 +1501,7 @@ func TestLoop_AnAgentThatDiesInTheOutageReturnsToTheBacklog(t *testing.T) {
 		return newFakeChild(errors.New("agent died"), release), nil
 	}}
 	cfg, path := testConfig(t, health, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
-	var logs bytes.Buffer
+	var logs syncBuffer
 	cfg.Log = slog.New(slog.NewTextHandler(&logs, nil))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1563,7 +1582,7 @@ func TestLoop_AWorkflowStepThatDiesInTheOutageKeepsItsProgress(t *testing.T) {
 	}}
 	cfg, path := testConfig(t, health, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir(), workflow: "design-build"}))
 	cfg.Workflows = twoStepWorkflows()
-	var logs bytes.Buffer
+	var logs syncBuffer
 	cfg.Log = slog.New(slog.NewTextHandler(&logs, nil))
 
 	ctx, cancel := context.WithCancel(context.Background())
