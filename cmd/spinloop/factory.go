@@ -259,7 +259,10 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	// --gateway-patience, given explicitly, wins over factory.yaml's
 	// gateway-patience; where neither declares one, the run waits for the
 	// gateway indefinitely.
-	gatewayPatience := resolveGatewayPatience(hc, gatewayPatienceFlag, gatewayPatienceChanged)
+	gatewayPatience, err := resolveGatewayPatience(hc, gatewayPatienceFlag, gatewayPatienceChanged)
+	if err != nil {
+		return err
+	}
 
 	// --harness, given explicitly, wins outright; otherwise factory.yaml's
 	// own harness: is tried before harness.Resolve's own env-var/stored-
@@ -513,12 +516,16 @@ func resolveConcurrency(hc factory.FactoryConfig, flag int, changed bool) (*fact
 
 // resolveGatewayPatience resolves how long a degraded run waits for the
 // gateway: --gateway-patience where given, factory.yaml's gateway-patience
-// otherwise, and zero — wait indefinitely — where neither declares one.
-func resolveGatewayPatience(hc factory.FactoryConfig, flag time.Duration, changed bool) time.Duration {
+// otherwise, and zero — wait indefinitely — where neither declares one. A
+// negative flag is refused naming it, the way the file's value is.
+func resolveGatewayPatience(hc factory.FactoryConfig, flag time.Duration, changed bool) (time.Duration, error) {
 	if changed {
-		return flag
+		if flag < 0 {
+			return 0, fmt.Errorf("--gateway-patience: %s must not be negative", flag)
+		}
+		return flag, nil
 	}
-	return hc.GatewayPatienceDuration()
+	return hc.GatewayPatienceDuration(), nil
 }
 
 // printFactoryStartupWorkList prints the run's view of the items the

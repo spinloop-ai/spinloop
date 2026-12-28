@@ -1197,18 +1197,21 @@ func TestResolveConcurrency_ARefusedTotalIsNamed(t *testing.T) {
 }
 
 // The run's patience with an outage: the flag wins over factory.yaml's
-// field, the field stands where the flag is absent, and neither declares
-// one means wait indefinitely.
+// field, the field stands where the flag is absent, neither declares one
+// means wait indefinitely, and a negative flag is refused naming it.
 func TestResolveGatewayPatience_TheFlagWinsOverTheFile(t *testing.T) {
 	hc := factory.FactoryConfig{GatewayPatience: "10m"}
-	if got := resolveGatewayPatience(hc, 30*time.Second, true); got != 30*time.Second {
-		t.Errorf("the flag wins, got %v", got)
+	if got, err := resolveGatewayPatience(hc, 30*time.Second, true); err != nil || got != 30*time.Second {
+		t.Errorf("the flag wins, got %v (%v)", got, err)
 	}
-	if got := resolveGatewayPatience(hc, 0, false); got != 10*time.Minute {
-		t.Errorf("the file's patience stands where the flag is absent, got %v", got)
+	if got, err := resolveGatewayPatience(hc, 0, false); err != nil || got != 10*time.Minute {
+		t.Errorf("the file's patience stands where the flag is absent, got %v (%v)", got, err)
 	}
-	if got := resolveGatewayPatience(factory.FactoryConfig{}, 0, false); got != 0 {
-		t.Errorf("neither declares a patience: wait indefinitely, got %v", got)
+	if got, err := resolveGatewayPatience(factory.FactoryConfig{}, 0, false); err != nil || got != 0 {
+		t.Errorf("neither declares a patience: wait indefinitely, got %v (%v)", got, err)
+	}
+	if _, err := resolveGatewayPatience(factory.FactoryConfig{}, -time.Second, true); err == nil || !strings.Contains(err.Error(), "--gateway-patience") {
+		t.Errorf("a negative flag is refused naming it, got %v", err)
 	}
 }
 

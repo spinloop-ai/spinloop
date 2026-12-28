@@ -1667,6 +1667,167 @@ func TestLoop_AWorkflowStepThatDiesInTheOutageKeepsItsProgress(t *testing.T) {
 	}
 }
 
+func TestLoop_AFailureArrivingWithTheOutageReturnsToTheBacklog(t *testing.T) {
+	health := &fakeHealth{}
+	h := &fakeHarness{name: "opencode", bin: "unused"}
+	release := make(chan struct{})
+	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
+		return newFakeChild(errors.New("agent died"), release), nil
+	}}
+	cfg, path := testConfig(t, health, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+	cfg.Tick = 50 * time.Millisecond // a wide tick: the failure lands mid-sleep
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg) }()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for rec.launchCount() < 1 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if err := waitForState(t, path, "a", StateRunning); err != nil {
+		t.Fatal(err)
+	}
+
+	// The gateway goes down and the agent dies with an error before the
+	// next pass's health check: the death belongs to the outage, so the
+	// item returns to the backlog rather than standing failed.
+	time.Sleep(10 * time.Millisecond) // inside the tick's sleep
+	health.failWith(errors.New("connection refused"))
+	close(release)
+	if err := waitForState(t, path, "a", ""); err != nil {
+		t.Fatalf("the outage-blamed death should leave no record: %v", err)
+	}
+	if st := readState(t, path).Items["a"]; st.State == StateFailed {
+		t.Fatalf("the death must not be recorded failed: %+v", st)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("the interrupt ends the run cleanly: %v", err)
+	}
+}
+
+func TestLoop_AGatewayThatRecoversAfterPatienceStillEndsTheRun(t *testing.T) {
+	health := &fakeHealth{}
+	h := &fakeHarness{name: "opencode", bin: "unused"}
+	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
+		return newFakeChild(nil, nil), nil
+	}}
+	cfg, _ := testConfig(t, health, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+	cfg.Tick = 200 * time.Millisecond
+	cfg.GatewayPatience = 50 * time.Millisecond
+
+	health.failWith(errors.New("connection refused"))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg) }()
+
+	// The gateway answers again after the patience has already been
+	// outlasted: the recovery does not rescue the run.
+	time.Sleep(100 * time.Millisecond)
+	health.heal()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "has not answered for") {
+			t.Fatalf("the outlasted patience should end the run, got %v", err)
+		}
+		if strings.Contains(err.Error(), "for 0s") {
+			t.Errorf("the silence is named, not rounded to zero: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the outlasted patience should end the run even when the gateway answers")
+	}
+	cancel()
+}
+
+func TestLoop_ARefreshFailureStopsTheAgents(t *testing.T) {
+	health := &fakeHealth{}
+	h := &fakeHarness{name: "opencode", bin: "unused"}
+	var launched *fakeChild
+	rec := &launchRecorder{factory: func(bin string, args []string, dir, logPath string, env []string) (Child, error) {
+		c := newFakeChild(nil, make(chan struct{}))
+		launched = c
+		return c, nil
+	}}
+	cfg, path := testConfig(t, health, h, rec, itemsFile(itemSpec{id: "a", dir: t.TempDir()}))
+	cfg.Tick = 20 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for rec.launchCount() < 1 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if err := waitForState(t, path, "a", StateRunning); err != nil {
+		t.Fatal(err)
+	}
+
+	// The items file goes away mid-run: the refresh fails, and the run
+	// ends by stopping its agents rather than leaving them behind.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a refresh failure should end the run")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the refresh failure should end the run")
+	}
+	if launched == nil || !launched.wasStopped() {
+		t.Error("the run stops its agents when it ends on a refresh failure")
+	}
+}
+
+func TestShutdown_ReapsAFinishedChildBeforeRequeueing(t *testing.T) {
+	wl, _, _ := testWorkList(t, itemsFile(itemSpec{id: "a", instr: "do a", dir: "./a"}), nil)
+	wl.mu.Lock()
+	it := wl.items[0]
+	wl.mu.Unlock()
+	wl.results = make(chan result, 1)
+	wl.inflight["a"] = &flight{item: it, child: newFakeChild(nil, nil), done: make(chan struct{})}
+	wl.records["a"] = ItemState{State: StateRunning}
+	// The child has ended successfully and its result is waiting: shutdown
+	// records it done rather than putting the item back in the backlog to
+	// run twice.
+	wl.results <- result{id: "a", err: nil}
+	if err := wl.shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	wl.mu.Lock()
+	st := wl.records["a"]
+	wl.mu.Unlock()
+	if st.State != StateDone {
+		t.Errorf("shutdown records the finished child done, got %+v", st)
+	}
+}
+
+func TestShutdown_FinishesAnEndedChildWhoseResultIsStillWaiting(t *testing.T) {
+	wl, _, _ := testWorkList(t, itemsFile(itemSpec{id: "a", instr: "do a", dir: "./a"}), nil)
+	wl.mu.Lock()
+	it := wl.items[0]
+	wl.mu.Unlock()
+	done := make(chan struct{})
+	close(done) // the waiter has ended and closed done; its result is next
+	wl.results = make(chan result, 1)
+	wl.inflight["a"] = &flight{item: it, child: newFakeChild(nil, nil), done: done}
+	wl.records["a"] = ItemState{State: StateRunning}
+	wl.results <- result{id: "a", err: nil}
+	if err := wl.shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	wl.mu.Lock()
+	st := wl.records["a"]
+	wl.mu.Unlock()
+	if st.State != StateDone {
+		t.Errorf("shutdown finishes the ended child's waiting result, got %+v", st)
+	}
+}
+
 func TestLoop_AnInterruptDuringTheCheckIsNotTheFaultOfTheGateway(t *testing.T) {
 	health := &interruptDuringCheck{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}

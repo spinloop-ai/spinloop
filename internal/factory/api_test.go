@@ -267,6 +267,24 @@ func TestAPI_TheHealthCheckReportsTheGatewayState(t *testing.T) {
 	}
 }
 
+func TestAPI_TheHealthCheckDoesNotWaitOnTheWorkList(t *testing.T) {
+	wl, _, _ := testWorkList(t, itemsFile(itemSpec{id: "a", instr: "do a", dir: "./a"}), nil)
+	// The work-list mutex is held across launches and store writes; the
+	// gateway state must not wait on it.
+	wl.mu.Lock()
+	defer wl.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		wl.GatewayState()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("GatewayState must not wait on the work-list mutex")
+	}
+}
+
 // --- 2.2: the bearer ---------------------------------------------------------
 
 func TestAPI_ABearerTokenGatesEveryPath(t *testing.T) {
