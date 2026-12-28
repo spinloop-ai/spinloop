@@ -19,15 +19,15 @@ var gatewayTimeout = 10 * time.Second
 // the run's knowledge that the fleet is there to serve them.
 type Health interface {
 	// Healthy reports whether the gateway answers. An error means the
-	// gateway did not answer — the run's contract ends on it, naming the
-	// gateway.
+	// gateway did not answer — the run enters its degraded state, naming
+	// the gateway, and waits for it to answer again.
 	Healthy(ctx context.Context) error
 }
 
 // GatewayHealth is the Health the command runs on: the gateway the run
 // dispatches to, checked at its health endpoint. The gateway is the run's
 // only contact with the fleet, so an error from Healthy is the gateway not
-// answering, and the run's contract ends on it, naming the gateway.
+// answering, and the run degrades rather than ending, naming the gateway.
 type GatewayHealth struct {
 	// Gateway is the gateway's address, as the command was given it.
 	Gateway string

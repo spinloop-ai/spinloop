@@ -266,7 +266,7 @@ func TestCmdFactory_AnItemsFileNamingADefinedWorkflowStartsPastTheChecks(t *test
 	t.Chdir(dir)
 	mustWrite(t, "workflows.yaml", "design-build:\n  - name: design\n    instructions: design the thing\n")
 	mustWrite(t, "work.yaml", "- id: a\n  workflow: design-build\n  dir: .\n  model: org/m\n")
-	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l"})
+	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--gateway-patience", "100ms"})
 	if err == nil {
 		t.Fatal("the unreachable gateway should still end the run")
 	}
@@ -308,7 +308,7 @@ func TestCmdFactory_WorkflowsFlagNamesTheDefinitionsFile(t *testing.T) {
 	t.Chdir(dir)
 	mustWrite(t, "flows.yml", "design-build:\n  - name: design\n    instructions: design the thing\n")
 	mustWrite(t, "work.yaml", "- id: a\n  workflow: design-build\n  dir: .\n  model: org/m\n")
-	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--workflows", "flows.yml"})
+	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--gateway-patience", "100ms", "--workflows", "flows.yml"})
 	if err == nil {
 		t.Fatal("the unreachable gateway should still end the run")
 	}
@@ -320,7 +320,7 @@ func TestCmdFactory_WorkflowsFlagNamesTheDefinitionsFile(t *testing.T) {
 	}
 	// Without the flag the same item names an undefined workflow — the
 	// default file, absent, defines nothing.
-	err = cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l"})
+	err = cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--gateway-patience", "100ms"})
 	if err == nil || !strings.Contains(err.Error(), "design-build") {
 		t.Errorf("without the flag the definitions are not read, got %v", err)
 	}
@@ -341,7 +341,7 @@ func TestCmdFactory_DefaultWorkflowsFollowTheFactoryConfig(t *testing.T) {
 	mustWrite(t, "cfg/workflows.yaml", "design-build:\n  - name: design\n    instructions: design the thing\n")
 	mustWrite(t, "workflows.yaml", "design-build:\n  - name: no-instructions-here\n")
 	mustWrite(t, "work.yaml", "- id: a\n  workflow: design-build\n  dir: .\n  model: org/m\n")
-	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--factory-config", "cfg/factory.yaml"})
+	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--gateway-patience", "100ms", "--factory-config", "cfg/factory.yaml"})
 	if err == nil {
 		t.Fatal("the unreachable gateway should still end the run")
 	}
@@ -353,29 +353,56 @@ func TestCmdFactory_DefaultWorkflowsFollowTheFactoryConfig(t *testing.T) {
 	}
 }
 
-// A gateway that does not answer ends the run, naming the gateway, working
-// no item: no state is recorded for the backlog.
-func TestCmdFactory_AGatewayThatDoesNotAnswerEndsTheRunNamingIt(t *testing.T) {
+// A gateway that does not answer at startup no longer ends the run: the
+// command waits degraded, working no item, until the operator interrupts it
+// — and a declared patience ends it instead, naming the gateway.
+func TestCmdFactory_AGatewayThatDoesNotAnswerWarnsAndWaits(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
 	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
-	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l"})
+
+	done := make(chan error, 1)
+	go func() {
+		done <- cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "--listen", freeAddr(t)})
+	}()
+
+	// The command waits out the silence: no exit, and no item worked.
+	select {
+	case err := <-done:
+		t.Fatalf("a gateway that does not answer should not end the run, got %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if data, err := os.ReadFile("work.yaml.state.json"); err == nil && strings.Contains(string(data), `"a"`) {
+		t.Errorf("a run that worked no item records no item, got %s", data)
+	}
+
+	interruptSelf(t)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the interrupt should end the run without an error, got %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the interrupt did not end the run")
+	}
+
+	// With a patience declared, the same silence ends the run, naming the
+	// gateway and how long it was silent.
+	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "--listen", freeAddr(t), "--gateway-patience", "100ms"})
 	if err == nil {
-		t.Fatal("a gateway that does not answer should end the run")
+		t.Fatal("an outage outlasted should end the run")
 	}
-	if !strings.Contains(err.Error(), "http://127.0.0.1:1") {
-		t.Errorf("the failure should name the gateway, got %v", err)
-	}
-	if _, err := os.Stat("work.yaml.state.json"); !os.IsNotExist(err) {
-		t.Errorf("a run that worked no item records no state, got %v", err)
+	if !strings.Contains(err.Error(), "http://127.0.0.1:1") || !strings.Contains(err.Error(), "has not answered for") {
+		t.Errorf("the failure should name the gateway and its silence, got %v", err)
 	}
 }
 
-// A gateway that refuses the token ends the run, naming the gateway and its
-// answer, working no item.
-func TestCmdFactory_AGatewayThatRefusesTheTokenEndsTheRunNamingIt(t *testing.T) {
+// A gateway that refuses the token is waited out the same way: the command
+// degrades with a warning rather than ending, and a declared patience ends
+// it, naming the gateway and its answer.
+func TestCmdFactory_AGatewayThatRefusesTheTokenWarnsAndWaits(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "the-wrong-token")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -385,9 +412,29 @@ func TestCmdFactory_AGatewayThatRefusesTheTokenEndsTheRunNamingIt(t *testing.T) 
 	dir := t.TempDir()
 	t.Chdir(dir)
 	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
-	err := cmdFactory([]string{"--gateway", srv.URL, "-l"})
+
+	done := make(chan error, 1)
+	go func() {
+		done <- cmdFactory([]string{"--gateway", srv.URL, "--listen", freeAddr(t)})
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("a gateway that refuses the token should not end the run, got %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	interruptSelf(t)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the interrupt should end the run without an error, got %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the interrupt did not end the run")
+	}
+
+	err := cmdFactory([]string{"--gateway", srv.URL, "--listen", freeAddr(t), "--gateway-patience", "100ms"})
 	if err == nil {
-		t.Fatal("a gateway that refuses the token should end the run")
+		t.Fatal("an outage outlasted should end the run")
 	}
 	if !strings.Contains(err.Error(), srv.URL) || !strings.Contains(err.Error(), "401") {
 		t.Errorf("the failure should name the gateway and its answer, got %v", err)
@@ -521,7 +568,7 @@ func TestCmdFactory_TheAPITokenIsResolvedTheDaemonsWay(t *testing.T) {
 	// free port, so the bind cannot collide with a factory already
 	// serving the default port on this machine.
 	t.Setenv(factory.TokenEnvVar, "the-api-token")
-	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "--listen", ":0"})
+	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "--listen", ":0", "--gateway-patience", "100ms"})
 	if err == nil || !strings.Contains(err.Error(), "http://127.0.0.1:1") {
 		t.Fatalf("a token from the environment should get past the refusal, got %v", err)
 	}
@@ -530,13 +577,13 @@ func TestCmdFactory_TheAPITokenIsResolvedTheDaemonsWay(t *testing.T) {
 	t.Setenv(factory.TokenEnvVar, "")
 	tokenFile := filepath.Join(dir, "token")
 	mustWrite(t, tokenFile, "the-api-token\n")
-	err = cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "--listen", ":0", "--api-token-file", tokenFile})
+	err = cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "--listen", ":0", "--gateway-patience", "100ms", "--api-token-file", tokenFile})
 	if err == nil || !strings.Contains(err.Error(), "http://127.0.0.1:1") {
 		t.Fatalf("a token from a file should get past the refusal, got %v", err)
 	}
 
 	// Two sources at once is a conflict.
-	err = cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--api-token", "a", "--api-token-file", tokenFile})
+	err = cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--gateway-patience", "100ms", "--api-token", "a", "--api-token-file", tokenFile})
 	if err == nil || !strings.Contains(err.Error(), "--api-token") || !strings.Contains(err.Error(), "--api-token-file") {
 		t.Fatalf("two token sources at once should be a conflict, got %v", err)
 	}
@@ -562,7 +609,7 @@ func TestCmdFactory_TheEnvBesideFactoryConfigFeedsTheToken(t *testing.T) {
 
 	cfg := filepath.Join(sub, "factory.yaml")
 	mustWrite(t, filepath.Join(sub, ".env"), factory.TokenEnvVar+"=from-env-file\n")
-	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "--listen", ":0", "--factory-config", cfg})
+	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "--listen", ":0", "--gateway-patience", "100ms", "--factory-config", cfg})
 	if err == nil || !strings.Contains(err.Error(), "http://127.0.0.1:1") {
 		t.Fatalf("a token from the .env beside factory.yaml should get past the refusal, got %v", err)
 	}
@@ -572,7 +619,7 @@ func TestCmdFactory_TheEnvBesideFactoryConfigFeedsTheToken(t *testing.T) {
 	if err := os.Remove(filepath.Join(sub, ".env")); err != nil {
 		t.Fatal(err)
 	}
-	err = cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "--listen", ":0", "--factory-config", cfg})
+	err = cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "--listen", ":0", "--gateway-patience", "100ms", "--factory-config", cfg})
 	if err == nil || !strings.Contains(err.Error(), "refusing to serve") {
 		t.Fatalf("with no .env anywhere the refusal should stand, got %v", err)
 	}
@@ -811,7 +858,7 @@ func TestCmdFactory_ExplicitDispatchFlagWinsOverFactoryYaml(t *testing.T) {
 	// bare, explicitly, reaches the (unreachable) gateway's own failure —
 	// not factory.yaml's unrecognised value, which --dispatch bare never
 	// consults.
-	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--dispatch", "bare"})
+	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--gateway-patience", "100ms", "--dispatch", "bare"})
 	if err == nil || !strings.Contains(err.Error(), "http://127.0.0.1:1") {
 		t.Errorf("an explicit --dispatch should win over factory.yaml's, got %v", err)
 	}
@@ -870,7 +917,7 @@ func TestCmdFactory_FactoryConfigFlagOverridesTheDefault(t *testing.T) {
 	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "env:\n  OPENAI_API_KEY: nope\n")
 	mustWrite(t, "other.yaml", "env:\n  FOO: bar\n")
-	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--factory-config", "other.yaml"})
+	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--gateway-patience", "100ms", "--factory-config", "other.yaml"})
 	// The default factory.yaml's collision would have stopped the command
 	// before it ever reached the gateway; reaching the (unreachable)
 	// gateway's own failure instead shows the flag's file was the one read.
@@ -908,7 +955,7 @@ func TestCmdFactory_ExplicitHarnessFlagWinsOverFactoryYaml(t *testing.T) {
 	// opencode, explicitly, reaches the (unreachable) gateway's own
 	// failure — not factory.yaml's unrecognised value, which an explicit
 	// --harness never consults.
-	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--harness", "opencode"})
+	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--gateway-patience", "100ms", "--harness", "opencode"})
 	if err == nil || !strings.Contains(err.Error(), "http://127.0.0.1:1") {
 		t.Errorf("an explicit --harness should win over factory.yaml's, got %v", err)
 	}
@@ -1036,7 +1083,7 @@ func TestCmdFactory_FactoryYamlAgentcoreFieldsAreUsedWhenFlagsNotGiven(t *testin
 	// The backend's own checks pass (project exists and is an AgentCore
 	// project; the harness name is set; the project is deployed), so the run
 	// stops at the unreachable gateway — naming it, not the backend.
-	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l"})
+	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--gateway-patience", "100ms"})
 	if err == nil {
 		t.Fatal("an unreachable gateway should stop the run")
 	}
@@ -1146,6 +1193,25 @@ func TestResolveConcurrency_ARefusedTotalIsNamed(t *testing.T) {
 	_, err := resolveConcurrency(factory.FactoryConfig{}, 0, true)
 	if err == nil || !strings.Contains(err.Error(), "--concurrency") {
 		t.Errorf("a non-positive total should be refused naming the flag, got %v", err)
+	}
+}
+
+// The run's patience with an outage: the flag wins over factory.yaml's
+// field, the field stands where the flag is absent, neither declares one
+// means wait indefinitely, and a negative flag is refused naming it.
+func TestResolveGatewayPatience_TheFlagWinsOverTheFile(t *testing.T) {
+	hc := factory.FactoryConfig{GatewayPatience: "10m"}
+	if got, err := resolveGatewayPatience(hc, 30*time.Second, true); err != nil || got != 30*time.Second {
+		t.Errorf("the flag wins, got %v (%v)", got, err)
+	}
+	if got, err := resolveGatewayPatience(hc, 0, false); err != nil || got != 10*time.Minute {
+		t.Errorf("the file's patience stands where the flag is absent, got %v (%v)", got, err)
+	}
+	if got, err := resolveGatewayPatience(factory.FactoryConfig{}, 0, false); err != nil || got != 0 {
+		t.Errorf("neither declares a patience: wait indefinitely, got %v (%v)", got, err)
+	}
+	if _, err := resolveGatewayPatience(factory.FactoryConfig{}, -time.Second, true); err == nil || !strings.Contains(err.Error(), "--gateway-patience") {
+		t.Errorf("a negative flag is refused naming it, got %v", err)
 	}
 }
 

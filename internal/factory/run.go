@@ -25,8 +25,14 @@ type Config struct {
 	ItemsPath string
 	// Health is the run's one contact with the fleet: whether the gateway
 	// it dispatches to answers. Checked before the first pass and on each
-	// pass after.
+	// pass after. A failure degrades the run rather than ending it — see
+	// Run.
 	Health Health
+	// GatewayPatience bounds how long a degraded run waits for the
+	// gateway, at startup included: where the outage outlasts it, the run
+	// ends the clean way, naming the gateway and its silence. Zero waits
+	// indefinitely.
+	GatewayPatience time.Duration
 	// Concurrency is the pace the run works its backlog at — factory.yaml's
 	// limits, with the --concurrency flag's total resolved over them. Nil
 	// means no declared limit, and items are admitted without a bound.
@@ -67,9 +73,13 @@ type result struct {
 // the items file, the lock that keeps a second factory off the file,
 // admission under the limits the run's own config declares, and the clean
 // interrupt that stops its agents and re-queues their items. A gateway that
-// stops answering ends the run, naming the gateway, its agents stopped and
-// their items back in the backlog; the items are safe in the file and the
-// state, and a restarted run picks them up.
+// stops answering — at startup or on a pass — degrades the run rather than
+// ending it: admission pauses with a warning naming the gateway, the
+// running agents are left alone, and admission resumes by itself when the
+// gateway answers. Where GatewayPatience is declared and the outage
+// outlasts it, the run ends the clean way instead, naming the gateway and
+// its silence; the items are safe in the file and the state, and a
+// restarted run picks them up.
 func Run(ctx context.Context, cfg Config) error {
 	log := cfg.Log
 	if log == nil {

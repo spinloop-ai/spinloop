@@ -43,6 +43,14 @@ type WorkList struct {
 	gateway  string
 	log      *slog.Logger
 
+	// The degraded state has its own lock, so the API's /health never waits
+	// on the work-list mutex — which a launch or a store write holds. Set by
+	// the run loop (the startup check included), read by finish and
+	// finishStepLocked to attribute an agent's error to the outage.
+	gatewayMu        sync.Mutex
+	gatewayDownSince time.Time
+	gatewayDownErr   error
+
 	// workflows are the definitions read from workflows.yaml at startup and
 	// held for the run: an item naming a workflow runs the steps these
 	// define, in their order. An edit to the definitions file takes effect
@@ -181,9 +189,12 @@ func (w *WorkList) Close() { w.store.Close() }
 
 // run is the loop: the gateway's health check, the items file's re-read,
 // the admission under the run's own declared limits, the reap of the
-// finished, and the save — until the context ends. It is the whole
-// lifecycle the run owes: a gateway that stops answering ends it, naming
-// the gateway, its agents stopped and their items back in the backlog; the
+// finished, and the save — until the context ends. A gateway that stops
+// answering, at startup or on a pass, degrades the run instead of ending
+// it: admission pauses with a warning naming the gateway, the running
+// agents are left alone, and admission resumes by itself when the gateway
+// answers — unless the run's patience is outlasted, which ends the run the
+// clean way, its agents stopped and their items back in the backlog. The
 // clean interrupt stops the agents and re-queues their items.
 func (w *WorkList) run(ctx context.Context, cfg Config) error {
 	tick := cfg.Tick
@@ -194,48 +205,81 @@ func (w *WorkList) run(ctx context.Context, cfg Config) error {
 	w.limits = cfg.Concurrency
 	w.mu.Unlock()
 
+	// The startup check joins the same degraded contract as the passes: a
+	// gateway that does not answer yet is a warning and a wait, not an
+	// exit — the banner and the API stand, and nothing is admitted.
 	if err := cfg.Health.Healthy(ctx); err != nil {
 		if ctx.Err() != nil {
 			// The interrupt arrived before the first pass: nothing is in
 			// flight, so the clean end is to end.
 			return nil
 		}
-		return fmt.Errorf("the gateway %s did not answer: %v", w.gateway, err)
+		w.degrade(err)
 	}
 
 	for {
-		w.reap()
-
 		suppressed := w.consumeAborts()
 
-		// Hold the lease for another pass. A lease lost is a second
-		// factory that now sees this work as its own backlog to work:
-		// one of the two must stop, and it is the one that lost — it
-		// ends the way a clean interrupt does, and the error says so.
+		// Hold the lease for another pass before the health check, which
+		// can be slow: a lease lost is a second factory that now sees this
+		// work as its own backlog to work: one of the two must stop, and
+		// it is the one that lost — it ends the way a clean interrupt
+		// does, and the error says so.
 		if err := w.store.Renew(); err != nil {
 			w.shutdown()
 			return err
 		}
 
+		// The health check precedes the reap: an agent that ends in error
+		// is attributed against the gateway's state at the top of the
+		// pass, so a failure that arrives with the outage is the outage's,
+		// not the item's.
+		healthy := true
 		if err := cfg.Health.Healthy(ctx); err != nil {
 			if ctx.Err() != nil {
 				// The check failed because the interrupt cancelled it, not
 				// because the gateway went away: take the clean end.
 				return w.shutdown()
 			}
-			// The gateway the run dispatches to is gone: end the run the
-			// clean way — the agents stopped, their items back in the
-			// backlog for a restarted run to pick up — then say why.
-			w.shutdown()
-			return fmt.Errorf("the gateway %s stopped answering: %v", w.gateway, err)
+			// The gateway the run dispatches to is gone: degrade — admit
+			// nothing new, leave the running agents alone.
+			w.degrade(err)
+			healthy = false
+		}
+
+		// Patience is enforced on every pass while degraded, on the way
+		// out as well as the way in: a recovery that arrives after the
+		// bound does not rescue the run.
+		if cfg.GatewayPatience > 0 {
+			if since, down, cause := w.gatewayState(); down {
+				if elapsed := time.Since(since); elapsed > cfg.GatewayPatience {
+					w.shutdown()
+					return fmt.Errorf("the gateway %s has not answered for %s: %v",
+						w.gateway, elapsed, cause)
+				}
+			}
+		}
+
+		// Reap before recovering: an error reaped in the pass that first
+		// sees the gateway answer still belongs to the outage it died in.
+		// shutdown reaps as well, so no pass ever ends the run with a
+		// finished child's result still waiting.
+		w.reap()
+
+		if healthy {
+			w.recover()
 		}
 
 		if err := w.refreshItems(); err != nil {
-			w.save()
+			// The run is ending: stop the agents it launched rather than
+			// leaving them — and their result waiters — behind.
+			w.shutdown()
 			return err
 		}
 
-		w.pass(suppressed)
+		if healthy {
+			w.pass(suppressed)
+		}
 
 		w.save()
 
@@ -245,6 +289,70 @@ func (w *WorkList) run(ctx context.Context, cfg Config) error {
 		case <-time.After(tick):
 		}
 	}
+}
+
+// degrade marks the run degraded: the gateway stopped answering. The first
+// failure of an outage sets gatewayDownSince and logs the warning; later
+// failures of the same outage change nothing. Returns the outage's start.
+func (w *WorkList) degrade(err error) time.Time {
+	w.gatewayMu.Lock()
+	if !w.gatewayDownSince.IsZero() {
+		since := w.gatewayDownSince
+		w.gatewayMu.Unlock()
+		return since
+	}
+	w.gatewayDownSince = time.Now()
+	w.gatewayDownErr = err
+	since := w.gatewayDownSince
+	w.gatewayMu.Unlock()
+	w.log.Warn("gateway stopped answering, pausing new admissions",
+		slog.String("gateway", w.gateway),
+		slog.String("error", err.Error()))
+	return since
+}
+
+// recover marks the run healthy again after a degraded outage: admission
+// resumes, and the log says how long the gateway was silent.
+func (w *WorkList) recover() {
+	w.gatewayMu.Lock()
+	if w.gatewayDownSince.IsZero() {
+		w.gatewayMu.Unlock()
+		return
+	}
+	since := w.gatewayDownSince
+	w.gatewayDownSince = time.Time{}
+	w.gatewayDownErr = nil
+	w.gatewayMu.Unlock()
+	w.log.Info("gateway answered again, resuming admissions",
+		slog.String("gateway", w.gateway),
+		slog.Duration("silentFor", time.Since(since)))
+}
+
+// gatewayState reports the degraded state under its own lock: since when
+// the gateway stopped answering, whether it is down, and the check error
+// that opened the outage.
+func (w *WorkList) gatewayState() (since time.Time, down bool, cause error) {
+	w.gatewayMu.Lock()
+	defer w.gatewayMu.Unlock()
+	return w.gatewayDownSince, !w.gatewayDownSince.IsZero(), w.gatewayDownErr
+}
+
+// GatewayState reports the run's degraded state for the work list API's
+// /health: whether the gateway is down, and since when. It takes the
+// gateway lock only, so a launch or a store write holding the work-list
+// mutex cannot make the liveness probe hang.
+func (w *WorkList) GatewayState() (bool, time.Time) {
+	since, down, _ := w.gatewayState()
+	return down, since
+}
+
+// gatewayDown reports whether the run is degraded right now, for finish and
+// finishStepLocked's outage attribution. The caller holds the work-list
+// lock; the gateway lock is always taken after it, never before.
+func (w *WorkList) gatewayDown() bool {
+	w.gatewayMu.Lock()
+	defer w.gatewayMu.Unlock()
+	return !w.gatewayDownSince.IsZero()
 }
 
 // refreshItems re-reads the backlog where it has changed: a new item
@@ -648,6 +756,16 @@ func (w *WorkList) finish(r result) {
 		w.finishStepLocked(fl, r.err, now)
 		return
 	}
+	if r.err != nil && w.gatewayDown() {
+		// The gateway was down when the agent died: the outage is the
+		// environment's fault, not the item's — back to the backlog,
+		// where the recovered run works it again by itself.
+		delete(w.records, r.id)
+		w.log.Info("item ended, gateway down, back in the backlog",
+			slog.String("item", r.id))
+		w.note(fl.item, "gateway down, back in the backlog")
+		return
+	}
 	st := ItemState{EndedAt: now}
 	if r.err == nil {
 		st.State = StateDone
@@ -677,6 +795,21 @@ func (w *WorkList) finish(r result) {
 // is rewritten from the assembly. The caller holds the lock.
 func (w *WorkList) finishStepLocked(fl *flight, stepErr error, now string) {
 	st := w.records[fl.item.ID]
+	if stepErr != nil && w.gatewayDown() {
+		// The gateway was down when the step's agent died: the outage is
+		// the environment's fault, not the item's — the step returns to
+		// pending, the completed steps stand, and the recovered run
+		// resumes the item at this step.
+		w.records[fl.item.ID] = backToBacklogLocked(st, fl.stepDef.Name)
+		w.appendStepOutputLocked(fl.item, fl.stepDef.Name)
+		w.log.Info("item ended",
+			slog.String("item", fl.item.ID),
+			slog.String("step", fl.stepDef.Name),
+			slog.String("state", StateBacklog))
+		w.note(fl.item, fmt.Sprintf("gateway down, back in the backlog at step %q", fl.stepDef.Name))
+		w.rewriteItemCopyLocked(fl.item)
+		return
+	}
 	for i := range st.Steps {
 		if st.Steps[i].Name != fl.stepDef.Name {
 			continue
@@ -816,6 +949,12 @@ func (w *WorkList) saveLocked() {
 // step back to pending, the steps before it standing done, the item back in
 // the backlog at the step it was on.
 func (w *WorkList) shutdown() error {
+	// Finish first: a child that has already ended has its result waiting,
+	// and its outcome — done, failed, or back to the backlog where the
+	// outage caused it — is recorded before the run stops the rest. Only
+	// agents still running are stopped and re-queued below.
+	w.finishEnded()
+
 	w.mu.Lock()
 	for _, fl := range w.inflight {
 		fl.child.Stop()
@@ -845,7 +984,45 @@ func (w *WorkList) shutdown() error {
 			}
 		}
 	}
+	// Save once more after the drain: the interruption notes the drain
+	// writes are the last state the run owes, and the store's sync mirrors
+	// them (the logs to S3 where a bucket stands) before the run returns.
+	w.save()
 	return nil
+}
+
+// finishEnded finishes every child that has ended but whose result is
+// still waiting: the waiter closes done before sending the result, so a
+// closed done means a result is coming, and each receive finishes one.
+// A final non-blocking drain takes any result already waiting for a flight
+// the abort has detached, so those waiters are not left blocked. Children
+// still running are left for shutdown to stop and re-queue — an end that
+// coincides with the stop is the interrupt's, not a finished piece of work.
+func (w *WorkList) finishEnded() {
+	for {
+		w.mu.Lock()
+		var ended bool
+		for _, fl := range w.inflight {
+			select {
+			case <-fl.done:
+				ended = true
+			default:
+			}
+		}
+		w.mu.Unlock()
+		if !ended {
+			break
+		}
+		w.finish(<-w.results)
+	}
+	for {
+		select {
+		case r := <-w.results:
+			w.finish(r)
+		default:
+			return
+		}
+	}
 }
 
 // inflightCount is how many children the run still waits on.
