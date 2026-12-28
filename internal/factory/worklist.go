@@ -1396,8 +1396,12 @@ func (w *WorkList) shutdown() error {
 	// Finish first: a child that has already ended has its result waiting,
 	// and its outcome — done, failed, or back to the backlog where the
 	// outage caused it — is recorded before the run stops the rest. Only
-	// agents still running are stopped and re-queued below.
-	w.finishEnded()
+	// agents still running are stopped and re-queued below. Durable attempts
+	// use shutdown's own result drain below; pre-draining them here would
+	// consume the results that drain needs to finish their flights.
+	if w.attempts == nil {
+		w.finishEnded()
+	}
 
 	// Abort and marker consumption use abortMu before mu. Shutdown must use
 	// the same order so it cannot deadlock with an API abort.
