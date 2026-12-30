@@ -34,6 +34,10 @@ type DurableStateOptions struct {
 	Workflows  map[string][]WorkflowStep
 	BaseDir    string
 	Log        *slog.Logger
+	// WorkspaceBucket and WorkspacePrefix enable custom-runtime snapshot
+	// promotion validation. They are empty for legacy/file-only state users.
+	WorkspaceBucket string
+	WorkspacePrefix string
 }
 
 // DynamoDurableState is the DynamoDB/S3 implementation of DurableState. It
@@ -49,6 +53,7 @@ type DynamoDurableState struct {
 	workflows map[string][]WorkflowStep
 	baseDir   string
 	log       *slog.Logger
+	attempts  *DynamoAttemptStore
 
 	now       func() time.Time
 	attemptID func() (string, error)
@@ -62,11 +67,93 @@ func NewDynamoDurableState(tbl dynamoTable, ns string, objects logObjectStore, o
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &DynamoDurableState{
+	state := &DynamoDurableState{
 		tbl: tbl, objects: objects, ns: ns,
 		models: opts.ModelRules, workflows: opts.Workflows, baseDir: opts.BaseDir, log: log,
 		now: durableClock, attemptID: newDurableAttemptID,
 	}
+	state.attempts = NewDynamoAttemptStore(tbl, ns, objects, opts.Workflows)
+	if opts.WorkspaceBucket != "" {
+		state.attempts.WithWorkspaceConfig(opts.WorkspaceBucket, opts.WorkspacePrefix)
+	}
+	return state
+}
+
+// AttemptStore returns the asynchronous attempt boundary for this namespace.
+func (s *DynamoDurableState) AttemptStore() AttemptStore { return s.attempts }
+
+// CompleteAttempt and ValidateAttemptCredential expose the runtime completion
+// boundary without making the rest of DurableState grow attempt-specific
+// methods that existing hosted-state implementations would have to fake.
+func (s *DynamoDurableState) CompleteAttempt(ctx context.Context, id, credential string, completion AttemptCompletion) (AttemptRecord, error) {
+	if s.attempts == nil {
+		return AttemptRecord{}, fmt.Errorf("the durable factory state has no asynchronous attempt store")
+	}
+	return s.attempts.CompleteAttempt(ctx, id, credential, completion)
+}
+
+func (s *DynamoDurableState) CompleteAttemptWithIdempotencyKey(ctx context.Context, id, credential string, completion AttemptCompletion, key string) (AttemptRecord, error) {
+	if s.attempts == nil {
+		return AttemptRecord{}, fmt.Errorf("the durable factory state has no asynchronous attempt store")
+	}
+	return s.attempts.CompleteAttemptWithIdempotencyKey(ctx, id, credential, completion, key)
+}
+
+func (s *DynamoDurableState) ValidateAttemptCredential(ctx context.Context, id, credential string) error {
+	if s.attempts == nil {
+		return fmt.Errorf("the durable factory state has no asynchronous attempt store")
+	}
+	return s.attempts.ValidateAttemptCredential(ctx, id, credential)
+}
+
+// HeartbeatAttempt forwards the hosted lease renewal to the same durable
+// attempt store used by completion and credential validation.
+func (s *DynamoDurableState) HeartbeatAttempt(ctx context.Context, id, claimID, credential string) error {
+	if s.attempts == nil {
+		return fmt.Errorf("the durable factory state has no asynchronous attempt store")
+	}
+	return s.attempts.HeartbeatAttempt(ctx, id, claimID, credential)
+}
+
+// StartAttempt forwards the runtime's atomic execution claim through the same
+// factory-side store; hosted runtimes never receive DynamoDB credentials.
+func (s *DynamoDurableState) StartAttempt(ctx context.Context, id, claimID, sessionID string) (AttemptStartResult, error) {
+	if s.attempts == nil {
+		return AttemptStartResult{}, fmt.Errorf("the durable factory state has no asynchronous attempt store")
+	}
+	return s.attempts.StartAttempt(ctx, id, claimID, sessionID)
+}
+
+// StartAttemptWithIdempotencyKey forwards a delivery-scoped start retry through
+// the same authenticated factory-side transition. It never exposes DynamoDB to
+// the runtime or bypasses the attempt/claim/session checks.
+func (s *DynamoDurableState) StartAttemptWithIdempotencyKey(ctx context.Context, id, claimID, sessionID, key string) (AttemptStartResult, error) {
+	if s.attempts == nil {
+		return AttemptStartResult{}, fmt.Errorf("the durable factory state has no asynchronous attempt store")
+	}
+	return s.attempts.StartAttemptWithIdempotencyKey(ctx, id, claimID, sessionID, key)
+}
+
+// openDurableStateReadOnly opens only the table read needed for attempt
+// credential and heartbeat checks. It performs no probe writes, log-bucket
+// verification, lease acquisition, or backlog seeding.
+func openDurableStateReadOnly(ctx context.Context, cfg *StateConfig, opts DurableStateOptions) (*DynamoDurableState, error) {
+	if cfg == nil || cfg.StoreName() != StateDynamoDB {
+		return nil, fmt.Errorf("the hosted factory API requires state.store: dynamodb with state.table and state.namespace")
+	}
+	ctx = withAWSRegion(ctx, cfg.Region)
+	tbl, err := newDynamoTable(ctx, cfg.Table)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := tbl.get(ctx, cfg.Namespace, dynamoRowItem+".probe"); err != nil {
+		return nil, err
+	}
+	state := NewDynamoDurableState(tbl, cfg.Namespace, nil, opts)
+	if cfg.LogsBucket != "" {
+		state.attempts.WithLogConfig(cfg.LogsBucket, cfg.LogPrefix())
+	}
+	return state, nil
 }
 
 // OpenDurableState resolves the real table and optional S3 log mirror from a
@@ -76,6 +163,7 @@ func OpenDurableState(ctx context.Context, cfg *StateConfig, opts DurableStateOp
 	if cfg == nil || cfg.StoreName() != StateDynamoDB {
 		return nil, fmt.Errorf("the hosted factory API requires state.store: dynamodb with state.table and state.namespace")
 	}
+	ctx = withAWSRegion(ctx, cfg.Region)
 	tbl, err := newDynamoTable(ctx, cfg.Table)
 	if err != nil {
 		return nil, err
@@ -114,13 +202,18 @@ func OpenDurableState(ctx context.Context, cfg *StateConfig, opts DurableStateOp
 			return nil, err
 		}
 	}
-	return NewDynamoDurableState(tbl, cfg.Namespace, objects, opts), nil
+	state = NewDynamoDurableState(tbl, cfg.Namespace, objects, opts)
+	if cfg.LogsBucket != "" {
+		state.attempts.WithLogConfig(cfg.LogsBucket, cfg.LogPrefix())
+	}
+	return state, nil
 }
 
-// durableSnapshot is one consistent-enough read of the two row families used
-// by the API. DynamoDB does not provide a multi-row read transaction here;
-// each request re-reads both, and mutations use conditional writes to avoid
-// overwriting a concurrent change.
+// durableSnapshot reads the two row families used by the API with strong
+// per-row consistency. DynamoDB does not provide a multi-row read transaction
+// here, so a concurrent mutation can land between the item and state queries;
+// callers must use conditional writes for fencing rather than treating this as
+// a linearizable snapshot.
 type durableSnapshot struct {
 	items     []Item
 	records   map[string]ItemState
@@ -371,7 +464,7 @@ func (s *DynamoDurableState) commit(ctx context.Context, writes []durableWrite) 
 	if !ok {
 		return fmt.Errorf("the durable factory API requires DynamoDB transactions; the configured table seam does not support them")
 	}
-	if err := tx.transact(ctx, s.ns, writes); err != nil {
+	if err := transactDurableWrites(ctx, tx, s.ns, writes); err != nil {
 		return durableConditionalConflict(err)
 	}
 	return nil
@@ -499,6 +592,66 @@ func durableAttemptCondition(write *durableWrite, attemptID string) {
 		write.names = map[string]string{}
 	}
 	write.names["#attempt"] = "attemptId"
+}
+
+// stateAttemptOwner reads the attempt ownership from both the indexed
+// attribute and the legacy document. Older rows may carry only the document;
+// a disagreement between the two is never safe to resolve by preference.
+func stateAttemptOwner(row map[string]types.AttributeValue, current ItemState) (string, error) {
+	indexed := attrStr(row, "attemptId")
+	documented := current.AttemptID
+	if indexed != "" && documented != "" && indexed != documented {
+		return "", fmt.Errorf("the item state row and its document name different attempts %q and %q", indexed, documented)
+	}
+	if indexed != "" {
+		return indexed, nil
+	}
+	return documented, nil
+}
+
+// durableAttemptConditionAllowMissing is the legacy-row counterpart of
+// durableAttemptCondition. A document-only owner is valid, but a concurrently
+// introduced indexed owner still fails the condition. The row's updatedAt
+// condition remains in place to fence document-only concurrent writers.
+func durableAttemptConditionAllowMissing(write *durableWrite, attemptID string) {
+	if attemptID == "" {
+		durableAttemptCondition(write, "")
+		return
+	}
+	if write.condition != "" {
+		write.condition += " AND "
+	}
+	write.condition += "(attribute_not_exists(#attempt) OR #attempt = :attempt)"
+	if write.names == nil {
+		write.names = map[string]string{}
+	}
+	if write.values == nil {
+		write.values = map[string]types.AttributeValue{}
+	}
+	write.names["#attempt"] = "attemptId"
+	write.values[":attempt"] = sAttr(attemptID)
+}
+
+// durableAttemptConditionAllowMissingRow is the row-aware form for legacy
+// ownership. A present empty index is pinned as empty; only an absent index
+// may use the document-derived fallback.
+func durableAttemptConditionAllowMissingRow(write *durableWrite, row map[string]types.AttributeValue, attemptID string) {
+	if _, present := row["attemptId"]; !present {
+		durableAttemptConditionAllowMissing(write, attemptID)
+		return
+	}
+	if write.condition != "" {
+		write.condition += " AND "
+	}
+	write.condition += "#attempt = :attempt"
+	if write.names == nil {
+		write.names = map[string]string{}
+	}
+	if write.values == nil {
+		write.values = map[string]types.AttributeValue{}
+	}
+	write.names["#attempt"] = "attemptId"
+	write.values[":attempt"] = sAttr(attrStr(row, "attemptId"))
 }
 
 func nextDurablePosition(rows map[string]map[string]types.AttributeValue) int {

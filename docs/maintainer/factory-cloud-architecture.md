@@ -96,8 +96,8 @@ flowchart LR
   Hosted workflow attempts have distinct durable log objects, with a legacy
   latest-step view and ordered assembly for the item log. SIGTERM preserves the
   running record, session and workflow progress for interrupted-item recovery.
-  The hosted backend is explicitly `dispatch: fargate`; AgentCore remains
-  separate.
+  The hosted backend is explicitly `dispatch: fargate`; the foreground custom
+  AgentCore Runtime V2 backend remains separate and is not a hosted option.
 - **Supervisors own execution.** A supervisor stays alive to collect harness
   stdout/stderr and update state. ECS Fargate avoids Lambda's invocation limit;
   Lambda is used only for the API hop.

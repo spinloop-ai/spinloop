@@ -52,9 +52,24 @@ function matchesEventPattern(pattern: unknown, value: unknown): boolean {
     if (entries.length === 1 && typeof prefix === 'string') {
       return typeof value === 'string' && value.startsWith(prefix);
     }
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const exists = (pattern as { exists?: unknown }).exists;
+    if (entries.length === 1 && typeof exists === 'boolean') {
+      return (value !== undefined) === exists;
+    }
+    const alternatives = (pattern as { $or?: unknown }).$or;
+    if (Array.isArray(alternatives)) {
+      const remaining = Object.fromEntries(entries.filter(([key]) => key !== '$or'));
+      return (
+        alternatives.some((candidate) => matchesEventPattern(candidate, value)) &&
+        matchesEventPattern(remaining, value)
+      );
+    }
+    if (value === undefined || (value !== null && typeof value === 'object' && !Array.isArray(value))) {
+      const record = value !== null && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : {};
       return entries.every(([key, expected]) =>
-        matchesEventPattern(expected, (value as Record<string, unknown>)[key]),
+        matchesEventPattern(expected, record[key]),
       );
     }
   }
@@ -343,18 +358,22 @@ describe('factory stack', () => {
       ns = 'nightly',
       eventName = 'INSERT',
       status = 'pending',
+      asyncAttempt?: boolean,
     ) => ({
       eventName,
       dynamodb: {
         Keys: { ns: { S: ns }, k: { S: key } },
         NewImage: {
           ...(dispatch === undefined ? {} : { dispatch: { BOOL: dispatch } }),
+          ...(asyncAttempt === undefined ? {} : { async: { BOOL: asyncAttempt } }),
           status: { S: status },
         },
       },
     });
 
     expect(matchesEventPattern(pattern, event('outbox#normal', true))).toBe(true);
+    expect(matchesEventPattern(pattern, event('outbox#legacy', true, 'nightly', 'INSERT', 'pending', false))).toBe(true);
+    expect(matchesEventPattern(pattern, event('outbox#async', true, 'nightly', 'INSERT', 'pending', true))).toBe(false);
     expect(matchesEventPattern(pattern, event('outbox#priority', false))).toBe(false);
     expect(matchesEventPattern(pattern, event('outbox#audit'))).toBe(false);
     expect(matchesEventPattern(pattern, event('item#normal', true))).toBe(false);

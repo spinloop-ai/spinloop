@@ -84,8 +84,8 @@ step's own log path:
   and everything that runs after it — sees the workspace as the last clean
   step left it, never the wreck. The mechanics follow the backend: a host
   copy under `bare`, a scratch mounted into the container and synced from
-  the host under `docker`, a per-item snapshot in a bucket pulled and
-  pushed by the session itself under `agentcore`.
+  the host under `docker`, a per-item snapshot in a bucket owned by the
+  custom Runtime V2 agent under `agentcore`.
 
 The item counts against the run's [concurrency
 limits](../commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)

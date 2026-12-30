@@ -353,6 +353,7 @@ func apiDo(t *testing.T, srv *httptest.Server, token, method, path, body string)
 	if err != nil {
 		t.Fatal(err)
 	}
+	setTestCompletionIdempotencyKey(req, path, body)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -1212,6 +1213,8 @@ func TestAPI_TheRunsChangesReachTheRun(t *testing.T) {
 	if code != http.StatusConflict || !strings.Contains(raw, "abort") {
 		t.Fatalf("a running item's removal is refused, naming the abort, got %d: %s", code, raw)
 	}
+	// Capture the baseline before the abort: the replacement may be launched
+	// as soon as the abort response returns.
 	mu.Lock()
 	firstHold := len(holds)
 	mu.Unlock()

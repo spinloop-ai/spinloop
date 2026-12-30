@@ -21,7 +21,7 @@ help` the usage summary.
 | [`spinloop factory`](factory.md) | Work a backlog of items against the fleet, at the pace the run declares |
 | [`spinloop work`](work.md) | Drive the factory's work list from the shell: add, list, logs, abort, retry, remove, priority — or watch it live on `board` |
 | [`spinloop cloud`](cloud.md) | Run the model on a cloud GPU that stops when you do |
-| [`spinloop runtime`](runtime.md) | Deploy the strands harness onto an existing Bedrock AgentCore project, and report what is deployed |
+| [`spinloop runtime`](runtime.md) | Deploy a custom Node.js 22 TypeScript Strands agent on AgentCore Runtime V2, and report what is deployed |
 | [`spinloop hf`](hf.md) | Write a `Spinloop` for a Hugging Face model, from its page reference |
 | [`spinloop alias`](alias.md) | Name a `Spinloop` so the name works anywhere a path does |
 | [`spinloop unalias`](unalias.md) | Drop a registered name |

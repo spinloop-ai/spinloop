@@ -315,6 +315,89 @@ func TestUntarGzFaults(t *testing.T) {
 	})
 }
 
+func TestUntarGzDoesNotWriteThroughSnapshotSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "nested", Mode: 0o777}); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("must not escape")
+	if err := tw.WriteHeader(&tar.Header{Name: "link/escaped", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(body))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	scratch := filepath.Join(dir, "scratch")
+	if _, err := untarGz(bytes.NewReader(buf.Bytes()), scratch); err == nil {
+		t.Fatal("a file entry followed a snapshot symlink")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "escaped")); !os.IsNotExist(err) {
+		t.Fatal("the snapshot wrote outside its scratch directory")
+	}
+
+	root := filepath.Join(dir, "root")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "outside"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := snapshotDirs(root, "link"); err == nil {
+		t.Fatal("snapshotDirs followed a symlink parent")
+	}
+}
+
+func TestWorkspaceRejectsChainedEscapingSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, header := range []*tar.Header{
+		{Name: "x", Typeflag: tar.TypeSymlink, Linkname: ".", Mode: 0o777},
+		{Name: "a", Typeflag: tar.TypeSymlink, Linkname: "x/..", Mode: 0o777},
+	} {
+		if err := tw.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	scratch := filepath.Join(dir, "scratch")
+	if _, err := untarGz(bytes.NewReader(buf.Bytes()), scratch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(scratch, "a")); !os.IsNotExist(err) {
+		t.Fatal("a chained escaping symlink survived extraction")
+	}
+
+	source := filepath.Join(dir, "source")
+	if err := os.MkdirAll(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("x/..", filepath.Join(source, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyTree(source, filepath.Join(dir, "copy")); err == nil {
+		t.Fatal("copyTree preserved an escaping symlink")
+	}
+	if _, err := tarGz(io.Discard, source, nil); err == nil {
+		t.Fatal("tarGz archived an escaping symlink")
+	}
+}
+
 // failingMem answers every verb with a plain server fault, the way a
 // bucket under an outage answers.
 type failingMem struct{ status int }

@@ -8,14 +8,21 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 )
 
 // hostedSecretValue is the runtime secret-read seam. Tests replace it with a
 // local value; production uses the execution role's narrowly scoped grant.
 var hostedSecretValue = func(ctx context.Context, arn string) (string, error) {
-	cfg, err := awsconfig.LoadDefaultConfig(ctx)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
+	cfg, err := loadFactoryAWSConfig(ctx)
 	if err != nil {
 		return "", fmt.Errorf("resolving the AWS configuration for hosted secrets: %w", err)
 	}

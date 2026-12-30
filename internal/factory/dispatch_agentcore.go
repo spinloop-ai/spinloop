@@ -3,750 +3,1099 @@ package factory
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awsarn "github.com/aws/aws-sdk-go-v2/aws/arn"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockagentcore"
-	bedrocktypes "github.com/aws/aws-sdk-go-v2/service/bedrockagentcore/types"
-	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/spinloop-ai/spinloop/internal/harness"
-	"github.com/spinloop-ai/spinloop/internal/workspace"
+	runtimecontract "github.com/spinloop-ai/spinloop/internal/runtime"
 )
 
-// agentcoreLauncher is the agentcore Launcher: it runs an admitted item on a
-// deployed Bedrock AgentCore harness, invoked through the AgentCore data
-// plane (InvokeHarness) the way the AgentCore CLI invokes it — the harness
-// ARN resolved from the project's recorded deployment — and keeps the
-// invocation's transcript as the item's kept log. No AgentCore CLI is
-// needed to run an item: the CLI deploys the project (`spinloop runtime
-// deploy` drives it), the data plane runs it. The item's own directory holds
-// the kept log and a workspace (created but unused — nothing runs there);
-// the harness carries its own model and tools, so the node's model is never
-// applied to it, and the lifecycle wrapper and factory.yaml env never apply —
-// there is no local process to wrap.
+// agentcoreDeploymentMetadata is the non-secret Runtime V2 deployment record
+// written by spinloop runtime deploy. It is deliberately read here rather than
+// through a managed-harness lookup: a harness ARN is never a valid substitute.
+type agentcoreDeploymentMetadata struct {
+	ScaffoldContractVersion int    `json:"scaffoldContractVersion,omitempty"`
+	Runtime                 string `json:"runtime"`
+	RuntimeARN              string `json:"runtimeArn"`
+	Region                  string `json:"region"`
+	Target                  string `json:"target"`
+	Account                 string `json:"account"`
+	State                   string `json:"state"`
+	FactoryAPIURL           string `json:"factoryApiUrl"`
+	FactoryAPISecretArn     string `json:"factoryApiSecretArn,omitempty"`
+	Workspace               struct {
+		Bucket     string   `json:"bucket"`
+		Prefix     string   `json:"prefix"`
+		LogsBucket string   `json:"logsBucket"`
+		LogsPrefix string   `json:"logsPrefix"`
+		Excludes   []string `json:"excludes"`
+	} `json:"workspace"`
+}
+
+func (d agentcoreDeploymentMetadata) runtimeDeployment() runtimecontract.Deployment {
+	return runtimecontract.Deployment{
+		ScaffoldContractVersion: d.ScaffoldContractVersion,
+		Runtime:                 d.Runtime, RuntimeArn: d.RuntimeARN, Region: d.Region,
+		Target: d.Target, Account: d.Account, State: d.State,
+		FactoryAPIURL: d.FactoryAPIURL, FactoryAPISecretArn: d.FactoryAPISecretArn,
+		Workspace: runtimecontract.WorkspaceConfig{
+			Bucket: d.Workspace.Bucket, Prefix: d.Workspace.Prefix,
+			LogsBucket: d.Workspace.LogsBucket, LogsPrefix: d.Workspace.LogsPrefix,
+			Excludes: d.Workspace.Excludes,
+		},
+	}
+}
+
+func validateAgentcoreFactoryAPIURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if err := runtimecontract.ValidateHTTPURL(raw, "the factory API URL"); err != nil {
+		return err
+	}
+	return nil
+}
+
+var agentcoreTargetNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+
+func agentcoreQualifier(target string) (string, error) {
+	if target == "" || target == "default" || target == "DEFAULT" {
+		return "DEFAULT", nil
+	}
+	if !agentcoreTargetNamePattern.MatchString(target) {
+		return "", fmt.Errorf("the custom runtime deployment target %q is invalid", target)
+	}
+	return target, nil
+}
+
+func sameAgentcoreFactoryURL(left, right string) bool {
+	return strings.TrimRight(left, "/") == strings.TrimRight(right, "/")
+}
+
+func validateAgentcoreDeploymentMetadata(deployment *agentcoreDeploymentMetadata) error {
+	if _, err := agentcoreQualifier(deployment.Target); err != nil {
+		return err
+	}
+	if err := validateAgentcoreFactoryAPIURL(deployment.FactoryAPIURL); err != nil {
+		return err
+	}
+	if deployment.Workspace.Bucket != "" || deployment.Workspace.LogsBucket != "" || deployment.Workspace.Prefix != "" || deployment.Workspace.LogsPrefix != "" {
+		normalized, err := runtimecontract.NormalizeWorkspaceConfig(runtimecontract.WorkspaceConfig{
+			Bucket: deployment.Workspace.Bucket, Prefix: deployment.Workspace.Prefix,
+			LogsBucket: deployment.Workspace.LogsBucket, LogsPrefix: deployment.Workspace.LogsPrefix,
+			Excludes: deployment.Workspace.Excludes,
+		})
+		if err != nil {
+			return fmt.Errorf("the custom runtime deployment workspace is invalid: %v", err)
+		}
+		deployment.Workspace.Bucket = normalized.Bucket
+		deployment.Workspace.Prefix = normalized.Prefix
+		deployment.Workspace.LogsBucket = normalized.LogsBucket
+		deployment.Workspace.LogsPrefix = normalized.LogsPrefix
+		deployment.Workspace.Excludes = normalized.Excludes
+	}
+	return nil
+}
+
+func normalizeAgentcoreDeploymentIdentity(deployment *agentcoreDeploymentMetadata) {
+	if deployment.Target == "" {
+		deployment.Target = "default"
+	}
+	if deployment.RuntimeARN != "" {
+		if parsed, err := awsarn.Parse(deployment.RuntimeARN); err == nil {
+			if deployment.Region == "" {
+				deployment.Region = parsed.Region
+			}
+			if deployment.Account == "" {
+				deployment.Account = parsed.AccountID
+			}
+		}
+	}
+}
+
+// ValidateAgentcoreDeploymentConfig checks explicit factory destinations
+// against the recorded deployment before any AWS or state access. Omitted
+// sections retain the deployment fallback; an explicitly different destination
+// is refused rather than being discovered after an attempt has been admitted.
+func ValidateAgentcoreDeploymentConfig(hc FactoryConfig, deployment runtimecontract.Deployment) error {
+	recorded := deployment.Workspace
+	if recorded.Bucket != "" || recorded.Prefix != "" || recorded.LogsBucket != "" || recorded.LogsPrefix != "" {
+		normalized, err := runtimecontract.NormalizeWorkspaceConfig(recorded)
+		if err != nil {
+			return fmt.Errorf("the custom runtime deployment workspace is invalid: %v", err)
+		}
+		recorded = normalized
+	}
+	if hc.DispatchAgentcoreFactoryAPIURL != "" && deployment.FactoryAPIURL != "" &&
+		!sameAgentcoreFactoryURL(hc.DispatchAgentcoreFactoryAPIURL, deployment.FactoryAPIURL) {
+		return fmt.Errorf("the explicit factory API URL does not match the recorded deployment; redeploy with the same URL or use a new runtime/project")
+	}
+	if recorded.Bucket != "" && hc.Workspace != nil && hc.Workspace.StoreName() == "s3" {
+		// A bucket is authored wherever the section names one. A prefix is
+		// different: LoadFactoryConfig has already supplied its default, so use
+		// the raw-YAML marker to avoid mistaking that default for an explicit
+		// destination change. Programmatic configs retain the old nonempty-is-
+		// explicit behavior.
+		prefixExplicit := hc.workspacePrefixExplicit()
+		if hc.Workspace.Bucket != "" && hc.Workspace.Bucket != recorded.Bucket {
+			return fmt.Errorf("the explicit workspace destination does not match the recorded deployment; redeploy with the same destination or use a new runtime/project")
+		}
+		if prefixExplicit {
+			normalizedPrefix, err := normalizeFactoryS3Prefix(hc.Workspace.Prefix, runtimecontract.DefaultWorkspacePrefix)
+			if err != nil {
+				return fmt.Errorf("the explicit workspace prefix is invalid: %v", err)
+			}
+			if normalizedPrefix != recorded.Prefix {
+				return fmt.Errorf("the explicit workspace destination does not match the recorded deployment; redeploy with the same destination or use a new runtime/project")
+			}
+		}
+	}
+	if recorded.LogsBucket != "" && hc.State != nil && (hc.State.LogsBucket != "" || hc.State.LogsPrefix != "") {
+		bucket := hc.State.LogsBucket
+		prefix := hc.State.LogsPrefix
+		prefixExplicit := hc.logsPrefixExplicit()
+		if bucket == "" {
+			bucket = recorded.LogsBucket
+		}
+		if !prefixExplicit {
+			// The omitted prefix inherits the recorded destination, including
+			// when the operator explicitly named the same logs bucket.
+			prefix = recorded.LogsPrefix
+		}
+		normalizedPrefix, err := normalizeFactoryS3Prefix(prefix, DefaultLogPrefix)
+		if err != nil {
+			return fmt.Errorf("the explicit logs prefix is invalid: %v", err)
+		}
+		if bucket != recorded.LogsBucket || normalizedPrefix != recorded.LogsPrefix {
+			return fmt.Errorf("the explicit logs destination does not match the recorded deployment; redeploy with the same destination or use a new runtime/project")
+		}
+	}
+	return nil
+}
+
+// ApplyAgentcoreDeploymentFallback canonicalizes a recorded deployment and
+// fills only destinations the operator omitted. It is shared by command
+// startup and the launcher so the factory store, log mirror and invocation
+// payload always use the same bucket and canonical prefixes. Explicit
+// destinations are canonicalized but not replaced, and are checked separately
+// by ValidateAgentcoreDeploymentConfig.
+func ApplyAgentcoreDeploymentFallback(hc *FactoryConfig, deployment *runtimecontract.Deployment) error {
+	if hc == nil || deployment == nil {
+		return errors.New("the agentcore deployment fallback needs a factory config and deployment")
+	}
+	recorded := deployment.Workspace
+	if recorded.Bucket != "" || recorded.Prefix != "" || recorded.LogsBucket != "" || recorded.LogsPrefix != "" {
+		normalized, err := runtimecontract.NormalizeWorkspaceConfig(recorded)
+		if err != nil {
+			return fmt.Errorf("the custom runtime deployment workspace is invalid: %v", err)
+		}
+		deployment.Workspace = normalized
+		recorded = normalized
+	}
+	// YAML loading normally canonicalizes these already. Programmatic configs
+	// do not pass through that loader, so canonicalize their authored prefixes
+	// here too; otherwise the store could concatenate a raw /team/ prefix while
+	// the runtime payload used team.
+	if hc.Workspace != nil && hc.Workspace.Prefix != "" {
+		prefix, err := normalizeFactoryS3Prefix(hc.Workspace.Prefix, runtimecontract.DefaultWorkspacePrefix)
+		if err != nil {
+			return fmt.Errorf("the workspace prefix is invalid: %v", err)
+		}
+		hc.Workspace.Prefix = prefix
+	}
+	if hc.State != nil && hc.State.LogsPrefix != "" {
+		prefix, err := normalizeFactoryS3Prefix(hc.State.LogsPrefix, DefaultLogPrefix)
+		if err != nil {
+			return fmt.Errorf("the logs prefix is invalid: %v", err)
+		}
+		hc.State.LogsPrefix = prefix
+	}
+	if hc.Workspace != nil && deployment.Region != "" {
+		hc.Workspace.Region = deployment.Region
+	}
+	if hc.State != nil && deployment.Region != "" {
+		hc.State.Region = deployment.Region
+	}
+	if hc.Workspace == nil && recorded.Bucket != "" {
+		hc.Workspace = &WorkspaceConfig{
+			Store: "s3", Bucket: recorded.Bucket, Prefix: recorded.Prefix,
+			Excludes: recorded.Excludes, Region: deployment.Region,
+		}
+	} else if hc.Workspace != nil && hc.Workspace.StoreName() == "s3" && recorded.Bucket != "" {
+		if hc.Workspace.Bucket == "" {
+			hc.Workspace.Bucket = recorded.Bucket
+		}
+		if !hc.workspacePrefixExplicit() {
+			hc.Workspace.Prefix = recorded.Prefix
+		}
+		if hc.Workspace.Excludes == nil {
+			hc.Workspace.Excludes = append([]string(nil), recorded.Excludes...)
+		}
+	}
+	if hc.State == nil && recorded.LogsBucket != "" {
+		hc.State = &StateConfig{LogsBucket: recorded.LogsBucket, LogsPrefix: recorded.LogsPrefix, Region: deployment.Region}
+	} else if hc.State != nil && recorded.LogsBucket != "" {
+		if hc.State.LogsBucket == "" {
+			hc.State.LogsBucket = recorded.LogsBucket
+		}
+		if !hc.logsPrefixExplicit() {
+			hc.State.LogsPrefix = recorded.LogsPrefix
+		}
+		if deployment.Region != "" {
+			hc.State.Region = deployment.Region
+		}
+	}
+	return nil
+}
+
+func validateAgentcoreScaffoldFile(project, runtimeName string, contractVersion int) error {
+	path := filepath.Join(project, "app", runtimeName, "package.json")
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		// Metadata-only and externally packaged deployments remain supported;
+		// when a generated scaffold is present, its marker must agree.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading the custom runtime scaffold %s: %v", path, err)
+	}
+	var pkg struct {
+		ScaffoldContractVersion *int `json:"scaffoldContractVersion"`
+	}
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return fmt.Errorf("reading the custom runtime scaffold contract %s: %v", path, err)
+	}
+	if pkg.ScaffoldContractVersion == nil || *pkg.ScaffoldContractVersion != contractVersion {
+		return fmt.Errorf("the custom runtime scaffold at %s has a missing or unsupported contract version; run `spinloop runtime deploy` again or use a new runtime/project", path)
+	}
+	return nil
+}
+
+func readAgentcoreDeployment(project, runtimeName string) (agentcoreDeploymentMetadata, error) {
+	path := filepath.Join(project, "agentcore", "spinloop-runtime.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return agentcoreDeploymentMetadata{}, fmt.Errorf("the custom AgentCore runtime has no recorded deployment (%s): run `spinloop runtime deploy` in the project: %v", path, err)
+	}
+	var deployment agentcoreDeploymentMetadata
+	if err := json.Unmarshal(data, &deployment); err != nil {
+		return agentcoreDeploymentMetadata{}, fmt.Errorf("reading the custom runtime deployment %s: %v", path, err)
+	}
+	if deployment.Runtime == "" {
+		return agentcoreDeploymentMetadata{}, fmt.Errorf("the custom runtime deployment %s names no runtime", path)
+	}
+	if runtimeName != "" && deployment.Runtime != runtimeName {
+		return agentcoreDeploymentMetadata{}, fmt.Errorf("the project deployment is for runtime %q, not %q: redeploy with `spinloop runtime deploy`", deployment.Runtime, runtimeName)
+	}
+	if deployment.State != "" && deployment.State != "deployed" {
+		return agentcoreDeploymentMetadata{}, fmt.Errorf("the custom runtime deployment is %s, not deployed: run `spinloop runtime deploy`", deployment.State)
+	}
+	if deployment.RuntimeARN == "" {
+		return agentcoreDeploymentMetadata{}, fmt.Errorf("the custom runtime deployment %s records no Runtime V2 ARN: run `spinloop runtime deploy`", path)
+	}
+	normalizeAgentcoreDeploymentIdentity(&deployment)
+	if err := runtimecontract.ValidateScaffoldContractVersion(deployment.ScaffoldContractVersion); err != nil {
+		return agentcoreDeploymentMetadata{}, fmt.Errorf("the custom runtime deployment %s: %v", path, err)
+	}
+	if err := validateAgentcoreScaffoldFile(project, deployment.Runtime, deployment.ScaffoldContractVersion); err != nil {
+		return agentcoreDeploymentMetadata{}, err
+	}
+	if err := runtimecontract.ValidateRuntimeARNIdentity(deployment.RuntimeARN, deployment.Region, deployment.Account, deployment.Runtime); err != nil {
+		return agentcoreDeploymentMetadata{}, fmt.Errorf("the custom runtime deployment %s has an invalid runtime ARN: %v", path, err)
+	}
+	if deployment.FactoryAPISecretArn != "" {
+		if err := runtimecontract.ValidateSecretARN(deployment.FactoryAPISecretArn, deployment.Region, deployment.Account, deployment.Runtime, "factory-api"); err != nil {
+			return agentcoreDeploymentMetadata{}, fmt.Errorf("the custom runtime deployment %s has an invalid factory API secret ARN: %v", path, err)
+		}
+	}
+	if err := validateAgentcoreDeploymentMetadata(&deployment); err != nil {
+		return agentcoreDeploymentMetadata{}, fmt.Errorf("the custom runtime deployment %s is invalid: %v", path, err)
+	}
+	return deployment, nil
+}
+
+// CheckAgentcoreDeployment refuses a project without a custom Runtime V2
+// deployment before any item is admitted.
+func CheckAgentcoreDeployment(project string, runtimeName ...string) error {
+	name := ""
+	if len(runtimeName) > 0 {
+		name = runtimeName[0]
+	}
+	_, err := readAgentcoreDeployment(project, name)
+	return err
+}
+
+// agentcoreRuntimeInvocation is one InvokeAgentRuntime call. Payload is the
+// custom runtime's acceptance contract, not a managed harness message stream.
+type agentcoreRuntimeInvocation struct {
+	arn       string
+	region    string
+	target    string
+	sessionID string
+	payload   []byte
+}
+
+type agentcoreRuntimeAcceptance struct {
+	StatusCode int32
+}
+
+type agentcoreRuntimeStopInvocation struct {
+	arn         string
+	region      string
+	target      string
+	sessionID   string
+	clientToken string
+}
+
+type agentcoreRuntimeClient interface {
+	InvokeAgentRuntime(context.Context, *bedrockagentcore.InvokeAgentRuntimeInput, ...func(*bedrockagentcore.Options)) (*bedrockagentcore.InvokeAgentRuntimeOutput, error)
+}
+
+type agentcoreRuntimeStopClient interface {
+	StopRuntimeSession(context.Context, *bedrockagentcore.StopRuntimeSessionInput, ...func(*bedrockagentcore.Options)) (*bedrockagentcore.StopRuntimeSessionOutput, error)
+}
+
+// agentcoreLauncher dispatches to a custom AgentCore Runtime V2. Launch and
+// LaunchAttempt return after the runtime accepts the invocation; the returned
+// child waits on durable attempt state, never on a managed invocation stream.
 type agentcoreLauncher struct {
 	dispatchConfig
 
-	project     string // the AgentCore project directory
-	harnessName string // the deployed harness to invoke
+	project     string
+	runtimeName string
 
-	mu     sync.Mutex
-	arn    string // the harness ARN, resolved once per run and cached
-	region string // the region the project's stack was deployed to
+	mu              sync.Mutex
+	arn             string
+	region          string
+	target          string
+	deployment      *agentcoreDeploymentMetadata
+	contractVersion int
 
-	// syncTool is how the session packs its mirror — tar, python3 or
-	// node — probed once per run at the first attempt's mirror-in and
-	// held for every transfer after. Empty until probed.
-	syncTool string
+	resolve func(context.Context) (string, string, error)
+	invoke  func(context.Context, agentcoreRuntimeInvocation) (agentcoreRuntimeAcceptance, error)
+	stop    func(context.Context, agentcoreRuntimeStopInvocation) error
 
-	// resolve resolves the deployed harness's ARN and the region its stack
-	// sits in, from the project's recorded deployment; a test seam standing
-	// in for the CloudFormation lookup. resolveDeployment is the default.
-	resolve func(ctx context.Context) (arn, region string, err error)
-
-	// invoke begins one InvokeHarness on the data plane and returns its
-	// event stream; a test seam standing in for the SDK call.
-	invoke func(ctx context.Context, inv agentcoreInvocation) (agentcoreStream, error)
-
-	// workspace is the S3 store the session's scratch mirrors from and
-	// syncs back to, through presigned commands in the session's own
-	// turn. Nil — the default — leaves the launcher exactly as it was:
-	// nothing runs locally and nothing syncs.
-	workspace sessionWorkspace
-
-	// exec runs one shell command in an invoked session; a test seam
-	// standing in for InvokeAgentRuntimeCommand. invokeCommand is the
-	// default.
-	exec func(ctx context.Context, cmd agentcoreCommand) (string, error)
+	attempts      AttemptStore
+	factoryAPIURL string
+	workflows     map[string][]WorkflowStep
 }
 
-// NewAgentcoreLauncher builds an agentcore launcher for the active harness,
-// pointed at the project the deployed harness lives in and holding the name
-// of the harness to invoke. The token is carried for the dispatchConfig
-// contract but never used: the deployed harness carries its own
-// configuration, and the gateway is the run's only view of the fleet for
-// admission, not a model endpoint. Where createItemDirs is set, a missing
-// item directory is created rather than failing the item.
-func NewAgentcoreLauncher(h harness.Harness, gateway, token, project, harnessName string, createItemDirs bool) *agentcoreLauncher {
+func NewAgentcoreLauncher(h harness.Harness, gateway, token, project, runtimeName string, createItemDirs bool) *agentcoreLauncher {
 	l := &agentcoreLauncher{
 		dispatchConfig: dispatchConfig{h: h, gateway: gateway, token: token, createItemDirs: createItemDirs},
 		project:        project,
-		harnessName:    harnessName,
+		runtimeName:    runtimeName,
 	}
 	l.resolve = l.resolveDeployment
-	l.invoke = invokeAgentcoreHarness
-	l.exec = invokeAgentcoreCommand
+	l.invoke = invokeAgentcoreRuntime
+	l.stop = stopAgentcoreRuntimeSession
 	return l
 }
 
-// sessionWorkspace is what the agentcore launcher asks of the workspace
-// store: whether the item's snapshot stands, and signed URLs for
-// fetching and replacing it. The session's own curl and tar do the
-// transferring, so the store is never asked to move bytes through this
-// process.
-type sessionWorkspace interface {
-	HasSnapshot(ctx context.Context, s workspace.Scope) (bool, error)
-	PresignGet(ctx context.Context, itemID string) (string, error)
-	PresignPut(ctx context.Context, itemID string) (string, error)
-	SnapshotExcludes() []string
+const (
+	agentcoreLaunchTimeout = 2 * time.Minute
+	agentcoreInvokeTimeout = 2 * time.Minute
+	agentcoreStopTimeout   = 15 * time.Second
+)
+
+func agentcoreBackgroundOperationContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), timeout)
 }
 
-// WithWorkspace gives the launcher the S3 store the session's scratch
-// mirrors from and syncs back to: each attempt's invocation is bracketed
-// by presigned pull and push commands in the session's own identity,
-// and the step's prompt names the directory the pull unpacked to.
-func (l *agentcoreLauncher) WithWorkspace(store sessionWorkspace) *agentcoreLauncher {
-	l.workspace = store
+// agentcoreOperationContext preserves an earlier caller deadline and supplies
+// one when a direct AWS seam is called with a background or nil context.
+func agentcoreOperationContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+func (l *agentcoreLauncher) WithAttemptStore(store AttemptStore) *agentcoreLauncher {
+	l.attempts = store
 	return l
 }
 
-// sessionSyncedWorkspace marks the backend that moves its own
-// workspace — the bracket's mirror and sync-back live here, at the
-// session, not on the factory host.
-func (*agentcoreLauncher) sessionSyncedWorkspace() bool { return true }
+func (l *agentcoreLauncher) WithFactoryAPIURL(url string) *agentcoreLauncher {
+	l.factoryAPIURL = url
+	return l
+}
 
-// WithBaseDir sets factory.yaml's own baseDir — see dispatchConfig's
-// baseDir field. Unset (empty) means unchanged behavior.
+func (l *agentcoreLauncher) WithFactoryConfig(hc FactoryConfig) *agentcoreLauncher {
+	l.factoryConfig = hc
+	if l.factoryAPIURL == "" {
+		l.factoryAPIURL = hc.DispatchAgentcoreFactoryAPIURL
+	}
+	return l
+}
+
+func (l *agentcoreLauncher) WithWorkflows(workflows map[string][]WorkflowStep) *agentcoreLauncher {
+	l.workflows = workflows
+	return l
+}
+
 func (l *agentcoreLauncher) WithBaseDir(dir string) *agentcoreLauncher {
 	l.baseDir = dir
 	return l
 }
 
-// Launch runs the item on the deployed harness. Only local work happens
-// here — the item's directory and a fresh session id; resolving the harness
-// and invoking it run in the child's own goroutine, so a slow or failing
-// AWS never blocks the run's admission. A failure names the item and the
-// cause — a missing directory — and the caller records it failed rather
-// than retrying it; a resolution or invocation failure ends the child, and
-// Wait reports it. The second answer is the session ID the invocation runs
-// under: the run notes it in the item's kept log, the way a launched
-// harness's does, and the kept log carries it in the invocation's own JSON.
+// The custom runtime owns its S3 workspace and transcript writes.
+func (*agentcoreLauncher) sessionSyncedWorkspace() bool { return true }
+func (*agentcoreLauncher) AttemptCapable() bool         { return true }
+
+// Launch is the direct Launcher form. WorkList normally calls LaunchAttempt
+// after BeginAttempt so the item record and claim are committed first.
 func (l *agentcoreLauncher) Launch(item Item, logPath string) (Child, string, error) {
-	dir, err := resolveItemDir(l.dispatchConfig, item)
-	if err != nil {
+	if l.attempts == nil {
+		return nil, "", fmt.Errorf("item %q: the agentcore backend needs a durable attempt store", item.ID)
+	}
+	if _, err := resolveItemDir(l.dispatchConfig, item); err != nil {
 		return nil, "", err
 	}
 	sessionID, err := newAgentcoreSessionID()
 	if err != nil {
-		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
+		return nil, "", err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	child := &agentcoreChild{cancel: cancel, done: make(chan struct{})}
-	go func() {
-		defer close(child.done)
-		child.setErr(l.runItem(ctx, item, logPath, sessionID))
-	}()
-	return withItemLogCopy(child, logPath, ItemLogFile(dir)), sessionID, nil
+	ctx, cancel := agentcoreBackgroundOperationContext(agentcoreLaunchTimeout)
+	defer cancel()
+	attempt, err := l.attempts.BeginAttempt(ctx, AttemptRequest{
+		Item: item, Launch: item, SessionID: sessionID,
+		FactoryAPIURL: l.factoryAPIURL, Workflows: l.workflows,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return l.LaunchAttempt(item, logPath, attempt)
 }
 
-// runItem works one item end to end: it resolves the harness, invokes it
-// with the item's instructions as the prompt, and keeps the turn's
-// transcript as the item's log — whatever the outcome, so a stopped or
-// failing item's log still says how far it got. The error it reports names
-// the item and the cause, and the caller records it failed.
-func (l *agentcoreLauncher) runItem(ctx context.Context, item Item, logPath, sessionID string) error {
-	turn := newAgentcoreTurn()
-	prompt := item.Instructions
-	if l.workspace != nil {
-		prompt += "\n\n" + sessionWorkspaceNote(sessionWorkspaceDir(item.ID))
+// LaunchAttempt invokes the custom runtime with the already-durable attempt
+// identity and claim. Acceptance is the only response consumed here.
+func (l *agentcoreLauncher) LaunchAttempt(item Item, logPath string, attempt Attempt) (child Child, sessionID string, retErr error) {
+	if l.attempts == nil {
+		return nil, "", fmt.Errorf("item %q: the agentcore backend needs a durable attempt store", item.ID)
 	}
-	err := l.work(ctx, item.ID, prompt, sessionID, turn)
-	if werr := writeAgentcoreLog(logPath, turn); werr != nil && err == nil {
-		err = werr
+	ctx, cancel := agentcoreBackgroundOperationContext(agentcoreLaunchTimeout)
+	defer cancel()
+	mayInvoke := false
+	watch := func(record AttemptRecord) (Child, string, error) {
+		if record.AttemptID == "" {
+			record = attempt.AttemptRecord
+		}
+		return l.watchAttempt(item, logPath, record)
 	}
+	defer func() {
+		// Errors before the atomic invocation claim are safe to fence only when
+		// this exact claimed/unclaimed revision is still current. If another
+		// launcher won, watch that durable attempt instead of failing it.
+		if retErr == nil || mayInvoke {
+			return
+		}
+		if fencer, ok := l.attempts.(AttemptConditionalFencer); ok {
+			fenceCtx, fenceCancel := agentcoreBackgroundOperationContext(agentcoreLaunchTimeout)
+			defer fenceCancel()
+			if fenceErr := fencer.FailAttemptIfClaimed(fenceCtx, attempt.AttemptID, attempt.ClaimID, attempt.Revision, retErr); fenceErr != nil {
+				current, getErr := l.attempts.GetAttempt(fenceCtx, attempt.AttemptID)
+				if getErr == nil && current.Status == AttemptStatusActive {
+					child, sessionID, retErr = watch(current)
+				}
+			}
+		}
+	}()
+	invocation := normalizedAttemptInvocationState(attempt.AttemptRecord)
+	execution := normalizedAttemptExecutionState(attempt.AttemptRecord)
+	if IsAttemptTerminal(attempt.Status) || attempt.Reused && invocation != AttemptInvocationClaimed ||
+		invocation == AttemptInvocationInvoking || invocation == AttemptInvocationAccepted || execution == AttemptExecutionRunning {
+		// A replay that already reached the runtime, a running execution, or a
+		// terminal record is watched; only a claimed, unclaimed execution may
+		// win the atomic invocation transition below.
+		return watch(attempt.AttemptRecord)
+	}
+	if _, err := resolveItemDir(l.dispatchConfig, item); err != nil {
+		return nil, "", err
+	}
+	deployment, err := l.runtimeMetadata(ctx)
 	if err != nil {
-		return fmt.Errorf("item %q: %v", item.ID, err)
+		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
+	}
+	payload, err := l.runtimePayload(item, attempt)
+	if err != nil {
+		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
+	}
+	invocations, ok := l.attempts.(AttemptInvocationStore)
+	if !ok {
+		return nil, "", fmt.Errorf("item %q: the attempt store cannot atomically claim a runtime invocation", item.ID)
+	}
+	won, claimErr := invocations.TryMarkAttemptInvoking(ctx, attempt.AttemptID, attempt.ClaimID)
+	if claimErr != nil {
+		// A transport/transaction error is not proof that another launcher
+		// won. If the durable record is still claimed/unclaimed, return the
+		// error so the exact pre-invocation fence can decide whether it is safe
+		// to fail this attempt. A revision race is handled by the outer recovery
+		// path; invoking/accepted/running or terminal records are watched.
+		current, getErr := l.attempts.GetAttempt(ctx, attempt.AttemptID)
+		if getErr != nil {
+			return nil, "", fmt.Errorf("reading the attempt after invocation-claim failure: %w", getErr)
+		}
+		if current.Status == AttemptStatusActive && normalizedAttemptInvocationState(current) == AttemptInvocationClaimed && normalizedAttemptExecutionState(current) == AttemptExecutionUnclaimed {
+			return nil, "", fmt.Errorf("claiming the runtime invocation: %w", claimErr)
+		}
+		return watch(current)
+	}
+	if !won {
+		// Another launcher may have won, or the record may have completed while
+		// this snapshot was in flight. Watch the latest durable identity and
+		// never call InvokeAgentRuntime from this path.
+		current, getErr := l.attempts.GetAttempt(ctx, attempt.AttemptID)
+		if getErr == nil {
+			return watch(current)
+		}
+		return watch(attempt.AttemptRecord)
+	}
+	mayInvoke = true
+	_, invokeErr := l.invoke(ctx, agentcoreRuntimeInvocation{
+		arn: deployment.RuntimeARN, region: deployment.Region, target: deployment.Target,
+		sessionID: attempt.SessionID, payload: payload,
+	})
+	if invokeErr != nil {
+		// The response may have been lost after acceptance. Keep the durable
+		// claim and let recovery observe the runtime's completion; never claim
+		// that the agent did not start.
+		return watch(attempt.AttemptRecord)
+	}
+	if err := invocations.MarkAttemptAccepted(ctx, attempt.AttemptID, attempt.ClaimID); err != nil {
+		// Acceptance is observability, not the execution claim. The runtime's
+		// durable start gate remains authoritative if this update is lost.
+		return watch(attempt.AttemptRecord)
+	}
+	return watch(attempt.AttemptRecord)
+}
+
+// AttemptWatcher reattaches an existing durable invocation without invoking
+// the runtime again. WorkList uses it for ambiguous recovery so the returned
+// child retains the remote stop-confirmation capability.
+func (l *agentcoreLauncher) WatchAttempt(item Item, logPath string, record AttemptRecord) (Child, string, error) {
+	return l.watchAttempt(item, logPath, record)
+}
+
+func (l *agentcoreLauncher) watchAttempt(item Item, logPath string, record AttemptRecord) (Child, string, error) {
+	child := newAgentcoreAttemptChild(record, l.attempts)
+	remote := &remoteAttemptChild{agentcoreAttemptChild: child}
+	identity := record
+	remote.stopRemote = func(ctx context.Context, current AttemptRecord) error {
+		return l.stopAttempt(ctx, identity, current)
+	}
+	return withItemLogCopy(remote, logPath, ItemLogFile(ResolveItemDir(l.baseDir, item.Dir))), record.SessionID, nil
+}
+
+// stopAttempt persists the abort intent before asking AgentCore to stop the
+// exact session. Both the AWS request and the durable confirmation are
+// idempotent under the attempt/claim-derived client token and revision fence.
+func (l *agentcoreLauncher) stopAttempt(ctx context.Context, identity, current AttemptRecord) error {
+	sameIdentity := func(record AttemptRecord) bool {
+		return record.AttemptID == identity.AttemptID && record.ClaimID == identity.ClaimID && record.ItemID == identity.ItemID
+	}
+	if !sameIdentity(current) {
+		return &errConflict{msg: fmt.Sprintf("attempt %s claim or item changed before remote stop", identity.AttemptID)}
+	}
+	if current.Status == AttemptStatusActive {
+		if err := l.attempts.AbortAttempt(ctx, identity.ItemID, identity.AttemptID, identity.ClaimID); err != nil {
+			readCtx, cancelRead := attemptOperationContext(ctx)
+			latest, getErr := l.attempts.GetAttempt(readCtx, identity.AttemptID)
+			cancelRead()
+			if getErr != nil {
+				return err
+			}
+			current = latest
+			if !sameIdentity(current) {
+				return &errConflict{msg: fmt.Sprintf("attempt %s claim or item changed during remote stop", identity.AttemptID)}
+			}
+			if current.Status == AttemptStatusActive {
+				return err
+			}
+		} else {
+			readCtx, cancelRead := attemptOperationContext(ctx)
+			latest, getErr := l.attempts.GetAttempt(readCtx, identity.AttemptID)
+			cancelRead()
+			if getErr != nil {
+				return getErr
+			}
+			current = latest
+			if !sameIdentity(current) {
+				return &errConflict{msg: fmt.Sprintf("attempt %s claim or item changed during remote stop", identity.AttemptID)}
+			}
+		}
+	}
+	pending := attemptRemoteStopPending(current)
+	if !pending {
+		if IsAttemptTerminal(current.Status) {
+			return nil
+		}
+		if current.Status != AttemptStatusAborted {
+			return fmt.Errorf("attempt %s cannot be stopped from status %q", current.AttemptID, current.Status)
+		}
+		// Claimed/unclaimed aborts and already-confirmed stops need no AWS
+		// call, but the durable abort transaction has still been committed.
+		return nil
+	}
+	// Pending intent wins over done/failed/removed status. Those rows can be
+	// legacy rows whose remote stop was never confirmed; returning here would
+	// release the admission fence while the remote session may still live.
+	if current.Status != AttemptStatusActive && current.Status != AttemptStatusAborted && !IsAttemptTerminal(current.Status) {
+		return fmt.Errorf("attempt %s cannot be stopped from status %q", current.AttemptID, current.Status)
+	}
+	if l.stop == nil {
+		return errors.New("remote runtime termination is not configured")
+	}
+	deployment, err := l.runtimeMetadata(ctx)
+	if err != nil {
+		return err
+	}
+	stopCtx, stopCancel := agentcoreOperationContext(ctx, agentcoreStopTimeout)
+	defer stopCancel()
+	if err := l.stop(stopCtx, agentcoreRuntimeStopInvocation{
+		arn: deployment.RuntimeARN, region: deployment.Region, target: deployment.Target,
+		sessionID: current.SessionID, clientToken: agentcoreStopClientToken(current.AttemptID, current.ClaimID),
+	}); err != nil {
+		return err
+	}
+	confirmer, ok := l.attempts.(AttemptStopConfirmationStore)
+	if !ok {
+		return errors.New("the attempt store cannot durably confirm remote termination")
+	}
+	if _, err := confirmer.ConfirmAttemptStop(ctx, current.ItemID, current.AttemptID, current.ClaimID); err != nil {
+		readCtx, cancelRead := attemptOperationContext(ctx)
+		defer cancelRead()
+		latest, getErr := l.attempts.GetAttempt(readCtx, current.AttemptID)
+		if getErr == nil && sameIdentity(latest) &&
+			(latest.RemoteStopState == AttemptRemoteStopConfirmed || latest.RemoteStopState == AttemptRemoteStopNotRequired) {
+			return nil
+		}
+		return err
 	}
 	return nil
 }
 
-// work resolves the harness, invokes it, and gathers the streamed turn into
-// the transcript until the invocation ends, the stream fails, or the item
-// is stopped. The user's prompt stands in the transcript first, the way the
-// AgentCore CLI's own invoke keeps it.
-func (l *agentcoreLauncher) work(ctx context.Context, itemID, prompt, sessionID string, turn *agentcoreTurn) error {
-	turn.sessionID = sessionID
-	turn.add(&agentcoreTranscriptItem{Kind: "user", Text: prompt})
-	arn, region, err := l.harness(ctx)
-	if err != nil {
-		turn.fail(err)
-		return err
-	}
-	// The workspace syncs bracket the invoke: the pull runs before the
-	// agent sees a prompt, and the push only ever runs where the turn
-	// ended cleanly — a stopped or failing item syncs nothing.
-	if l.workspace != nil {
-		if err := l.pullWorkspace(ctx, arn, region, sessionID, itemID, turn); err != nil {
-			turn.fail(err)
-			return err
+func (l *agentcoreLauncher) runtimeMetadata(ctx context.Context) (agentcoreDeploymentMetadata, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.deployment != nil {
+		if err := runtimecontract.ValidateScaffoldContractVersion(l.deployment.ScaffoldContractVersion); err != nil {
+			return agentcoreDeploymentMetadata{}, err
 		}
-	}
-	stream, err := l.invoke(ctx, agentcoreInvocation{arn: arn, region: region, sessionID: sessionID, prompt: prompt})
-	if err != nil {
-		turn.fail(err)
-		return fmt.Errorf("invoking the harness: %v", err)
-	}
-	defer stream.Close()
-	events := stream.Events()
-	for {
-		select {
-		case <-ctx.Done():
-			turn.add(&agentcoreTranscriptItem{Kind: "notice", Text: "the item was stopped before the harness ended its turn"})
-			return errors.New("the item was stopped")
-		case ev, ok := <-events:
-			if !ok {
-				if serr := stream.Err(); serr != nil {
-					turn.fail(serr)
-					return fmt.Errorf("the invocation's stream ended in error: %v", serr)
-				}
-				if l.workspace != nil {
-					if err := l.pushWorkspace(ctx, arn, region, sessionID, itemID, turn); err != nil {
-						turn.fail(err)
-						return err
-					}
-				}
-				return nil
-			}
-			turn.apply(ev)
+		if err := ValidateAgentcoreDeploymentConfig(l.factoryConfig, l.deployment.runtimeDeployment()); err != nil {
+			return agentcoreDeploymentMetadata{}, err
 		}
+		return *l.deployment, nil
 	}
+	if l.arn != "" {
+		return agentcoreDeploymentMetadata{RuntimeARN: l.arn, Region: l.region, Target: l.target, ScaffoldContractVersion: l.contractVersion}, nil
+	}
+	if l.resolve == nil {
+		return agentcoreDeploymentMetadata{}, errors.New("the custom runtime deployment resolver is not configured")
+	}
+	arn, region, err := l.resolve(ctx)
+	if err != nil {
+		return agentcoreDeploymentMetadata{}, err
+	}
+	// resolveDeployment records the complete metadata itself. A test or
+	// embedder resolve seam returns only ARN/region; retain the legacy
+	// per-attempt fallback for that case rather than inventing a deployment.
+	if l.deployment != nil {
+		if err := runtimecontract.ValidateScaffoldContractVersion(l.deployment.ScaffoldContractVersion); err != nil {
+			return agentcoreDeploymentMetadata{}, err
+		}
+		return *l.deployment, nil
+	}
+	if l.arn == "" {
+		l.arn, l.region = arn, region
+	}
+	return agentcoreDeploymentMetadata{RuntimeARN: arn, Region: region, Target: l.target, ScaffoldContractVersion: l.contractVersion}, nil
 }
 
-// harness returns the deployed harness's ARN and its region, resolving them
-// on first use and caching the result for the run: the deployment does not
-// change under a run, and every item invokes the same harness. A failure is
-// not cached — a later launch tries again, the way a retried item retries
-// everything else.
-func (l *agentcoreLauncher) harness(ctx context.Context) (arn, region string, err error) {
-	l.mu.Lock()
-	arn, region = l.arn, l.region
-	l.mu.Unlock()
-	if arn != "" {
-		return arn, region, nil
-	}
-	arn, region, err = l.resolve(ctx)
+func (l *agentcoreLauncher) runtime(ctx context.Context) (string, string, error) {
+	deployment, err := l.runtimeMetadata(ctx)
 	if err != nil {
 		return "", "", err
 	}
-	l.mu.Lock()
-	l.arn, l.region = arn, region
-	l.mu.Unlock()
-	return arn, region, nil
+	return deployment.RuntimeARN, deployment.Region, nil
 }
 
-// agentcoreChild is one item's invocation: the work the launcher's goroutine
-// does, and the context that ends it. There is no local process to signal —
-// Stop and Kill alike end the invocation here, promptly; the agent's own
-// turn, once the service holds it, runs to its end whatever happens locally,
-// the way stopping a remote agent has always been only a local stop.
-type agentcoreChild struct {
-	cancel context.CancelFunc
-	done   chan struct{}
-
-	mu  sync.Mutex
-	err error
+func (l *agentcoreLauncher) resolveDeployment(ctx context.Context) (string, string, error) {
+	deployment, err := readAgentcoreDeployment(l.project, l.runtimeName)
+	if err != nil {
+		return "", "", err
+	}
+	if err := ValidateAgentcoreDeploymentConfig(l.factoryConfig, deployment.runtimeDeployment()); err != nil {
+		return "", "", err
+	}
+	if deployment.Region == "" || deployment.Account == "" {
+		return "", "", fmt.Errorf("the custom runtime deployment records no region or account")
+	}
+	if deployment.FactoryAPISecretArn == "" {
+		return "", "", fmt.Errorf("the custom runtime deployment has no factory API secret reference")
+	}
+	if err := runtimecontract.ValidateSecretARN(deployment.FactoryAPISecretArn, deployment.Region, deployment.Account, deployment.Runtime, "factory-api"); err != nil {
+		return "", "", fmt.Errorf("the custom runtime deployment has an invalid factory API secret identity: %v", err)
+	}
+	if err := validateAgentcoreFactoryAPIURL(deployment.FactoryAPIURL); err != nil {
+		return "", "", err
+	}
+	identityCtx, cancel := agentcoreOperationContext(ctx, factoryDeploymentAccountCheckTimeout)
+	defer cancel()
+	cfg, err := loadAgentcoreAWSConfig(identityCtx, deployment.Region)
+	if err != nil {
+		return "", "", fmt.Errorf("loading AWS configuration for the custom runtime invocation: %v", err)
+	}
+	account, err := agentcoreCallerAccountFn(identityCtx, cfg)
+	if err != nil {
+		return "", "", fmt.Errorf("verifying the custom runtime invocation account: %v", err)
+	}
+	if account != deployment.Account {
+		return "", "", fmt.Errorf("the custom runtime deployment belongs to account %s, but the AWS caller is account %s", deployment.Account, account)
+	}
+	// Use the same fallback as command startup. In particular, a prefix
+	// defaulted by LoadFactoryConfig is not an authored destination change,
+	// and legacy recorded prefixes are canonical before they reach either the
+	// factory config or the invocation payload.
+	deploymentCopy := deployment
+	runtimeDeployment := deploymentCopy.runtimeDeployment()
+	if err := ApplyAgentcoreDeploymentFallback(&l.factoryConfig, &runtimeDeployment); err != nil {
+		return "", "", err
+	}
+	deploymentCopy.Workspace.Bucket = runtimeDeployment.Workspace.Bucket
+	deploymentCopy.Workspace.Prefix = runtimeDeployment.Workspace.Prefix
+	deploymentCopy.Workspace.LogsBucket = runtimeDeployment.Workspace.LogsBucket
+	deploymentCopy.Workspace.LogsPrefix = runtimeDeployment.Workspace.LogsPrefix
+	deploymentCopy.Workspace.Excludes = runtimeDeployment.Workspace.Excludes
+	// Cache the complete validated record, not just its ARN. A later payload
+	// or stop call must not silently fall back to a different deployment after
+	// the first resolution.
+	l.deployment = &deploymentCopy
+	l.contractVersion = deployment.ScaffoldContractVersion
+	l.arn, l.region, l.target = deployment.RuntimeARN, deployment.Region, deployment.Target
+	if l.factoryAPIURL == "" {
+		l.factoryAPIURL = deployment.FactoryAPIURL
+	}
+	return deployment.RuntimeARN, deployment.Region, nil
 }
 
-func (c *agentcoreChild) setErr(err error) {
-	c.mu.Lock()
-	c.err = err
-	c.mu.Unlock()
+// agentcoreRuntimeInput matches the Node.js Runtime V2 scaffold's AttemptInput
+// contract. Only the stable secret reference is supplied in this invocation
+// payload; the derived bearer value stays in the runtime's memory and is never
+// written to the project, deployment package, or durable attempt row.
+type agentcoreRuntimeInput struct {
+	AttemptID               string    `json:"attemptId"`
+	Claim                   string    `json:"claim"`
+	Prompt                  string    `json:"prompt"`
+	FactoryAPIURL           string    `json:"factoryApiUrl"`
+	FactoryAPISecretArn     string    `json:"factoryApiSecretArn"`
+	FactoryAPISecretVersion string    `json:"factoryApiSecretVersion,omitempty"`
+	ItemID                  string    `json:"itemId,omitempty"`
+	LogKey                  string    `json:"logKey,omitempty"`
+	WorkspaceBucket         string    `json:"workspaceBucket,omitempty"`
+	WorkspacePrefix         string    `json:"workspacePrefix,omitempty"`
+	WorkspaceExcludes       *[]string `json:"workspaceExcludes,omitempty"`
+	LogBucket               string    `json:"logBucket,omitempty"`
+	LogPrefix               string    `json:"logPrefix,omitempty"`
+	MaxIterations           int       `json:"maxIterations,omitempty"`
+	MaxTokens               int       `json:"maxTokens,omitempty"`
+	TimeoutSeconds          int       `json:"timeoutSeconds,omitempty"`
+	SessionID               string    `json:"sessionId,omitempty"`
 }
 
-// Wait blocks until the invocation ends, reporting its error, if any. The
-// kept log is fully written by the time Wait returns, the way every backend's
-// is (see logCopyChild).
-func (c *agentcoreChild) Wait() error {
-	<-c.done
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.err
+func (l *agentcoreLauncher) runtimePayload(item Item, attempt Attempt) ([]byte, error) {
+	prompt := item.Instructions
+	if prompt == "" {
+		prompt = item.ID
+	}
+	payloadCtx, cancel := agentcoreOperationContext(context.Background(), agentcoreInvokeTimeout)
+	defer cancel()
+	deployment, err := l.runtimeMetadata(payloadCtx)
+	if err != nil {
+		return nil, err
+	}
+	if l.deployment == nil && l.arn != "" {
+		if err := runtimecontract.ValidateScaffoldContractVersion(deployment.ScaffoldContractVersion); err != nil {
+			return nil, err
+		}
+	}
+	// A cached deployment may have been installed by a test or an embedder
+	// without going through resolveDeployment. Apply the same fallback to a
+	// payload-local copy so that path cannot bypass destination inheritance or
+	// mutate the launcher config concurrently with another invocation.
+	factoryConfig := l.factoryConfig
+	if factoryConfig.Workspace != nil {
+		workspace := *factoryConfig.Workspace
+		workspace.Excludes = append([]string(nil), factoryConfig.Workspace.Excludes...)
+		factoryConfig.Workspace = &workspace
+	}
+	if factoryConfig.State != nil {
+		state := *factoryConfig.State
+		factoryConfig.State = &state
+	}
+	if l.deployment != nil {
+		runtimeDeployment := l.deployment.runtimeDeployment()
+		if err := ApplyAgentcoreDeploymentFallback(&factoryConfig, &runtimeDeployment); err != nil {
+			return nil, err
+		}
+	}
+
+	// The recorded deployment is the trust anchor. Every supplied attempt or
+	// launcher value must agree with it; an omitted value may use the recorded
+	// one, while an omitted recorded value retains the legacy fallback chain.
+	factoryURL := ""
+	for _, candidate := range []struct {
+		label string
+		value string
+	}{
+		{"attempt", attempt.FactoryAPIURL},
+		{"launcher", l.factoryAPIURL},
+		{"factory configuration", factoryConfig.DispatchAgentcoreFactoryAPIURL},
+	} {
+		if candidate.value == "" {
+			continue
+		}
+		if err := validateAgentcoreFactoryAPIURL(candidate.value); err != nil {
+			return nil, fmt.Errorf("the %s factory API URL is invalid: %v", candidate.label, err)
+		}
+		if factoryURL == "" {
+			factoryURL = candidate.value
+		} else if !sameAgentcoreFactoryURL(factoryURL, candidate.value) {
+			if deployment.FactoryAPIURL != "" {
+				return nil, fmt.Errorf("the %s factory API URL does not match the recorded deployment", candidate.label)
+			}
+			return nil, fmt.Errorf("the %s factory API URL does not match the other invocation values", candidate.label)
+		}
+	}
+	if deployment.FactoryAPIURL != "" {
+		if factoryURL != "" && !sameAgentcoreFactoryURL(factoryURL, deployment.FactoryAPIURL) {
+			return nil, fmt.Errorf("the invocation factory API URL does not match the recorded deployment")
+		}
+		factoryURL = deployment.FactoryAPIURL
+	}
+	if factoryURL == "" {
+		return nil, errors.New("the agentcore backend needs a reachable factory API URL")
+	}
+
+	secretRef := attempt.CredentialRef
+	if deployment.FactoryAPISecretArn != "" {
+		if secretRef != "" && secretRef != deployment.FactoryAPISecretArn {
+			return nil, fmt.Errorf("the attempt credential reference does not match the recorded deployment")
+		}
+		if deployment.Runtime != "" {
+			if err := runtimecontract.ValidateSecretARN(deployment.FactoryAPISecretArn, deployment.Region, deployment.Account, deployment.Runtime, "factory-api"); err != nil {
+				return nil, fmt.Errorf("the recorded factory API secret reference is invalid: %v", err)
+			}
+		}
+		secretRef = deployment.FactoryAPISecretArn
+	}
+	if secretRef == "" {
+		return nil, errors.New("the agentcore backend needs a secret reference for the attempt credential")
+	}
+	if deployment.FactoryAPISecretArn != "" && attempt.CredentialHash != "" && attempt.CredentialVersion == "" {
+		return nil, fmt.Errorf("the attempt has no pinned factory API secret version; redeploy with versioned credentials or drain the attempt before rotation")
+	}
+
+	input := agentcoreRuntimeInput{
+		AttemptID: attempt.AttemptID, Claim: attempt.ClaimID, Prompt: prompt,
+		FactoryAPIURL: strings.TrimRight(factoryURL, "/"), FactoryAPISecretArn: secretRef,
+		FactoryAPISecretVersion: attempt.CredentialVersion,
+		ItemID:                  item.ID, SessionID: attempt.SessionID, LogKey: attempt.LogKey,
+		MaxIterations: factoryConfig.MaxIterations, MaxTokens: factoryConfig.MaxTokens,
+		TimeoutSeconds: factoryConfig.TimeoutSeconds,
+	}
+	if input.LogKey != "" {
+		if err := validateFactoryS3Key(input.LogKey); err != nil {
+			return nil, fmt.Errorf("the attempt log key is unsafe: %v", err)
+		}
+	}
+	if workspace := factoryConfig.Workspace; workspace != nil {
+		if workspace.Bucket != "" {
+			if err := validateFactoryS3Bucket(workspace.Bucket); err != nil {
+				return nil, err
+			}
+			input.WorkspaceBucket = workspace.Bucket
+		}
+		prefix, err := normalizeFactoryS3Prefix(workspace.Prefix, "workspaces")
+		if err != nil {
+			return nil, fmt.Errorf("the workspace prefix is unsafe: %v", err)
+		}
+		input.WorkspacePrefix = prefix
+		if workspace.StoreName() == "s3" && input.WorkspaceBucket == "" {
+			return nil, errors.New("the s3 workspace store needs a bucket")
+		}
+		if workspace.Excludes != nil {
+			excludes := append([]string{}, workspace.Excludes...)
+			input.WorkspaceExcludes = &excludes
+		}
+	}
+	if state := factoryConfig.State; state != nil {
+		if state.LogsPrefix != "" {
+			prefix, err := normalizeFactoryS3Prefix(state.LogsPrefix, DefaultLogPrefix)
+			if err != nil {
+				return nil, fmt.Errorf("the log prefix is unsafe: %v", err)
+			}
+			state.LogsPrefix = prefix
+		}
+		if state.LogsBucket != "" {
+			if err := validateFactoryS3Bucket(state.LogsBucket); err != nil {
+				return nil, err
+			}
+			input.LogBucket = state.LogsBucket
+			input.LogPrefix, err = normalizeFactoryS3Prefix(state.LogsPrefix, DefaultLogPrefix)
+			if err != nil {
+				return nil, fmt.Errorf("the log prefix is unsafe: %v", err)
+			}
+		}
+	}
+	if input.LogBucket == "" && input.WorkspaceBucket != "" {
+		input.LogBucket = input.WorkspaceBucket
+		input.LogPrefix = DefaultLogPrefix
+	}
+	return json.Marshal(input)
 }
 
-// Stop ends the invocation's local side: the stream stops being read, and
-// the item's log keeps whatever the turn had reached.
-func (c *agentcoreChild) Stop() { c.cancel() }
-
-// Kill ends the invocation hard — after a Stop has had its grace, which for
-// a remote invocation is the same act: the context is already cancelled.
-func (c *agentcoreChild) Kill() { c.cancel() }
-
-// agentcoreInvocation is one InvokeHarness call's inputs: the harness to
-// run, the region its stack sits in, the session the item's turn runs
-// under, and the prompt — the item's instructions, and all of it.
-type agentcoreInvocation struct {
-	arn       string
-	region    string
-	sessionID string
-	prompt    string
-}
-
-// agentcoreStream is the event stream one invocation reports: the events as
-// they come, the stream's own end error, and the close that ends it early.
-// The AgentCore data plane's stream satisfies it; a test's fake does too.
-type agentcoreStream interface {
-	Events() <-chan bedrocktypes.InvokeHarnessStreamOutput
-	Err() error
-	Close() error
-}
-
-// invokeAgentcoreHarness begins one invocation on the AgentCore data plane:
-// the harness's own configuration carries the run — the item's instructions
-// are the only prompt, a fresh session per item, the default qualifier, the
-// way the AgentCore CLI invokes a harness it has deployed.
-func invokeAgentcoreHarness(ctx context.Context, inv agentcoreInvocation) (agentcoreStream, error) {
+// invokeAgentcoreRuntime calls Runtime V2 and closes the acceptance response
+// immediately. It does not read a final agent response or use after_invocation
+// as a completion signal.
+func invokeAgentcoreRuntime(ctx context.Context, inv agentcoreRuntimeInvocation) (agentcoreRuntimeAcceptance, error) {
+	ctx, cancel := agentcoreOperationContext(ctx, agentcoreInvokeTimeout)
+	defer cancel()
 	cfg, err := loadAgentcoreAWSConfig(ctx, inv.region)
 	if err != nil {
-		return nil, err
+		return agentcoreRuntimeAcceptance{}, err
 	}
-	out, err := bedrockagentcore.NewFromConfig(cfg).InvokeHarness(ctx, &bedrockagentcore.InvokeHarnessInput{
-		HarnessArn:       aws.String(inv.arn),
-		Qualifier:        aws.String("DEFAULT"),
-		RuntimeSessionId: aws.String(inv.sessionID),
-		Messages: []bedrocktypes.HarnessMessage{{
-			Role: bedrocktypes.HarnessConversationRoleUser,
-			Content: []bedrocktypes.HarnessContentBlock{
-				&bedrocktypes.HarnessContentBlockMemberText{Value: inv.prompt},
-			},
-		}},
-	})
-	if err != nil {
-		return nil, err
-	}
-	stream := out.GetStream()
-	if stream == nil {
-		return nil, errors.New("the invocation returned no event stream")
-	}
-	return stream, nil
+	return invokeAgentcoreRuntimeWithClient(ctx, inv, bedrockagentcore.NewFromConfig(cfg))
 }
 
-// loadAgentcoreAWSConfig resolves the AWS configuration a call signs with,
-// pinned to the project's deployed region where the project records one —
-// the region the CLI signs with too — and left to the standard chain's own
-// resolution where it does not.
+func invokeAgentcoreRuntimeWithClient(ctx context.Context, inv agentcoreRuntimeInvocation, client agentcoreRuntimeClient) (agentcoreRuntimeAcceptance, error) {
+	ctx, cancel := agentcoreOperationContext(ctx, agentcoreInvokeTimeout)
+	defer cancel()
+	qualifier, err := agentcoreQualifier(inv.target)
+	if err != nil {
+		return agentcoreRuntimeAcceptance{}, err
+	}
+	out, err := client.InvokeAgentRuntime(ctx, &bedrockagentcore.InvokeAgentRuntimeInput{
+		AgentRuntimeArn: aws.String(inv.arn), Qualifier: aws.String(qualifier),
+		RuntimeSessionId: aws.String(inv.sessionID), Payload: inv.payload,
+		ContentType: aws.String("application/json"), Accept: aws.String("application/json"),
+	})
+	if err != nil {
+		return agentcoreRuntimeAcceptance{}, err
+	}
+	if out == nil {
+		return agentcoreRuntimeAcceptance{}, errors.New("the runtime returned no acceptance response")
+	}
+	if out.Response != nil {
+		_ = out.Response.Close()
+	}
+	if out.StatusCode != nil && (*out.StatusCode < 200 || *out.StatusCode >= 300) {
+		return agentcoreRuntimeAcceptance{}, fmt.Errorf("the runtime returned HTTP %d", *out.StatusCode)
+	}
+	return agentcoreRuntimeAcceptance{StatusCode: aws.ToInt32(out.StatusCode)}, nil
+}
+
+// agentcoreStopClientToken is stable across retries and contains only the
+// alphanumeric/hyphen characters accepted by AgentCore's ClientToken grammar.
+// Durable IDs may contain '_' and ':', so they must not be used verbatim.
+func agentcoreStopClientToken(attemptID, claimID string) string {
+	sum := sha256.Sum256([]byte(attemptID + "\x00" + claimID))
+	return fmt.Sprintf("stop-%x", sum)
+}
+
+// stopAgentcoreRuntimeSessionWithClient asks AgentCore to stop the exact
+// runtime session and validates the complete confirmation, not just an HTTP
+// success status. The client seam keeps the response contract testable without
+// making a live AWS call.
+func stopAgentcoreRuntimeSessionWithClient(ctx context.Context, inv agentcoreRuntimeStopInvocation, client agentcoreRuntimeStopClient) error {
+	if inv.arn == "" || inv.sessionID == "" {
+		return errors.New("the runtime stop needs an ARN and session id")
+	}
+	if inv.clientToken == "" {
+		return errors.New("the runtime stop needs an idempotency token")
+	}
+	ctx, cancel := agentcoreOperationContext(ctx, agentcoreStopTimeout)
+	defer cancel()
+	qualifier, err := agentcoreQualifier(inv.target)
+	if err != nil {
+		return err
+	}
+	input := &bedrockagentcore.StopRuntimeSessionInput{
+		AgentRuntimeArn: aws.String(inv.arn), RuntimeSessionId: aws.String(inv.sessionID), Qualifier: aws.String(qualifier),
+		ClientToken: aws.String(inv.clientToken),
+	}
+	out, err := client.StopRuntimeSession(ctx, input)
+	if err != nil {
+		return err
+	}
+	if out == nil {
+		return errors.New("the runtime returned no stop confirmation")
+	}
+	if out.StatusCode == nil || *out.StatusCode != 200 {
+		return fmt.Errorf("the runtime stop returned HTTP %d", aws.ToInt32(out.StatusCode))
+	}
+	if out.RuntimeSessionId == nil || *out.RuntimeSessionId != inv.sessionID {
+		return fmt.Errorf("the runtime stop confirmed session %q, not %q", aws.ToString(out.RuntimeSessionId), inv.sessionID)
+	}
+	return nil
+}
+
+// stopAgentcoreRuntimeSession asks AgentCore to stop the exact runtime session.
+// A successful response is the remote termination confirmation WorkList needs;
+// errors leave the durable admission fence in place for a later retry.
+func stopAgentcoreRuntimeSession(ctx context.Context, inv agentcoreRuntimeStopInvocation) error {
+	ctx, cancel := agentcoreOperationContext(ctx, agentcoreStopTimeout)
+	defer cancel()
+	cfg, err := loadAgentcoreAWSConfig(ctx, inv.region)
+	if err != nil {
+		return err
+	}
+	return stopAgentcoreRuntimeSessionWithClient(ctx, inv, bedrockagentcore.NewFromConfig(cfg))
+}
+
 func loadAgentcoreAWSConfig(ctx context.Context, region string) (aws.Config, error) {
+	ctx, cancel := agentcoreOperationContext(ctx, factoryDeploymentAccountCheckTimeout)
+	defer cancel()
 	if region != "" {
 		return awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
 	}
 	return awsconfig.LoadDefaultConfig(ctx)
 }
 
-// resolveDeployment resolves the harness's ARN the way the AgentCore CLI's
-// own invoke does: the project's recorded deployment names the stack the
-// project deployed to, and the stack exports the harness's ARN under a name
-// the CLI's CDK gives it. The region comes from the project's deployment
-// targets, the region the CLI deploys — and invokes — in.
-func (l *agentcoreLauncher) resolveDeployment(ctx context.Context) (string, string, error) {
-	target, err := pickAgentcoreTarget(l.project)
+// agentcoreCallerAccountFn verifies the ambient invocation identity once when
+// a deployment is first resolved. Tests replace this seam; production uses STS.
+var agentcoreCallerAccountFn = func(ctx context.Context, cfg aws.Config) (string, error) {
+	ctx, cancel := agentcoreOperationContext(ctx, factoryDeploymentAccountCheckTimeout)
+	defer cancel()
+	out, err := sts.NewFromConfig(cfg).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	cfg, err := loadAgentcoreAWSConfig(ctx, target.region)
-	if err != nil {
-		return "", "", err
-	}
-	out, err := cloudformation.NewFromConfig(cfg).DescribeStacks(ctx, &cloudformation.DescribeStacksInput{
-		StackName: aws.String(target.stackRef),
-	})
-	if err != nil {
-		return "", "", fmt.Errorf("reading the project's deployed stack %s: %v", target.stackRef, err)
-	}
-	if len(out.Stacks) == 0 {
-		return "", "", fmt.Errorf("the project's deployed stack %s: CloudFormation reports no stack", target.stackRef)
-	}
-	stack := out.Stacks[0]
-	want := stackExportName(aws.ToString(stack.StackName), "Harness", l.harnessName, "Arn")
-	for _, o := range stack.Outputs {
-		if aws.ToString(o.ExportName) == want {
-			if arn := aws.ToString(o.OutputValue); arn != "" {
-				return arn, target.region, nil
-			}
-		}
-	}
-	return "", "", fmt.Errorf("the deployed stack %s exports no ARN for harness %q — redeploy the project (`agentcore deploy`) so the stack carries it", aws.ToString(stack.StackName), l.harnessName)
+	return aws.ToString(out.Account), nil
 }
 
-// agentcoreTarget is the project's recorded deployment: the stack the
-// harness lives on, and the region it was deployed to.
-type agentcoreTarget struct {
-	name     string
-	stackRef string
-	region   string
-}
-
-// pickAgentcoreTarget reads the project's recorded deployment — the CLI's
-// deployed-state.json — and picks the target the way the AgentCore CLI does:
-// the one target where there is exactly one, the default target where the
-// project carries several. The stack is the target's recorded stack ARN, or
-// its stack name where that is what the deployment recorded; the region
-// comes from the project's deployment targets (aws-targets.json), where the
-// CLI records it.
-func pickAgentcoreTarget(project string) (agentcoreTarget, error) {
-	statePath := filepath.Join(project, "agentcore", ".cli", "deployed-state.json")
-	data, err := os.ReadFile(statePath)
-	if err != nil {
-		return agentcoreTarget{}, fmt.Errorf("the project's deployed state (%s) cannot be read: has the project been deployed? run `agentcore deploy` in it first", statePath)
-	}
-	var state struct {
-		Targets map[string]struct {
-			StackArn  *string `json:"stackArn"`
-			Resources *struct {
-				StackName *string `json:"stackName"`
-			} `json:"resources"`
-		} `json:"targets"`
-	}
-	if err := json.Unmarshal(data, &state); err != nil {
-		return agentcoreTarget{}, fmt.Errorf("reading the project's deployed state (%s): %v", statePath, err)
-	}
-	names := make([]string, 0, len(state.Targets))
-	for name := range state.Targets {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	var chosen string
-	switch {
-	case len(names) == 0:
-		return agentcoreTarget{}, fmt.Errorf("the project's deployed state (%s) names no deployment target: run `agentcore deploy` in the project first", statePath)
-	case len(names) == 1:
-		chosen = names[0]
-	default:
-		if _, ok := state.Targets["default"]; !ok {
-			return agentcoreTarget{}, fmt.Errorf("the project is deployed to several targets (%s) and none is the default: the agentcore backend invokes one harness — deploy the project to a default target", strings.Join(names, ", "))
-		}
-		chosen = "default"
-	}
-	ts := state.Targets[chosen]
-	var stackRef string
-	switch {
-	case ts.StackArn != nil && *ts.StackArn != "":
-		stackRef = *ts.StackArn
-	case ts.Resources != nil && ts.Resources.StackName != nil && *ts.Resources.StackName != "":
-		stackRef = *ts.Resources.StackName
-	default:
-		return agentcoreTarget{}, fmt.Errorf("the project's deployed state records no stack for target %q: run `agentcore deploy` in the project first", chosen)
-	}
-	return agentcoreTarget{name: chosen, stackRef: stackRef, region: agentcoreTargetRegion(project, chosen)}, nil
-}
-
-// agentcoreTargetRegion reads the region the project's deployment targets
-// record for one target — an unreadable or unexpected targets file leaves
-// the region unset, and the standard chain resolves it instead.
-func agentcoreTargetRegion(project, target string) string {
-	data, err := os.ReadFile(filepath.Join(project, "agentcore", "aws-targets.json"))
-	if err != nil {
-		return ""
-	}
-	var targets []struct {
-		Name   string `json:"name"`
-		Region string `json:"region"`
-	}
-	if json.Unmarshal(data, &targets) != nil {
-		return ""
-	}
-	for _, t := range targets {
-		if t.Name == target {
-			return t.Region
-		}
-	}
-	return ""
-}
-
-// stackExportName builds the CloudFormation export name the AgentCore CDK
-// gives a stack's outputs: each part's underscores become hyphens, any other
-// character drops out, and the parts join on hyphens — the way the CDK's own
-// exportName builds them, so the lookup finds the harness's ARN on any
-// stack the CLI deploys.
-func stackExportName(parts ...string) string {
-	cleaned := make([]string, 0, len(parts))
-	for _, part := range parts {
-		var b strings.Builder
-		for _, r := range strings.ReplaceAll(part, "_", "-") {
-			if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == ':' || r == '-' {
-				b.WriteRune(r)
-			}
-		}
-		cleaned = append(cleaned, b.String())
-	}
-	return strings.Join(cleaned, "-")
-}
-
-// CheckAgentcoreDeployment checks the project is deployed, the way
-// CheckDockerReachable checks the docker daemon once: a project with no
-// recorded deployment is refused before any item is worked, naming the fix,
-// rather than failing the first item and leaving the rest to fail the same
-// way one at a time. Only the project's own files are read — the harness
-// ARN's own lookup waits for the first item, where a failure names the item.
-func CheckAgentcoreDeployment(project string) error {
-	_, err := pickAgentcoreTarget(project)
-	return err
-}
-
-// newAgentcoreSessionID makes the session id one invocation runs under: a
-// random v4 UUID, the shape the AgentCore CLI gives each of its
-// invocations, and well inside the service's 33-to-100-character bounds. A
-// fresh session per item: one item's work never continues another's
-// conversation. The launch returns it, so the item's log notes the session
-// beside the model the item runs against, the way a launched harness's does.
 func newAgentcoreSessionID() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", fmt.Errorf("making a session id: %v", err)
 	}
-	b[6] = (b[6] & 0x0f) | 0x40 // version 4
-	b[8] = (b[8] & 0x3f) | 0x80 // variant 1
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
-}
-
-// agentcoreLog is the item's kept log: the invocation's session, how the
-// agent's turn ended, what it cost, and the turn's transcript — the same
-// shape the AgentCore CLI's own invoke renders, so a log reads the same
-// whichever backend ran the item.
-type agentcoreLog struct {
-	SessionID  string                     `json:"sessionId"`
-	StopReason string                     `json:"stopReason,omitempty"`
-	Usage      *agentcoreUsage            `json:"usage,omitempty"`
-	LatencyMs  *int64                     `json:"latencyMs,omitempty"`
-	Transcript []*agentcoreTranscriptItem `json:"transcript"`
-}
-
-// agentcoreUsage is what the invocation cost, in the service's own counts.
-type agentcoreUsage struct {
-	InputTokens           *int32 `json:"inputTokens,omitempty"`
-	OutputTokens          *int32 `json:"outputTokens,omitempty"`
-	TotalTokens           *int32 `json:"totalTokens,omitempty"`
-	CacheReadInputTokens  *int32 `json:"cacheReadInputTokens,omitempty"`
-	CacheWriteInputTokens *int32 `json:"cacheWriteInputTokens,omitempty"`
-}
-
-// agentcoreTranscriptItem is one entry of the turn's transcript: the user's
-// prompt, the agent's text or reasoning, a tool the agent called and what
-// it returned, or the notice or error that ended the turn.
-type agentcoreTranscriptItem struct {
-	Kind       string `json:"kind"`
-	Text       string `json:"text,omitempty"`
-	Message    string `json:"message,omitempty"`
-	ToolUseID  string `json:"toolUseId,omitempty"`
-	Name       string `json:"name,omitempty"`
-	ServerName string `json:"serverName,omitempty"`
-	Input      string `json:"input,omitempty"`
-	Status     string `json:"status,omitempty"`
-	Result     string `json:"result,omitempty"`
-}
-
-// writeAgentcoreLog keeps the turn as the item's log: the transcript in the
-// order the stream reported it, the way the AgentCore CLI keeps its own.
-func writeAgentcoreLog(logPath string, turn *agentcoreTurn) error {
-	data, err := json.MarshalIndent(agentcoreLog{
-		SessionID:  turn.sessionID,
-		StopReason: turn.stopReason,
-		Usage:      turn.usage,
-		LatencyMs:  turn.latencyMs,
-		Transcript: turn.items,
-	}, "", "  ")
-	if err != nil {
-		return fmt.Errorf("keeping the invocation's log: %v", err)
-	}
-	data = append(data, '\n')
-	if err := os.WriteFile(logPath, data, 0o600); err != nil {
-		return fmt.Errorf("writing the item's log: %v", err)
-	}
-	return nil
-}
-
-// agentcoreTurn gathers one invocation's streamed events into the transcript
-// the item's log keeps, the way the AgentCore CLI gathers them: text and
-// reasoning blocks accumulate, a tool block accumulates its input and
-// result, and the turn ends with its stop reason, its usage and its latency.
-type agentcoreTurn struct {
-	sessionID  string
-	items      []*agentcoreTranscriptItem
-	blocks     map[int32]*agentcoreTranscriptItem // by content block index
-	toolsByID  map[string]*agentcoreTranscriptItem
-	stopReason string
-	usage      *agentcoreUsage
-	latencyMs  *int64
-}
-
-func newAgentcoreTurn() *agentcoreTurn {
-	return &agentcoreTurn{
-		blocks:    map[int32]*agentcoreTranscriptItem{},
-		toolsByID: map[string]*agentcoreTranscriptItem{},
-	}
-}
-
-func (t *agentcoreTurn) add(item *agentcoreTranscriptItem) {
-	t.items = append(t.items, item)
-}
-
-// fail records the invocation's own failure in the transcript, the way the
-// CLI records a stream's error events.
-func (t *agentcoreTurn) fail(err error) {
-	t.add(&agentcoreTranscriptItem{Kind: "error", Message: err.Error()})
-}
-
-// agentcoreNormalStopReasons are the reasons an agent's turn ends the way a
-// turn is meant to: the agent is done, or it handed off to a tool or took a
-// tool's result. Any other reason stopped the agent early, and the log says
-// so.
-var agentcoreNormalStopReasons = map[string]bool{
-	"end_turn":    true,
-	"tool_use":    true,
-	"tool_result": true,
-}
-
-// apply folds one streamed event into the turn.
-func (t *agentcoreTurn) apply(ev bedrocktypes.InvokeHarnessStreamOutput) {
-	switch e := ev.(type) {
-	case *bedrocktypes.InvokeHarnessStreamOutputMemberMessageStart:
-		// A new message starts a fresh set of content blocks.
-		t.blocks = map[int32]*agentcoreTranscriptItem{}
-	case *bedrocktypes.InvokeHarnessStreamOutputMemberContentBlockStart:
-		t.blockStart(e.Value)
-	case *bedrocktypes.InvokeHarnessStreamOutputMemberContentBlockDelta:
-		t.blockDelta(e.Value)
-	case *bedrocktypes.InvokeHarnessStreamOutputMemberContentBlockStop:
-		if e.Value.ContentBlockIndex == nil {
-			return
-		}
-		if item := t.blocks[*e.Value.ContentBlockIndex]; item != nil && item.Kind == "tool" {
-			item.Input = compactAgentcoreJSON(item.Input)
-		}
-	case *bedrocktypes.InvokeHarnessStreamOutputMemberMessageStop:
-		t.stopReason = string(e.Value.StopReason)
-		if t.stopReason != "" && !agentcoreNormalStopReasons[t.stopReason] {
-			t.add(&agentcoreTranscriptItem{Kind: "notice", Text: "agent stopped: " + t.stopReason})
-		}
-	case *bedrocktypes.InvokeHarnessStreamOutputMemberMetadata:
-		if u := e.Value.Usage; u != nil {
-			t.usage = &agentcoreUsage{
-				InputTokens:           u.InputTokens,
-				OutputTokens:          u.OutputTokens,
-				TotalTokens:           u.TotalTokens,
-				CacheReadInputTokens:  u.CacheReadInputTokens,
-				CacheWriteInputTokens: u.CacheWriteInputTokens,
-			}
-		}
-		if m := e.Value.Metrics; m != nil {
-			t.latencyMs = m.LatencyMs
-		}
-	}
-}
-
-func (t *agentcoreTurn) blockStart(v bedrocktypes.HarnessContentBlockStartEvent) {
-	idx := int32(-1)
-	if v.ContentBlockIndex != nil {
-		idx = *v.ContentBlockIndex
-	}
-	switch s := v.Start.(type) {
-	case *bedrocktypes.HarnessContentBlockStartMemberToolUse:
-		tool := &agentcoreTranscriptItem{Kind: "tool", Status: "running"}
-		tu := s.Value
-		if tu.ToolUseId != nil {
-			tool.ToolUseID = *tu.ToolUseId
-		}
-		if tu.Name != nil {
-			tool.Name = *tu.Name
-		}
-		if tu.ServerName != nil {
-			tool.ServerName = *tu.ServerName
-		}
-		t.add(tool)
-		if tool.ToolUseID != "" {
-			t.toolsByID[tool.ToolUseID] = tool
-		}
-		if idx >= 0 {
-			t.blocks[idx] = tool
-		}
-	case *bedrocktypes.HarnessContentBlockStartMemberToolResult:
-		tr := s.Value
-		if tr.ToolUseId == nil {
-			return
-		}
-		tool := t.toolsByID[*tr.ToolUseId]
-		if tool == nil {
-			return
-		}
-		tool.Status = "success"
-		if tr.Status == bedrocktypes.HarnessToolUseStatusError {
-			tool.Status = "error"
-		}
-		if idx >= 0 {
-			t.blocks[idx] = tool
-		}
-	}
-}
-
-func (t *agentcoreTurn) blockDelta(v bedrocktypes.HarnessContentBlockDeltaEvent) {
-	if v.ContentBlockIndex == nil {
-		return
-	}
-	idx := *v.ContentBlockIndex
-	switch d := v.Delta.(type) {
-	case *bedrocktypes.HarnessContentBlockDeltaMemberText:
-		t.streamItem(idx, "text").Text += d.Value
-	case *bedrocktypes.HarnessContentBlockDeltaMemberReasoningContent:
-		if txt, ok := d.Value.(*bedrocktypes.HarnessReasoningContentBlockDeltaMemberText); ok {
-			t.streamItem(idx, "reasoning").Text += txt.Value
-		}
-	case *bedrocktypes.HarnessContentBlockDeltaMemberToolUse:
-		if item := t.blocks[idx]; item != nil && item.Kind == "tool" && d.Value.Input != nil {
-			item.Input += *d.Value.Input
-		}
-	case *bedrocktypes.HarnessContentBlockDeltaMemberToolResult:
-		item := t.blocks[idx]
-		if item == nil || item.Kind != "tool" {
-			return
-		}
-		for _, chunk := range d.Value {
-			switch c := chunk.(type) {
-			case *bedrocktypes.HarnessToolResultBlockDeltaMemberText:
-				item.Result += c.Value
-			case *bedrocktypes.HarnessToolResultBlockDeltaMemberJson:
-				if c.Value == nil {
-					continue
-				}
-				if item.Result != "" && !strings.HasSuffix(item.Result, "\n") {
-					item.Result += "\n"
-				}
-				if data, merr := json.Marshal(c.Value); merr == nil {
-					item.Result += string(data) + "\n"
-				}
-			}
-		}
-	}
-}
-
-// streamItem returns the text or reasoning item content block idx is
-// streaming into, opening one where the block has none yet.
-func (t *agentcoreTurn) streamItem(idx int32, kind string) *agentcoreTranscriptItem {
-	if existing := t.blocks[idx]; existing != nil && existing.Kind == kind {
-		return existing
-	}
-	item := &agentcoreTranscriptItem{Kind: kind}
-	t.add(item)
-	t.blocks[idx] = item
-	return item
-}
-
-// compactAgentcoreJSON renders accumulated tool input as one compact JSON
-// document, the way the AgentCore CLI compacts it when the block closes;
-// input that is not JSON is kept as it streamed, trimmed.
-func compactAgentcoreJSON(text string) string {
-	var v any
-	if err := json.Unmarshal([]byte(text), &v); err != nil {
-		return strings.TrimSpace(text)
-	}
-	out, err := json.Marshal(v)
-	if err != nil {
-		return strings.TrimSpace(text)
-	}
-	return string(out)
 }
