@@ -98,8 +98,12 @@ func TestCheckRuntimePackageManagerIgnoresAncestorPinThroughTMPDIR(t *testing.T)
 	t.Setenv("TMPDIR", caller)
 	bin := t.TempDir()
 	script := `#!/bin/sh
-if [ -f "$TMPDIR/package.json" ] && [ "$npm_config_manage_package_manager_versions" != "false" ] && [ "$pnpm_config_pm_on_fail" != "ignore" ]; then
-  echo 10.25.0
+if [ -f "$TMPDIR/package.json" ]; then
+  if [ "$COREPACK_ENABLE_PROJECT_SPEC" != "0" ] || [ "$COREPACK_ENABLE_AUTO_PIN" != "0" ] || [ "$npm_config_manage_package_manager_versions" != "false" ] || [ "$pnpm_config_pm_on_fail" != "ignore" ]; then
+    echo 10.25.0
+  else
+    echo 10.33.0
+  fi
 else
   echo 10.33.0
 fi
@@ -108,7 +112,7 @@ fi
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	env := []string{"PATH=" + bin, "TMPDIR=" + caller, "npm_config_manage_package_manager_versions=true", "pnpm_config_pm_on_fail=download"}
+	env := []string{"PATH=" + bin, "TMPDIR=" + caller, "npm_config_manage_package_manager_versions=true", "pnpm_config_pm_on_fail=download", "COREPACK_ENABLE_PROJECT_SPEC=1", "COREPACK_ENABLE_AUTO_PIN=1"}
 	if err := checkRuntimePackageManager(env); err != nil {
 		t.Fatalf("ancestor packageManager pin affected the probe: %v", err)
 	}

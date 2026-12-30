@@ -478,14 +478,17 @@ var checkRuntimePackageManager = func(env []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// pnpm 10 uses manage-package-manager-versions; newer pnpm also uses
-	// pm-on-fail. Override either setting so an ancestor package.json cannot
-	// make the probe switch to an unrelated version.
-	probeEnv := make([]string, 0, len(env)+3)
+	// pm-on-fail. Corepack shims can honour a project spec before pnpm starts.
+	// Override all of them so an ancestor package.json cannot select another
+	// version or be modified by the probe.
+	probeEnv := make([]string, 0, len(env)+5)
 	for _, entry := range env {
 		name, _, ok := strings.Cut(entry, "=")
 		if ok && (strings.EqualFold(name, "npm_config_manage_package_manager_versions") ||
 			strings.EqualFold(name, "pnpm_config_manage_package_manager_versions") ||
-			strings.EqualFold(name, "pnpm_config_pm_on_fail")) {
+			strings.EqualFold(name, "pnpm_config_pm_on_fail") ||
+			strings.EqualFold(name, "COREPACK_ENABLE_PROJECT_SPEC") ||
+			strings.EqualFold(name, "COREPACK_ENABLE_AUTO_PIN")) {
 			continue
 		}
 		probeEnv = append(probeEnv, entry)
@@ -494,6 +497,8 @@ var checkRuntimePackageManager = func(env []string) error {
 		"npm_config_manage_package_manager_versions=false",
 		"pnpm_config_manage_package_manager_versions=false",
 		"pnpm_config_pm_on_fail=ignore",
+		"COREPACK_ENABLE_PROJECT_SPEC=0",
+		"COREPACK_ENABLE_AUTO_PIN=0",
 	)
 	cmd := exec.CommandContext(ctx, path, "--version")
 	cmd.Dir = probeDir
