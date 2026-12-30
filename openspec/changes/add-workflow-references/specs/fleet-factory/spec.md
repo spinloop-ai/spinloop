@@ -16,3 +16,18 @@ The backlog item grammar SHALL accept a qualified repository/path workflow ID as
 #### Scenario: Local workflow validation is unchanged
 - **WHEN** a backlog item names an undefined local workflow
 - **THEN** the existing validation failure and item-level behaviour are preserved
+
+### Requirement: Factory workflow default is dispatch configuration
+The `workflow.default` value in `factory.yaml` SHALL be read as workflow configuration, not as an item field. Foreground and durable hosted dispatch SHALL apply it only when dispatching an item with no explicit workflow, and SHALL preserve the authored item when writing backlog state. Local names and qualified IDs SHALL use the same resolver as explicit item workflows.
+
+#### Scenario: Durable backlog retains the authored item
+- **WHEN** a durable hosted factory dispatches an item with instructions but no workflow under a configured default
+- **THEN** the item row remains without a workflow while the dispatch carries the default workflow and its step launch
+
+#### Scenario: Default-only durable item is valid with a default
+- **WHEN** a durable backlog contains an item with neither instructions nor a workflow and `workflow.default` is configured
+- **THEN** the item can be loaded and dispatched through that default
+
+#### Scenario: Default-only durable item remains invalid without a default
+- **WHEN** a durable backlog contains an item with neither instructions nor a workflow and no default is configured
+- **THEN** loading the backlog retains the existing validation error

@@ -1,0 +1,15 @@
+# Optional default-workflow configuration. Run from this directory with:
+#
+#   spinloop factory --fleet ../gateway-docker/fleet.yaml \
+#     --factory-config default-factory.yaml --items default-work.yaml -l
+#
+# The default is a name in workflows.yaml beside this file. It is applied
+# only to dispatch copies of items with no explicit workflow; default-work.yaml
+# deliberately carries neither instructions nor a workflow.
+
+dispatch: bare
+harness: opencode
+model: fake-model
+baseDir: .
+workflow:
+  default: design-build

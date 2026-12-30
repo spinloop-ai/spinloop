@@ -28,6 +28,12 @@ Move the step and definition types plus validation into a small leaf package, `i
 
 A remote directory contains `workflow.yaml` with `name` and `steps`; its other regular files are retained as part of the bundle. Local `workflows.yaml` remains a map of names to step lists. Associated files stay in the cache and are not implicitly copied into an item workspace.
 
+### Dispatch-time default
+
+`FactoryConfig` carries the singular `workflow` section as `workflow.default`; it is a workflow name or qualified ID, never a path to `workflows.yaml`. The default is resolved into the run's definition map alongside explicit references, including remote references through the shared cache. Parsing and backlog writes retain the authored item: an item with no `workflow` stays that way in the items file, durable item row, and API view.
+
+Foreground admission makes an effective copy only for the dispatch and its step bookkeeping. Durable dispatch keeps the authored item in `DispatchIntent.Item` and puts the effective workflow in the workflow `Launch`, so the existing authored-item stale-intent check continues to compare the same fields. Default-only items are accepted by the config-aware backlog parser when a default is present; the existing `ParseItems`/`LoadItems` behaviour and the no-default refusal remain unchanged. The hosted supervisor derives the effective workflow from the dispatch launch, while retries, aborts, next-step intents, and log assembly use that same effective workflow without rewriting the backlog.
+
 ### Reference grammar
 
 Parse a reference into a repository and a clean relative path. With no explicit `--repo`, a slash-containing shorthand with at least three components is GitHub `owner/repo/path`; the first two components name the repository and the remainder names the workflow. Git SSH and HTTPS forms use the same owner/repository/path split after the repository prefix. A path-only argument uses `--repo`, or the official default when the flag was not explicitly supplied. An explicitly supplied `--repo` makes the positional argument a path unless the argument is itself a full Git URL. This precedence is covered by tests so nested paths and full IDs cannot be silently confused.

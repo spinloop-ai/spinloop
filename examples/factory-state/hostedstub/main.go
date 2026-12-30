@@ -40,7 +40,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	items, err := factory.LoadItems(filepath.Join(*configDir, "work.yaml"))
+	items, err := factory.LoadItemsWithWorkflowDefault(filepath.Join(*configDir, "work.yaml"), hc.DefaultWorkflow())
+	if err != nil {
+		log.Fatal(err)
+	}
+	workflows, _, err = factory.ResolveWorkflowReferencesWithDefault(items, workflows, hc.DefaultWorkflow())
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -48,7 +52,7 @@ func main() {
 		log.Fatal(err)
 	}
 	state, err := factory.OpenDurableState(ctx, hc.State, factory.DurableStateOptions{
-		ModelRules: factory.ModelRules{Default: hc.Model}, Workflows: workflows, BaseDir: hc.BaseDir,
+		ModelRules: factory.ModelRules{Default: hc.Model}, Workflows: workflows, DefaultWorkflow: hc.DefaultWorkflow(), BaseDir: hc.BaseDir,
 	})
 	if err != nil {
 		log.Fatal(err)

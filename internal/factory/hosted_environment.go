@@ -74,7 +74,7 @@ func NewHostedHandlerFromEnvironment() (http.Handler, error) {
 	// Validate the staged items before opening AWS clients. They are not
 	// retained as an in-memory backlog: DynamoDB remains the source of every
 	// subsequent list and mutation, including items added by other handlers.
-	items, err := LoadItems(itemsPath)
+	items, err := LoadItemsWithWorkflowDefault(itemsPath, hc.DefaultWorkflow())
 	if err != nil {
 		return nil, fmt.Errorf("reading staged factory items %s: %v", itemsPath, err)
 	}
@@ -82,7 +82,7 @@ func NewHostedHandlerFromEnvironment() (http.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading staged factory workflows: %v", err)
 	}
-	workflows, workflowResolver, err := ResolveWorkflowReferences(items, workflows)
+	workflows, workflowResolver, err := ResolveWorkflowReferencesWithDefault(items, workflows, hc.DefaultWorkflow())
 	if err != nil {
 		return nil, fmt.Errorf("resolving staged factory workflows: %v", err)
 	}
@@ -113,6 +113,7 @@ func NewHostedHandlerFromEnvironment() (http.Handler, error) {
 			ModelRules:       ModelRules{Default: hc.Model},
 			Workflows:        workflows,
 			WorkflowResolver: workflowResolver,
+			DefaultWorkflow:  hc.DefaultWorkflow(),
 			BaseDir:          hc.BaseDir,
 			Log:              slog.Default(),
 		})

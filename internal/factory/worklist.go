@@ -59,6 +59,7 @@ type WorkList struct {
 	// on a restart. Nil where no workflows.yaml stands where the run looks.
 	workflows        map[string][]WorkflowStep
 	workflowResolver WorkflowResolver
+	defaultWorkflow  string
 
 	// baseDir is factory.yaml's own baseDir — see dispatchConfig's field of
 	// the same name. Remove's own cleanup needs it to resolve an item's
@@ -111,7 +112,11 @@ func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string
 	if err != nil {
 		return nil, err
 	}
-	workflows, workflowResolver, err := ResolveWorkflowReferences(items, workflows)
+	defaultWorkflow := ""
+	if b, ok := backlog.(interface{ DefaultWorkflow() string }); ok {
+		defaultWorkflow = b.DefaultWorkflow()
+	}
+	workflows, workflowResolver, err := resolveWorkflowReferencesWithDefault(items, workflows, defaultWorkflow, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -123,6 +128,7 @@ func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string
 		log:              log,
 		workflows:        workflows,
 		workflowResolver: workflowResolver,
+		defaultWorkflow:  defaultWorkflow,
 		items:            items,
 		written:          authoredModels(items),
 		records:          records,
@@ -137,6 +143,22 @@ func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string
 func (w *WorkList) WithBaseDir(dir string) *WorkList {
 	w.baseDir = dir
 	return w
+}
+
+// WithDefaultWorkflow sets factory.yaml's workflow.default and resolves its
+// definition without adding it to any authored item. An empty value restores
+// the no-default behaviour.
+func (w *WorkList) WithDefaultWorkflow(defaultWorkflow string) (*WorkList, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	resolved, resolver, err := resolveWorkflowReferencesWithDefault(nil, w.workflows, defaultWorkflow, w.workflowResolver)
+	if err != nil {
+		return nil, err
+	}
+	w.workflows = resolved
+	w.workflowResolver = resolver
+	w.defaultWorkflow = defaultWorkflow
+	return w, nil
 }
 
 // WithModelRules sets the run's model rules — factory.yaml's default and
@@ -505,7 +527,10 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.pruneLocked()
-	for _, item := range sortedForAdmission(w.items) {
+	for _, authored := range sortedForAdmission(w.items) {
+		// The default belongs to this dispatch copy only. w.items remains
+		// authored, so file writes and API views never acquire it.
+		item := withWorkflowDefault(authored, w.defaultWorkflow)
 		if suppressed[item.ID] {
 			continue // the pass that took the marker up does not re-admit it
 		}
@@ -1141,7 +1166,7 @@ func (w *WorkList) Add(item Item) error {
 	if f.ID == "" {
 		return &errInvalid{msg: "the item has no id"}
 	}
-	if err := checkItem(f); err != nil {
+	if err := checkItemWithWorkflowDefault(f, w.defaultWorkflow); err != nil {
 		return &errInvalid{msg: err.Error()}
 	}
 	for _, it := range w.items {

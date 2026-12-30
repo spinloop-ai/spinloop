@@ -87,6 +87,28 @@ func (item DispatchItem) item() Item {
 	}
 }
 
+// workflowItemWithDefault returns the item a supervisor executes. For an
+// inherited workflow the authored item stays workflow-less in Item; the
+// effective workflow is carried by the step Launch, with the configured
+// default as a fallback for older intents.
+func (intent DispatchIntent) workflowItemWithDefault(defaultWorkflow string) Item {
+	item := intent.Item.item()
+	if item.Workflow == "" {
+		if intent.Launch != nil && intent.Launch.Workflow != "" {
+			item.Workflow = intent.Launch.Workflow
+		} else {
+			item.Workflow = defaultWorkflow
+		}
+	}
+	return item
+}
+
+// workflowOrDefault returns the effective workflow, including for control
+// intents that have no step Launch.
+func (intent DispatchIntent) workflowOrDefault(defaultWorkflow string) string {
+	return intent.workflowItemWithDefault(defaultWorkflow).Workflow
+}
+
 // DispatchIntent is the durable instruction consumed by the hosted dispatch
 // path. Namespace and Item identify the durable state; AttemptID identifies
 // this intent, and TargetAttemptID identifies the attempt an abort is acting

@@ -67,7 +67,8 @@ own directory, and the model it runs against:
   invocation in the item's workspace. An item carries `instructions`, a
   `workflow`, or both — with both, the item's instructions are appended
   to the first step's own, and later steps carry their definitions alone.
-  An item with neither is a fault naming the item.
+  An item with neither is a fault naming the item unless `factory.yaml`
+  sets [`workflow.default`](#factoryyaml-environment-and-lifecycle-scripts).
 - **`dir`** — the item's own directory: everything the factory keeps
   about that item's launch lives under it (see [What it
   keeps](#what-it-keeps)). A missing directory fails that item and only that
@@ -703,11 +704,15 @@ found beside the items file by default, or named with
 `--factory-config <path>`. Where neither is present, nothing changes. The
 [workflow](#workflows-an-items-steps-in-order) definitions are not in this
 file: they stand beside it in `workflows.yaml`, and a factory.yaml that
-still carries a `workflows` section is refused, naming that fix.
+still carries a plural `workflows` section is refused, naming that fix. The
+singular `workflow` section is configuration for the run's `default` workflow,
+as described below.
 
 ```yaml
 dispatch: docker
 harness: opencode
+workflow:
+  default: design-build
 baseDir: ../work
 concurrency:
   total: 2
@@ -743,6 +748,14 @@ shutdown: |
   harness asks the gateway for, so an item naming another is warned over
   and run under the default — the harness speaks only the name it was
   deployed with ([`runtime`](runtime.md) deploys the two together).
+- **`workflow.default`** — the workflow an item inherits at dispatch when it
+  names no `workflow` of its own. It is a local `workflows.yaml` name or a
+  qualified repository/path ID, resolved through the same cache as an explicit
+  reference. An item's own workflow always wins; no default means no assignment.
+  The authored backlog and API views do not acquire the default. With a default
+  configured, an item carrying neither instructions nor a workflow may use it;
+  without one, that item remains a fault. See the
+  [workflows guide](../guides/workflows.md#a-default-workflow-at-dispatch).
 - **`workspace`** — the durable [workspace store](#the-workspace-store)
   every attempt mirrors from and syncs back to, an axis chosen
   independently of the backend: `store` is `local` (the default) or

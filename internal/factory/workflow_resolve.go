@@ -53,6 +53,36 @@ func resolveWorkflowReferences(items []Item, workflows map[string][]WorkflowStep
 	return resolved, resolver, nil
 }
 
+// ResolveWorkflowReferencesWithDefault resolves explicit item references and
+// the run's default workflow into one definition map. The default is resolved
+// as configuration, not added to any authored item.
+func ResolveWorkflowReferencesWithDefault(items []Item, workflows map[string][]WorkflowStep, defaultWorkflow string) (map[string][]WorkflowStep, WorkflowResolver, error) {
+	return resolveWorkflowReferencesWithDefault(items, workflows, defaultWorkflow, nil)
+}
+
+func resolveWorkflowReferencesWithDefault(items []Item, workflows map[string][]WorkflowStep, defaultWorkflow string, resolver WorkflowResolver) (map[string][]WorkflowStep, WorkflowResolver, error) {
+	resolved, resolver, err := resolveWorkflowReferences(items, workflows, resolver)
+	if err != nil || defaultWorkflow == "" {
+		return resolved, resolver, err
+	}
+	if isQualifiedWorkflow(defaultWorkflow) {
+		if _, ok := resolved[defaultWorkflow]; ok {
+			return resolved, resolver, nil
+		}
+		// Resolve the default through the same path as an item reference,
+		// without manufacturing an authored backlog item.
+		resolved, resolver, err = resolveWorkflowReferences([]Item{{ID: "workflow.default", Workflow: defaultWorkflow}}, resolved, resolver)
+		if err != nil {
+			return nil, nil, fmt.Errorf("workflow.default: %w", err)
+		}
+		return resolved, resolver, nil
+	}
+	if _, ok := resolved[defaultWorkflow]; !ok {
+		return nil, nil, fmt.Errorf("workflow.default names the workflow %q, which workflows.yaml does not define", defaultWorkflow)
+	}
+	return resolved, resolver, nil
+}
+
 func newWorkflowResolver() (WorkflowResolver, error) {
 	cache, err := workflowrepo.NewCache()
 	if err != nil {

@@ -44,6 +44,10 @@ type FactoryConfig struct {
 	// this is tried before the HARNESS environment variable and the
 	// stored preference (see harness.Resolve).
 	Harness string `yaml:"harness"`
+	// Workflow configures the run's workflow defaults. Default is a local
+	// workflows.yaml name or a qualified repository/path ID, applied only
+	// to dispatch copies of items that name no workflow themselves.
+	Workflow *WorkflowConfig `yaml:"workflow"`
 	// BaseDir is the directory an item's own relative dir (the items
 	// file's `dir`) resolves against, in place of the factory's own
 	// working directory when the command starts. An item's dir that is
@@ -98,6 +102,21 @@ type FactoryConfig struct {
 	// the way --gateway-patience names it. Empty waits indefinitely. An
 	// explicit flag wins over it.
 	GatewayPatience string `yaml:"gateway-patience"`
+}
+
+// WorkflowConfig is factory.yaml's singular `workflow` section. Default is
+// empty where the run has no default workflow; an empty section and an absent
+// section therefore have the same behaviour.
+type WorkflowConfig struct {
+	Default string `yaml:"default"`
+}
+
+// DefaultWorkflow returns the configured workflow name or qualified ID.
+func (hc FactoryConfig) DefaultWorkflow() string {
+	if hc.Workflow == nil {
+		return ""
+	}
+	return hc.Workflow.Default
 }
 
 // Concurrency is the pace the run works its backlog at: the most items it

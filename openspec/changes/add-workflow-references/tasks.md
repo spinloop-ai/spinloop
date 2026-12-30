@@ -26,6 +26,13 @@
 
 - [x] 5.1 Run `gofmt`, `go test ./... -cover` with total coverage at or above 80%, `go vet ./...`, `openspec validate add-workflow-references --strict`, and the docs build; fix any failures and confirm the public repository remains public.
 
+## 6. Dispatch-time default workflow
+
+- [x] 6.1 Parse `factory.yaml`'s singular `workflow.default` as a local workflow name or qualified ID, and make backlog parsing admit items with neither instructions nor a workflow only when that default is configured; verify default set/unset and no-default compatibility tests with `go test ./internal/factory`.
+- [x] 6.2 Apply the default to effective dispatch copies in foreground admission and durable hosted dispatch without changing authored items, API views, items-file writes, or durable item rows; preserve explicit item workflows and resolve local and remote defaults through the existing resolver; verify default, override, default-only, retry/abort, and durable-intent tests with `go test ./internal/factory`.
+- [x] 6.3 Update the factory and workflow documentation and runnable examples for `workflow.default`, including a qualified ID and the default-only item form; verify the docs build succeeds.
+- [x] 6.4 Run `gofmt`, `go test ./... -cover` with total coverage at or above 80%, `go vet ./...`, `openspec validate add-workflow-references --strict`, and the docs build; fix any failures.
+
 ## Workflow follow-up
 
 - Archive `add-workflow-references` after implementation and review, syncing its delta specs into `openspec/specs/`.
