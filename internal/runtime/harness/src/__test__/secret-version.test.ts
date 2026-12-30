@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { factoryApiCredential } from './completion.ts';
+import { factoryApiCredential } from '../completion.ts';
 const arn = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123';
 const input = {
   attemptId: 'attempt-version', claim: 'claim-1', prompt: 'p',

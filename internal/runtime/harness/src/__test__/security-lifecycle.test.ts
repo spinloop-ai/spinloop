@@ -3,13 +3,13 @@ import {
   AttemptCredentialCache, canonicalJSON, canonicalOutcome, canonicalTranscript, effectiveTimeoutSeconds, factoryAPIBase,
   factorySecretArn, invocationTimeoutSignal, isUnsafeFactoryHost, parseJSONResult, redactCredentials,
   registerCredential, runtimeUUID,
-} from './invocation.ts';
+} from '../invocation.ts';
 import {
   joinS3Key, logBucketAndPrefix, normalizeS3Prefix, stagingWorkspaceLocation, validateS3Key,
   validateStagedWorkspaceLocation, workspaceBucketAndPrefix,
-} from './keys.ts';
-import { withinSignal } from './signal.ts';
-import { clearFactoryApiCredential, completeAttempt, completionIdempotencyKey, factoryApiCredential, writeAttemptLog } from './completion.ts';
+} from '../keys.ts';
+import { withinSignal } from '../signal.ts';
+import { clearFactoryApiCredential, completeAttempt, completionIdempotencyKey, factoryApiCredential, writeAttemptLog } from '../completion.ts';
 
 const arn = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123';
 const rotatedArn = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-def456';

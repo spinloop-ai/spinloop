@@ -174,7 +174,7 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(project, "app", "strands")
-	main, err := os.ReadFile(filepath.Join(dir, "main.ts"))
+	main, err := os.ReadFile(filepath.Join(dir, "src", "main.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,11 +183,11 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 			t.Errorf("main.ts missing %q", want)
 		}
 	}
-	completion, err := os.ReadFile(filepath.Join(dir, "completion.ts"))
+	completion, err := os.ReadFile(filepath.Join(dir, "src", "completion.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	invocation, err := os.ReadFile(filepath.Join(dir, "invocation.ts"))
+	invocation, err := os.ReadFile(filepath.Join(dir, "src", "invocation.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 	if strings.Contains(string(completion), "factoryApiToken") {
 		t.Error("the completion client must not carry a raw attempt credential")
 	}
-	model, err := os.ReadFile(filepath.Join(dir, "model", "load.ts"))
+	model, err := os.ReadFile(filepath.Join(dir, "src", "model", "load.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,9 +214,18 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"\"node\": \"22.x\"", "@strands-agents/sdk", "x-spinloop-managed"} {
+	for _, want := range []string{"\"node\": \"22.x\"", "@strands-agents/sdk", "x-spinloop-managed", "\"main\": \"src/main.ts\"", "tsx watch src/main.ts", "tsx src/main.ts"} {
 		if !strings.Contains(string(pkg), want) {
 			t.Errorf("package.json missing %q", want)
+		}
+	}
+	tsconfig, err := os.ReadFile(filepath.Join(dir, "tsconfig.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"\"rootDir\": \"src\"", "\"include\": [\"src/**/*.ts\"]"} {
+		if !strings.Contains(string(tsconfig), want) {
+			t.Errorf("tsconfig.json missing %q", want)
 		}
 	}
 	all := string(main) + string(completion) + string(model) + string(pkg)
@@ -229,10 +238,10 @@ func TestWriteScaffold_RefusesHandWrittenFiles(t *testing.T) {
 	project := t.TempDir()
 	opts := testRuntimeOptions(project)
 	dir := filepath.Join(project, "app", "strands")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "main.ts")
+	path := filepath.Join(dir, "src", "main.ts")
 	if err := os.WriteFile(path, []byte("// my own agent\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

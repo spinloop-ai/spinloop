@@ -49,17 +49,22 @@ func runGeneratedNodeTest(t *testing.T, script string) {
 	t.Helper()
 	node := requireNodeTypeStripping(t)
 	dir := writeReviewScaffold(t)
-	writeNodeStub(t, dir, "client-secrets-manager", secretManagerStub)
-	writeNodeStub(t, dir, "client-s3", s3Stub)
-	if err := os.WriteFile(filepath.Join(dir, "loader.mjs"), []byte(nodeLoader), 0o600); err != nil {
+	testDir := filepath.Join(dir, "src", "__test__")
+	supportDir := filepath.Join(testDir, "support")
+	if err := os.MkdirAll(supportDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "behavior.test.ts"), []byte(script), 0o600); err != nil {
+	writeNodeStub(t, dir, "client-secrets-manager", secretManagerStub)
+	writeNodeStub(t, dir, "client-s3", s3Stub)
+	if err := os.WriteFile(filepath.Join(supportDir, "loader.mjs"), []byte(nodeLoader), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(testDir, "behavior.test.ts"), []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, node, "--no-warnings", "--loader", filepath.Join(dir, "loader.mjs"), filepath.Join(dir, "behavior.test.ts"))
+	cmd := exec.CommandContext(ctx, node, "--no-warnings", "--loader", filepath.Join(supportDir, "loader.mjs"), filepath.Join(testDir, "behavior.test.ts"))
 	cmd.Dir = dir
 	output, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
