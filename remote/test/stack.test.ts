@@ -81,7 +81,7 @@ describe('config', () => {
     expect(config.builderInstanceType).toBe('m5.xlarge');
     expect(config.imageVolumeGb).toBe(80);
     expect(config.vllmVersion).toBe('0.26.0');
-    expect(config.llamacppRelease).toBe('v1.1.0');
+    expect(config.llamacppRelease).toBe('v1.2.0');
     expect(config.nvidiaDriverPackage).toContain('nvidia-driver');
     expect(config.maxRuntimeMinutes).toBe(240);
   });
@@ -993,7 +993,7 @@ describe('ImageStack', () => {
     const vllm = params.find((p) => names(p).includes('VllmVersion'));
     const llamacpp = params.find((p) => names(p).includes('LlamacppRelease'));
     expect(vllm!.find((p: { Name: string }) => p.Name === 'VllmVersion').Value).toEqual(['0.26.0']);
-    expect(llamacpp!.find((p: { Name: string }) => p.Name === 'LlamacppRelease').Value).toEqual(['v1.1.0']);
+    expect(llamacpp!.find((p: { Name: string }) => p.Name === 'LlamacppRelease').Value).toEqual(['v1.2.0']);
     // Both need the driver; neither takes an spinloop version — the instance's
     // boot installs spinloop, so the AMI carries no release of it to pin.
     for (const p of params) {
@@ -1012,8 +1012,8 @@ describe('ImageStack', () => {
       const [prefix] = r.Properties.Name['Fn::Join'][1];
       return prefix.includes('llamacpp');
     });
-    expect(llamacppComponent!.Properties.Version).toBe('3.7.0');
-    expect(llamacppRecipe!.Properties.Version).toBe('3.7.0');
+    expect(llamacppComponent!.Properties.Version).toBe('3.8.0');
+    expect(llamacppRecipe!.Properties.Version).toBe('3.8.0');
   });
 
   it('tags each AMI with the runtime role and its runner (no model tag)', () => {
