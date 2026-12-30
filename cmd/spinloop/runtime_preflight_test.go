@@ -118,6 +118,50 @@ fi
 	}
 }
 
+func TestCheckRuntimePackageManagerIgnoresAncestorWorkspaceStrictness(t *testing.T) {
+	for _, config := range []string{"pnpm-workspace.yaml", ".npmrc"} {
+		t.Run(config, func(t *testing.T) {
+			caller := t.TempDir()
+			if err := os.WriteFile(filepath.Join(caller, "package.json"), []byte(`{"packageManager":"pnpm@10.25.0"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			body := "managePackageManagerVersions: true\npackageManagerStrictVersion: true\n"
+			if config == ".npmrc" {
+				body = "package-manager-strict-version=true\n"
+			}
+			if err := os.WriteFile(filepath.Join(caller, config), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(caller)
+			t.Setenv("TMPDIR", caller)
+			bin := t.TempDir()
+			script := `#!/bin/sh
+ignore_workspace=false
+for arg in "$@"; do
+  if [ "$arg" = "--ignore-workspace" ]; then ignore_workspace=true; fi
+done
+if [ -f "$TMPDIR/pnpm-workspace.yaml" ] || [ -f "$TMPDIR/.npmrc" ]; then
+  if [ "$ignore_workspace" != true ] || [ "$COREPACK_ENABLE_STRICT" != "0" ]; then
+    echo 10.25.0
+  else
+    echo 10.33.0
+  fi
+else
+  echo 10.33.0
+fi
+`
+			if err := os.WriteFile(filepath.Join(bin, "pnpm"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin)
+			env := []string{"PATH=" + bin, "TMPDIR=" + caller, "COREPACK_ENABLE_STRICT=1"}
+			if err := checkRuntimePackageManager(env); err != nil {
+				t.Fatalf("ancestor %s affected the probe: %v", config, err)
+			}
+		})
+	}
+}
+
 func TestRuntimeDeployLegacyRecordedIdentityIsNormalized(t *testing.T) {
 	stubRuntimeSeams(t)
 	project := runtimeProject(t)
