@@ -41,7 +41,8 @@ const AMI_ROOT_DEVICE = '/dev/sda1';
 // the boot writes the real one at every launch (reading the token file at
 // runtime) — so the AMI no longer carries a working nudge to the loopback
 // daemon. Bump forces the fresh AMI either way.
-const RUNNER_VERSION = { vllm: '3.6.0', llamacpp: '3.7.0' } as const;
+// 3.8.0 (llamacpp): the llama.cpp pin moved from v1.1.0 to v1.2.0.
+const RUNNER_VERSION = { vllm: '3.6.0', llamacpp: '3.8.0' } as const;
 
 /**
  * Bakes a slim, model-agnostic AMI **per runner** — vLLM (a `uv` venv) and
