@@ -178,6 +178,13 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	entrypoint, err := os.ReadFile(filepath.Join(dir, "main.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(entrypoint), "import './src/main.js';") {
+		t.Error("root main.ts does not delegate to the src implementation")
+	}
 	for _, want := range []string{"/invocations", "/ping", "202", "addAsyncTask", "completeAsyncTask", "runAgent", "completeAttempt", "staged", "activeAttempts", "identity conflict", "duplicate"} {
 		if !strings.Contains(string(main), want) {
 			t.Errorf("main.ts missing %q", want)
@@ -214,7 +221,7 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"\"node\": \"22.x\"", "@strands-agents/sdk", "x-spinloop-managed", "\"main\": \"src/main.ts\"", "tsx watch src/main.ts", "tsx src/main.ts"} {
+	for _, want := range []string{"\"node\": \"22.x\"", "@strands-agents/sdk", "x-spinloop-managed", "\"main\": \"main.ts\"", "\"packageManager\": \"pnpm@10.33.0\"", "tsx watch main.ts", "tsx main.ts"} {
 		if !strings.Contains(string(pkg), want) {
 			t.Errorf("package.json missing %q", want)
 		}
@@ -223,7 +230,7 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"\"rootDir\": \"src\"", "\"include\": [\"src/**/*.ts\"]"} {
+	for _, want := range []string{"\"rootDir\": \".\"", "\"include\": [\"main.ts\", \"src/**/*.ts\"]"} {
 		if !strings.Contains(string(tsconfig), want) {
 			t.Errorf("tsconfig.json missing %q", want)
 		}
@@ -258,6 +265,30 @@ func TestWriteScaffold_RefusesHandWrittenFiles(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != "// my own agent\n" {
 		t.Fatalf("hand-written file was changed: %q, %v", data, err)
+	}
+}
+
+func TestWriteScaffold_ReplacesLegacyRootEntrypoint(t *testing.T) {
+	project := t.TempDir()
+	opts := testRuntimeOptions(project)
+	dir := filepath.Join(project, "app", "strands")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "main.ts")
+	legacy := "// spinloop-managed by spinloop runtime deploy.\n// stale implementation\n"
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteScaffold(project, opts); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "stale implementation") || !strings.Contains(string(data), "import './src/main.js';") {
+		t.Fatalf("legacy root entrypoint was not replaced: %q", data)
 	}
 }
 

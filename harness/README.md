@@ -18,6 +18,10 @@ boundary, and `internal/runtime` consumes its `Assets` filesystem. This keeps
 the Node project out of the Go file tree while still producing a self-contained
 spinloop binary.
 
+The root `main.ts` is a thin compatibility entrypoint for AgentCore CodeZip,
+which requires that path. It imports the implementation in `src/main.ts`; the
+implementation does not move back to the repository root.
+
 Only production files are embedded. The `src/__test__` fixtures and their
 support files are read from the source tree by Go tests; they are not embedded
 or copied into generated applications.
@@ -27,4 +31,5 @@ or copied into generated applications.
 Run `pnpm install`, then `agentcore build` and `agentcore deploy` from the
 containing AgentCore project. `pnpm` matches the repository's Node.js tooling.
 The generated `pnpm-workspace.yaml` approves only esbuild's install script,
-which `tsx` needs; other dependency build scripts remain blocked.
+which `tsx` needs; other dependency build scripts remain blocked. The package
+pins pnpm 10.33.0; deployment requires pnpm 10.26 or newer on `PATH`.

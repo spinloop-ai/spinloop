@@ -4,15 +4,16 @@
   "scaffoldContractVersion": %d,
   "private": true,
   "type": "module",
-  "main": "src/main.ts",
+  "main": "main.ts",
+  "packageManager": "pnpm@10.33.0",
   "engines": {
     "node": "22.x"
   },
   "x-spinloop-managed": "spinloop runtime deploy",
   "scripts": {
     "build": "tsc --noEmit",
-    "dev": "tsx watch src/main.ts",
-    "start": "tsx src/main.ts"
+    "dev": "tsx watch main.ts",
+    "start": "tsx main.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1078.0",

@@ -34,6 +34,7 @@ func WriteScaffold(project string, opts DeployOptions) error {
 	}
 	systemPrompt := WorkspaceContract(opts.Instructions)
 	files := []generatedFile{
+		{path: filepath.Join(dir, "main.ts"), asset: "main.ts", marker: "// spinloop-managed"},
 		{path: filepath.Join(dir, "src", "types.ts"), asset: "src/types.ts", marker: "// spinloop-managed"},
 		{path: filepath.Join(dir, "src", "invocation.ts"), asset: "src/invocation.ts", marker: "// spinloop-managed"},
 		{path: filepath.Join(dir, "src", "keys.ts"), asset: "src/keys.ts", marker: "// spinloop-managed"},

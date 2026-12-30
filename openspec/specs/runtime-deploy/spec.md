@@ -82,6 +82,17 @@ deployment target for `agentcore` dispatch.
 - **WHEN** the custom runtime is deployed
 - **THEN** no managed harness, `harness.yaml` or managed credential provider is created
 
+### Requirement: Deployment preflights the local package manager
+
+`spinloop runtime deploy` SHALL verify that pnpm 10.26 or newer is available on
+`PATH` before STS, workspace, secret, or runtime provisioning. A missing or
+unsupported pnpm SHALL fail with installation and `PATH` guidance without
+creating resources.
+
+#### Scenario: Missing pnpm stops before provisioning
+- **WHEN** deployment starts without a supported pnpm on `PATH`
+- **THEN** it fails before AWS or runtime resource access and names the fix
+
 ### Requirement: Deployment metadata preserves the last good deployment
 
 A redeploy SHALL leave an existing deployed `agentcore/spinloop-runtime.json`

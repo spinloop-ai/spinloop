@@ -29,11 +29,14 @@ func stubRuntimeSeams(t *testing.T) *[]recordedCall {
 	origStep, origCapture, origPNPM := runRuntimeStep, runRuntimeCapture, runRuntimePNPM
 	origBucket, origSecret, origFactorySecret := ensureWorkspaceBucket, ensureGatewaySecret, ensureFactoryAPISecret
 	origCallerAccount := runtimeCallerAccountFn
+	origPackageManager := checkRuntimePackageManager
 	t.Cleanup(func() {
 		runRuntimeStep, runRuntimeCapture, runRuntimePNPM = origStep, origCapture, origPNPM
 		ensureWorkspaceBucket, ensureGatewaySecret, ensureFactoryAPISecret = origBucket, origSecret, origFactorySecret
 		runtimeCallerAccountFn = origCallerAccount
+		checkRuntimePackageManager = origPackageManager
 	})
+	checkRuntimePackageManager = func() error { return nil }
 	runtimeCallerAccountFn = func(context.Context, string) (string, error) { return "123456789012", nil }
 	runRuntimeStep = func(project string, args []string, _ []byte, env []string) error {
 		calls = append(calls, recordedCall{Args: append([]string(nil), args...), Dir: project, Env: append([]string(nil), env...)})

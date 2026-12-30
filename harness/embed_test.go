@@ -7,8 +7,10 @@ import (
 )
 
 func TestAssetsContainProductionFilesButNotTestFixtures(t *testing.T) {
-	if _, err := Assets.ReadFile("src/main.ts"); err != nil {
-		t.Fatalf("production asset is not embedded: %v", err)
+	for _, name := range []string{"main.ts", "src/main.ts"} {
+		if _, err := Assets.ReadFile(name); err != nil {
+			t.Fatalf("production asset %s is not embedded: %v", name, err)
+		}
 	}
 	if _, err := Assets.ReadFile("src/__test__/secret-version.test.ts"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("test fixture should not be embedded, got %v", err)

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -454,6 +455,33 @@ var runRuntimePNPM = func(dir string, args []string, env []string) error {
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("pnpm %s failed in %s: %v", args[0], dir, err)
+	}
+	return nil
+}
+
+// checkRuntimePackageManager verifies the local pnpm prerequisite before any
+// AWS or runtime provisioning. The scaffold pins pnpm 10.33.0; allowBuilds
+// requires pnpm 10.26 or newer.
+var checkRuntimePackageManager = func() error {
+	path, err := exec.LookPath("pnpm")
+	if err != nil {
+		return fmt.Errorf("pnpm not found on PATH — install pnpm 10.26 or newer (the scaffold pins 10.33.0) and ensure its global bin directory is on PATH")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	if err != nil {
+		return fmt.Errorf("checking pnpm version: %v", err)
+	}
+	version := strings.TrimPrefix(strings.TrimSpace(string(out)), "v")
+	parts := strings.Split(version, ".")
+	if len(parts) < 2 {
+		return fmt.Errorf("pnpm version %q is unreadable — install pnpm 10.26 or newer", version)
+	}
+	major, majorErr := strconv.Atoi(parts[0])
+	minor, minorErr := strconv.Atoi(parts[1])
+	if majorErr != nil || minorErr != nil || major < 10 || major == 10 && minor < 26 {
+		return fmt.Errorf("pnpm %s found; runtime deploy requires pnpm 10.26 or newer (the scaffold pins 10.33.0)", version)
 	}
 	return nil
 }
@@ -982,6 +1010,11 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 			}
 		}
 	} else if err := runtime.ValidateDeployOptions(opts); err != nil {
+		return err
+	}
+	// Fail before STS, workspace, secret, or runtime provisioning when the
+	// required local package manager is unavailable or unsupported.
+	if err := checkRuntimePackageManager(); err != nil {
 		return err
 	}
 	identityCtx, identityCancel := context.WithTimeout(context.Background(), 30*time.Second)

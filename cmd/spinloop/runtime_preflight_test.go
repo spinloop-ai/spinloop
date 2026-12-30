@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -30,6 +31,45 @@ func TestRuntimeDeployRejectsInvalidDestinationBeforeAWSOrProvisioning(t *testin
 	if len(*calls) != 0 {
 		t.Fatalf("AWS/secret/runtime calls occurred for an invalid destination: %+v", *calls)
 	}
+}
+
+func TestRuntimeDeployMissingPnpmStopsBeforeAWS(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	project := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	writeRuntimeFactory(t, project, "")
+	checkRuntimePackageManager = func() error { return errors.New("pnpm not found on PATH") }
+	runtimeCallerAccountFn = func(context.Context, string) (string, error) {
+		t.Fatal("STS was called with a missing pnpm prerequisite")
+		return "", nil
+	}
+	err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath})
+	if err == nil || !strings.Contains(err.Error(), "pnpm not found") {
+		t.Fatalf("missing pnpm error = %v", err)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("AWS/secret/runtime calls occurred with missing pnpm: %+v", *calls)
+	}
+}
+
+func TestCheckRuntimePackageManagerRejectsMissingOrUnsupportedPnpm(t *testing.T) {
+	t.Run("missing", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		if err := checkRuntimePackageManager(); err == nil || !strings.Contains(err.Error(), "pnpm not found") {
+			t.Fatalf("missing pnpm error = %v", err)
+		}
+	})
+	t.Run("unsupported", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "pnpm"), []byte("#!/bin/sh\necho 10.25.0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir)
+		if err := checkRuntimePackageManager(); err == nil || !strings.Contains(err.Error(), "requires pnpm 10.26") {
+			t.Fatalf("unsupported pnpm error = %v", err)
+		}
+	})
 }
 
 func TestRuntimeDeployLegacyRecordedIdentityIsNormalized(t *testing.T) {
