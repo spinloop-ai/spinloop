@@ -1,6 +1,7 @@
 package factory
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -59,6 +60,16 @@ type ItemState struct {
 	// the factory host stands. Empty for a backend with no session
 	// outside the factory host, and for an item not in flight.
 	Session string `json:"session,omitempty"`
+	// AttemptID and ClaimID identify the durable asynchronous invocation and
+	// its current ownership claim. They are empty for foreground backends and
+	// for records between workflow steps.
+	AttemptID string `json:"attemptId,omitempty"`
+	ClaimID   string `json:"claimId,omitempty"`
+	// WorkspaceLocation is the immutable staged snapshot currently owned by
+	// the item. WorkspacePointer distinguishes that pointer from legacy
+	// fixed-key snapshots, which remain readable for older deployments.
+	WorkspaceLocation string `json:"workspaceLocation,omitempty"`
+	WorkspacePointer  bool   `json:"workspacePointer,omitempty"`
 	// Step is the step a workflow item is on: the step in flight where one
 	// runs, the failed step where one stands failed, the next pending step
 	// otherwise. Empty for an item that names no workflow, and synced from
@@ -408,7 +419,47 @@ func recoverStore(s Store) error {
 	if err != nil {
 		return err
 	}
+	// A custom runtime attempt may still be running after the factory host
+	// went away. Do not run the foreground recovery over those records: the
+	// attempt store owns their recovery and WorkList resumes the same claim
+	// rather than starting a second agent.
+	protected := map[string]ItemState{}
+	if provider, ok := s.(AttemptStoreProvider); ok && provider.AttemptStore() != nil {
+		if recovering, ok := provider.AttemptStore().(interface{ RecoverPending(context.Context) error }); ok {
+			if err := recovering.RecoverPending(context.Background()); err != nil {
+				return err
+			}
+		}
+		active, activeErr := provider.AttemptStore().ActiveAttempts(context.Background())
+		if activeErr != nil {
+			return activeErr
+		}
+		byItem := make(map[string][]AttemptRecord, len(active))
+		for _, record := range active {
+			byItem[record.ItemID] = append(byItem[record.ItemID], record)
+		}
+		for id, st := range items {
+			records := byItem[id]
+			if len(records) == 0 {
+				continue
+			}
+			if st.State != StateRunning {
+				return fmt.Errorf("active attempt %s belongs to item %s, but its state is %s", records[0].AttemptID, id, st.State)
+			}
+			for _, record := range records {
+				if st.AttemptID != record.AttemptID || st.ClaimID != "" && st.ClaimID != record.ClaimID {
+					return fmt.Errorf("active attempt %s does not match item %s state (attempt %s, claim %s)", record.AttemptID, id, st.AttemptID, st.ClaimID)
+				}
+			}
+			protected[id] = st
+			delete(items, id)
+		}
+
+	}
 	changed, recovered, resumed := recoverRecords(items)
+	for id, st := range protected {
+		items[id] = st
+	}
 	if !changed {
 		return nil
 	}

@@ -51,6 +51,7 @@ func (f *hostedStateFake) SetPriority(_ context.Context, id string, priority int
 func hostedRequest(t *testing.T, handler http.Handler, token, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	setTestCompletionIdempotencyKey(req, path, body)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -154,6 +155,77 @@ func TestHostedHandler_EmptyTokenNeverBypassesAuthentication(t *testing.T) {
 	}
 	if len(state.calls) != 0 {
 		t.Fatal("an unauthenticated request reached durable state")
+	}
+}
+
+func TestHostedHandler_EmptyTokenRejectsAttemptRoutesBeforeTransition(t *testing.T) {
+	attempts := NewMemoryAttemptStore()
+	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_empty_token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if won, err := attempts.TryMarkAttemptInvoking(context.Background(), attempt.AttemptID, attempt.ClaimID); err != nil || !won {
+		t.Fatalf("invocation claim = %v, %v", won, err)
+	}
+	state := &attemptHostedState{hostedStateFake: &hostedStateFake{}, attempts: attempts}
+	handler := NewHostedHandler(state, "", nil)
+	for _, tc := range []struct{ action, body string }{
+		{"completion", `{"claim":"` + attempt.ClaimID + `","status":"done"}`},
+		{"heartbeat", `{"claim":"` + attempt.ClaimID + `"}`},
+		{"start", `{"attemptId":"` + attempt.AttemptID + `","claim":"` + attempt.ClaimID + `","sessionId":"ses_empty_token"}`},
+	} {
+		rec := hostedRequest(t, handler, attempt.Credential, http.MethodPost, "/v1/attempts/"+attempt.AttemptID+"/"+tc.action, tc.body)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("empty operator token for %s = %d, want 401: %s", tc.action, rec.Code, rec.Body.String())
+		}
+	}
+	record, err := attempts.GetAttempt(context.Background(), attempt.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Status != AttemptStatusActive || normalizedAttemptExecutionState(record) != AttemptExecutionUnclaimed {
+		t.Fatalf("empty token changed the attempt: %+v", record)
+	}
+}
+
+type recordingAttemptHostedState struct {
+	*attemptHostedState
+	completions int
+}
+
+func (s *recordingAttemptHostedState) CompleteAttempt(ctx context.Context, id, credential string, completion AttemptCompletion) (AttemptRecord, error) {
+	s.completions++
+	return s.attemptHostedState.CompleteAttempt(ctx, id, credential, completion)
+}
+
+func (s *recordingAttemptHostedState) CompleteAttemptWithIdempotencyKey(ctx context.Context, id, credential string, completion AttemptCompletion, key string) (AttemptRecord, error) {
+	s.completions++
+	return s.attemptHostedState.CompleteAttemptWithIdempotencyKey(ctx, id, credential, completion, key)
+}
+
+func TestHostedAttemptCompletionUsesMutationStateOnFirstRequest(t *testing.T) {
+	attempts := NewMemoryAttemptStore()
+	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := &attemptHostedState{hostedStateFake: &hostedStateFake{}, attempts: attempts}
+	readOnly := &recordingAttemptHostedState{attemptHostedState: base}
+	mutation := &recordingAttemptHostedState{attemptHostedState: base}
+	handler := newLazyHostedHandler("operator-token", func(context.Context) (DurableState, error) {
+		return mutation, nil
+	}, nil).withAttemptStateFactory(func(context.Context) (DurableState, error) {
+		return readOnly, nil
+	})
+	body := `{"claim":"` + attempt.ClaimID + `","status":"done","logLocation":"s3://logs/final.json"}`
+	rec := hostedRequest(t, handler, attempt.Credential, http.MethodPost, "/v1/attempts/"+attempt.AttemptID+"/completion", body)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("first hosted completion = %d: %s", rec.Code, rec.Body.String())
+	}
+	if mutation.completions != 1 || readOnly.completions != 0 {
+		t.Fatalf("completion state calls: mutation=%d read-only=%d", mutation.completions, readOnly.completions)
 	}
 }
 

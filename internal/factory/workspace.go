@@ -41,7 +41,29 @@ var workspaceSyncTimeout = 10 * time.Minute
 // touches nothing.
 func WithWorkspace(inner Launcher, store workspace.Store, baseDir string, createDirs bool) Launcher {
 	_, session := inner.(sessionSyncedLauncher)
-	return &workspaceLauncher{inner: inner, store: store, baseDir: baseDir, createDirs: createDirs, sessionSynced: session}
+	launcher := &workspaceLauncher{inner: inner, store: store, baseDir: baseDir, createDirs: createDirs, sessionSynced: session}
+	if _, ok := inner.(AttemptWatcher); ok {
+		// Keep the optional watcher capability on the decorated launcher. A
+		// method on workspaceLauncher itself would make every ordinary backend
+		// look watch-capable and could hide the durable fallback.
+		return &workspaceAttemptWatcherLauncher{workspaceLauncher: launcher}
+	}
+	return launcher
+}
+
+// workspaceAttemptWatcherLauncher is used only when the wrapped backend can
+// reattach an existing invocation. ConfigureAttemptDispatch unwraps this type
+// just like workspaceLauncher when it injects the durable attempt store.
+type workspaceAttemptWatcherLauncher struct {
+	*workspaceLauncher
+}
+
+func (l *workspaceAttemptWatcherLauncher) WatchAttempt(item Item, logPath string, record AttemptRecord) (Child, string, error) {
+	watcher, ok := l.inner.(AttemptWatcher)
+	if !ok {
+		return nil, "", fmt.Errorf("the dispatch backend does not support watching durable attempts")
+	}
+	return watcher.WatchAttempt(item, logPath, record)
 }
 
 type workspaceLauncher struct {
@@ -56,6 +78,22 @@ type workspaceLauncher struct {
 // backend's Launch (which runs startup scripts in the scratch, and so
 // must not begin before the mirror), and — through the returned Child —
 // the sync-back after a clean end.
+// LaunchAttempt preserves the optional asynchronous launcher capability through
+// the workspace decorator. The custom AgentCore runtime owns its remote
+// workspace mirror, so no host-side bracket is inserted between the durable
+// claim and InvokeAgentRuntime.
+// AttemptCapable reports the inner launcher's capability rather than exposing
+// LaunchAttempt on every decorated backend.
+func (l *workspaceLauncher) AttemptCapable() bool { return supportsAttemptLauncher(l.inner) }
+
+func (l *workspaceLauncher) LaunchAttempt(item Item, logPath string, attempt Attempt) (Child, string, error) {
+	launcher, ok := l.inner.(AttemptLauncher)
+	if !ok {
+		return nil, "", fmt.Errorf("the dispatch backend does not support durable asynchronous attempts")
+	}
+	return launcher.LaunchAttempt(item, logPath, attempt)
+}
+
 func (l *workspaceLauncher) Launch(item Item, logPath string) (Child, string, error) {
 	dir := ResolveItemDir(l.baseDir, item.Dir)
 	_, statErr := os.Stat(dir)

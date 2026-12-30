@@ -324,3 +324,39 @@ func TestHostedDefaultWorkflowChainsNextStepWithoutChangingItem(t *testing.T) {
 		t.Fatalf("next default workflow supervisor could not claim the handoff: %v", err)
 	}
 }
+
+func TestDynamoAttemptDefaultWorkflowKeepsAuthoredItem(t *testing.T) {
+	authored := Item{ID: "wf", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	workflows := twoStepWorkflows()
+	_, store := newAttemptTestStore(t, authored, workflows)
+
+	firstLaunch := authored
+	firstLaunch.Workflow = "design-build"
+	firstLaunch.Instructions = "design the thing\n\nbrief"
+	first, err := store.BeginAttempt(context.Background(), AttemptRequest{
+		Item: authored, Launch: firstLaunch, Step: "design", StepIndex: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Dispatch.Item.Workflow != "" || first.Dispatch.Launch == nil || first.Dispatch.Launch.Workflow != "design-build" {
+		t.Fatalf("default attempt mixed authored and effective workflows: %+v", first.Dispatch)
+	}
+	if _, err := store.CompleteAttempt(context.Background(), first.AttemptID, first.Credential, AttemptCompletion{
+		ClaimID: first.ClaimID, Status: "done", Result: "designed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	secondLaunch := authored
+	secondLaunch.Workflow = "design-build"
+	secondLaunch.Instructions = "implement the design"
+	second, err := store.BeginAttempt(context.Background(), AttemptRequest{
+		Item: authored, Launch: secondLaunch, Step: "implement", StepIndex: 1,
+	})
+	if err != nil {
+		t.Fatalf("next default workflow attempt: %v", err)
+	}
+	if second.Dispatch.Item.Workflow != "" || second.Dispatch.Launch == nil || second.Dispatch.Launch.Workflow != "design-build" || second.Step != "implement" {
+		t.Fatalf("next default attempt = %+v", second.Dispatch)
+	}
+}

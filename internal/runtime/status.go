@@ -1,31 +1,22 @@
-// Reading what is deployed: the document `agentcore status --json` prints for
-// a project, and the harness scaffold the deploy wrote into that project.
-// Neither read reaches AWS or a credential — the document comes from the
-// AgentCore CLI's own stdout, the scaffold is a file on disk — and the
-// scaffold carries the credential provider's ARN, a resource address, never
-// the token that lives in it.
+// Reading live AgentCore status and the local custom-runtime deployment
+// record. Both surfaces are non-secret: live state comes from the CLI's JSON
+// stdout, while the local record contains only addresses and configuration.
 package runtime
 
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"github.com/aws/aws-sdk-go-v2/aws/arn"
 )
 
-// The two states the CLI's status document reports for a resource: the stack
-// published it, or the project carries it with no deployment behind it.
 const (
 	DeployedState = "deployed"
 	LocalState    = "local-only"
 )
 
-// StatusResource is one resource the project declares — a harness, a runtime,
-// a memory, a gateway — with the name the project gives it, the state the
-// stack reports for it, and the ARN it deployed as where it deployed at all.
+// StatusResource is one resource in the AgentCore CLI's status document.
 type StatusResource struct {
 	Type  string
 	Name  string
@@ -33,14 +24,10 @@ type StatusResource struct {
 	Arn   string
 }
 
-// Deployed reports whether the stack published the resource. A resource the
-// project carries without a deployment is not deployed — the state the status
-// command exists to say out loud.
+// Deployed reports whether the stack published the resource.
 func (r StatusResource) Deployed() bool { return r.State == DeployedState }
 
-// StatusReport is the CLI's answer for one target of one project: the names
-// it was read against, the region those live in, and every resource the
-// project declares with its state.
+// StatusReport is the CLI's answer for one project target.
 type StatusReport struct {
 	Project   string
 	Target    string
@@ -48,114 +35,200 @@ type StatusReport struct {
 	Resources []StatusResource
 }
 
-// Resource finds the resource the project declares under name. A project
-// carrying no such resource is the answer the status command fails on: the
-// harness was never added.
+// Resource finds only a custom Runtime V2 resource by name. A managed harness
+// with the same name is not a compatibility fallback for the custom backend.
 func (r StatusReport) Resource(name string) (StatusResource, bool) {
+	return r.Runtime(name)
+}
+
+// Runtime finds the custom Runtime V2 resource named name. Older CLI versions
+// call the same resource an agent, so both type names are accepted.
+func (r StatusReport) Runtime(name string) (StatusResource, bool) {
 	for _, res := range r.Resources {
-		if res.Name == name {
+		if res.Name == name && (res.Type == "runtime" || res.Type == "agent") {
 			return res, true
 		}
 	}
 	return StatusResource{}, false
 }
 
-// ParseStatus decodes the document `agentcore status --json` prints. Fields
-// the CLI does not print are left empty rather than guessed at, so a CLI that
-// answers with less still reports the deployment it does describe.
+type statusResourceJSON struct {
+	ResourceType    string               `json:"resourceType"`
+	Type            string               `json:"type"`
+	Name            string               `json:"name"`
+	DeploymentState string               `json:"deploymentState"`
+	State           string               `json:"state"`
+	Arn             string               `json:"arn"`
+	RuntimeArn      string               `json:"runtimeArn"`
+	Children        []statusResourceJSON `json:"children"`
+}
+
+// ParseStatus decodes the CLI's status JSON. The CLI has used both resources
+// and runtimes at the top level and has used arn and runtimeArn; accepting
+// those shapes keeps diagnostics useful across CLI releases without guessing
+// at missing values.
 func ParseStatus(output string) (StatusReport, error) {
 	var doc struct {
-		ProjectName string `json:"projectName"`
-		Target      string `json:"target"`
-		Region      string `json:"region"`
-		Resources   []struct {
-			ResourceType    string `json:"resourceType"`
-			Name            string `json:"name"`
-			DeploymentState string `json:"deploymentState"`
-			Arn             string `json:"arn"`
-		} `json:"resources"`
+		ProjectName string               `json:"projectName"`
+		Target      string               `json:"target"`
+		Region      string               `json:"region"`
+		Resources   []statusResourceJSON `json:"resources"`
+		Runtimes    []statusResourceJSON `json:"runtimes"`
 	}
 	if err := json.Unmarshal([]byte(output), &doc); err != nil {
 		return StatusReport{}, fmt.Errorf("reading the AgentCore CLI's status reply: %v", err)
 	}
 	report := StatusReport{Project: doc.ProjectName, Target: doc.Target, Region: doc.Region}
-	for _, res := range doc.Resources {
-		report.Resources = append(report.Resources, StatusResource{
-			Type:  res.ResourceType,
-			Name:  res.Name,
-			State: res.DeploymentState,
-			Arn:   res.Arn,
-		})
+	for _, resource := range append(doc.Resources, doc.Runtimes...) {
+		report.Resources = appendStatusResource(report.Resources, resource)
 	}
 	return report, nil
 }
 
-// Scaffold is what the harness configuration the deploy wrote into the
-// project carries: the model the harness asks the gateway for, the gateway's
-// base URL, the credential provider the gateway's token lives in, the memory
-// setting, the per-invocation limits and how many skills it carries.
-type Scaffold struct {
-	Model          string
-	APIBase        string
-	CredentialArn  string
-	Memory         string
-	MaxIterations  int
-	MaxTokens      int
-	TimeoutSeconds int
-	Skills         int
+// ValidateStatusTarget refuses a live reply for a different deployment target
+// or region. Empty fields in older CLI replies remain diagnostics, not proof of
+// a match; the caller still validates the selected runtime ARN separately.
+func ValidateStatusTarget(report StatusReport, target, region string) error {
+	if target != "" && !targetNamePattern.MatchString(target) {
+		return fmt.Errorf("the selected deployment target %q is invalid", target)
+	}
+	if region != "" && !validAWSRegion(region) {
+		return fmt.Errorf("the selected AWS region %q is invalid", region)
+	}
+	if report.Target != "" && !targetNamePattern.MatchString(report.Target) {
+		return fmt.Errorf("the AgentCore status reply names invalid target %q", report.Target)
+	}
+	if report.Region != "" && !validAWSRegion(report.Region) {
+		return fmt.Errorf("the AgentCore status reply names invalid region %q", report.Region)
+	}
+	if target != "" && report.Target != "" && report.Target != target {
+		return fmt.Errorf("the AgentCore status reply names target %q, not %q", report.Target, target)
+	}
+	if region != "" && report.Region != "" && report.Region != region {
+		return fmt.Errorf("the AgentCore status reply names region %q, not %q", report.Region, region)
+	}
+	return nil
 }
 
-// ReadScaffold reads app/<name>/harness.yaml — the configuration
-// `spinloop runtime deploy` writes and the AgentCore CLI scaffolds — and
-// reports what it carries. It is tolerant by design: a project spinloop never
-// deployed, a scaffold missing keys, and a file that is not the shape any
-// more all read as no scaffold, because the state a caller reads from the
-// live document stands on its own and a line with nothing behind is omitted
-// rather than guessed.
-func ReadScaffold(project, name string) (Scaffold, bool) {
-	data, err := os.ReadFile(filepath.Join(project, "app", name, "harness.yaml"))
+// ValidateRuntimeARNRegion checks that a live runtime ARN belongs to the
+// selected region and is a Runtime V2 resource, not a managed harness ARN.
+func ValidateRuntimeARNRegion(raw, region string) error {
+	return ValidateRuntimeARNRegionAccount(raw, region, "")
+}
+
+// ValidateRuntimeARNRegionAccount also pins the selected AWS account when the
+// deployment target names one. An empty account retains the legacy ambient-
+// credential behaviour; a named account is never inferred from the ARN.
+func ValidateRuntimeARNRegionAccount(raw, region, account string) error {
+	return ValidateRuntimeARNIdentity(raw, region, account, "")
+}
+
+// ValidateRuntimeARNIdentity validates the complete Runtime V2 identity. In
+// particular, an endpoint ARN is not a runtime ARN even though it contains the
+// same "runtime/" substring.
+func ValidateRuntimeARNIdentity(raw, region, account, name string) error {
+	if name != "" && !runtimeNamePattern.MatchString(name) {
+		return fmt.Errorf("the requested runtime name %q is invalid", name)
+	}
+	parsed, err := arn.Parse(raw)
 	if err != nil {
-		return Scaffold{}, false
+		return fmt.Errorf("parsing the runtime ARN: %v", err)
 	}
-	var doc struct {
-		Model struct {
-			LiteLlmModelConfig struct {
-				ModelID   string `yaml:"modelId"`
-				APIKeyArn string `yaml:"apiKeyArn"`
-				APIBase   string `yaml:"apiBase"`
-			} `yaml:"liteLlmModelConfig"`
-		} `yaml:"model"`
-		Memory         map[string]any `yaml:"memory"`
-		MaxIterations  int            `yaml:"maxIterations"`
-		MaxTokens      int            `yaml:"maxTokens"`
-		TimeoutSeconds int            `yaml:"timeoutSeconds"`
-		Skills         []any          `yaml:"skills"`
+	if !supportedAWSPartition(parsed.Partition) {
+		return fmt.Errorf("the runtime ARN uses unsupported partition %q", parsed.Partition)
 	}
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return Scaffold{}, false
+	if !validAWSRegion(parsed.Region) {
+		return fmt.Errorf("the runtime ARN has invalid region %q", parsed.Region)
 	}
-	model := strings.TrimPrefix(doc.Model.LiteLlmModelConfig.ModelID, litellmProxyPrefix)
-	return Scaffold{
-		Model:          model,
-		APIBase:        doc.Model.LiteLlmModelConfig.APIBase,
-		CredentialArn:  doc.Model.LiteLlmModelConfig.APIKeyArn,
-		Memory:         scaffoldMemory(doc.Memory),
-		MaxIterations:  doc.MaxIterations,
-		MaxTokens:      doc.MaxTokens,
-		TimeoutSeconds: doc.TimeoutSeconds,
-		Skills:         len(doc.Skills),
-	}, true
+	if partitionForAWSRegion(parsed.Region) != parsed.Partition {
+		return fmt.Errorf("the runtime ARN partition %q does not match region %q", parsed.Partition, parsed.Region)
+	}
+	if !validDeploymentAccount(parsed.AccountID) {
+		return fmt.Errorf("the runtime ARN has invalid account %q", parsed.AccountID)
+	}
+	if parsed.Service != "bedrock-agentcore" {
+		return fmt.Errorf("the status ARN is not a Bedrock AgentCore Runtime V2 ARN")
+	}
+	parts := strings.Split(parsed.Resource, "/")
+	if len(parts) != 2 || (parts[0] != "runtime" && parts[0] != "agent") || !runtimeResourcePattern.MatchString(parts[1]) {
+		return fmt.Errorf("the status ARN is not a base custom Runtime V2 ARN")
+	}
+	if name != "" && parts[1] != name && !strings.HasPrefix(parts[1], name+"-") {
+		return fmt.Errorf("the runtime ARN names %q, not %q", parts[1], name)
+	}
+	if region != "" && parsed.Region != region {
+		return fmt.Errorf("the runtime ARN names region %q, not %q", parsed.Region, region)
+	}
+	if account != "" && parsed.AccountID != account {
+		return fmt.Errorf("the runtime ARN names account %q, not %q", parsed.AccountID, account)
+	}
+	return nil
 }
 
-// scaffoldMemory reads the scaffold's memory configuration back as the words
-// the deploy takes: the service-managed memory is on, a disabled one is off,
-// and a scaffold that says nothing says nothing here either.
-func scaffoldMemory(memory map[string]any) string {
-	if _, ok := memory["disabled"]; ok {
-		return "off"
+func appendStatusResource(resources []StatusResource, resource statusResourceJSON) []StatusResource {
+	typeName := resource.ResourceType
+	if typeName == "" {
+		typeName = resource.Type
 	}
-	if _, ok := memory["managedMemoryConfiguration"]; ok {
-		return "on"
+	state := resource.DeploymentState
+	if state == "" {
+		state = resource.State
+	}
+	arn := resource.Arn
+	if arn == "" {
+		arn = resource.RuntimeArn
+	}
+	if resource.Name != "" {
+		resources = append(resources, StatusResource{Type: typeName, Name: resource.Name, State: state, Arn: arn})
+	}
+	for _, child := range resource.Children {
+		resources = appendStatusResource(resources, child)
+	}
+	return resources
+}
+
+// FindRuntimeARN is a conservative fallback for CLI replies that nest the
+// runtime record under an unfamiliar key. It only accepts an ARN whose key or
+// containing record names the requested runtime; it never returns a harness
+// ARN as a substitute.
+func FindRuntimeARN(doc any, name string) string {
+	switch value := doc.(type) {
+	case map[string]any:
+		recordName := ""
+		if candidate, ok := value["name"].(string); ok {
+			recordName = candidate
+		}
+		// A named record for another runtime is not a fallback source, and its
+		// children (including endpoint ARNs) are not searched either.
+		if recordName != "" && name != "" && recordName != name {
+			return ""
+		}
+		for key, child := range value {
+			if text, ok := child.(string); ok && (key == "arn" || key == "runtimeArn" || key == "runtime") {
+				if (name == "" || recordName == name) && isRuntimeARN(text, recordName) {
+					return text
+				}
+			}
+		}
+		for _, child := range value {
+			if found := FindRuntimeARN(child, name); found != "" {
+				return found
+			}
+		}
+	case []any:
+		for _, child := range value {
+			if found := FindRuntimeARN(child, name); found != "" {
+				return found
+			}
+		}
 	}
 	return ""
+}
+
+func isRuntimeARN(raw, name string) bool {
+	return ValidateRuntimeARNIdentity(raw, "", "", name) == nil
+}
+
+func containsRuntimeResource(raw string) bool {
+	return isRuntimeARN(raw, "")
 }
