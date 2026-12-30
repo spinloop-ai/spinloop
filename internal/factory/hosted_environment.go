@@ -82,6 +82,10 @@ func NewHostedHandlerFromEnvironment() (http.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading staged factory workflows: %v", err)
 	}
+	workflows, workflowResolver, err := ResolveWorkflowReferences(items, workflows)
+	if err != nil {
+		return nil, fmt.Errorf("resolving staged factory workflows: %v", err)
+	}
 	if err := ValidateWorkflows(workflows); err != nil {
 		return nil, fmt.Errorf("validating staged factory workflows: %v", err)
 	}
@@ -106,10 +110,11 @@ func NewHostedHandlerFromEnvironment() (http.Handler, error) {
 	// rows; an unauthenticated cold start cannot probe, write or dispatch.
 	return newLazyHostedHandler(token, func(ctx context.Context) (DurableState, error) {
 		state, err := OpenDurableState(ctx, hc.State, DurableStateOptions{
-			ModelRules: ModelRules{Default: hc.Model},
-			Workflows:  workflows,
-			BaseDir:    hc.BaseDir,
-			Log:        slog.Default(),
+			ModelRules:       ModelRules{Default: hc.Model},
+			Workflows:        workflows,
+			WorkflowResolver: workflowResolver,
+			BaseDir:          hc.BaseDir,
+			Log:              slog.Default(),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("opening hosted factory durable state: %v", err)

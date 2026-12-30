@@ -1823,6 +1823,10 @@ func loadHostedSupervisorConfig() (FactoryConfig, map[string][]WorkflowStep, err
 	if err != nil {
 		return FactoryConfig{}, nil, err
 	}
+	workflows, _, err = ResolveWorkflowReferences(items, workflows)
+	if err != nil {
+		return FactoryConfig{}, nil, fmt.Errorf("resolving staged factory workflows: %v", err)
+	}
 	if err := ValidateWorkflows(workflows); err != nil {
 		return FactoryConfig{}, nil, fmt.Errorf("validating staged factory workflows: %v", err)
 	}

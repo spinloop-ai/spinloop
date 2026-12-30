@@ -1,0 +1,15 @@
+# Optional repository-backed workflow backlog. From this directory, with the
+# gateway-docker stack running and network access to GitHub:
+#
+#   spinloop factory --fleet ../gateway-docker/fleet.yaml --items remote-work.yaml -l
+#
+# Both items use the official workflow repository, once in short form and once
+# in SSH form. The factory fetches missing workflows into its local cache.
+
+- id: shared-design
+  workflow: spinloop-ai/spinloop-workflows/design-build-review
+  dir: ./shared
+
+- id: ssh-design
+  workflow: git@github.com:spinloop-ai/spinloop-workflows/design-build-review
+  dir: ./ssh

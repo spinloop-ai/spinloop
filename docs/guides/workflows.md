@@ -66,6 +66,34 @@ rest of the backlog going on; where the file changes an item's workflow
 under a record that holds step progress, the item is failed on the next
 admission, naming the change.
 
+## Repository-backed workflow IDs
+
+A work item can name a workflow in a Git repository instead of a local
+`workflows.yaml` entry. The ID carries both the repository and the workflow
+path. For example, the short GitHub form:
+
+```yaml
+- id: shared-design
+  workflow: spinloop-ai/spinloop-workflows/design-build-review
+  dir: ./shared
+```
+
+And the full SSH form:
+
+```yaml
+- id: ssh-design
+  workflow: git@github.com:another-org/some-workflows/some-workflow
+  dir: ./ssh
+```
+
+The factory fetches a missing workflow into spinloop's machine-local cache and
+then runs its steps like any other workflow item. You can prefetch it with
+[`spinloop workflow pull`](../commands/workflow.md). These qualified IDs are
+item fields, not keys in `workflows.yaml`; the local `design-build` example
+above continues to work unchanged. See the
+[workflow command reference](../commands/workflow.md) for `--repo`, listing,
+showing, and removing cached workflows.
+
 ## What each step does
 
 Each step is the same one-shot launch any item is — the active harness's

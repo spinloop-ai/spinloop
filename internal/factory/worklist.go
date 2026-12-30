@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 )
 
 // flight is one in-flight item: the item, its child, and the done channel
@@ -55,7 +57,8 @@ type WorkList struct {
 	// held for the run: an item naming a workflow runs the steps these
 	// define, in their order. An edit to the definitions file takes effect
 	// on a restart. Nil where no workflows.yaml stands where the run looks.
-	workflows map[string][]WorkflowStep
+	workflows        map[string][]WorkflowStep
+	workflowResolver WorkflowResolver
 
 	// baseDir is factory.yaml's own baseDir — see dispatchConfig's field of
 	// the same name. Remove's own cleanup needs it to resolve an item's
@@ -108,19 +111,24 @@ func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string
 	if err != nil {
 		return nil, err
 	}
+	workflows, workflowResolver, err := ResolveWorkflowReferences(items, workflows)
+	if err != nil {
+		return nil, err
+	}
 	return &WorkList{
-		backlog:   backlog,
-		store:     store,
-		dispatch:  dispatch,
-		gateway:   gateway,
-		log:       log,
-		workflows: workflows,
-		items:     items,
-		written:   authoredModels(items),
-		records:   records,
-		inflight:  map[string]*flight{},
-		results:   make(chan result),
-		stopping:  map[string]*flight{},
+		backlog:          backlog,
+		store:            store,
+		dispatch:         dispatch,
+		gateway:          gateway,
+		log:              log,
+		workflows:        workflows,
+		workflowResolver: workflowResolver,
+		items:            items,
+		written:          authoredModels(items),
+		records:          records,
+		inflight:         map[string]*flight{},
+		results:          make(chan result),
+		stopping:         map[string]*flight{},
 	}, nil
 }
 
@@ -649,6 +657,15 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 // record — or there is no step left to run. The caller holds the lock.
 func (w *WorkList) workflowStepForAdmission(item Item) (instructions string, tags []string, stepDef WorkflowStep, steps []StepState, idx int, ok bool) {
 	defs, defined := w.workflows[item.Workflow]
+	if !defined && isQualifiedWorkflow(item.Workflow) {
+		var err error
+		defs, err = w.resolveWorkflowForAdmission(item)
+		if err != nil {
+			w.failLocked(item, err.Error())
+			return "", nil, WorkflowStep{}, nil, -1, false
+		}
+		defined = true
+	}
 	if !defined {
 		// An unknown workflow fails the item alone, naming the item and
 		// the name: the run goes on with the rest of the backlog. The
@@ -699,6 +716,31 @@ func (w *WorkList) workflowStepForAdmission(item Item) (instructions string, tag
 		instructions = appendLead(stepDef.Instructions, item.Instructions)
 	}
 	return instructions, stepTags(stepDef, item), stepDef, steps, idx, true
+}
+
+// resolveWorkflowForAdmission resolves a qualified item added after startup
+// and adds its definition to the map held for this run.
+func (w *WorkList) resolveWorkflowForAdmission(item Item) ([]WorkflowStep, error) {
+	if w.workflowResolver == nil {
+		resolver, err := newWorkflowResolver()
+		if err != nil {
+			return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+		}
+		w.workflowResolver = resolver
+	}
+	ref, err := workflowrepo.ParseID(item.Workflow)
+	if err != nil {
+		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+	}
+	def, err := w.workflowResolver.Resolve(ref)
+	if err != nil {
+		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+	}
+	if w.workflows == nil {
+		w.workflows = map[string][]WorkflowStep{}
+	}
+	w.workflows[item.Workflow] = def.Steps
+	return def.Steps, nil
 }
 
 // appendLead is the first step's prompt: the step's own instructions with

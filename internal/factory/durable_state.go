@@ -7,9 +7,12 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 )
 
 // DurableState is the hosted API's state seam. Every method reads the
@@ -30,10 +33,11 @@ type DurableState interface {
 // DurableStateOptions carries the configuration needed to turn an item into
 // a launch without putting harness or credential material in the outbox.
 type DurableStateOptions struct {
-	ModelRules ModelRules
-	Workflows  map[string][]WorkflowStep
-	BaseDir    string
-	Log        *slog.Logger
+	ModelRules       ModelRules
+	Workflows        map[string][]WorkflowStep
+	WorkflowResolver WorkflowResolver
+	BaseDir          string
+	Log              *slog.Logger
 }
 
 // DynamoDurableState is the DynamoDB/S3 implementation of DurableState. It
@@ -45,10 +49,12 @@ type DynamoDurableState struct {
 	objects logObjectStore
 	ns      string
 
-	models    ModelRules
-	workflows map[string][]WorkflowStep
-	baseDir   string
-	log       *slog.Logger
+	models           ModelRules
+	workflows        map[string][]WorkflowStep
+	workflowResolver WorkflowResolver
+	workflowMu       sync.Mutex
+	baseDir          string
+	log              *slog.Logger
 
 	now       func() time.Time
 	attemptID func() (string, error)
@@ -64,7 +70,7 @@ func NewDynamoDurableState(tbl dynamoTable, ns string, objects logObjectStore, o
 	}
 	return &DynamoDurableState{
 		tbl: tbl, objects: objects, ns: ns,
-		models: opts.ModelRules, workflows: opts.Workflows, baseDir: opts.BaseDir, log: log,
+		models: opts.ModelRules, workflows: opts.Workflows, workflowResolver: opts.WorkflowResolver, baseDir: opts.BaseDir, log: log,
 		now: durableClock, attemptID: newDurableAttemptID,
 	}
 }
@@ -669,7 +675,17 @@ func (s *DynamoDurableState) latestAttempt(ctx context.Context, itemID string) (
 // record. The returned launch is the exact item a supervisor should run for
 // this attempt; the original item remains in DispatchIntent.Item.
 func (s *DynamoDurableState) durableWorkflowLaunch(item Item, state *ItemState) (DispatchItem, string, int, []StepState, error) {
+	s.workflowMu.Lock()
+	defer s.workflowMu.Unlock()
 	defs, ok := s.workflows[item.Workflow]
+	if !ok && isQualifiedWorkflow(item.Workflow) {
+		var err error
+		defs, err = s.resolveWorkflowLocked(item)
+		if err != nil {
+			return DispatchItem{}, "", -1, nil, &errInvalid{msg: err.Error()}
+		}
+		ok = true
+	}
 	if !ok {
 		return DispatchItem{}, "", -1, nil, &errInvalid{msg: fmt.Sprintf("item %q names the workflow %q, which workflows.yaml does not define", item.ID, item.Workflow)}
 	}
@@ -694,6 +710,31 @@ func (s *DynamoDurableState) durableWorkflowLaunch(item Item, state *ItemState) 
 	}
 	launch.Tags = stepTags(step, item)
 	return dispatchItemFromItem(launch), step.Name, index, steps, nil
+}
+
+// resolveWorkflowLocked resolves a qualified workflow for durable dispatch.
+// The caller holds workflowMu, which also protects the map update.
+func (s *DynamoDurableState) resolveWorkflowLocked(item Item) ([]WorkflowStep, error) {
+	if s.workflowResolver == nil {
+		resolver, err := newWorkflowResolver()
+		if err != nil {
+			return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+		}
+		s.workflowResolver = resolver
+	}
+	ref, err := workflowrepo.ParseID(item.Workflow)
+	if err != nil {
+		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+	}
+	def, err := s.workflowResolver.Resolve(ref)
+	if err != nil {
+		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+	}
+	if s.workflows == nil {
+		s.workflows = map[string][]WorkflowStep{}
+	}
+	s.workflows[item.Workflow] = def.Steps
+	return def.Steps, nil
 }
 
 func statePointer(state ItemState, present bool) *ItemState {

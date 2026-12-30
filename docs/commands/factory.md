@@ -61,8 +61,9 @@ own directory, and the model it runs against:
 - **`id`** — unique in the file; the state and the per-item log are keyed by it.
 - **`instructions`** — the task the agent is given, whole. Beside a
   `workflow`, the item's brief instead rides appended to the first step.
-- **`workflow`** — the name of a [workflow](#workflows-an-items-steps-in-order)
-  from workflows.yaml: a named sequence of steps, each its own agent
+- **`workflow`** — a local [workflow](#workflows-an-items-steps-in-order) name
+  from workflows.yaml, or a qualified repository/path ID from the
+  [workflow catalogue](workflow.md): a named sequence of steps, each its own agent
   invocation in the item's workspace. An item carries `instructions`, a
   `workflow`, or both — with both, the item's instructions are appended
   to the first step's own, and later steps carry their definitions alone.
@@ -127,6 +128,13 @@ An item references a workflow by name, in place of its own instructions:
   dir: ./parser
 ```
 
+A `workflow` value can instead be a qualified repository/path ID such as
+`spinloop-ai/spinloop-workflows/design-build-review` or
+`git@github.com:another-org/some-workflows/some-workflow`. The factory resolves
+it through the same cache as [`spinloop workflow`](workflow.md), fetching a
+missing workflow when needed. The [workflows guide](../guides/workflows.md#repository-backed-workflow-ids)
+has both forms.
+
 Each step runs as its own agent invocation — its own launch, its own
 session, its own kept log — in the item's own workspace, in the workflow's
 order. The item's [workspace store](#the-workspace-store) is the handoff
@@ -146,13 +154,15 @@ backlog at its in-flight step; a restart finding a workflow item recorded
 `running` resumes it at its first step not done, noting the resumption in
 the item's log, rather than recording it failed.
 
-The definitions are read once when the command starts and held for the run:
+Local definitions are read once when the command starts and held for the run:
 an item naming a workflow workflows.yaml does not define fails the command
 before it works an item, naming the item and the name; an item gained
 mid-run naming one fails alone when it is admitted, the rest of the backlog
-going on. Where the file changes an item's workflow under a record that
-holds step progress, the item is failed on the next admission, naming the
-change.
+going on. A qualified repository/path ID is resolved through the workflow
+cache at startup or admission; an unavailable remote workflow fails naming
+the item, its ID, and `spinloop workflow pull`. Where the file or a resolved
+definition changes an item's workflow under a record that holds step progress,
+the item is failed on the next admission, naming the change.
 
 ## What it keeps
 

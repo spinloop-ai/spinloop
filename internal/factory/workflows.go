@@ -13,12 +13,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
-	"strings"
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/spinloop-ai/spinloop/internal/fleet"
+	"github.com/spinloop-ai/spinloop/internal/workflow"
 )
 
 // WorkflowFile is the name the definitions file carries where the run
@@ -52,66 +50,14 @@ func LoadWorkflows(flagPath, defaultDir string) (map[string][]WorkflowStep, erro
 	return workflows, nil
 }
 
-// WorkflowStep is one named step of a workflow: the instructions its agent
-// is given, and the tags naming the nodes the step needs — the way an
-// item's tags name them. A step that names no tags runs on the nodes the
-// item's own tags match.
-type WorkflowStep struct {
-	// Name is the step's name: unique within its workflow, and safe to use
-	// as a file name — the step's kept output stands in a file named for it.
-	Name string `yaml:"name"`
-	// Instructions is what the step's agent is told to do.
-	Instructions string `yaml:"instructions"`
-	// Tags are the nodes the step needs, named the way an item's tags are
-	// named. Empty means the step runs on the nodes the item's tags match.
-	Tags []string `yaml:"tags"`
-}
+// WorkflowStep is the shared workflow step type. The alias keeps the
+// factory's existing API source-compatible while the model lives in a leaf
+// package that the repository resolver can also use.
+type WorkflowStep = workflow.Step
 
-// ValidateWorkflows checks the workflow definitions: every workflow holds at
-// least one step, every step carries a name and its instructions, a step's
-// name is unique within its workflow and safe as a file name, and every tag
-// is a well-formed key=value pair, no key named twice. The first fault is an
-// error naming the workflow and the fault, so the command fails before it
-// works an item.
+// ValidateWorkflows checks the shared workflow definitions.
 func ValidateWorkflows(workflows map[string][]WorkflowStep) error {
-	names := make([]string, 0, len(workflows))
-	for name := range workflows {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		steps := workflows[name]
-		if len(steps) == 0 {
-			// An item naming a workflow of no steps would have no step to
-			// run: the workflow is refused, naming it.
-			return fmt.Errorf("workflow %q has no steps", name)
-		}
-		seen := map[string]bool{}
-		for i, step := range steps {
-			if step.Name == "" {
-				return fmt.Errorf("workflow %q: step %d has no name", name, i+1)
-			}
-			if !isSafeStepName(step.Name) {
-				return fmt.Errorf("workflow %q: step name %q is not safe as a file name", name, step.Name)
-			}
-			if step.Instructions == "" {
-				return fmt.Errorf("workflow %q: step %q has no instructions", name, step.Name)
-			}
-			if seen[step.Name] {
-				return fmt.Errorf("workflow %q: step name %q is named twice", name, step.Name)
-			}
-			seen[step.Name] = true
-			for _, tag := range step.Tags {
-				if _, _, ok := fleet.SplitTag(tag); !ok {
-					return fmt.Errorf("workflow %q: step %q's tag %q is not a key=value pair", name, step.Name, tag)
-				}
-			}
-			if keys := duplicateTagKeys(step.Tags); keys != "" {
-				return fmt.Errorf("workflow %q: step %q names the tag key%s more than once", name, step.Name, keys)
-			}
-		}
-	}
-	return nil
+	return workflow.Validate(workflows)
 }
 
 // CheckItemsWorkflows checks every item the items file carries names a
@@ -120,7 +66,10 @@ func ValidateWorkflows(workflows map[string][]WorkflowStep) error {
 // works an item. An item that names no workflow is unchecked.
 func CheckItemsWorkflows(items []Item, workflows map[string][]WorkflowStep) error {
 	for _, it := range items {
-		if it.Workflow == "" {
+		if it.Workflow == "" || isQualifiedWorkflow(it.Workflow) {
+			// Qualified repository/path references are resolved by the run's
+			// shared resolver before admission. Local names retain the original
+			// workflows.yaml validation here.
 			continue
 		}
 		if _, ok := workflows[it.Workflow]; !ok {
@@ -128,17 +77,6 @@ func CheckItemsWorkflows(items []Item, workflows map[string][]WorkflowStep) erro
 		}
 	}
 	return nil
-}
-
-// isSafeStepName reports whether a step's name is safe to use as a file
-// name: not empty, holding no path separator, and neither "." nor "..". A
-// step's kept output stands in a file named for the step, so a name that is
-// not a file name would let a step write outside the item's log directory.
-func isSafeStepName(name string) bool {
-	if name == "" || name == "." || name == ".." {
-		return false
-	}
-	return !strings.ContainsAny(name, `/\`)
 }
 
 // stepTags is a step's effective tags: the tags the step declares, or —
