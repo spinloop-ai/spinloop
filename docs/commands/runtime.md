@@ -103,7 +103,7 @@ factory's other backends; the custom runtime carries its own remote configuratio
    On redeploy it reconciles the existing runtime entry while preserving unrelated
    resources and environment entries.
 5. Writes the spinloop-managed application under `app/<runtime>/`, installs its
-   npm dependencies with the gateway credential removed from the subprocess
+   dependencies with pnpm and the gateway credential removed from the subprocess
    environment, and runs `agentcore build --region <region>` and
    `agentcore deploy --target <target> --region <region>`.
 6. Reads `agentcore status --target <target> --region <region> --json`, validates

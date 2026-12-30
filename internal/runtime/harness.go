@@ -1,12 +1,13 @@
 package runtime
 
 import (
-	_ "embed"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	runtimeharness "github.com/spinloop-ai/spinloop/harness"
 )
 
 // WriteScaffold writes the spinloop-managed TypeScript application. Existing
@@ -33,19 +34,36 @@ func WriteScaffold(project string, opts DeployOptions) error {
 	}
 	systemPrompt := WorkspaceContract(opts.Instructions)
 	files := []generatedFile{
-		{path: filepath.Join(dir, "src", "types.ts"), body: typesTS, marker: "// spinloop-managed"},
-		{path: filepath.Join(dir, "src", "invocation.ts"), body: invocationTS, marker: "// spinloop-managed"},
-		{path: filepath.Join(dir, "src", "keys.ts"), body: keysTS, marker: "// spinloop-managed"},
-		{path: filepath.Join(dir, "src", "signal.ts"), body: signalTS, marker: "// spinloop-managed"},
-		{path: filepath.Join(dir, "src", "model", "load.ts"), body: modelLoadTS, marker: "// spinloop-managed"},
-		{path: filepath.Join(dir, "src", "workspace.ts"), body: workspaceTS, marker: "// spinloop-managed"},
-		{path: filepath.Join(dir, "src", "agent.ts"), body: strings.ReplaceAll(agentTS, "__SYSTEM_PROMPT__", jsString(systemPrompt)), marker: "// spinloop-managed"},
-		{path: filepath.Join(dir, "src", "completion.ts"), body: completionTS, marker: "// spinloop-managed"},
-		{path: filepath.Join(dir, "src", "main.ts"), body: mainTS, marker: "// spinloop-managed"},
-		{path: filepath.Join(dir, "package.json"), body: fmt.Sprintf(packageJSONTemplate, packageName, ScaffoldContractVersion), marker: `"x-spinloop-managed"`},
-		{path: filepath.Join(dir, "tsconfig.json"), body: tsconfigJSON, marker: "// spinloop-managed"},
-		{path: filepath.Join(dir, ".gitignore"), body: gitignore, marker: "# spinloop-managed"},
-		{path: filepath.Join(dir, "README.md"), body: readmeMD, marker: "# spinloop-managed", allowExisting: true},
+		{path: filepath.Join(dir, "src", "types.ts"), asset: "src/types.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "invocation.ts"), asset: "src/invocation.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "keys.ts"), asset: "src/keys.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "signal.ts"), asset: "src/signal.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "model", "load.ts"), asset: "src/model/load.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "workspace.ts"), asset: "src/workspace.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "agent.ts"), asset: "src/agent.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "completion.ts"), asset: "src/completion.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "main.ts"), asset: "src/main.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "package.json"), asset: "package.json", marker: `"x-spinloop-managed"`},
+		{path: filepath.Join(dir, "tsconfig.json"), asset: "tsconfig.json", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "pnpm-workspace.yaml"), asset: "pnpm-workspace.yaml", marker: "# spinloop-managed"},
+		{path: filepath.Join(dir, ".gitignore"), asset: "gitignore", marker: "# spinloop-managed"},
+		{path: filepath.Join(dir, "README.md"), asset: "README.md", marker: "# spinloop-managed", allowExisting: true},
+	}
+	for i := range files {
+		data, err := runtimeharness.Assets.ReadFile(files[i].asset)
+		if err != nil {
+			return fmt.Errorf("reading embedded harness asset %s: %v", files[i].asset, err)
+		}
+		files[i].body = string(data)
+		switch files[i].asset {
+		case "src/agent.ts":
+			files[i].body = strings.ReplaceAll(files[i].body, "__SYSTEM_PROMPT__", jsString(systemPrompt))
+		case "src/keys.ts":
+			// Preserve the generated keys.ts ending without a blank line in the source.
+			files[i].body += "\n"
+		case "package.json":
+			files[i].body = fmt.Sprintf(files[i].body, packageName, ScaffoldContractVersion)
+		}
 	}
 	for _, file := range files {
 		if err := writeGeneratedFile(file.path, file.body, file.marker, file.allowExisting); err != nil {
@@ -57,6 +75,7 @@ func WriteScaffold(project string, opts DeployOptions) error {
 
 type generatedFile struct {
 	path   string
+	asset  string
 	body   string
 	marker string
 	// allowExisting preserves documentation written by the AgentCore CLI.
@@ -85,47 +104,3 @@ func jsString(value string) string {
 	data, _ := json.Marshal(value)
 	return string(data)
 }
-
-// Harness assets are ordinary source files embedded into the binary at build time.
-//
-//go:embed harness/src/types.ts
-var typesTS string
-
-//go:embed harness/src/invocation.ts
-var invocationTS string
-
-//go:embed harness/src/keys.ts
-var keysTSAsset string
-
-// Preserve the generated keys.ts ending without a blank line in the source.
-var keysTS = keysTSAsset + "\n"
-
-//go:embed harness/src/signal.ts
-var signalTS string
-
-//go:embed harness/src/model/load.ts
-var modelLoadTS string
-
-//go:embed harness/src/workspace.ts
-var workspaceTS string
-
-//go:embed harness/src/agent.ts
-var agentTS string
-
-//go:embed harness/src/completion.ts
-var completionTS string
-
-//go:embed harness/src/main.ts
-var mainTS string
-
-//go:embed harness/package.json
-var packageJSONTemplate string
-
-//go:embed harness/tsconfig.json
-var tsconfigJSON string
-
-//go:embed harness/gitignore
-var gitignore string
-
-//go:embed harness/README.md
-var readmeMD string

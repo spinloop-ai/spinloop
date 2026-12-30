@@ -54,9 +54,9 @@ func runGeneratedNodeTest(t *testing.T, script string) {
 	if err := os.MkdirAll(supportDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeNodeStub(t, dir, "client-secrets-manager", secretManagerStub)
-	writeNodeStub(t, dir, "client-s3", s3Stub)
-	if err := os.WriteFile(filepath.Join(supportDir, "loader.mjs"), []byte(nodeLoader), 0o600); err != nil {
+	writeNodeStub(t, dir, "client-secrets-manager", harnessTestAsset(t, "src/__test__/support/secrets-manager-stub.js"))
+	writeNodeStub(t, dir, "client-s3", harnessTestAsset(t, "src/__test__/support/s3-stub.js"))
+	if err := os.WriteFile(filepath.Join(supportDir, "loader.mjs"), []byte(harnessTestAsset(t, "src/__test__/support/node-loader.mjs")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(testDir, "behavior.test.ts"), []byte(script), 0o600); err != nil {
@@ -81,7 +81,7 @@ func TestGeneratedTypeScriptSecurityAndLifecycleBehavior(t *testing.T) {
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte("spinloop-attempt-completion/v1:" + attemptID))
 	expected := hex.EncodeToString(mac.Sum(nil))
-	script := securityLifecycleScript
+	script := harnessTestAsset(t, "src/__test__/security-lifecycle.test.ts")
 	script = strings.Replace(script, "__EXPECTED_CREDENTIAL__", strconv.Quote(expected), 1)
 	runGeneratedNodeTest(t, script)
 }

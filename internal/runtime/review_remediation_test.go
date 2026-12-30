@@ -37,6 +37,6 @@ func TestScaffoldContractVersionAndLegacyIdentityNormalization(t *testing.T) {
 }
 
 func TestGeneratedTypeScriptPinsSecretVersion(t *testing.T) {
-	script := secretVersionScript
+	script := harnessTestAsset(t, "src/__test__/secret-version.test.ts")
 	runGeneratedNodeTest(t, script)
 }

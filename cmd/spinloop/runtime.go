@@ -441,19 +441,19 @@ var runRuntimeCapture = func(project string, args []string, env []string) (strin
 	return out.String(), nil
 }
 
-// runRuntimeNPM installs the generated application's dependencies. It is a
+// runRuntimePNPM installs the generated application's dependencies. It is a
 // separate seam so deploy tests remain hermetic and no credentials can ride in
 // an AgentCore CLI argument.
-var runRuntimeNPM = func(dir string, args []string, env []string) error {
+var runRuntimePNPM = func(dir string, args []string, env []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "npm", args...)
+	cmd := exec.CommandContext(ctx, "pnpm", args...)
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("npm %s failed in %s: %v", args[0], dir, err)
+		return fmt.Errorf("pnpm %s failed in %s: %v", args[0], dir, err)
 	}
 	return nil
 }
@@ -1086,7 +1086,7 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 		return err
 	}
 	appDir := filepath.Join(opts.Project, "app", opts.Name)
-	if err := runRuntimeNPM(appDir, []string{"install", "--no-audit", "--no-fund"}, env); err != nil {
+	if err := runRuntimePNPM(appDir, []string{"install"}, env); err != nil {
 		return err
 	}
 	if err := runRuntimeStep(opts.Project, []string{"build", "--region", opts.Region}, nil, env); err != nil {

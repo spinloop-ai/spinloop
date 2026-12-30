@@ -319,14 +319,14 @@ be obtained.
 
 ### Requirement: Deployment subprocesses do not inherit gateway credentials
 
-AgentCore and npm subprocesses SHALL receive an explicit environment that
+AgentCore and pnpm subprocesses SHALL receive an explicit environment that
 removes the resolved gateway token variable and copies of its value while
 preserving required AWS and Node settings. Status SHALL use a restricted
 fallback environment when gateway resolution fails rather than passing an
 unfiltered environment.
 
 #### Scenario: A token loaded from the fleet file is not inherited
-- **WHEN** deployment or status starts AgentCore or npm with a token loaded from `.env`
+- **WHEN** deployment or status starts AgentCore or pnpm with a token loaded from `.env`
 - **THEN** neither the token variable nor its value reaches the subprocess
 
 ### Requirement: Deployed runtime compatibility is preserved

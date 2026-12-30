@@ -1,0 +1,3 @@
+# spinloop-managed by spinloop runtime deploy.
+allowBuilds:
+  esbuild: true

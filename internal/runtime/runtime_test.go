@@ -228,6 +228,13 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 			t.Errorf("tsconfig.json missing %q", want)
 		}
 	}
+	workspace, err := os.ReadFile(filepath.Join(dir, "pnpm-workspace.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(workspace), "allowBuilds:\n  esbuild: true") {
+		t.Error("pnpm-workspace.yaml does not approve only the esbuild install script")
+	}
 	all := string(main) + string(completion) + string(model) + string(pkg)
 	if strings.Contains(all, "the-gateway-token") {
 		t.Error("a credential appeared in the generated scaffold")
