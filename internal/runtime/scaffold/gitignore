@@ -1,0 +1,5 @@
+# spinloop-managed by spinloop runtime deploy.
+node_modules/
+dist/
+.env
+.env.*

@@ -1,0 +1,31 @@
+{
+  "name": "%s",
+  "version": "0.1.0",
+  "scaffoldContractVersion": %d,
+  "private": true,
+  "type": "module",
+  "main": "main.ts",
+  "engines": {
+    "node": "22.x"
+  },
+  "x-spinloop-managed": "spinloop runtime deploy",
+  "scripts": {
+    "build": "tsc --noEmit",
+    "dev": "tsx watch main.ts",
+    "start": "tsx main.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1078.0",
+    "@aws-sdk/client-secrets-manager": "^3.1078.0",
+    "@strands-agents/sdk": "^1.30.0",
+    "openai": "^6.45.0",
+    "tar": "^7.4.3",
+    "tsx": "^4.19.0",
+    "zod": "^4.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/tar": "^6.1.13",
+    "typescript": "^5.6.0"
+  }
+}
