@@ -39,7 +39,7 @@ func TestRuntimeDeployMissingPnpmStopsBeforeAWS(t *testing.T) {
 	fleetPath := runtimeFleet(t)
 	t.Chdir(t.TempDir())
 	writeRuntimeFactory(t, project, "")
-	checkRuntimePackageManager = func() error { return errors.New("pnpm not found on PATH") }
+	checkRuntimePackageManager = func([]string) error { return errors.New("pnpm not found on PATH") }
 	runtimeCallerAccountFn = func(context.Context, string) (string, error) {
 		t.Fatal("STS was called with a missing pnpm prerequisite")
 		return "", nil
@@ -56,7 +56,7 @@ func TestRuntimeDeployMissingPnpmStopsBeforeAWS(t *testing.T) {
 func TestCheckRuntimePackageManagerRejectsMissingOrUnsupportedPnpm(t *testing.T) {
 	t.Run("missing", func(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
-		if err := checkRuntimePackageManager(); err == nil || !strings.Contains(err.Error(), "pnpm not found") {
+		if err := checkRuntimePackageManager([]string{"PATH=" + os.Getenv("PATH")}); err == nil || !strings.Contains(err.Error(), "pnpm not found") {
 			t.Fatalf("missing pnpm error = %v", err)
 		}
 	})
@@ -66,10 +66,27 @@ func TestCheckRuntimePackageManagerRejectsMissingOrUnsupportedPnpm(t *testing.T)
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", dir)
-		if err := checkRuntimePackageManager(); err == nil || !strings.Contains(err.Error(), "requires pnpm 10.26") {
+		if err := checkRuntimePackageManager([]string{"PATH=" + os.Getenv("PATH")}); err == nil || !strings.Contains(err.Error(), "requires pnpm 10.26") {
 			t.Fatalf("unsupported pnpm error = %v", err)
 		}
 	})
+}
+
+func TestCheckRuntimePackageManagerIgnoresCallerPackageManagerPin(t *testing.T) {
+	caller := t.TempDir()
+	if err := os.WriteFile(filepath.Join(caller, "package.json"), []byte(`{"packageManager":"pnpm@10.25.0"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(caller)
+	bin := t.TempDir()
+	script := "#!/bin/sh\nif [ -f package.json ]; then\n  echo 10.25.0\nelse\n  echo 10.33.0\nfi\n"
+	if err := os.WriteFile(filepath.Join(bin, "pnpm"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	if err := checkRuntimePackageManager([]string{"PATH=" + bin}); err != nil {
+		t.Fatalf("caller packageManager pin affected the neutral probe: %v", err)
+	}
 }
 
 func TestRuntimeDeployLegacyRecordedIdentityIsNormalized(t *testing.T) {

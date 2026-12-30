@@ -36,7 +36,7 @@ func stubRuntimeSeams(t *testing.T) *[]recordedCall {
 		runtimeCallerAccountFn = origCallerAccount
 		checkRuntimePackageManager = origPackageManager
 	})
-	checkRuntimePackageManager = func() error { return nil }
+	checkRuntimePackageManager = func([]string) error { return nil }
 	runtimeCallerAccountFn = func(context.Context, string) (string, error) { return "123456789012", nil }
 	runRuntimeStep = func(project string, args []string, _ []byte, env []string) error {
 		calls = append(calls, recordedCall{Args: append([]string(nil), args...), Dir: project, Env: append([]string(nil), env...)})

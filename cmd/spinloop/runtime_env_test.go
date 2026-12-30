@@ -67,6 +67,9 @@ func TestRuntimeSubprocessHelperProcess(_ *testing.T) {
 		os.Exit(2)
 	}
 	for _, arg := range os.Args[1:] {
+		if arg == "--version" {
+			fmt.Print("10.33.0\n")
+		}
 		if arg == "status" {
 			fmt.Print(runtimeSubprocessHelperStatus)
 			break
@@ -166,7 +169,7 @@ func assertRuntimeSubprocessEnvironment(t *testing.T, report runtimeSubprocessHe
 
 func TestRuntimeSubprocessEnvironmentIsolation(t *testing.T) {
 	for _, tokenEnv := range []string{"CUSTOM_GATEWAY_TOKEN", fleet.DefaultGatewayTokenEnv} {
-		for _, operation := range []string{"step", "capture", "pnpm"} {
+		for _, operation := range []string{"step", "capture", "pnpm", "preflight"} {
 			tokenEnv, operation := tokenEnv, operation
 			t.Run(tokenEnv+"/"+operation, func(t *testing.T) {
 				installRuntimeSubprocessHelper(t)
@@ -193,6 +196,10 @@ func TestRuntimeSubprocessEnvironmentIsolation(t *testing.T) {
 				case "pnpm":
 					if err := runRuntimePNPM(project, []string{"install"}, env); err != nil {
 						t.Fatalf("runRuntimePNPM: %v", err)
+					}
+				case "preflight":
+					if err := checkRuntimePackageManager(env); err != nil {
+						t.Fatalf("checkRuntimePackageManager: %v", err)
 					}
 				}
 

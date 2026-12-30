@@ -462,14 +462,25 @@ var runRuntimePNPM = func(dir string, args []string, env []string) error {
 // checkRuntimePackageManager verifies the local pnpm prerequisite before any
 // AWS or runtime provisioning. The scaffold pins pnpm 10.33.0; allowBuilds
 // requires pnpm 10.26 or newer.
-var checkRuntimePackageManager = func() error {
+var checkRuntimePackageManager = func(env []string) error {
+	if env == nil {
+		return fmt.Errorf("a sanitized environment is required for the pnpm probe")
+	}
 	path, err := exec.LookPath("pnpm")
 	if err != nil {
 		return fmt.Errorf("pnpm not found on PATH — install pnpm 10.26 or newer (the scaffold pins 10.33.0) and ensure its global bin directory is on PATH")
 	}
+	probeDir, err := os.MkdirTemp("", "spinloop-pnpm-preflight-")
+	if err != nil {
+		return fmt.Errorf("creating a neutral pnpm probe directory: %v", err)
+	}
+	defer os.RemoveAll(probeDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd.Dir = probeDir
+	cmd.Env = env
+	out, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("checking pnpm version: %v", err)
 	}
@@ -1014,7 +1025,7 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 	}
 	// Fail before STS, workspace, secret, or runtime provisioning when the
 	// required local package manager is unavailable or unsupported.
-	if err := checkRuntimePackageManager(); err != nil {
+	if err := checkRuntimePackageManager(env); err != nil {
 		return err
 	}
 	identityCtx, identityCancel := context.WithTimeout(context.Background(), 30*time.Second)
