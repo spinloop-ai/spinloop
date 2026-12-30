@@ -477,9 +477,27 @@ var checkRuntimePackageManager = func(env []string) error {
 	defer os.RemoveAll(probeDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	// pnpm 10 uses manage-package-manager-versions; newer pnpm also uses
+	// pm-on-fail. Override either setting so an ancestor package.json cannot
+	// make the probe switch to an unrelated version.
+	probeEnv := make([]string, 0, len(env)+3)
+	for _, entry := range env {
+		name, _, ok := strings.Cut(entry, "=")
+		if ok && (strings.EqualFold(name, "npm_config_manage_package_manager_versions") ||
+			strings.EqualFold(name, "pnpm_config_manage_package_manager_versions") ||
+			strings.EqualFold(name, "pnpm_config_pm_on_fail")) {
+			continue
+		}
+		probeEnv = append(probeEnv, entry)
+	}
+	probeEnv = append(probeEnv,
+		"npm_config_manage_package_manager_versions=false",
+		"pnpm_config_manage_package_manager_versions=false",
+		"pnpm_config_pm_on_fail=ignore",
+	)
 	cmd := exec.CommandContext(ctx, path, "--version")
 	cmd.Dir = probeDir
-	cmd.Env = env
+	cmd.Env = probeEnv
 	out, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("checking pnpm version: %v", err)

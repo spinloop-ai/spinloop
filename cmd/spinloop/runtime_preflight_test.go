@@ -89,6 +89,31 @@ func TestCheckRuntimePackageManagerIgnoresCallerPackageManagerPin(t *testing.T) 
 	}
 }
 
+func TestCheckRuntimePackageManagerIgnoresAncestorPinThroughTMPDIR(t *testing.T) {
+	caller := t.TempDir()
+	if err := os.WriteFile(filepath.Join(caller, "package.json"), []byte(`{"packageManager":"pnpm@10.25.0"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(caller)
+	t.Setenv("TMPDIR", caller)
+	bin := t.TempDir()
+	script := `#!/bin/sh
+if [ -f "$TMPDIR/package.json" ] && [ "$npm_config_manage_package_manager_versions" != "false" ] && [ "$pnpm_config_pm_on_fail" != "ignore" ]; then
+  echo 10.25.0
+else
+  echo 10.33.0
+fi
+`
+	if err := os.WriteFile(filepath.Join(bin, "pnpm"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	env := []string{"PATH=" + bin, "TMPDIR=" + caller, "npm_config_manage_package_manager_versions=true", "pnpm_config_pm_on_fail=download"}
+	if err := checkRuntimePackageManager(env); err != nil {
+		t.Fatalf("ancestor packageManager pin affected the probe: %v", err)
+	}
+}
+
 func TestRuntimeDeployLegacyRecordedIdentityIsNormalized(t *testing.T) {
 	stubRuntimeSeams(t)
 	project := runtimeProject(t)
