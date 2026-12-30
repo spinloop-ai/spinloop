@@ -15,6 +15,7 @@ RUN go mod download
 # the tree and rebuilds stay cheap.
 COPY cmd ./cmd
 COPY internal ./internal
+COPY harness ./harness
 RUN CGO_ENABLED=0 go build -o /out/spinloop ./cmd/spinloop
 
 FROM alpine:3.20
