@@ -106,3 +106,15 @@ Behavior (panel contents, refresh cadence, start/stop/abort semantics, the detai
 - Pi custom-models schema: https://github.com/earendil-works/pi (`packages/coding-agent/docs/models.md`). `api` is one of `openai-completions`/`openai-responses`/`anthropic-messages`/`google-generative-ai`; `apiKey` supports `$ENV_VAR` interpolation. Not every provider maps to Pi — those without a `pi:` block (e.g. `amazon-bedrock`) error under the pi harness.
 - strands agent wrapper: the Strands CLI (`@strands-agents/cli`) loads a TypeScript agent file — a top-level `const agent = await createHarness({...})`, exactly one declaration, its initializer a single `createHarness` call, at most one argument. The CLI resolves `@strands-agents/harness` and `@strands-agents/sdk` from its own node_modules, so the wrapper carries no `package.json` and needs no install. The CLI accepts a bare Bedrock model id (`bedrock/<id>` after normalisation) and loads it through the default provider; a custom endpoint needs an explicit `OpenAIModel` instance (`@strands-agents/sdk/models/openai`) with `api: "chat"` and `clientConfig: { baseURL: "<url>" }` — the default `openai` provider builds a Responses-API model, which the gateway and other OpenAI-compatible endpoints cannot serve. A pre-built `OpenAIModel` carries its own key source, so the wrapper writes no key: it reads the provider's key variable at request time via an async function (a function, not a string, keeps the constructor from throwing when the variable is unset — a falsy `apiKey` throws at build time). `spinloop harness open` passes the keys it can resolve to the agent it launches, the same way the other harnesses do.
 - lucinate connections store: https://github.com/lucinate-ai/lucinate. An OpenAI-compatible connection is `{id, name, type: "openai", url, defaultModel}`; the key comes from lucinate's secrets store or, when unset, the `LUCINATE_OPENAI_API_KEY` env var (which is how spinloop configures it — no secret on disk). Only providers with a `lucinate:` marker map; the rest (e.g. `amazon-bedrock`, the Vertex providers) error under the lucinate harness.
+
+## Harness TypeScript coverage
+
+`TestGeneratedTypeScriptCoverage` renders a real scaffold, installs the existing AWS stubs, and runs the TypeScript behaviour suites with Node's test runner and V8 coverage. It enforces 85% line, 70% branch and 95% function coverage for the production modules loaded by those suites; test fixtures are excluded. Node 22.8 or newer is required for the threshold flags, and CI uses Node 22.
+
+Run the report locally with:
+
+```sh
+go test ./internal/runtime -run TestGeneratedTypeScriptCoverage -count=1 -v
+```
+
+The report is printed with `-v`, and the CI test job runs this test separately so the report is visible. The HTTP entrypoint and the agent, workspace and model modules are outside this V8 report; their scaffold invariants are checked by the Go tests. Add behavioural tests before including those modules in the coverage threshold scope.

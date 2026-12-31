@@ -199,6 +199,13 @@ and derives the raw attempt-scoped HMAC credential in memory for `/start`,
 `/completion`. Neither the secret nor the derived credential is written to the
 project, deployment package, durable attempt row, or invocation payload.
 
+The control plane is trusted. Deployment environment values take precedence over
+payload compatibility fields; payload values are fallbacks for older deployments,
+not a separate security policy. The runtime does not perform invocation-specific
+endpoint, ARN or destination-conflict validation. S3 confinement, credential
+redaction and durable attempt fencing still apply to runtime writes and agent
+output.
+
 ```json
 {
   "attemptId": "attempt-123",

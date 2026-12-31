@@ -76,6 +76,20 @@ credential's hash and reference.
 - **WHEN** the factory invokes the custom runtime
 - **THEN** the payload names the factory API secret ARN and no raw credential
 
+### Requirement: Trusted control-plane configuration
+
+The factory control plane is trusted. Deployment environment values SHALL take
+precedence over invocation compatibility fields. Payload values MAY be used only
+when the deployment value is absent.
+
+#### Scenario: Deployment configuration wins over payload compatibility values
+- **WHEN** the deployment environment and invocation payload name different endpoints or destinations
+- **THEN** the deployment environment values are used without a payload conflict error
+
+#### Scenario: A legacy payload fallback remains usable
+- **WHEN** the deployment environment omits an endpoint or secret reference and the trusted control plane supplies it
+- **THEN** the runtime uses the payload fallback
+
 ### Requirement: Runtime derives attempt credentials in memory
 
 The runtime SHALL read the referenced secret and derive the raw attempt-scoped

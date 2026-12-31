@@ -341,6 +341,12 @@ caller, checks the attempt identity and active claim, and commits the result and
 any durable evidence in a conditional transaction. The runtime has no direct
 DynamoDB state-table access.
 
+The control plane is trusted. Deployment environment values take precedence over
+payload compatibility fields; payload values are fallbacks for older deployments.
+The runtime does not perform invocation-specific endpoint, ARN or destination-conflict
+validation. S3 confinement, credential redaction and durable attempt fencing still
+apply to runtime writes and agent output.
+
 The logs stay files for the agent's launcher, under `scratch`; every
 state save mirrors to `s3://logs-bucket/logs-prefix/` the logs whose
 size or mtime moved, one object per log. Reads fall back to the mirror

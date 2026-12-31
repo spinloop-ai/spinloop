@@ -45,7 +45,22 @@ func writeNodeStub(t *testing.T, dir, name, body string) {
 	}
 }
 
+type generatedNodeTestFile struct {
+	name string
+	body string
+}
+
 func runGeneratedNodeTest(t *testing.T, script string) {
+	t.Helper()
+	runGeneratedNodeTests(t, []generatedNodeTestFile{{name: "behavior.test.ts", body: script}}, false)
+}
+
+func runGeneratedNodeCoverageTest(t *testing.T, files []generatedNodeTestFile) {
+	t.Helper()
+	runGeneratedNodeTests(t, files, true)
+}
+
+func runGeneratedNodeTests(t *testing.T, files []generatedNodeTestFile, coverage bool) {
 	t.Helper()
 	node := requireNodeTypeStripping(t)
 	dir := writeReviewScaffold(t)
@@ -56,15 +71,33 @@ func runGeneratedNodeTest(t *testing.T, script string) {
 	}
 	writeNodeStub(t, dir, "client-secrets-manager", harnessTestAsset(t, "src/__test__/support/secrets-manager-stub.js"))
 	writeNodeStub(t, dir, "client-s3", harnessTestAsset(t, "src/__test__/support/s3-stub.js"))
-	if err := os.WriteFile(filepath.Join(supportDir, "loader.mjs"), []byte(harnessTestAsset(t, "src/__test__/support/node-loader.mjs")), 0o600); err != nil {
+	loader := filepath.Join(supportDir, "loader.mjs")
+	if err := os.WriteFile(loader, []byte(harnessTestAsset(t, "src/__test__/support/node-loader.mjs")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(testDir, "behavior.test.ts"), []byte(script), 0o600); err != nil {
-		t.Fatal(err)
+	args := []string{"--no-warnings", "--loader", loader, "--test"}
+	paths := make([]string, 0, len(files))
+	for _, file := range files {
+		path := filepath.Join(testDir, file.name)
+		if err := os.WriteFile(path, []byte(file.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
 	}
+	if coverage {
+		args = append(args,
+			"--experimental-test-coverage",
+			"--test-coverage-include=src/**",
+			"--test-coverage-exclude=src/__test__/**",
+			"--test-coverage-lines=85",
+			"--test-coverage-branches=70",
+			"--test-coverage-functions=95",
+		)
+	}
+	args = append(args, paths...)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, node, "--no-warnings", "--loader", filepath.Join(supportDir, "loader.mjs"), filepath.Join(testDir, "behavior.test.ts"))
+	cmd := exec.CommandContext(ctx, node, args...)
 	cmd.Dir = dir
 	output, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
@@ -73,17 +106,46 @@ func runGeneratedNodeTest(t *testing.T, script string) {
 	if err != nil {
 		t.Fatalf("generated TypeScript behavior test failed: %v\n%s", err, output)
 	}
+	if coverage {
+		t.Logf("generated TypeScript coverage:\n%s", output)
+	}
 }
 
-func TestGeneratedTypeScriptSecurityAndLifecycleBehavior(t *testing.T) {
+func securityLifecycleScript(t *testing.T) string {
+	t.Helper()
 	secret := "factory-canary"
 	attemptID := "attempt-hmac"
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte("spinloop-attempt-completion/v1:" + attemptID))
 	expected := hex.EncodeToString(mac.Sum(nil))
 	script := harnessTestAsset(t, "src/__test__/security-lifecycle.test.ts")
-	script = strings.Replace(script, "__EXPECTED_CREDENTIAL__", strconv.Quote(expected), 1)
-	runGeneratedNodeTest(t, script)
+	return strings.Replace(script, "__EXPECTED_CREDENTIAL__", strconv.Quote(expected), 1)
+}
+
+func TestGeneratedTypeScriptSecurityAndLifecycleBehavior(t *testing.T) {
+	runGeneratedNodeTest(t, securityLifecycleScript(t))
+}
+
+func additionalTestFiles(t *testing.T) []generatedNodeTestFile {
+	t.Helper()
+	return []generatedNodeTestFile{
+		{name: "signal.test.ts", body: harnessTestAsset(t, "src/__test__/signal.test.ts")},
+		{name: "api.test.ts", body: harnessTestAsset(t, "src/__test__/api.test.ts")},
+		{name: "keys.test.ts", body: harnessTestAsset(t, "src/__test__/keys.test.ts")},
+	}
+}
+
+func TestGeneratedTypeScriptAdditionalPaths(t *testing.T) {
+	runGeneratedNodeTests(t, additionalTestFiles(t), false)
+}
+
+func TestGeneratedTypeScriptCoverage(t *testing.T) {
+	files := []generatedNodeTestFile{
+		{name: "security-lifecycle.test.ts", body: securityLifecycleScript(t)},
+		{name: "secret-version.test.ts", body: harnessTestAsset(t, "src/__test__/secret-version.test.ts")},
+	}
+	files = append(files, additionalTestFiles(t)...)
+	runGeneratedNodeCoverageTest(t, files)
 }
 
 func TestGeneratedScaffoldUsesSnapshotSafeUUIDAndOuterCacheCleanup(t *testing.T) {
@@ -96,13 +158,17 @@ func TestGeneratedScaffoldUsesSnapshotSafeUUIDAndOuterCacheCleanup(t *testing.T)
 	if strings.Contains(main, "randomUUID()") || !strings.Contains(main, "runtimeUUID()") {
 		t.Fatal("HTTP delivery identity does not use the snapshot-safe UUID helper")
 	}
-	if !strings.Contains(main, "factoryApiSecretArn: z.string().min(1).optional()") {
-		t.Error("invocation schema does not allow a deployment-owned secret reference")
+	if !strings.Contains(main, "factoryApiSecretArn: z.string().optional()") {
+		t.Error("invocation schema does not allow a trusted control-plane secret reference")
 	}
-	for _, want := range []string{"effectiveTimeoutSeconds(input)", "invocationTimeoutSignal(effectiveInput)", "runClaimedAttempt(effectiveInput", "canonicalOutcome(agentOutcome.result, agentOutcome.transcript)"} {
+	for _, want := range []string{"invocationTimeoutSignal(input)", "startAttempt(input", "runClaimedAttempt(input", "canonicalOutcome(agentOutcome.result, agentOutcome.transcript)"} {
 		if !strings.Contains(main, want) {
 			t.Errorf("runAttempt does not propagate the effective timeout: %q", want)
 		}
+	}
+	agent := readReviewScaffoldFile(t, dir, "agent.ts")
+	if !strings.Contains(agent, "AbortSignal.any([parentSignal, timeoutSignal])") {
+		t.Error("agent-loop timeout is not combined with the session signal")
 	}
 	completion := readReviewScaffoldFile(t, dir, "completion.ts")
 	if strings.Contains(completion, "randomUUID()") || !strings.Contains(completion, "runtimeUUID()") {

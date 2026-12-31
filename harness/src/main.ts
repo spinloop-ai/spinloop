@@ -5,8 +5,8 @@ import { createServer } from 'node:http';
 import { z } from 'zod';
 import { runAgent } from './agent.js';
 import { clearFactoryApiCredential, completeAttempt, factoryApiCredential, heartbeatAttempt, startAttempt, writeAttemptLog, type AttemptStartDecision } from './completion.js';
-import { canonicalJSON, canonicalOutcome, effectiveTimeoutSeconds, factoryAPIBase, factorySecretArn, invocationTimeoutSignal, redactCredentials, runtimeUUID } from './invocation.js';
-import { logBucketAndPrefix, validateS3Key, validateStagedWorkspaceLocation, workspaceBucketAndPrefix } from './keys.js';
+import { canonicalJSON, canonicalOutcome, factoryAPIBase, factorySecretArn, invocationTimeoutSignal, redactCredentials, runtimeUUID } from './invocation.js';
+import { logBucketAndPrefix, workspaceBucketAndPrefix } from './keys.js';
 import { anySignal, withinSignal } from './signal.js';
 import { isAmbiguousWorkspaceUpload, prepareWorkspace, stagingWorkspaceLocation, type PreparedWorkspace } from './workspace.js';
 import type { AttemptInput } from './types.js';
@@ -15,9 +15,11 @@ const invocationSchema = z.object({
   attemptId: z.string().min(1),
   claim: z.string().min(1),
   prompt: z.string().min(1),
-  factoryApiUrl: z.string().url().optional(),
-  factoryApiSecretArn: z.string().min(1).optional(),
-  factoryApiSecretVersion: z.string().min(1).optional(),
+  // Trusted control-plane compatibility fields. Deployment environment values
+  // take precedence; these are not independently authenticated config sources.
+  factoryApiUrl: z.string().optional(),
+  factoryApiSecretArn: z.string().optional(),
+  factoryApiSecretVersion: z.string().optional(),
   itemId: z.string().min(1).refine((id) => id !== '.' && id !== '..' && !id.includes('/') && !id.includes('\\')).optional(),
   logKey: z.string().min(1).optional(),
   sessionId: z.string().optional(),
@@ -119,16 +121,15 @@ async function preserveStagedIntent(
 
 async function runAttempt(input: AttemptInput): Promise<void> {
   try {
-    // Resolve payload and deployment environment once. The resulting value is
-    // carried in the input and signal used by start, session, workspace and logs.
-    const effectiveInput = { ...input, timeoutSeconds: effectiveTimeoutSeconds(input) };
-    const invocationSignal = invocationTimeoutSignal(effectiveInput);
-    const decision = await startAttempt(effectiveInput, undefined, invocationSignal);
+    // Only the payload timeout bounds the invocation. The environment fallback
+    // belongs to the agent loop, not to start, workspace or final delivery.
+    const invocationSignal = invocationTimeoutSignal(input);
+    const decision = await startAttempt(input, undefined, invocationSignal);
     if (!decision.started) return;
     // This signal is independent of the invocation deadline so a timeout can
     // still produce a bounded failure log and completion request.
     const deliverySignal = () => AbortSignal.timeout(240_000);
-    await runClaimedAttempt(effectiveInput, invocationSignal, decision, deliverySignal);
+    await runClaimedAttempt(input, invocationSignal, decision, deliverySignal);
   } catch {
     // An unknown start or claim decision is not permission to execute or to
     // fail another process's claim. Leave it for durable factory recovery.
@@ -281,14 +282,12 @@ async function handleRequest(req: import('node:http').IncomingMessage, res: impo
     return;
   }
   try {
-    // Refuse tampered endpoints, secret references and destinations before an
-    // invocation is acknowledged or any background side effect is scheduled.
+    // The control plane is trusted. Check only that its configuration is
+    // present before acknowledging; storage confinement remains in the writers.
     factoryAPIBase(input);
     factorySecretArn(input);
     workspaceBucketAndPrefix(input);
     logBucketAndPrefix(input);
-    if (input.logKey) validateS3Key(input.logKey);
-    if (input.stagedWorkspaceLocation) validateStagedWorkspaceLocation(input, input.stagedWorkspaceLocation);
   } catch {
     sendJson(res, 400, { error: 'invalid invocation' });
     return;

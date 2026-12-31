@@ -15,7 +15,7 @@ function envNumber(name: string): number | undefined {
 
 export async function runAgent(input: AttemptInput, workspaceDir?: string, parentSignal?: AbortSignal): Promise<{ result: string; transcript: string }> {
   const model = await withinSignal(loadModel(parentSignal), parentSignal);
-  const tools = createWorkspaceTools(input, workspaceDir || '', parentSignal);
+  const tools = createWorkspaceTools(workspaceDir || '', parentSignal);
   const agent = new Agent({
     model,
     systemPrompt: SYSTEM_PROMPT,
@@ -25,9 +25,11 @@ export async function runAgent(input: AttemptInput, workspaceDir?: string, paren
   const maxIterations = input.maxIterations ?? envNumber('SPINLOOP_MAX_ITERATIONS');
   const maxTokens = input.maxTokens ?? envNumber('SPINLOOP_MAX_TOKENS');
   const timeoutSeconds = effectiveTimeoutSeconds(input);
-  // runAttempt supplies the single effective invocation signal. Direct callers
-  // without one get the same payload/environment timeout here.
-  const cancelSignal = parentSignal ?? (timeoutSeconds === undefined ? undefined : AbortSignal.timeout(timeoutSeconds * 1000));
+  // Combine the agent-loop fallback with the session signal. The invocation
+  // signal itself is payload-only; the environment fallback applies here.
+  const timeoutSignal = timeoutSeconds === undefined ? undefined : AbortSignal.timeout(timeoutSeconds * 1000);
+  const cancelSignal = timeoutSignal ?
+    (parentSignal ? AbortSignal.any([parentSignal, timeoutSignal]) : timeoutSignal) : parentSignal;
   const invocation = agent.invoke(input.prompt, {
     limits: {
       ...(maxIterations ? { turns: maxIterations } : {}),
