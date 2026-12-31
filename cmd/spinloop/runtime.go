@@ -50,24 +50,24 @@ The group does nothing on its own — init, deploy and status are its subcommand
 
 // runtimeInitCmd builds the `init` subcommand.
 func runtimeInitCmd() *cobra.Command {
-	var force bool
+	var overwrite bool
 	c := &cobra.Command{
-		Use:   "init",
-		Short: "create the custom runtime factory configuration",
-		Long: `creates factory.yaml and workflows.yaml in the working directory.
-The file selects the custom agentcore runtime backend and carries the project,
-runtime, model, gateway, workspace and invocation settings shared by deploy
-and factory. An existing factory.yaml is refused unless --force is supplied.
-Nothing is deployed and the AgentCore CLI is never invoked.`,
-		Args:              cobra.NoArgs,
-		SilenceErrors:     true,
-		SilenceUsage:      true,
-		ValidArgsFunction: noPositionals,
-		RunE: func(c *cobra.Command, _ []string) error {
-			return runRuntimeInit(force)
+		Use:   "init <project-name>",
+		Short: "create the custom runtime project and factory configuration",
+		Long: `creates an empty AgentCore project named <project-name> and writes
+factory.yaml and workflows.yaml in the working directory. The files select the
+custom agentcore runtime backend and carry the project, runtime, model, gateway,
+workspace and invocation settings shared by deploy and factory. An existing
+project or configuration file is refused unless --overwrite is supplied.
+Nothing is deployed.`,
+		Args:          cobra.ExactArgs(1),
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(c *cobra.Command, args []string) error {
+			return runRuntimeInit(args[0], overwrite)
 		},
 	}
-	c.Flags().BoolVar(&force, "force", false, "replace factory.yaml where one already exists")
+	c.Flags().BoolVar(&overwrite, "overwrite", false, "replace the named project and generated configuration files")
 	return c
 }
 
@@ -92,8 +92,7 @@ harness: strands
 # dispatch: fargate
 dispatch: agentcore
 
-# The existing AgentCore CLI project. Create it first with:
-#   agentcore create --name myproject --template empty
+# The empty AgentCore project created by spinloop runtime init.
 dispatch-agentcore-project: ./myproject
 
 # The custom Runtime V2 name, not a managed harness name.
@@ -171,51 +170,115 @@ const workflowsConfigTemplate = `# workflows.yaml — workflow definitions read 
 #       Review the changes against PLAN.md
 `
 
-// runRuntimeInit creates the two configuration files without invoking AWS or
-// the AgentCore CLI.
-func runRuntimeInit(force bool) error {
-	if _, err := os.Stat(factoryConfigName); err == nil {
-		if !force {
-			return fmt.Errorf("%s already exists — pass --force to replace it", factoryConfigName)
+var agentcoreProjectNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
+
+// runRuntimeInit creates the named empty AgentCore project and the two custom
+// runtime configuration files. Overwrite is limited to the local project
+// scaffold and those files; deployed AWS resources are never removed.
+func runRuntimeInit(projectName string, overwrite bool) error {
+	if !agentcoreProjectNamePattern.MatchString(projectName) {
+		return fmt.Errorf("invalid AgentCore project name %q — use a letter followed by letters and numbers", projectName)
+	}
+	projectDir := projectName
+	for _, name := range []string{factoryConfigName, workflowsConfigName} {
+		if _, err := os.Stat(name); err == nil {
+			if !overwrite {
+				return fmt.Errorf("%s already exists — pass --overwrite to replace it", name)
+			}
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("checking %s: %v", name, err)
+		}
+	}
+
+	projectExists := false
+	if info, err := os.Stat(projectDir); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("AgentCore project path %q is not a directory", projectDir)
+		}
+		projectExists = true
+		if !overwrite {
+			return fmt.Errorf("AgentCore project %q already exists — pass --overwrite to replace it", projectName)
+		}
+		if err := runtime.ValidateRuntimeProject(projectDir); err != nil {
+			return fmt.Errorf("refusing to overwrite AgentCore project %q: %v", projectName, err)
 		}
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("checking %s: %v", factoryConfigName, err)
+		return fmt.Errorf("checking AgentCore project %q: %v", projectDir, err)
 	}
-	if err := os.WriteFile(factoryConfigName, []byte(factoryConfigTemplate), 0o600); err != nil {
+
+	backupParent, backupPath := "", ""
+	if projectExists {
+		var err error
+		backupParent, err = os.MkdirTemp(".", ".spinloop-init-backup-")
+		if err != nil {
+			return fmt.Errorf("preparing project overwrite: %v", err)
+		}
+		backupPath = filepath.Join(backupParent, projectName)
+		if err := os.Rename(projectDir, backupPath); err != nil {
+			_ = os.RemoveAll(backupParent)
+			return fmt.Errorf("preparing project overwrite: %v", err)
+		}
+	}
+	rollback := func() {
+		if backupPath != "" {
+			_ = os.RemoveAll(projectDir)
+			_ = os.Rename(backupPath, projectDir)
+		} else {
+			_ = os.RemoveAll(projectDir)
+		}
+		if backupParent != "" {
+			_ = os.RemoveAll(backupParent)
+		}
+	}
+
+	if err := runRuntimeStep(".", []string{"create", "--name", projectName, "--template", "empty"}, nil, nil); err != nil {
+		rollback()
+		return fmt.Errorf("creating AgentCore project %q: %v", projectName, err)
+	}
+	if err := runtime.ValidateRuntimeProject(projectDir); err != nil {
+		rollback()
+		return fmt.Errorf("validating created AgentCore project %q: %v", projectName, err)
+	}
+
+	config := strings.ReplaceAll(factoryConfigTemplate, "myproject", projectName)
+	if err := os.WriteFile(factoryConfigName, []byte(config), 0o600); err != nil {
+		rollback()
 		return fmt.Errorf("writing %s: %v", factoryConfigName, err)
 	}
 	if err := os.WriteFile(workflowsConfigName, []byte(workflowsConfigTemplate), 0o600); err != nil {
+		rollback()
 		return fmt.Errorf("writing %s: %v", workflowsConfigName, err)
 	}
+	if backupParent != "" {
+		_ = os.RemoveAll(backupParent)
+	}
+	fmt.Printf("Created empty AgentCore project %q.\n", projectName)
 	fmt.Printf("Wrote %s and %s — custom Runtime V2 configuration and workflow definitions.\n\n", factoryConfigName, workflowsConfigName)
 	fmt.Print(`getting started with spinloop runtime:
 
-  1. Install Node.js 22 and the AgentCore CLI:
+  1. Install Node.js 22 and the AgentCore CLI if needed:
        npm install -g @aws/agentcore
 
-  2. Create an empty AgentCore project (spinloop does not create it):
-       agentcore create --name myproject --template empty
-
-  3. Deploy the fleet gateway and name its Function URL in fleet.yaml:
+  2. Deploy the fleet gateway and name its Function URL in fleet.yaml:
        spinloop gateway deploy --fleet ./fleet.yaml
 
-  4. Create the durable state table (partition key ns, sort key k):
+  3. Create the durable state table (partition key ns, sort key k):
        aws dynamodb create-table --table-name my-state \
          --billing-mode PAY_PER_REQUEST \
          --attribute-definitions AttributeName=ns,AttributeType=S AttributeName=k,AttributeType=S \
          --key-schema AttributeName=ns,KeyType=HASH AttributeName=k,KeyType=RANGE
 
-  5. Validate the S3 workspace and deploy the custom Runtime V2 agent:
+  4. Validate the S3 workspace and deploy the custom Runtime V2 agent:
        spinloop runtime deploy --fleet ./fleet.yaml
 
-  6. Check the deployment and its recorded ARN:
+  5. Check the deployment and its recorded ARN:
        spinloop runtime status
 
-  7. If the workspace bucket is missing, either create it yourself or allow
+  6. If the workspace bucket is missing, either create it yourself or allow
      the explicit workspace.create-if-not-exists setting in factory.yaml:
        aws s3api create-bucket --bucket my-workspaces
 
-  8. Dispatch items through the custom runtime:
+  7. Dispatch items through the custom runtime:
        spinloop factory
 
 see 'spinloop runtime deploy --help' for the full flag set.
@@ -591,7 +654,16 @@ func resolveRuntimeDeploy(f runtimeDeployFlags) (runtime.DeployOptions, runtimeG
 	if project == "" {
 		return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("--project is required (the existing AgentCore project), or carry dispatch-agentcore-project in factory.yaml")
 	}
+	if _, err := os.Stat(project); err != nil {
+		if os.IsNotExist(err) {
+			return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("the AgentCore project %q is missing — run `spinloop runtime init %s` first", project, filepath.Base(filepath.Clean(project)))
+		}
+		return runtime.DeployOptions{}, runtimeGatewayCredential{}, err
+	}
 	if err := runtime.ValidateRuntimeProject(project); err != nil {
+		if strings.Contains(err.Error(), "has no agentcore/agentcore.json") {
+			return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("%v; run `spinloop runtime init %s` to create it", err, filepath.Base(filepath.Clean(project)))
+		}
 		return runtime.DeployOptions{}, runtimeGatewayCredential{}, err
 	}
 	name := f.name

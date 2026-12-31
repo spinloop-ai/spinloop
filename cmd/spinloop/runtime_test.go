@@ -37,6 +37,23 @@ func stubRuntimeSeams(t *testing.T) *[]recordedCall {
 	runtimeCallerAccountFn = func(context.Context, string) (string, error) { return "123456789012", nil }
 	runRuntimeStep = func(project string, args []string, _ []byte, env []string) error {
 		calls = append(calls, recordedCall{Args: append([]string(nil), args...), Dir: project, Env: append([]string(nil), env...)})
+		if len(args) >= 2 && args[0] == "create" {
+			name := ""
+			for i, arg := range args {
+				if arg == "--name" && i+1 < len(args) {
+					name = args[i+1]
+				}
+			}
+			if name == "" {
+				return errors.New("create requires a name")
+			}
+			dir := filepath.Join(project, name)
+			if err := os.MkdirAll(filepath.Join(dir, "agentcore"), 0o755); err != nil {
+				return err
+			}
+			body := fmt.Sprintf(`{"name":%q,"runtimes":[],"harnesses":[]}`, name)
+			return os.WriteFile(filepath.Join(dir, "agentcore", "agentcore.json"), []byte(body), 0o600)
+		}
 		if len(args) >= 2 && args[0] == "add" && args[1] == "runtime" {
 			name := ""
 			for i, arg := range args {
@@ -529,20 +546,33 @@ func TestRuntimeDeploy_FailedRedeployPreservesLastGoodMetadata(t *testing.T) {
 	}
 }
 
+func writeInitProject(t *testing.T, name, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(name, "agentcore"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(name, "agentcore", "agentcore.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRuntimeInit_CreatesCustomConfiguration(t *testing.T) {
 	isolateConfig(t)
 	calls := stubRuntimeSeams(t)
 	t.Chdir(t.TempDir())
-	out, err := rootExec(t, "runtime", "init")
+	out, err := rootExec(t, "runtime", "init", "myproject")
 	if err != nil {
 		t.Fatalf("runtime init: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join("myproject", "agentcore", "agentcore.json")); err != nil {
+		t.Fatalf("created project marker: %v", err)
 	}
 	data, err := os.ReadFile("factory.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(data)
-	for _, want := range []string{"dispatch: agentcore", "dispatch-agentcore-project:", "dispatch-agentcore-runtime:", "model:", "workspace:", "store: s3"} {
+	for _, want := range []string{"dispatch: agentcore", "dispatch-agentcore-project: ./myproject", "dispatch-agentcore-runtime:", "model:", "workspace:", "store: s3"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("factory.yaml missing %q:\n%s", want, text)
 		}
@@ -556,30 +586,152 @@ func TestRuntimeInit_CreatesCustomConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hc.Dispatch != "agentcore" || hc.Workspace.StoreName() != "s3" {
+	if hc.Dispatch != "agentcore" || hc.Workspace.StoreName() != "s3" || hc.DispatchAgentcoreProject != "./myproject" {
 		t.Errorf("custom scaffold did not parse: %+v", hc)
 	}
-	for _, want := range []string{"agentcore create --name myproject --template empty", "spinloop runtime deploy", "spinloop runtime status"} {
+	for _, want := range []string{"Created empty AgentCore project \"myproject\"", "spinloop runtime deploy", "spinloop runtime status"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("init output missing %q:\n%s", want, out)
 		}
 	}
-	if len(*calls) != 0 {
-		t.Errorf("init invoked external commands: %v", *calls)
+	if strings.Contains(out, "agentcore create --name") {
+		t.Errorf("init output still asks for manual project creation:\n%s", out)
+	}
+	if len(*calls) != 1 || strings.Join((*calls)[0].Args, " ") != "create --name myproject --template empty" {
+		t.Errorf("init external calls = %v", *calls)
 	}
 }
 
-func TestRuntimeInit_RefusesExistingFactory(t *testing.T) {
+func TestRuntimeInit_RefusesExistingConfiguration(t *testing.T) {
 	isolateConfig(t)
-	stubRuntimeSeams(t)
+	calls := stubRuntimeSeams(t)
 	t.Chdir(t.TempDir())
 	mustWrite(t, "factory.yaml", "harness: opencode\n")
-	if _, err := rootExec(t, "runtime", "init"); err == nil || !strings.Contains(err.Error(), "--force") {
+	if _, err := rootExec(t, "runtime", "init", "myproject"); err == nil || !strings.Contains(err.Error(), "--overwrite") {
 		t.Fatalf("existing config refusal = %v", err)
 	}
 	data, err := os.ReadFile("factory.yaml")
 	if err != nil || string(data) != "harness: opencode\n" {
 		t.Fatalf("existing config changed: %q, %v", data, err)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("refused init invoked external commands: %v", *calls)
+	}
+}
+
+func TestRuntimeInit_RefusesExistingProject(t *testing.T) {
+	isolateConfig(t)
+	calls := stubRuntimeSeams(t)
+	t.Chdir(t.TempDir())
+	writeInitProject(t, "myproject", `{"name":"myproject","runtimes":[]}`)
+	if _, err := rootExec(t, "runtime", "init", "myproject"); err == nil || !strings.Contains(err.Error(), "--overwrite") {
+		t.Fatalf("existing project refusal = %v", err)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("refused init invoked external commands: %v", *calls)
+	}
+}
+
+func TestRuntimeInit_OverwriteReplacesProjectAndConfiguration(t *testing.T) {
+	isolateConfig(t)
+	calls := stubRuntimeSeams(t)
+	t.Chdir(t.TempDir())
+	writeInitProject(t, "myproject", `{"name":"old","runtimes":[]}`)
+	mustWrite(t, "factory.yaml", "old factory\n")
+	mustWrite(t, "workflows.yaml", "old workflows\n")
+	if _, err := rootExec(t, "runtime", "init", "myproject", "--overwrite"); err != nil {
+		t.Fatalf("runtime init --overwrite: %v", err)
+	}
+	factoryData, err := os.ReadFile("factory.yaml")
+	if err != nil || !strings.Contains(string(factoryData), "dispatch: agentcore") {
+		t.Fatalf("overwritten factory = %q, %v", factoryData, err)
+	}
+	workflowData, err := os.ReadFile("workflows.yaml")
+	if err != nil || string(workflowData) == "old workflows\n" {
+		t.Fatalf("overwritten workflows = %q, %v", workflowData, err)
+	}
+	projectData, err := os.ReadFile(filepath.Join("myproject", "agentcore", "agentcore.json"))
+	if err != nil || strings.Contains(string(projectData), `"name":"old"`) {
+		t.Fatalf("overwritten project = %q, %v", projectData, err)
+	}
+	if len(*calls) != 1 {
+		t.Errorf("overwrite external calls = %v", *calls)
+	}
+	backups, err := filepath.Glob(".spinloop-init-backup-*")
+	if err != nil || len(backups) != 0 {
+		t.Errorf("overwrite left backups %v, %v", backups, err)
+	}
+}
+
+func TestRuntimeInit_Help(t *testing.T) {
+	isolateConfig(t)
+	out, err := rootExec(t, "runtime", "init", "--help")
+	if err != nil {
+		t.Fatalf("runtime init --help: %v", err)
+	}
+	for _, want := range []string{"init <project-name>", "--overwrite"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("init help missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "--force") {
+		t.Errorf("init help still advertises --force:\n%s", out)
+	}
+}
+
+func TestRuntimeInit_RejectsForceFlag(t *testing.T) {
+	isolateConfig(t)
+	calls := stubRuntimeSeams(t)
+	t.Chdir(t.TempDir())
+	if _, err := rootExec(t, "runtime", "init", "myproject", "--force"); err == nil || !strings.Contains(err.Error(), "unknown flag") {
+		t.Fatalf("old force flag error = %v", err)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("old force flag invoked external commands: %v", *calls)
+	}
+}
+
+func TestRuntimeInit_RejectsInvalidProjectName(t *testing.T) {
+	isolateConfig(t)
+	calls := stubRuntimeSeams(t)
+	t.Chdir(t.TempDir())
+	if _, err := rootExec(t, "runtime", "init", "bad-name"); err == nil || !strings.Contains(err.Error(), "invalid AgentCore project name") {
+		t.Fatalf("invalid project name error = %v", err)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("invalid name invoked external commands: %v", *calls)
+	}
+}
+
+func TestRuntimeInit_CreationFailureLeavesNoConfiguration(t *testing.T) {
+	isolateConfig(t)
+	stubRuntimeSeams(t)
+	runRuntimeStep = func(string, []string, []byte, []string) error { return errors.New("create failed") }
+	t.Chdir(t.TempDir())
+	if _, err := rootExec(t, "runtime", "init", "myproject"); err == nil || !strings.Contains(err.Error(), "creating AgentCore project") {
+		t.Fatalf("creation failure error = %v", err)
+	}
+	for _, name := range []string{factoryConfigName, workflowsConfigName, "myproject"} {
+		if _, err := os.Stat(name); !os.IsNotExist(err) {
+			t.Errorf("%s exists after failed creation: %v", name, err)
+		}
+	}
+}
+
+func TestRuntimeDeploy_MissingProjectSuggestsInit(t *testing.T) {
+	isolateConfig(t)
+	t.Chdir(t.TempDir())
+	if _, _, err := resolveRuntimeDeploy(runtimeDeployFlags{project: "missingproject"}); err == nil || !strings.Contains(err.Error(), "spinloop runtime init missingproject") {
+		t.Fatalf("missing project hint = %v", err)
+	}
+	if err := os.MkdirAll("incomplete", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := resolveRuntimeDeploy(runtimeDeployFlags{project: "incomplete"}); err == nil || !strings.Contains(err.Error(), "spinloop runtime init incomplete") {
+		t.Fatalf("missing project marker hint = %v", err)
+	}
+	if _, _, err := resolveRuntimeDeploy(runtimeDeployFlags{}); err == nil || !strings.Contains(err.Error(), "--project is required") {
+		t.Fatalf("missing project flag error = %v", err)
 	}
 }
 
