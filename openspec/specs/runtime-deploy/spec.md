@@ -85,14 +85,38 @@ deployment target for `agentcore` dispatch.
 ### Requirement: The generated application uses npm
 
 The generated application SHALL install dependencies with npm using
-`--ignore-scripts`, so no dependency lifecycle scripts execute. npm subprocesses
-SHALL NOT inherit AWS settings or the deployment credential chain. Redeployment
-SHALL remove an obsolete spinloop-generated pnpm workspace file without deleting
-hand-written files.
+`--ignore-scripts --workspaces=false --prefix .`, so no dependency lifecycle
+scripts execute and ancestor workspaces cannot redirect the install. npm
+subprocesses SHALL NOT inherit AWS settings or the deployment credential chain.
+
+#### Scenario: npm install is isolated
+- **WHEN** the generated app is installed beneath an ancestor workspace
+- **THEN** dependencies stay in the generated app with lifecycle scripts disabled and no AWS settings inherited
+
+### Requirement: npm redeployment migrates pnpm artifacts safely
+
+Redeployment SHALL move aside pnpm-owned dependency artifacts, restore them if
+installation fails, and remove them only after a successful npm install. It SHALL
+remove an obsolete spinloop-generated pnpm workspace file without deleting
+hand-written or locally modified files.
+
+#### Scenario: A pnpm artifact migration fails
+- **WHEN** npm installation fails while previous pnpm artifacts are present
+- **THEN** the previous artifacts are restored
+
+### Requirement: Legacy scaffold migration preserves local changes
+
+Current and legacy scaffold targets SHALL be preflighted before writes. Pristine
+flat generated modules SHALL be migrated to `src/`; hand-written or locally
+modified modules SHALL be refused without changing the application.
 
 #### Scenario: An npm scaffold is regenerated
 - **WHEN** a legacy generated scaffold is redeployed
-- **THEN** its npm metadata and entrypoint are refreshed and only spinloop-owned obsolete configuration is removed
+- **THEN** its npm metadata and entrypoint are refreshed and pristine flat generated modules are migrated
+
+#### Scenario: Unsafe legacy content is refused
+- **WHEN** a current or legacy target has hand-written or locally modified content
+- **THEN** the redeploy is refused before changing the application
 
 ### Requirement: Deployment preflights the local package manager
 

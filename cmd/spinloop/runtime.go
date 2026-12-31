@@ -1148,7 +1148,7 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 		return err
 	}
 	appDir := filepath.Join(opts.Project, "app", opts.Name)
-	if err := runRuntimeNPM(appDir, []string{"install", "--ignore-scripts", "--no-audit", "--no-fund"}, runtimeNPMSubprocessEnv(env)); err != nil {
+	if err := runRuntimeNPMInstall(appDir, runtimeNPMSubprocessEnv(env)); err != nil {
 		return err
 	}
 	if err := runRuntimeStep(opts.Project, []string{"build", "--region", opts.Region}, nil, env); err != nil {

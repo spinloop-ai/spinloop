@@ -202,7 +202,7 @@ func TestRuntimeDeploy_CustomHappyPath(t *testing.T) {
 			}
 		}
 		if len(call.Args) > 0 && call.Args[0] == "npm" {
-			if got, want := strings.Join(call.Args, " "), "npm install --ignore-scripts --no-audit --no-fund"; got != want {
+			if got, want := strings.Join(call.Args, " "), "npm install --ignore-scripts --no-audit --no-fund --workspaces=false --prefix ."; got != want {
 				t.Errorf("npm install arguments = %q, want %q", got, want)
 			}
 			for _, entry := range call.Env {

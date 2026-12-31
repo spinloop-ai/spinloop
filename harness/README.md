@@ -28,8 +28,9 @@ or copied into generated applications.
 
 ## Use
 
-Run `npm install --ignore-scripts`, then `agentcore build` and `agentcore deploy`
-from the containing AgentCore project. Node.js 22 includes npm, so no additional
-package manager is required. Deployment checks that npm is available and runnable
-on `PATH` before provisioning, uses `--ignore-scripts` so no dependency lifecycle
-scripts execute, and removes AWS settings from the npm subprocess environment.
+Run `npm install --ignore-scripts --workspaces=false --prefix .`, then
+`agentcore build` and `agentcore deploy` from the containing AgentCore project.
+Node.js 22 includes npm, so no additional package manager is required. Deployment
+checks that npm is available and runnable on `PATH` before provisioning, uses
+`--ignore-scripts` so no dependency lifecycle scripts execute, keeps npm out of
+ancestor workspaces, and removes AWS settings from the npm subprocess environment.
