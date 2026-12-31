@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -242,7 +243,7 @@ func ApplyAgentcoreDeploymentFallback(hc *FactoryConfig, deployment *runtimecont
 			hc.Workspace.Prefix = recorded.Prefix
 		}
 		if hc.Workspace.Excludes == nil {
-			hc.Workspace.Excludes = append([]string(nil), recorded.Excludes...)
+			hc.Workspace.Excludes = slices.Clone(recorded.Excludes)
 		}
 	}
 	if hc.State == nil && recorded.LogsBucket != "" {
@@ -842,7 +843,7 @@ func (l *agentcoreLauncher) runtimePayload(item Item, attempt Attempt) ([]byte, 
 	factoryConfig := l.factoryConfig
 	if factoryConfig.Workspace != nil {
 		workspace := *factoryConfig.Workspace
-		workspace.Excludes = append([]string(nil), factoryConfig.Workspace.Excludes...)
+		workspace.Excludes = slices.Clone(factoryConfig.Workspace.Excludes)
 		factoryConfig.Workspace = &workspace
 	}
 	if factoryConfig.State != nil {

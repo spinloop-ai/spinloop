@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,30 +13,47 @@ import (
 	runtimeharness "github.com/spinloop-ai/spinloop/harness"
 )
 
-// WriteScaffold writes the spinloop-managed TypeScript application. Existing
-// files are replaced only when they carry spinloop's generated-file marker;
-// hand-written application code is never overwritten. All targets are checked
-// before the transaction starts so a refusal leaves the application unchanged.
+// WriteScaffold writes the spinloop-managed TypeScript application from the
+// embedded assets used by local callers and tests. Deployment uses
+// WriteScaffoldFromDir so it can write the source retrieved at deploy time.
 func WriteScaffold(project string, opts DeployOptions) error {
-	if opts.Name == "" {
-		return fmt.Errorf("the runtime name is required for the scaffold")
+	return writeScaffold(project, opts, runtimeharness.Assets)
+}
+
+// WriteScaffoldFromDir writes the application from a downloaded harness
+// directory. The source is read before the transaction starts, and existing
+// files are replaced only when they carry spinloop's generated-file marker.
+func WriteScaffoldFromDir(project string, opts DeployOptions, sourceDir string) error {
+	if sourceDir == "" {
+		return fmt.Errorf("the harness source directory is required for the scaffold")
 	}
-	if opts.Model == "" || opts.GatewayURL == "" || opts.GatewaySecretArn == "" {
-		return fmt.Errorf("the model, gateway endpoint and gateway secret ARN are required for the scaffold")
+	return writeScaffold(project, opts, os.DirFS(sourceDir))
+}
+
+// ValidateScaffoldSource performs source asset and manifest validation without
+// changing the application or requiring deployment secrets. Deploy calls it
+// before AWS provisioning so an invalid downloaded source cannot cause partial
+// resources.
+func ValidateScaffoldSource(sourceDir string) error {
+	if sourceDir == "" {
+		return fmt.Errorf("the harness source directory is required for the scaffold")
 	}
-	if err := ValidateDeployOptions(opts); err != nil {
-		return err
+	files := scaffoldFileDefinitions("", "")
+	for i := range files {
+		if files[i].asset == "spinloop.config.json" {
+			// This file is generated from deployment options, not downloaded.
+			files[i].body = "{}"
+		}
 	}
-	dir := filepath.Join(project, "app", opts.Name)
-	packageName := strings.ToLower(opts.Name)
-	packageName = strings.NewReplacer("_", "-", ".", "-").Replace(packageName)
-	if packageName == "" {
-		packageName = "agent"
-	}
-	systemPrompt := WorkspaceContract(opts.Instructions)
-	files := []generatedFile{
+	_, err := readScaffoldFiles(files, os.DirFS(sourceDir), "spinloop-runtime", "")
+	return err
+}
+
+func scaffoldFileDefinitions(dir, configBody string) []generatedFile {
+	return []generatedFile{
 		{path: filepath.Join(dir, "main.ts"), asset: "main.ts", marker: "// spinloop-managed"},
 		{path: filepath.Join(dir, "src", "types.ts"), asset: "src/types.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "config.ts"), asset: "src/config.ts", marker: "// spinloop-managed"},
 		{path: filepath.Join(dir, "src", "invocation.ts"), asset: "src/invocation.ts", marker: "// spinloop-managed"},
 		{path: filepath.Join(dir, "src", "keys.ts"), asset: "src/keys.ts", marker: "// spinloop-managed"},
 		{path: filepath.Join(dir, "src", "signal.ts"), asset: "src/signal.ts", marker: "// spinloop-managed"},
@@ -45,29 +63,75 @@ func WriteScaffold(project string, opts DeployOptions) error {
 		{path: filepath.Join(dir, "src", "completion.ts"), asset: "src/completion.ts", marker: "// spinloop-managed"},
 		{path: filepath.Join(dir, "src", "main.ts"), asset: "src/main.ts", marker: "// spinloop-managed"},
 		{path: filepath.Join(dir, "package.json"), asset: "package.json", marker: `"x-spinloop-managed"`},
+		{path: filepath.Join(dir, "spinloop.config.json"), asset: "spinloop.config.json", marker: `"x-spinloop-managed"`, body: configBody},
 		{path: filepath.Join(dir, "tsconfig.json"), asset: "tsconfig.json", marker: "// spinloop-managed"},
 		{path: filepath.Join(dir, ".gitignore"), asset: "gitignore", marker: "# spinloop-managed"},
 		{path: filepath.Join(dir, "README.md"), asset: "README.md", marker: "# spinloop-managed", allowExisting: true},
 	}
+}
+
+func prepareScaffoldFiles(project string, opts DeployOptions, assets fs.FS) ([]generatedFile, map[string]string, error) {
+	if opts.Name == "" {
+		return nil, nil, fmt.Errorf("the runtime name is required for the scaffold")
+	}
+	if opts.Model == "" || opts.GatewayURL == "" || opts.GatewaySecretArn == "" {
+		return nil, nil, fmt.Errorf("the model, gateway endpoint and gateway secret ARN are required for the scaffold")
+	}
+	if err := ValidateDeployOptions(opts); err != nil {
+		return nil, nil, err
+	}
+	dir := filepath.Join(project, "app", opts.Name)
+	packageName := harnessPackageName(opts.Name)
+	systemPrompt := WorkspaceContract(opts.Instructions)
+	configBody, err := marshalHarnessConfig(opts, packageName, systemPrompt)
+	if err != nil {
+		return nil, nil, err
+	}
+	files := scaffoldFileDefinitions(dir, string(configBody))
+	bodyByAsset, err := readScaffoldFiles(files, assets, packageName, systemPrompt)
+	if err != nil {
+		return nil, nil, err
+	}
+	return files, bodyByAsset, nil
+}
+
+func readScaffoldFiles(files []generatedFile, assets fs.FS, packageName, systemPrompt string) (map[string]string, error) {
 	bodyByAsset := make(map[string]string, len(files))
 	for i := range files {
-		data, err := runtimeharness.Assets.ReadFile(files[i].asset)
-		if err != nil {
-			return fmt.Errorf("reading embedded harness asset %s: %v", files[i].asset, err)
-		}
-		files[i].body = string(data)
-		switch files[i].asset {
-		case "src/agent.ts":
-			files[i].body = strings.ReplaceAll(files[i].body, "__SYSTEM_PROMPT__", jsString(systemPrompt))
-		case "src/keys.ts":
-			// Preserve the generated keys.ts ending without a blank line in the source.
-			files[i].body += "\n"
-		case "package.json":
-			files[i].body = fmt.Sprintf(files[i].body, packageName, ScaffoldContractVersion)
+		if files[i].body == "" {
+			data, err := fs.ReadFile(assets, files[i].asset)
+			if err != nil {
+				return nil, fmt.Errorf("reading harness asset %s: %v", files[i].asset, err)
+			}
+			files[i].body = string(data)
+			switch files[i].asset {
+			case "src/agent.ts":
+				files[i].body = strings.ReplaceAll(files[i].body, "__SYSTEM_PROMPT__", jsString(systemPrompt))
+			case "src/keys.ts":
+				// Preserve the generated keys.ts ending without a blank line in the source.
+				files[i].body += "\n"
+			case "package.json":
+				legacy := strings.Replace(files[i].body, `"name": "spinloop-runtime"`, `"name": `+jsString(packageName), 1)
+				legacy = strings.Replace(legacy, `"scaffoldContractVersion": 1`, fmt.Sprintf(`"scaffoldContractVersion": %d`, ScaffoldContractVersion), 1)
+				files[i].legacyBody = legacy
+				rendered, err := renderPackageManifest([]byte(files[i].body), packageName)
+				if err != nil {
+					return nil, err
+				}
+				files[i].body = rendered
+			}
 		}
 		bodyByAsset[files[i].asset] = files[i].body
 	}
+	return bodyByAsset, nil
+}
 
+func writeScaffold(project string, opts DeployOptions, assets fs.FS) error {
+	files, bodyByAsset, err := prepareScaffoldFiles(project, opts, assets)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(project, "app", opts.Name)
 	mutations := make([]scaffoldMutation, 0, len(files)+10)
 	for _, file := range files {
 		state, err := readScaffoldFileState(file.path)
@@ -137,10 +201,11 @@ func WriteScaffold(project string, opts DeployOptions) error {
 }
 
 type generatedFile struct {
-	path   string
-	asset  string
-	body   string
-	marker string
+	path       string
+	asset      string
+	body       string
+	legacyBody string
+	marker     string
 	// allowExisting preserves documentation written by the AgentCore CLI.
 	// Code and configuration still refuse to overwrite hand-written files.
 	allowExisting bool
@@ -170,15 +235,28 @@ var previousScaffoldSHA256 = map[string]string{
 	"src/workspace.ts":  "bc657c81cc2d1a0fc184990cb586a44fc9e794441416f6315ec2a24dad516b84",
 }
 
+// historicalScaffoldSHA256 covers the exact generated files immediately before
+// the config-driven scaffold change. Keep these as exact hashes: a marker or a
+// similar file is never sufficient to authorize overwriting local edits.
+var historicalScaffoldSHA256 = map[string]string{
+	"README.md":         "71c7e89bd42ef05aa77c48e32c8e9a8a15bc90bad284f78b0ac101dd18c9f1ee",
+	"src/agent.ts":      "c1ad44946bf07faed39d0523a55f383d7860d23e0d989f3c5f61bc5fc205843a",
+	"src/invocation.ts": "5435a8bf15e58c29f72ec9472c7860b14b11d91f6768308599008b7c4f915cf7",
+	"src/keys.ts":       "2363e9a8066d638055d8202dfe9f8974101425705bb887ee0748a5af21843749",
+	"src/model/load.ts": "be25b370714883a239ef4329a5d08488d6511c6b7e9017c10a5cff6d9844cd6a",
+	"src/workspace.ts":  "827838796bc790d01a674c7acc18f27151509ba68712fa018273db37e89a28f5",
+}
+
 func previousScaffoldBodyMatches(asset, actual string) bool {
 	if asset == "src/agent.ts" {
 		actual = normalizeLegacyAgentPrompt(actual)
 	}
-	expected, ok := previousScaffoldSHA256[asset]
-	if !ok {
-		return false
+	actualHash := fmt.Sprintf("%x", sha256.Sum256([]byte(actual)))
+	if expected, ok := previousScaffoldSHA256[asset]; ok && actualHash == expected {
+		return true
 	}
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(actual))) == expected
+	expected, ok := historicalScaffoldSHA256[asset]
+	return ok && actualHash == expected
 }
 
 // scaffoldFileBodyMatches recognises pristine current files and the known
@@ -197,8 +275,22 @@ func scaffoldFileBodyMatches(file generatedFile, actual string, bodyByAsset map[
 		legacy := strings.Replace(file.body, `"include": ["main.ts", "src/**/*.ts"]`, `"include": ["**/*.ts"]`, 1)
 		return actual == legacy
 	case "package.json":
-		legacy := strings.Replace(file.body, "  \"main\": \"main.ts\",\n", "  \"main\": \"main.ts\",\n  \"packageManager\": \"pnpm@10.33.0\",\n", 1)
-		return actual == legacy
+		bodies := []string{file.body}
+		if file.legacyBody != "" && file.legacyBody != file.body {
+			bodies = append(bodies, file.legacyBody)
+		}
+		for _, body := range bodies {
+			if actual == body {
+				return true
+			}
+			legacy := strings.Replace(body, "  \"main\": \"main.ts\",\n", "  \"main\": \"main.ts\",\n  \"packageManager\": \"pnpm@10.33.0\",\n", 1)
+			if actual == legacy {
+				return true
+			}
+		}
+		return false
+	case "spinloop.config.json":
+		return validHarnessConfig(actual)
 	case "README.md":
 		return actual == legacyScaffoldReadme
 	default:
@@ -207,6 +299,9 @@ func scaffoldFileBodyMatches(file generatedFile, actual string, bodyByAsset map[
 }
 
 func legacyScaffoldBodyMatches(asset, actual, expected string) bool {
+	if previousScaffoldBodyMatches(asset, actual) {
+		return true
+	}
 	if asset == "src/agent.ts" {
 		actual = normalizeLegacyAgentPrompt(actual)
 		expected = normalizeLegacyAgentPrompt(expected)

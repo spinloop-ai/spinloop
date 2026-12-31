@@ -21,8 +21,10 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/spf13/cobra"
+	"github.com/spinloop-ai/spinloop/internal/cloud"
 	"github.com/spinloop-ai/spinloop/internal/factory"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
+	"github.com/spinloop-ai/spinloop/internal/harnesssrc"
 	"github.com/spinloop-ai/spinloop/internal/runtime"
 	"github.com/spinloop-ai/spinloop/internal/workspace"
 	"gopkg.in/yaml.v3"
@@ -291,6 +293,7 @@ see 'spinloop runtime deploy --help' for the full flag set.
 // corresponding custom runtime field.
 type runtimeDeployFlags struct {
 	factoryConfig   string
+	ref             string
 	project         string
 	name            string
 	fleet           string
@@ -305,6 +308,18 @@ type runtimeDeployFlags struct {
 	maxTokens       int
 	timeoutSeconds  int
 }
+
+// runtimeHarnessRef resolves the harness source ref for this binary. An
+// explicit deploy flag wins; otherwise clean releases use their tag and
+// development builds use the default branch, matching the CDK source flow.
+func runtimeHarnessRef(override string) string {
+	return cloud.ResolveRef(version, override)
+}
+
+var (
+	runtimeHarnessDownload  = harnesssrc.Download
+	runtimeHarnessSourceDir = harnesssrc.SourceDir
+)
 
 // runtimeDeployCmd builds the `deploy` subcommand.
 func runtimeDeployCmd() *cobra.Command {
@@ -335,6 +350,7 @@ credentials are supplied per attempt and are never written to the project.`,
 	}
 	fs := c.Flags()
 	fs.StringVar(&f.factoryConfig, "factory-config", "", "the factory.yaml to read (default: ./factory.yaml, where one exists)")
+	fs.StringVar(&f.ref, "ref", "", "git ref of the harness sources to download (default: matches this binary)")
 	fs.StringVar(&f.project, "project", "", "the existing AgentCore project; factory.yaml's dispatch-agentcore-project where not given")
 	fs.StringVar(&f.name, "name", "", "the custom runtime name; factory.yaml's dispatch-agentcore-runtime where not given")
 	fs.StringVar(&f.fleet, "fleet", "", "the fleet file whose gateway the runtime carries (default: ./fleet.yaml)")
@@ -1046,6 +1062,23 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 	if err := checkRuntimePackageManager(runtimeNPMSubprocessEnv(env)); err != nil {
 		return err
 	}
+	// Retrieve and validate the harness before any AWS caller, workspace,
+	// secret, or runtime operation. A bad ref or archive therefore leaves the
+	// deployment untouched.
+	harnessRef := runtimeHarnessRef(f.ref)
+	harnessDir, err := runtimeHarnessSourceDir(harnessRef)
+	if err != nil {
+		return fmt.Errorf("resolving harness source cache: %w", err)
+	}
+	downloadCtx, downloadCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	err = runtimeHarnessDownload(downloadCtx, harnessRef, harnessDir)
+	downloadCancel()
+	if err != nil {
+		return fmt.Errorf("fetching harness sources at %s: %w", harnessRef, err)
+	}
+	if err := runtime.ValidateScaffoldSource(harnessDir); err != nil {
+		return fmt.Errorf("validating harness sources at %s: %w", harnessRef, err)
+	}
 	identityCtx, identityCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	callerAccount, err := runtimeCallerAccountFn(identityCtx, opts.Region)
 	identityCancel()
@@ -1141,7 +1174,7 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 			return err
 		}
 	}
-	if err := runtime.WriteScaffold(opts.Project, opts); err != nil {
+	if err := runtime.WriteScaffoldFromDir(opts.Project, opts, harnessDir); err != nil {
 		return err
 	}
 	if err := runtime.ConfigureRuntime(opts.Project, opts); err != nil {

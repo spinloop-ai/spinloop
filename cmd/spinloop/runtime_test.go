@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -30,12 +31,17 @@ func stubRuntimeSeams(t *testing.T) *[]recordedCall {
 	origBucket, origSecret, origFactorySecret := ensureWorkspaceBucket, ensureGatewaySecret, ensureFactoryAPISecret
 	origCallerAccount := runtimeCallerAccountFn
 	origPackageManager := checkRuntimePackageManager
+	origDownload, origSourceDir := runtimeHarnessDownload, runtimeHarnessSourceDir
 	t.Cleanup(func() {
 		runRuntimeStep, runRuntimeCapture, runRuntimeNPM = origStep, origCapture, origNPM
 		ensureWorkspaceBucket, ensureGatewaySecret, ensureFactoryAPISecret = origBucket, origSecret, origFactorySecret
 		runtimeCallerAccountFn = origCallerAccount
 		checkRuntimePackageManager = origPackageManager
+		runtimeHarnessDownload, runtimeHarnessSourceDir = origDownload, origSourceDir
 	})
+	sourceDir := runtimeTestHarnessDir(t)
+	runtimeHarnessSourceDir = func(string) (string, error) { return sourceDir, nil }
+	runtimeHarnessDownload = func(context.Context, string, string) error { return nil }
 	checkRuntimePackageManager = func([]string) error { return nil }
 	runtimeCallerAccountFn = func(context.Context, string) (string, error) { return "123456789012", nil }
 	runRuntimeStep = func(project string, args []string, _ []byte, env []string) error {
@@ -119,6 +125,15 @@ func stubRuntimeSeams(t *testing.T) *[]recordedCall {
 		return fmt.Sprintf("arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/%s/factory-api-abc123", name), nil
 	}
 	return &calls
+}
+
+func runtimeTestHarnessDir(t *testing.T) string {
+	t.Helper()
+	_, file, _, ok := goruntime.Caller(0)
+	if !ok {
+		t.Fatal("locating the harness source directory")
+	}
+	return filepath.Join(filepath.Dir(file), "..", "..", "harness")
 }
 
 func runtimeProject(t *testing.T) string {

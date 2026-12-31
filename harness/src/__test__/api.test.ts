@@ -64,7 +64,8 @@ assert.equal(deploymentGatewayURL(), 'https://gateway.example');
 assert.equal(deploymentSecretArn('gateway'), 'gateway-arn');
 delete process.env.SPINLOOP_FACTORY_API_URL;
 delete process.env.SPINLOOP_FACTORY_API_SECRET_ARN;
-assert.equal(factoryAPIBase(input), 'https://factory.example/v1');
+// The generated deployment file is authoritative over invocation fallbacks.
+assert.equal(factoryAPIBase(input), 'https://factory.example');
 assert.equal(factorySecretArn(input), arn);
-assert.throws(() => factoryAPIBase({ ...input, factoryApiUrl: undefined }), /no factory API URL/);
-assert.throws(() => factorySecretArn({ ...input, factoryApiSecretArn: undefined }), /no factory API secret ARN/);
+assert.equal(factoryAPIBase({ ...input, factoryApiUrl: undefined }), 'https://factory.example');
+assert.equal(factorySecretArn({ ...input, factoryApiSecretArn: undefined }), arn);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { normalizeS3Prefix, parseS3Location, pathEscape, validateS3Key } from '../keys.ts';
+import { normalizeS3Prefix, parseS3Location, pathEscape, stagingWorkspaceLocation, validateS3Key } from '../keys.ts';
 
 assert.equal(pathEscape('a/b'), 'a%2Fb');
 assert.equal(pathEscape('é'), '%C3%A9');
@@ -18,3 +18,8 @@ for (const location of [
 ]) {
   assert.throws(() => parseS3Location(location, configured));
 }
+
+const attempt = { attemptId: 'attempt', claim: 'claim', prompt: 'p', itemId: 'item' };
+assert.throws(() => stagingWorkspaceLocation({ ...attempt, itemId: '.' }), /unsafe item identity/);
+assert.throws(() => stagingWorkspaceLocation({ ...attempt, attemptId: '..' }), /unsafe attempt identity/);
+assert.throws(() => stagingWorkspaceLocation({ ...attempt, claim: '' }), /unsafe claim identity/);

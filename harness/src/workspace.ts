@@ -7,6 +7,7 @@ import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3
 import { tool, type ToolList } from '@strands-agents/sdk';
 import { c as createTar, x as extractTar } from 'tar';
 import { z } from 'zod';
+import { workspaceExcludes } from './config.js';
 import { joinS3Key, parseS3Location, stagingSnapshotKey, stagingWorkspaceLocation, workspaceBucketAndPrefix } from './keys.js';
 import { throwIfAborted, withinSignal } from './signal.js';
 import type { AttemptInput } from './types.js';
@@ -224,7 +225,7 @@ export async function prepareWorkspace(input: AttemptInput, parentSignal?: Abort
         if (!syncPromise) {
           let uploadStarted = false;
           syncPromise = (async () => {
-            const configured = input.workspaceExcludes ? input.workspaceExcludes : ['node_modules', '.venv'];
+            const configured = workspaceExcludes(input);
             type EntryStat = { isDirectory?: () => boolean; isSymbolicLink?: () => boolean; type?: string; nlink?: number };
             const excluded = (filePath: string, stat: EntryStat): boolean => {
               const parts = filePath.split('/').filter((part) => part && part !== '.');

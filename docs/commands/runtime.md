@@ -33,7 +33,12 @@ as an argument or written into the scaffold.
 Install Node.js 22 and the AgentCore CLI with `npm install -g @aws/agentcore`
 before running `spinloop runtime init <project-name>`. Node.js 22 includes npm;
 ensure its global bin directory is on `PATH`. Deployment checks that npm is
-available and runnable before provisioning.
+available and runnable before provisioning. It also downloads the production
+harness sources from GitHub before any AWS operation: clean releases use the
+matching version tag and development builds use `main`. Use
+`spinloop runtime deploy --ref <git-ref>` to select a different harness source.
+The ref-keyed cache is reused only after all required production files have
+been validated; test fixtures and dependency directories are not deployed.
 
 The custom runtime requires an S3 workspace. Set `workspace.store: s3` and
 `workspace.bucket`; a local workspace is refused before provisioning. Deployment
@@ -86,7 +91,7 @@ factory's other backends; the custom runtime carries its own remote configuratio
    passed to `add runtime` and `build`; the selected target and region are passed
    to `deploy` and `status` (and to `add runtime` only where the CLI supports
    `--target`). Workspace operations use the selected region. The npm availability
-   probe runs before STS or any resource access. Recorded deployment identity is
+   probe and harness source retrieval run before STS or any resource access. Recorded deployment identity is
    validated, and the AWS caller account is verified with a bounded STS call before
    any bucket or secret mutation; subsequent AWS calls also carry explicit deadlines.
 2. Validates or explicitly creates the workspace bucket in the selected region.
@@ -124,7 +129,14 @@ factory's other backends; the custom runtime carries its own remote configuratio
    deployment. A previously deployed metadata record is left untouched until the
    replacement deployment succeeds.
 
-The generated application contains real TypeScript code, not a placeholder:
+The generated application contains real TypeScript code, not a placeholder,
+and includes `spinloop.config.json` with non-secret deploy-time values and
+secret references. The validated loader reads that file relative to the app.
+Explicit deployment environment values take precedence over file values;
+legacy invocation fields are fallbacks only when both deployment sources omit
+an optional setting. Per-attempt limits retain payload-first precedence, with
+environment and then file defaults. Credential values are never written to the
+configuration.
 
 - `POST /invocations` validates the attempt and returns `202 Accepted` immediately,
   then starts a background task. Before any workspace or agent work, that task
@@ -199,9 +211,9 @@ and derives the raw attempt-scoped HMAC credential in memory for `/start`,
 `/completion`. Neither the secret nor the derived credential is written to the
 project, deployment package, durable attempt row, or invocation payload.
 
-The control plane is trusted. Deployment environment values take precedence over
-payload compatibility fields; payload values are fallbacks for older deployments,
-not a separate security policy. The runtime does not perform invocation-specific
+The control plane is trusted. Deployment environment and generated configuration
+values take precedence over payload compatibility fields; payload values are
+fallbacks for older deployments, not a separate security policy. The runtime does not perform invocation-specific
 endpoint, ARN or destination-conflict validation. S3 confinement, credential
 redaction and durable attempt fencing still apply to runtime writes and agent
 output.
