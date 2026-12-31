@@ -221,7 +221,7 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"\"node\": \"22.x\"", "@strands-agents/sdk", "x-spinloop-managed", "\"main\": \"main.ts\"", "\"packageManager\": \"pnpm@10.33.0\"", "tsx watch main.ts", "tsx main.ts"} {
+	for _, want := range []string{"\"node\": \"22.x\"", "@strands-agents/sdk", "x-spinloop-managed", "\"allowScripts\": {", "\"esbuild\": true", "\"fsevents\": false", "\"main\": \"main.ts\"", "tsx watch main.ts", "tsx main.ts"} {
 		if !strings.Contains(string(pkg), want) {
 			t.Errorf("package.json missing %q", want)
 		}
@@ -234,13 +234,6 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 		if !strings.Contains(string(tsconfig), want) {
 			t.Errorf("tsconfig.json missing %q", want)
 		}
-	}
-	workspace, err := os.ReadFile(filepath.Join(dir, "pnpm-workspace.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(workspace), "allowBuilds:\n  esbuild: true") {
-		t.Error("pnpm-workspace.yaml does not approve only the esbuild install script")
 	}
 	all := string(main) + string(completion) + string(model) + string(pkg)
 	if strings.Contains(all, "the-gateway-token") {
@@ -289,6 +282,43 @@ func TestWriteScaffold_ReplacesLegacyRootEntrypoint(t *testing.T) {
 	}
 	if strings.Contains(string(data), "stale implementation") || !strings.Contains(string(data), "import './src/main.js';") {
 		t.Fatalf("legacy root entrypoint was not replaced: %q", data)
+	}
+}
+
+func TestWriteScaffold_RemovesOnlyGeneratedLegacyWorkspace(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		body        string
+		wantRemoved bool
+	}{
+		{name: "generated", body: "# spinloop-managed by spinloop runtime deploy.\nallowBuilds:\n  esbuild: true\n", wantRemoved: true},
+		{name: "hand-written", body: "# my workspace settings\n", wantRemoved: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := t.TempDir()
+			opts := testRuntimeOptions(project)
+			dir := filepath.Join(project, "app", "strands")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "pnpm-workspace.yaml")
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteScaffold(project, opts); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if tc.wantRemoved {
+				if !os.IsNotExist(err) {
+					t.Fatalf("obsolete generated workspace was not removed: %v", err)
+				}
+				return
+			}
+			if err != nil || string(data) != tc.body {
+				t.Fatalf("hand-written workspace was changed: %q, %v", data, err)
+			}
+		})
 	}
 }
 

@@ -82,15 +82,27 @@ deployment target for `agentcore` dispatch.
 - **WHEN** the custom runtime is deployed
 - **THEN** no managed harness, `harness.yaml` or managed credential provider is created
 
+### Requirement: The generated application uses npm
+
+The generated application SHALL install dependencies with npm. Its `package.json`
+SHALL approve only esbuild's install script and explicitly deny the optional
+`fsevents` script; other dependency install scripts SHALL remain blocked.
+Redeployment SHALL remove an obsolete spinloop-generated pnpm workspace file
+without deleting hand-written files.
+
+#### Scenario: An npm scaffold is regenerated
+- **WHEN** a legacy generated scaffold is redeployed
+- **THEN** its npm metadata and entrypoint are refreshed and only spinloop-owned obsolete configuration is removed
+
 ### Requirement: Deployment preflights the local package manager
 
-`spinloop runtime deploy` SHALL verify that pnpm 10.26 or newer is available on
-`PATH` before STS, workspace, secret, or runtime provisioning. A missing or
-unsupported pnpm SHALL fail with installation and `PATH` guidance without
-creating resources.
+`spinloop runtime deploy` SHALL verify that npm, included with Node.js 22, is
+available and runnable on `PATH` before STS, workspace, secret, or runtime
+provisioning. A missing or unusable npm SHALL fail with installation and `PATH`
+guidance without creating resources.
 
-#### Scenario: Missing pnpm stops before provisioning
-- **WHEN** deployment starts without a supported pnpm on `PATH`
+#### Scenario: Missing npm stops before provisioning
+- **WHEN** deployment starts without a runnable npm on `PATH`
 - **THEN** it fails before AWS or runtime resource access and names the fix
 
 ### Requirement: Deployment metadata preserves the last good deployment
@@ -330,14 +342,14 @@ be obtained.
 
 ### Requirement: Deployment subprocesses do not inherit gateway credentials
 
-AgentCore and pnpm subprocesses SHALL receive an explicit environment that
+AgentCore and npm subprocesses SHALL receive an explicit environment that
 removes the resolved gateway token variable and copies of its value while
 preserving required AWS and Node settings. Status SHALL use a restricted
 fallback environment when gateway resolution fails rather than passing an
 unfiltered environment.
 
 #### Scenario: A token loaded from the fleet file is not inherited
-- **WHEN** deployment or status starts AgentCore or pnpm with a token loaded from `.env`
+- **WHEN** deployment or status starts AgentCore or npm with a token loaded from `.env`
 - **THEN** neither the token variable nor its value reaches the subprocess
 
 ### Requirement: Deployed runtime compatibility is preserved

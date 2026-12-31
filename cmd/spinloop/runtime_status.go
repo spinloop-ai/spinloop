@@ -434,7 +434,7 @@ func printRuntimeResources(report runtime.StatusReport) {
 
 // runtimeStatusFallbackEnv is used only when gateway resolution fails. A full
 // inherited environment could contain an unnamed gateway token, so retain just
-// the settings needed to locate Node, pnpm and the AWS credential chain.
+// the settings needed to locate Node, npm and the AWS credential chain.
 func runtimeStatusFallbackEnv(env []string) []string {
 	allowed := map[string]bool{
 		"PATH": true, "HOME": true, "USER": true, "LOGNAME": true, "SHELL": true,
@@ -442,7 +442,6 @@ func runtimeStatusFallbackEnv(env []string) []string {
 		"PATHEXT": true, "TEMP": true, "TMP": true, "TMPDIR": true,
 		"NODE_PATH": true, "NODE_EXTRA_CA_CERTS": true, "NODE_OPTIONS": true,
 		"NPM_CONFIG_PREFIX": true, "NPM_CONFIG_CACHE": true, "NPM_CONFIG_USERCONFIG": true, "NPM_CONFIG_GLOBALCONFIG": true,
-		"PNPM_HOME": true, "PNPM_CONFIG_CACHE": true, "PNPM_CONFIG_USERCONFIG": true, "PNPM_CONFIG_GLOBALCONFIG": true,
 		"HTTP_PROXY": true, "HTTPS_PROXY": true, "ALL_PROXY": true, "NO_PROXY": true,
 		"http_proxy": true, "https_proxy": true, "all_proxy": true, "no_proxy": true,
 		"AWS_ACCESS_KEY_ID": true, "AWS_SECRET_ACCESS_KEY": true, "AWS_SESSION_TOKEN": true,

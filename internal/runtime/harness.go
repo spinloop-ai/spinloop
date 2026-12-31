@@ -46,7 +46,6 @@ func WriteScaffold(project string, opts DeployOptions) error {
 		{path: filepath.Join(dir, "src", "main.ts"), asset: "src/main.ts", marker: "// spinloop-managed"},
 		{path: filepath.Join(dir, "package.json"), asset: "package.json", marker: `"x-spinloop-managed"`},
 		{path: filepath.Join(dir, "tsconfig.json"), asset: "tsconfig.json", marker: "// spinloop-managed"},
-		{path: filepath.Join(dir, "pnpm-workspace.yaml"), asset: "pnpm-workspace.yaml", marker: "# spinloop-managed"},
 		{path: filepath.Join(dir, ".gitignore"), asset: "gitignore", marker: "# spinloop-managed"},
 		{path: filepath.Join(dir, "README.md"), asset: "README.md", marker: "# spinloop-managed", allowExisting: true},
 	}
@@ -70,6 +69,11 @@ func WriteScaffold(project string, opts DeployOptions) error {
 		if err := writeGeneratedFile(file.path, file.body, file.marker, file.allowExisting); err != nil {
 			return err
 		}
+	}
+	// npm replaced the old pnpm workspace approval file. Remove it only when
+	// it is still spinloop-generated; a hand-written file is left untouched.
+	if err := removeGeneratedFile(filepath.Join(dir, "pnpm-workspace.yaml"), "# spinloop-managed"); err != nil {
+		return err
 	}
 	return nil
 }
@@ -97,6 +101,23 @@ func writeGeneratedFile(path, body, marker string, allowExisting ...bool) error 
 	}
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		return fmt.Errorf("writing %s: %v", path, err)
+	}
+	return nil
+}
+
+func removeGeneratedFile(path, marker string) error {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading the obsolete scaffold file %s: %v", path, err)
+	}
+	if !strings.Contains(string(data), marker) {
+		return nil
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("removing the obsolete generated file %s: %v", path, err)
 	}
 	return nil
 }

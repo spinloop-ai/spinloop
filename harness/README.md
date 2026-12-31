@@ -28,8 +28,9 @@ or copied into generated applications.
 
 ## Use
 
-Run `pnpm install`, then `agentcore build` and `agentcore deploy` from the
-containing AgentCore project. `pnpm` matches the repository's Node.js tooling.
-The generated `pnpm-workspace.yaml` approves only esbuild's install script,
-which `tsx` needs; other dependency build scripts remain blocked. The package
-pins pnpm 10.33.0; deployment requires pnpm 10.26 or newer on `PATH`.
+Run `npm install`, then `agentcore build` and `agentcore deploy` from the
+containing AgentCore project. Node.js 22 includes npm, so no additional package
+manager is required. Deployment checks that npm is available and runnable on
+`PATH` before provisioning. The generated package's `allowScripts` field approves
+only esbuild's install script, which `tsx` needs, and explicitly denies the
+optional `fsevents` script; other dependency install scripts remain blocked.

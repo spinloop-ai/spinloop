@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -259,6 +258,7 @@ func runRuntimeInit(projectName string, overwrite bool) error {
 
   1. Install Node.js 22 and the AgentCore CLI if needed:
        npm install -g @aws/agentcore
+     Node.js 22 includes npm; ensure its global bin directory is on PATH.
 
   2. Deploy the fleet gateway and name its Function URL in fleet.yaml:
        spinloop gateway deploy --fleet ./fleet.yaml
@@ -442,83 +442,59 @@ var runRuntimeCapture = func(project string, args []string, env []string) (strin
 	return out.String(), nil
 }
 
-// runRuntimePNPM installs the generated application's dependencies. It is a
+// runRuntimeNPM installs the generated application's dependencies. It is a
 // separate seam so deploy tests remain hermetic and no credentials can ride in
 // an AgentCore CLI argument.
-var runRuntimePNPM = func(dir string, args []string, env []string) error {
+var runRuntimeNPM = func(dir string, args []string, env []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "pnpm", args...)
+	cmd := exec.CommandContext(ctx, "npm", args...)
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("pnpm %s failed in %s: %v", args[0], dir, err)
+		return fmt.Errorf("npm %s failed in %s: %v", args[0], dir, err)
 	}
 	return nil
 }
 
-// checkRuntimePackageManager verifies the local pnpm prerequisite before any
-// AWS or runtime provisioning. The scaffold pins pnpm 10.33.0; allowBuilds
-// requires pnpm 10.26 or newer.
+// checkRuntimePackageManager verifies that npm, included with Node.js, is
+// available and runnable before any AWS or runtime provisioning. The neutral
+// probe directory keeps an ancestor project's configuration out of the check.
 var checkRuntimePackageManager = func(env []string) error {
 	if env == nil {
-		return fmt.Errorf("a sanitized environment is required for the pnpm probe")
+		return fmt.Errorf("a sanitized environment is required for the npm probe")
 	}
-	path, err := exec.LookPath("pnpm")
+	path, err := exec.LookPath("npm")
 	if err != nil {
-		return fmt.Errorf("pnpm not found on PATH — install pnpm 10.26 or newer (the scaffold pins 10.33.0) and ensure its global bin directory is on PATH")
+		return fmt.Errorf("npm not found on PATH — install Node.js 22 (which includes npm) and ensure npm is on PATH")
 	}
-	probeDir, err := os.MkdirTemp("", "spinloop-pnpm-preflight-")
+	probeDir, err := os.MkdirTemp("", "spinloop-npm-preflight-")
 	if err != nil {
-		return fmt.Errorf("creating a neutral pnpm probe directory: %v", err)
+		return fmt.Errorf("creating a neutral npm probe directory: %v", err)
 	}
 	defer os.RemoveAll(probeDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	// pnpm 10 uses manage-package-manager-versions; newer pnpm also uses
-	// pm-on-fail. Corepack shims can honour a project spec before pnpm starts.
-	// Override all of them, ignore ancestor workspace configuration, and disable
-	// strict version checks so an ancestor project cannot select another version
-	// or be modified by the probe.
-	probeEnv := make([]string, 0, len(env)+6)
+	probeEnv := make([]string, 0, len(env)+1)
 	for _, entry := range env {
 		name, _, ok := strings.Cut(entry, "=")
-		if ok && (strings.EqualFold(name, "npm_config_manage_package_manager_versions") ||
-			strings.EqualFold(name, "pnpm_config_manage_package_manager_versions") ||
-			strings.EqualFold(name, "pnpm_config_pm_on_fail") ||
-			strings.EqualFold(name, "COREPACK_ENABLE_PROJECT_SPEC") ||
-			strings.EqualFold(name, "COREPACK_ENABLE_AUTO_PIN") ||
-			strings.EqualFold(name, "COREPACK_ENABLE_STRICT")) {
+		if ok && strings.EqualFold(name, "npm_config_manage_package_manager_versions") {
 			continue
 		}
 		probeEnv = append(probeEnv, entry)
 	}
-	probeEnv = append(probeEnv,
-		"npm_config_manage_package_manager_versions=false",
-		"pnpm_config_manage_package_manager_versions=false",
-		"pnpm_config_pm_on_fail=ignore",
-		"COREPACK_ENABLE_PROJECT_SPEC=0",
-		"COREPACK_ENABLE_AUTO_PIN=0",
-		"COREPACK_ENABLE_STRICT=0",
-	)
-	cmd := exec.CommandContext(ctx, path, "--ignore-workspace", "--version")
+	probeEnv = append(probeEnv, "npm_config_manage_package_manager_versions=false")
+	cmd := exec.CommandContext(ctx, path, "--version")
 	cmd.Dir = probeDir
 	cmd.Env = probeEnv
 	out, err := cmd.Output()
 	if err != nil {
-		return fmt.Errorf("checking pnpm version: %v", err)
+		return fmt.Errorf("checking npm version: %v", err)
 	}
-	version := strings.TrimPrefix(strings.TrimSpace(string(out)), "v")
-	parts := strings.Split(version, ".")
-	if len(parts) < 2 {
-		return fmt.Errorf("pnpm version %q is unreadable — install pnpm 10.26 or newer", version)
-	}
-	major, majorErr := strconv.Atoi(parts[0])
-	minor, minorErr := strconv.Atoi(parts[1])
-	if majorErr != nil || minorErr != nil || major < 10 || major == 10 && minor < 26 {
-		return fmt.Errorf("pnpm %s found; runtime deploy requires pnpm 10.26 or newer (the scaffold pins 10.33.0)", version)
+	if strings.TrimSpace(string(out)) == "" {
+		return fmt.Errorf("npm version is unreadable — install Node.js 22 (which includes npm)")
 	}
 	return nil
 }
@@ -1156,7 +1132,7 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 		return err
 	}
 	appDir := filepath.Join(opts.Project, "app", opts.Name)
-	if err := runRuntimePNPM(appDir, []string{"install"}, env); err != nil {
+	if err := runRuntimeNPM(appDir, []string{"install", "--no-audit", "--no-fund"}, env); err != nil {
 		return err
 	}
 	if err := runRuntimeStep(opts.Project, []string{"build", "--region", opts.Region}, nil, env); err != nil {

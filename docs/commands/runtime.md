@@ -30,6 +30,11 @@ token. The token is read from the environment (then the `.env` beside the fleet
 file), stored only in AWS Secrets Manager, and never passed to the AgentCore CLI
 as an argument or written into the scaffold.
 
+Install Node.js 22 and the AgentCore CLI with `npm install -g @aws/agentcore`
+before running `spinloop runtime init <project-name>`. Node.js 22 includes npm;
+ensure its global bin directory is on `PATH`. Deployment checks that npm is
+available and runnable before provisioning.
+
 The custom runtime requires an S3 workspace. Set `workspace.store: s3` and
 `workspace.bucket`; a local workspace is refused before provisioning. Deployment
 checks the bucket before creating the secret, runtime, or other resources. A
@@ -80,10 +85,10 @@ factory's other backends; the custom runtime carries its own remote configuratio
    configuration fails before resources are changed. The selected region is
    passed to `add runtime` and `build`; the selected target and region are passed
    to `deploy` and `status` (and to `add runtime` only where the CLI supports
-   `--target`). Workspace operations use the selected region. Recorded deployment
-   identity is validated, and the AWS caller account is verified with a bounded
-   STS call before any bucket or secret mutation; subsequent AWS calls also carry
-   explicit deadlines.
+   `--target`). Workspace operations use the selected region. The npm availability
+   probe runs before STS or any resource access. Recorded deployment identity is
+   validated, and the AWS caller account is verified with a bounded STS call before
+   any bucket or secret mutation; subsequent AWS calls also carry explicit deadlines.
 2. Validates or explicitly creates the workspace bucket in the selected region.
 3. Creates or updates the deterministic Secrets Manager secrets
    `spinloop/runtime/<runtime>/gateway` and
@@ -103,7 +108,7 @@ factory's other backends; the custom runtime carries its own remote configuratio
    On redeploy it reconciles the existing runtime entry while preserving unrelated
    resources and environment entries.
 5. Writes the spinloop-managed application under `app/<runtime>/`, installs its
-   dependencies with pnpm and the gateway credential removed from the subprocess
+   dependencies with npm and the gateway credential removed from the subprocess
    environment, and runs `agentcore build --region <region>` and
    `agentcore deploy --target <target> --region <region>`.
 6. Reads `agentcore status --target <target> --region <region> --json`, validates

@@ -33,132 +33,76 @@ func TestRuntimeDeployRejectsInvalidDestinationBeforeAWSOrProvisioning(t *testin
 	}
 }
 
-func TestRuntimeDeployMissingPnpmStopsBeforeAWS(t *testing.T) {
+func TestRuntimeDeployMissingNPMStopsBeforeAWS(t *testing.T) {
 	calls := stubRuntimeSeams(t)
 	project := runtimeProject(t)
 	fleetPath := runtimeFleet(t)
 	t.Chdir(t.TempDir())
 	writeRuntimeFactory(t, project, "")
-	checkRuntimePackageManager = func([]string) error { return errors.New("pnpm not found on PATH") }
+	checkRuntimePackageManager = func([]string) error { return errors.New("npm not found on PATH") }
 	runtimeCallerAccountFn = func(context.Context, string) (string, error) {
-		t.Fatal("STS was called with a missing pnpm prerequisite")
+		t.Fatal("STS was called with a missing npm prerequisite")
 		return "", nil
 	}
 	err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath})
-	if err == nil || !strings.Contains(err.Error(), "pnpm not found") {
-		t.Fatalf("missing pnpm error = %v", err)
+	if err == nil || !strings.Contains(err.Error(), "npm not found") {
+		t.Fatalf("missing npm error = %v", err)
 	}
 	if len(*calls) != 0 {
-		t.Fatalf("AWS/secret/runtime calls occurred with missing pnpm: %+v", *calls)
+		t.Fatalf("AWS/secret/runtime calls occurred with missing npm: %+v", *calls)
 	}
 }
 
-func TestCheckRuntimePackageManagerRejectsMissingOrUnsupportedPnpm(t *testing.T) {
+func TestCheckRuntimePackageManagerRejectsMissingOrUnusableNPM(t *testing.T) {
 	t.Run("missing", func(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
-		if err := checkRuntimePackageManager([]string{"PATH=" + os.Getenv("PATH")}); err == nil || !strings.Contains(err.Error(), "pnpm not found") {
-			t.Fatalf("missing pnpm error = %v", err)
+		if err := checkRuntimePackageManager([]string{"PATH=" + os.Getenv("PATH")}); err == nil || !strings.Contains(err.Error(), "npm not found") {
+			t.Fatalf("missing npm error = %v", err)
 		}
 	})
-	t.Run("unsupported", func(t *testing.T) {
+	t.Run("unusable", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "pnpm"), []byte("#!/bin/sh\necho 10.25.0\n"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "npm"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", dir)
-		if err := checkRuntimePackageManager([]string{"PATH=" + os.Getenv("PATH")}); err == nil || !strings.Contains(err.Error(), "requires pnpm 10.26") {
-			t.Fatalf("unsupported pnpm error = %v", err)
+		if err := checkRuntimePackageManager([]string{"PATH=" + dir}); err == nil || !strings.Contains(err.Error(), "checking npm version") {
+			t.Fatalf("unusable npm error = %v", err)
+		}
+	})
+	t.Run("empty version", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "npm"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir)
+		if err := checkRuntimePackageManager([]string{"PATH=" + dir}); err == nil || !strings.Contains(err.Error(), "npm version is unreadable") {
+			t.Fatalf("empty npm version error = %v", err)
 		}
 	})
 }
 
-func TestCheckRuntimePackageManagerIgnoresCallerPackageManagerPin(t *testing.T) {
+func TestCheckRuntimePackageManagerUsesNeutralDirectory(t *testing.T) {
 	caller := t.TempDir()
-	if err := os.WriteFile(filepath.Join(caller, "package.json"), []byte(`{"packageManager":"pnpm@10.25.0"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(caller)
-	bin := t.TempDir()
-	script := "#!/bin/sh\nif [ -f package.json ]; then\n  echo 10.25.0\nelse\n  echo 10.33.0\nfi\n"
-	if err := os.WriteFile(filepath.Join(bin, "pnpm"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin)
-	if err := checkRuntimePackageManager([]string{"PATH=" + bin}); err != nil {
-		t.Fatalf("caller packageManager pin affected the neutral probe: %v", err)
-	}
-}
-
-func TestCheckRuntimePackageManagerIgnoresAncestorPinThroughTMPDIR(t *testing.T) {
-	caller := t.TempDir()
-	if err := os.WriteFile(filepath.Join(caller, "package.json"), []byte(`{"packageManager":"pnpm@10.25.0"}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(caller, "package.json"), []byte(`{"packageManager":"npm@0.0.0"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(caller)
 	t.Setenv("TMPDIR", caller)
 	bin := t.TempDir()
 	script := `#!/bin/sh
-if [ -f "$TMPDIR/package.json" ]; then
-  if [ "$COREPACK_ENABLE_PROJECT_SPEC" != "0" ] || [ "$COREPACK_ENABLE_AUTO_PIN" != "0" ] || [ "$npm_config_manage_package_manager_versions" != "false" ] || [ "$pnpm_config_pm_on_fail" != "ignore" ]; then
-    echo 10.25.0
-  else
-    echo 10.33.0
-  fi
-else
-  echo 10.33.0
+if [ -f package.json ] || [ "$npm_config_manage_package_manager_versions" != "false" ] || [ -n "$NPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS" ]; then
+  exit 1
 fi
+echo 11.0.0
 `
-	if err := os.WriteFile(filepath.Join(bin, "pnpm"), []byte(script), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	env := []string{"PATH=" + bin, "TMPDIR=" + caller, "npm_config_manage_package_manager_versions=true", "pnpm_config_pm_on_fail=download", "COREPACK_ENABLE_PROJECT_SPEC=1", "COREPACK_ENABLE_AUTO_PIN=1"}
+	env := []string{"PATH=" + bin, "TMPDIR=" + caller, "npm_config_manage_package_manager_versions=true", "NPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS=true"}
 	if err := checkRuntimePackageManager(env); err != nil {
-		t.Fatalf("ancestor packageManager pin affected the probe: %v", err)
-	}
-}
-
-func TestCheckRuntimePackageManagerIgnoresAncestorWorkspaceStrictness(t *testing.T) {
-	for _, config := range []string{"pnpm-workspace.yaml", ".npmrc"} {
-		t.Run(config, func(t *testing.T) {
-			caller := t.TempDir()
-			if err := os.WriteFile(filepath.Join(caller, "package.json"), []byte(`{"packageManager":"pnpm@10.25.0"}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			body := "managePackageManagerVersions: true\npackageManagerStrictVersion: true\n"
-			if config == ".npmrc" {
-				body = "package-manager-strict-version=true\n"
-			}
-			if err := os.WriteFile(filepath.Join(caller, config), []byte(body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			t.Chdir(caller)
-			t.Setenv("TMPDIR", caller)
-			bin := t.TempDir()
-			script := `#!/bin/sh
-ignore_workspace=false
-for arg in "$@"; do
-  if [ "$arg" = "--ignore-workspace" ]; then ignore_workspace=true; fi
-done
-if [ -f "$TMPDIR/pnpm-workspace.yaml" ] || [ -f "$TMPDIR/.npmrc" ]; then
-  if [ "$ignore_workspace" != true ] || [ "$COREPACK_ENABLE_STRICT" != "0" ]; then
-    echo 10.25.0
-  else
-    echo 10.33.0
-  fi
-else
-  echo 10.33.0
-fi
-`
-			if err := os.WriteFile(filepath.Join(bin, "pnpm"), []byte(script), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", bin)
-			env := []string{"PATH=" + bin, "TMPDIR=" + caller, "COREPACK_ENABLE_STRICT=1"}
-			if err := checkRuntimePackageManager(env); err != nil {
-				t.Fatalf("ancestor %s affected the probe: %v", config, err)
-			}
-		})
+		t.Fatalf("caller configuration affected the neutral probe: %v", err)
 	}
 }
 

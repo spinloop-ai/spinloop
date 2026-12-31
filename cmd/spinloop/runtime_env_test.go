@@ -91,7 +91,7 @@ func installRuntimeSubprocessHelper(t *testing.T) {
 	dir := t.TempDir()
 	quoted := "'" + strings.ReplaceAll(executable, "'", "'\"'\"'") + "'"
 	script := "#!/bin/sh\nexec " + quoted + " -test.run=^TestRuntimeSubprocessHelperProcess$ -- \"$@\"\n"
-	for _, name := range []string{"agentcore", "pnpm"} {
+	for _, name := range []string{"agentcore", "npm"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -169,7 +169,7 @@ func assertRuntimeSubprocessEnvironment(t *testing.T, report runtimeSubprocessHe
 
 func TestRuntimeSubprocessEnvironmentIsolation(t *testing.T) {
 	for _, tokenEnv := range []string{"CUSTOM_GATEWAY_TOKEN", fleet.DefaultGatewayTokenEnv} {
-		for _, operation := range []string{"step", "capture", "pnpm", "preflight"} {
+		for _, operation := range []string{"step", "capture", "npm", "preflight"} {
 			tokenEnv, operation := tokenEnv, operation
 			t.Run(tokenEnv+"/"+operation, func(t *testing.T) {
 				installRuntimeSubprocessHelper(t)
@@ -193,9 +193,9 @@ func TestRuntimeSubprocessEnvironmentIsolation(t *testing.T) {
 					if _, err := runRuntimeCapture(project, []string{"status", "--json"}, env); err != nil {
 						t.Fatalf("runRuntimeCapture: %v", err)
 					}
-				case "pnpm":
-					if err := runRuntimePNPM(project, []string{"install"}, env); err != nil {
-						t.Fatalf("runRuntimePNPM: %v", err)
+				case "npm":
+					if err := runRuntimeNPM(project, []string{"install"}, env); err != nil {
+						t.Fatalf("runRuntimeNPM: %v", err)
 					}
 				case "preflight":
 					if err := checkRuntimePackageManager(env); err != nil {

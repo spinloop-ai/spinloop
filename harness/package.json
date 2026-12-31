@@ -5,11 +5,14 @@
   "private": true,
   "type": "module",
   "main": "main.ts",
-  "packageManager": "pnpm@10.33.0",
   "engines": {
     "node": "22.x"
   },
   "x-spinloop-managed": "spinloop runtime deploy",
+  "allowScripts": {
+    "esbuild": true,
+    "fsevents": false
+  },
   "scripts": {
     "build": "tsc --noEmit",
     "dev": "tsx watch main.ts",

@@ -26,12 +26,12 @@ type recordedCall struct {
 func stubRuntimeSeams(t *testing.T) *[]recordedCall {
 	t.Helper()
 	var calls []recordedCall
-	origStep, origCapture, origPNPM := runRuntimeStep, runRuntimeCapture, runRuntimePNPM
+	origStep, origCapture, origNPM := runRuntimeStep, runRuntimeCapture, runRuntimeNPM
 	origBucket, origSecret, origFactorySecret := ensureWorkspaceBucket, ensureGatewaySecret, ensureFactoryAPISecret
 	origCallerAccount := runtimeCallerAccountFn
 	origPackageManager := checkRuntimePackageManager
 	t.Cleanup(func() {
-		runRuntimeStep, runRuntimeCapture, runRuntimePNPM = origStep, origCapture, origPNPM
+		runRuntimeStep, runRuntimeCapture, runRuntimeNPM = origStep, origCapture, origNPM
 		ensureWorkspaceBucket, ensureGatewaySecret, ensureFactoryAPISecret = origBucket, origSecret, origFactorySecret
 		runtimeCallerAccountFn = origCallerAccount
 		checkRuntimePackageManager = origPackageManager
@@ -102,8 +102,8 @@ func stubRuntimeSeams(t *testing.T) *[]recordedCall {
 		}
 		return fmt.Sprintf(`{"projectName":"p","target":"default","region":"us-east-1","resources":[{"resourceType":"runtime","name":%q,"deploymentState":"deployed","arn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/%s-abc"}]}`, name, name), nil
 	}
-	runRuntimePNPM = func(dir string, args []string, env []string) error {
-		calls = append(calls, recordedCall{Args: append([]string{"pnpm"}, args...), Dir: dir, Env: append([]string(nil), env...)})
+	runRuntimeNPM = func(dir string, args []string, env []string) error {
+		calls = append(calls, recordedCall{Args: append([]string{"npm"}, args...), Dir: dir, Env: append([]string(nil), env...)})
 		return nil
 	}
 	ensureWorkspaceBucket = func(bucket, _ string, create bool, region string) error {
@@ -205,7 +205,7 @@ func TestRuntimeDeploy_CustomHappyPath(t *testing.T) {
 			t.Errorf("AWS_REGION was not preserved for %v", call.Args)
 		}
 	}
-	for _, want := range []string{"add runtime", "--language typescript", "--platform-version V2", "pnpm install", "build", "deploy"} {
+	for _, want := range []string{"add runtime", "--language typescript", "--platform-version V2", "npm install", "build", "deploy"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("deploy calls missing %q:\n%s", want, joined)
 		}
@@ -410,7 +410,7 @@ func TestRuntimeDeploy_PrefixOnlyDestinationChangeIsRefused(t *testing.T) {
 		t.Fatalf("prefix-only destination change error = %v", err)
 	}
 	for _, call := range *calls {
-		if len(call.Args) > 0 && (call.Args[0] == "workspace-bucket" || call.Args[0] == "gateway-secret" || call.Args[0] == "add" || call.Args[0] == "pnpm") {
+		if len(call.Args) > 0 && (call.Args[0] == "workspace-bucket" || call.Args[0] == "gateway-secret" || call.Args[0] == "add" || call.Args[0] == "npm") {
 			t.Fatalf("provisioning occurred after prefix-only refusal: %+v", call.Args)
 		}
 	}
@@ -430,7 +430,7 @@ func TestRuntimeDeploy_WorkspaceFailurePrecedesProvisioning(t *testing.T) {
 		t.Fatalf("workspace refusal = %v", err)
 	}
 	for _, call := range *calls {
-		if call.Args[0] == "gateway-secret" || call.Args[0] == "add" || call.Args[0] == "pnpm" {
+		if call.Args[0] == "gateway-secret" || call.Args[0] == "add" || call.Args[0] == "npm" {
 			t.Errorf("provisioning happened after workspace refusal: %v", call.Args)
 		}
 	}
