@@ -90,6 +90,7 @@ nav:
       - spinloop factory: commands/factory.md
       - spinloop runtime: commands/runtime.md
       - spinloop work: commands/work.md
+      - spinloop workflow: commands/workflow.md
       - spinloop completion: commands/completion.md
     - Environment variables: env-vars.md
     - The HTTP control API: http-api.md

@@ -542,7 +542,7 @@ func (s *MemoryAttemptStore) BeginAttempt(_ context.Context, req AttemptRequest)
 	if launch.ID == "" {
 		launch = req.Item
 	}
-	if launch.ID != req.Item.ID || launch.Workflow != req.Item.Workflow {
+	if launch.ID != req.Item.ID || launch.Workflow != req.Item.Workflow && !(req.Item.Workflow == "" && launch.Workflow != "") {
 		return Attempt{}, &errInvalid{msg: "the launch identity does not match the authored item"}
 	}
 	if req.SessionID != "" {

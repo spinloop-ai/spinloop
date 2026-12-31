@@ -13,12 +13,12 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// ValidateItem is the item's fields through the validation the work list
-// API's add path applies: the instructions present — an added item carries
-// its instructions, a workflow item entering through the API is refused —
-// the working directory present, and the tags that are well-formed
-// key=value pairs, no key named twice. The model is resolved at intake,
-// where the run's default can stand in.
+// ValidateItem is the strict item validation for callers without a factory
+// workflow default: instructions are present, the working directory is
+// present, and tags are well-formed key=value pairs with no key named twice.
+// The work list's add path applies the same fields with its configured
+// workflow.default, which can stand in for missing instructions. The model
+// is resolved at intake, where the run's default can stand in.
 func ValidateItem(item Item) error {
 	if item.Instructions == "" {
 		return fmt.Errorf("item %q has no instructions", item.ID)

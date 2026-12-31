@@ -525,13 +525,13 @@ func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep,
 	if err := CheckFactoryEnvCollision(hc.Env); err != nil {
 		return fargateLaunchSpec{}, err
 	}
-	item := intent.Item.item()
+	item := intent.workflowItemWithDefault(hc.DefaultWorkflow())
 	workflowStep := ""
 	if item.Workflow != "" {
 		// Resolve every workflow intent from the staged definitions, including
 		// intents that already carry Launch. A stale or hand-edited launch must
 		// not bypass the next-step and step-input checks.
-		ds := NewDynamoDurableState(nil, intent.Namespace, nil, DurableStateOptions{Workflows: workflows})
+		ds := NewDynamoDurableState(nil, intent.Namespace, nil, DurableStateOptions{Workflows: workflows, DefaultWorkflow: hc.DefaultWorkflow()})
 		launchItem, stepName, index, _, err := ds.durableWorkflowLaunch(item, intent.State)
 		if err != nil {
 			return fargateLaunchSpec{}, err
@@ -807,7 +807,7 @@ func runHostedFargateIntent(ctx context.Context, intent DispatchIntent) error {
 		return fmt.Errorf("registering the fargate task for item %q: invalid ECS task ARN %q", intent.ItemID, taskARN)
 	}
 	intent.TaskARN = taskARN
-	run, err := beginHostedFargateRun(ctx, tx, tbl, hc.State.Namespace, intent, spec, workflows)
+	run, err := beginHostedFargateRunWithDefault(ctx, tx, tbl, hc.State.Namespace, intent, spec, workflows, hc.DefaultWorkflow())
 	if err != nil {
 		if fenced, fenceErr := hostedRemovalFenceExists(ctx, tbl, hc.State.Namespace, intent.ItemID); fenceErr != nil {
 			return errors.Join(err, fenceErr)
@@ -1018,6 +1018,7 @@ type hostedFargateRun struct {
 	stepIndex int
 	startedAt string
 	workflows map[string][]WorkflowStep
+	workflow  string
 
 	// attemptRecord is non-nil only for a custom asynchronous runtime attempt.
 	// Hosted Fargate runs leave it nil and retain their original transaction.
@@ -1039,14 +1040,22 @@ type hostedFargateRun struct {
 // returns one intent. The caller commits that intent with the state transition
 // that makes it eligible, so a failed transition cannot strand a dispatch.
 func hostedNextDispatch(ns string, item Item, state *ItemState, workflows map[string][]WorkflowStep) (*DispatchIntent, error) {
-	ds := NewDynamoDurableState(nil, ns, nil, DurableStateOptions{Workflows: workflows})
+	return hostedNextDispatchForWorkflow(ns, item, state, workflows, item.Workflow)
+}
+
+// hostedNextDispatchForWorkflow builds the next intent from an authored item
+// and its effective workflow. The authored workflow remains in Item; the
+// effective one is carried by the step Launch.
+func hostedNextDispatchForWorkflow(ns string, item Item, state *ItemState, workflows map[string][]WorkflowStep, defaultWorkflow string) (*DispatchIntent, error) {
+	ds := NewDynamoDurableState(nil, ns, nil, DurableStateOptions{Workflows: workflows, DefaultWorkflow: defaultWorkflow})
 	ds.now = hostedFargateClock
 	ds.attemptID = hostedFargateAttemptID
+	effective := withWorkflowDefault(item, defaultWorkflow)
 	var launch *DispatchItem
 	var step string
 	var stepIndex *int
-	if item.Workflow != "" {
-		launchItem, stepName, index, _, err := ds.durableWorkflowLaunch(item, state)
+	if effective.Workflow != "" {
+		launchItem, stepName, index, _, err := ds.durableWorkflowLaunch(effective, state)
 		if err != nil {
 			return nil, err
 		}
@@ -1056,10 +1065,11 @@ func hostedNextDispatch(ns string, item Item, state *ItemState, workflows map[st
 		launch = &launchItem
 		step, stepIndex = stepName, &index
 	}
-	intent, err := ds.newIntent(item, OutboxOperationDispatch, "", state, launch)
+	intent, err := ds.newIntent(effective, OutboxOperationDispatch, "", state, launch)
 	if err != nil {
 		return nil, err
 	}
+	intent.Item.Workflow = item.Workflow
 	intent.Step, intent.StepIndex = step, stepIndex
 	return &intent, nil
 }
@@ -1100,6 +1110,10 @@ func validateHostedItemIntent(ctx context.Context, tbl dynamoTable, ns string, i
 }
 
 func beginHostedFargateRun(ctx context.Context, tx dynamoTransactor, tbl dynamoTable, ns string, intent DispatchIntent, spec fargateLaunchSpec, workflows map[string][]WorkflowStep) (*hostedFargateRun, error) {
+	return beginHostedFargateRunWithDefault(ctx, tx, tbl, ns, intent, spec, workflows, "")
+}
+
+func beginHostedFargateRunWithDefault(ctx context.Context, tx dynamoTransactor, tbl dynamoTable, ns string, intent DispatchIntent, spec fargateLaunchSpec, workflows map[string][]WorkflowStep, defaultWorkflow string) (*hostedFargateRun, error) {
 	hc := FactoryConfig{State: &StateConfig{Namespace: ns}}
 	if err := validateFargateIntentIdentity(hc, intent); err != nil {
 		return nil, err
@@ -1132,6 +1146,7 @@ func beginHostedFargateRun(ctx context.Context, tx dynamoTransactor, tbl dynamoT
 	if err := validateHostedItemIntent(ctx, tbl, ns, intent); err != nil {
 		return nil, err
 	}
+	workflowItem := intent.workflowItemWithDefault(defaultWorkflow)
 	now := hostedFargateClock().UTC().Format(time.RFC3339Nano)
 	st := ItemState{}
 	if hasState {
@@ -1139,7 +1154,7 @@ func beginHostedFargateRun(ctx context.Context, tx dynamoTransactor, tbl dynamoT
 			return nil, fmt.Errorf("reading the item record for %q: %v", intent.ItemID, err)
 		}
 	}
-	run := &hostedFargateRun{intent: intent, spec: spec, state: st, stateRow: stateRow, hasState: hasState, stepIndex: -1, startedAt: now, workflows: workflows}
+	run := &hostedFargateRun{intent: intent, spec: spec, state: st, stateRow: stateRow, hasState: hasState, stepIndex: -1, startedAt: now, workflows: workflows, workflow: workflowItem.Workflow}
 	currentAttempt := attrStr(stateRow, "attemptId")
 	if hasState {
 		switch {
@@ -1152,7 +1167,7 @@ func beginHostedFargateRun(ctx context.Context, tx dynamoTransactor, tbl dynamoT
 			// running/claiming previous attempt is still an interruption or a
 			// competing execution and must not be bypassed.
 			handoff := false
-			if intent.Item.Workflow != "" && currentAttempt != "" {
+			if workflowItem.Workflow != "" && currentAttempt != "" {
 				previousRow, previousFound, getErr := tbl.get(ctx, ns, dynamoRowOutbox+currentAttempt)
 				if getErr != nil {
 					return nil, &hostedFargateTableError{err: getErr}
@@ -1174,16 +1189,16 @@ func beginHostedFargateRun(ctx context.Context, tx dynamoTransactor, tbl dynamoT
 			return nil, errHostedFargateSuperseded
 		}
 	}
-	if intent.Item.Workflow != "" {
-		defs, ok := workflows[intent.Item.Workflow]
+	if workflowItem.Workflow != "" {
+		defs, ok := workflows[workflowItem.Workflow]
 		if !ok {
-			return nil, &errInvalid{msg: fmt.Sprintf("item %q names the workflow %q, which is not staged", intent.ItemID, intent.Item.Workflow)}
+			return nil, &errInvalid{msg: fmt.Sprintf("item %q names the workflow %q, which is not staged", intent.ItemID, workflowItem.Workflow)}
 		}
 		if len(st.Steps) == 0 && st.State != StateRunning {
 			st.Steps = initSteps(defs)
 		}
 		ds := NewDynamoDurableState(nil, ns, nil, DurableStateOptions{Workflows: workflows})
-		launchItem, stepName, index, _, err := ds.durableWorkflowLaunch(intent.Item.item(), statePointer(st, hasState))
+		launchItem, stepName, index, _, err := ds.durableWorkflowLaunch(workflowItem, statePointer(st, hasState))
 		if err != nil {
 			return nil, err
 		}
@@ -1365,7 +1380,7 @@ func finishHostedFargateRun(ctx context.Context, tx dynamoTransactor, run *hoste
 		st.WorkspaceLocation = run.workspaceLocation
 		st.WorkspacePointer = true
 	}
-	if run.intent.Item.Workflow != "" {
+	if run.workflow != "" {
 		if run.stepIndex < 0 || run.stepIndex >= len(st.Steps) {
 			return fmt.Errorf("the workflow step record for %q is invalid", run.intent.ItemID)
 		}
@@ -1420,13 +1435,13 @@ func finishHostedFargateRun(ctx context.Context, tx dynamoTransactor, run *hoste
 		// commit between that read and this write.
 		writes = append(writes, durableAbortAbsentGuard(run.intent.ItemID))
 	}
-	if runErr == nil && run.intent.Item.Workflow != "" && run.attemptRecord == nil {
+	if runErr == nil && run.workflow != "" && run.attemptRecord == nil {
 		// A custom asynchronous attempt is completed by the factory API and
 		// resumed by WorkList. It must not pre-create a pending next-step
 		// intent that has no attempt record or invocation credential; WorkList
 		// admits that step through BeginAttempt on its next pass. Hosted
 		// Fargate retains its original supervisor-driven chain.
-		next, err := hostedNextDispatch(run.intent.Namespace, run.intent.Item.item(), statePointer(st, true), run.workflows)
+		next, err := hostedNextDispatchForWorkflow(run.intent.Namespace, run.intent.Item.item(), statePointer(st, true), run.workflows, run.workflow)
 		if err != nil {
 			return err
 		}
@@ -1612,7 +1627,11 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 	}
 	var currentState *ItemState
 	currentAttempt := ""
-	missingWorkflowState := !hasState && intent.Item.Workflow != ""
+	// The target attempt, not a newly added default, determines what an
+	// abort is stopping. A workflow record is the fallback for older intents
+	// that predate carrying an inherited workflow in Launch.
+	workflow := target.workflowOrDefault("")
+	missingWorkflowState := !hasState && workflow != ""
 	if hasState {
 		var st ItemState
 		if err := json.Unmarshal([]byte(attrStr(stateRow, "doc")), &st); err != nil {
@@ -1626,8 +1645,11 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 			return validationError(&errConflict{msg: fmt.Sprintf("item %q now belongs to attempt %s, not abort target %s", intent.ItemID, currentAttempt, target.AttemptID)})
 		}
 		currentState = &st
+		if workflow == "" && len(st.Steps) > 0 {
+			workflow = hc.DefaultWorkflow()
+		}
 	}
-	ds := NewDynamoDurableState(tbl, hc.State.Namespace, nil, DurableStateOptions{Workflows: workflows})
+	ds := NewDynamoDurableState(tbl, hc.State.Namespace, nil, DurableStateOptions{Workflows: workflows, DefaultWorkflow: hc.DefaultWorkflow()})
 	live, err := ds.liveDispatchIntents(ctx, intent.ItemID)
 	if err != nil {
 		return err
@@ -1699,7 +1721,7 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 	// replacement; it is fenced below without computing or writing one.
 	var next *DispatchIntent
 	if !missingWorkflowState {
-		next, err = hostedNextDispatch(hc.State.Namespace, intent.Item.item(), currentState, workflows)
+		next, err = hostedNextDispatchForWorkflow(hc.State.Namespace, intent.Item.item(), currentState, workflows, workflow)
 		if err != nil {
 			if hostedFargateStaleError(err) {
 				return validationError(err)
@@ -1980,7 +2002,7 @@ func loadHostedSupervisorConfig() (FactoryConfig, map[string][]WorkflowStep, err
 	if err := CheckFactoryEnvCollision(hc.Env); err != nil {
 		return FactoryConfig{}, nil, fmt.Errorf("validating staged factory environment: %v", err)
 	}
-	items, err := LoadItems(itemsPath)
+	items, err := LoadItemsWithWorkflowDefault(itemsPath, hc.DefaultWorkflow())
 	if err != nil {
 		return FactoryConfig{}, nil, fmt.Errorf("reading staged factory items: %v", err)
 	}
@@ -1990,6 +2012,10 @@ func loadHostedSupervisorConfig() (FactoryConfig, map[string][]WorkflowStep, err
 	workflows, err := LoadWorkflows(workflowsPath, filepath.Dir(configPath))
 	if err != nil {
 		return FactoryConfig{}, nil, err
+	}
+	workflows, _, err = ResolveWorkflowReferencesWithDefault(items, workflows, hc.DefaultWorkflow())
+	if err != nil {
+		return FactoryConfig{}, nil, fmt.Errorf("resolving staged factory workflows: %v", err)
 	}
 	if err := ValidateWorkflows(workflows); err != nil {
 		return FactoryConfig{}, nil, fmt.Errorf("validating staged factory workflows: %v", err)

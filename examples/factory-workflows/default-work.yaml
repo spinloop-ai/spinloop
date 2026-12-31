@@ -1,0 +1,6 @@
+# A default-only item: no instructions and no workflow of its own. With
+# default-factory.yaml, dispatch inherits design-build from workflows.yaml.
+# The authored item remains unchanged in this file and in the work-list API.
+
+- id: default-release-notes
+  dir: ./release-notes

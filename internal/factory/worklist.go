@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 )
 
 // flight is one in-flight item: the item, its child, and the done channel
@@ -67,7 +69,9 @@ type WorkList struct {
 	// held for the run: an item naming a workflow runs the steps these
 	// define, in their order. An edit to the definitions file takes effect
 	// on a restart. Nil where no workflows.yaml stands where the run looks.
-	workflows map[string][]WorkflowStep
+	workflows        map[string][]WorkflowStep
+	workflowResolver WorkflowResolver
+	defaultWorkflow  string
 
 	// baseDir is factory.yaml's own baseDir — see dispatchConfig's field of
 	// the same name. Remove's own cleanup needs it to resolve an item's
@@ -120,19 +124,29 @@ func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string
 	if err != nil {
 		return nil, err
 	}
+	defaultWorkflow := ""
+	if b, ok := backlog.(interface{ DefaultWorkflow() string }); ok {
+		defaultWorkflow = b.DefaultWorkflow()
+	}
+	workflows, workflowResolver, err := resolveWorkflowReferencesWithDefault(items, workflows, defaultWorkflow, nil)
+	if err != nil {
+		return nil, err
+	}
 	wl := &WorkList{
-		backlog:   backlog,
-		store:     store,
-		dispatch:  dispatch,
-		gateway:   gateway,
-		log:       log,
-		workflows: workflows,
-		items:     items,
-		written:   authoredModels(items),
-		records:   records,
-		inflight:  map[string]*flight{},
-		results:   make(chan result),
-		stopping:  map[string]*flight{},
+		backlog:          backlog,
+		store:            store,
+		dispatch:         dispatch,
+		gateway:          gateway,
+		log:              log,
+		workflows:        workflows,
+		workflowResolver: workflowResolver,
+		defaultWorkflow:  defaultWorkflow,
+		items:            items,
+		written:          authoredModels(items),
+		records:          records,
+		inflight:         map[string]*flight{},
+		results:          make(chan result),
+		stopping:         map[string]*flight{},
 	}
 	if provider, ok := store.(AttemptStoreProvider); ok && provider.AttemptStore() != nil {
 		wl.attempts = provider.AttemptStore()
@@ -153,6 +167,22 @@ func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string
 func (w *WorkList) WithBaseDir(dir string) *WorkList {
 	w.baseDir = dir
 	return w
+}
+
+// WithDefaultWorkflow sets factory.yaml's workflow.default and resolves its
+// definition without adding it to any authored item. An empty value restores
+// the no-default behaviour.
+func (w *WorkList) WithDefaultWorkflow(defaultWorkflow string) (*WorkList, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	resolved, resolver, err := resolveWorkflowReferencesWithDefault(nil, w.workflows, defaultWorkflow, w.workflowResolver)
+	if err != nil {
+		return nil, err
+	}
+	w.workflows = resolved
+	w.workflowResolver = resolver
+	w.defaultWorkflow = defaultWorkflow
+	return w, nil
 }
 
 // WithModelRules sets the run's model rules — factory.yaml's default and
@@ -672,7 +702,10 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 	}
 	w.pruneLocked()
 admissionItem:
-	for _, item := range sortedForAdmission(w.items) {
+	for _, authored := range sortedForAdmission(w.items) {
+		// The default belongs to this dispatch copy only. w.items remains
+		// authored, so file writes and API views never acquire it.
+		item := withWorkflowDefault(authored, w.defaultWorkflow)
 		if suppressed[item.ID] {
 			continue // the pass that took the marker up does not re-admit it
 		}
@@ -898,6 +931,15 @@ admissionItem:
 // record — or there is no step left to run. The caller holds the lock.
 func (w *WorkList) workflowStepForAdmission(item Item) (instructions string, tags []string, stepDef WorkflowStep, steps []StepState, idx int, ok bool) {
 	defs, defined := w.workflows[item.Workflow]
+	if !defined && isQualifiedWorkflow(item.Workflow) {
+		var err error
+		defs, err = w.resolveWorkflowForAdmission(item)
+		if err != nil {
+			w.failLocked(item, err.Error())
+			return "", nil, WorkflowStep{}, nil, -1, false
+		}
+		defined = true
+	}
 	if !defined {
 		// An unknown workflow fails the item alone, naming the item and
 		// the name: the run goes on with the rest of the backlog. The
@@ -948,6 +990,31 @@ func (w *WorkList) workflowStepForAdmission(item Item) (instructions string, tag
 		instructions = appendLead(stepDef.Instructions, item.Instructions)
 	}
 	return instructions, stepTags(stepDef, item), stepDef, steps, idx, true
+}
+
+// resolveWorkflowForAdmission resolves a qualified item added after startup
+// and adds its definition to the map held for this run.
+func (w *WorkList) resolveWorkflowForAdmission(item Item) ([]WorkflowStep, error) {
+	if w.workflowResolver == nil {
+		resolver, err := newWorkflowResolver()
+		if err != nil {
+			return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+		}
+		w.workflowResolver = resolver
+	}
+	ref, err := workflowrepo.ParseID(item.Workflow)
+	if err != nil {
+		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+	}
+	def, err := w.workflowResolver.Resolve(ref)
+	if err != nil {
+		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+	}
+	if w.workflows == nil {
+		w.workflows = map[string][]WorkflowStep{}
+	}
+	w.workflows[item.Workflow] = def.Steps
+	return def.Steps, nil
 }
 
 // appendLead is the first step's prompt: the step's own instructions with
@@ -1899,7 +1966,7 @@ func (w *WorkList) Log(id string) (string, bool, error) {
 	}
 	it, _ := w.itemByIDLocked(id)
 	w.mu.Unlock()
-	if it.Workflow != "" {
+	if withWorkflowDefault(it, w.defaultWorkflow).Workflow != "" {
 		w.mu.Lock()
 		text, ok, err := w.assembledLogLocked(id)
 		w.mu.Unlock()
@@ -1920,7 +1987,7 @@ func (w *WorkList) Add(item Item) error {
 	if f.ID == "" {
 		return &errInvalid{msg: "the item has no id"}
 	}
-	if err := checkItem(f); err != nil {
+	if err := checkItemWithWorkflowDefault(f, w.defaultWorkflow); err != nil {
 		return &errInvalid{msg: err.Error()}
 	}
 	for _, it := range w.items {
@@ -2282,7 +2349,7 @@ func (w *WorkList) reconcileAbortWithoutFlightLocked(id string) (bool, error) {
 		}
 	}
 	item, carries := w.itemByIDLocked(id)
-	if !carries || item.Workflow == "" {
+	if !carries || withWorkflowDefault(item, w.defaultWorkflow).Workflow == "" {
 		return false, nil
 	}
 	r, recorded := w.records[id]

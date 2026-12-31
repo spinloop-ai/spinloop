@@ -60,6 +60,10 @@ type Config struct {
 	// work list itself. Where the command passes its own, it applies the
 	// rules to it before handing it over.
 	ModelRules ModelRules
+	// DefaultWorkflow is factory.yaml's workflow.default, used when Run
+	// opens the work list itself. A command-supplied WorkList carries its
+	// own resolved default instead.
+	DefaultWorkflow string
 }
 
 // result is one finished child, reported by its wait.
@@ -88,13 +92,16 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	wl := cfg.WorkList
 	if wl == nil {
-		backlog := &fileBacklog{path: cfg.ItemsPath}
+		backlog := &fileBacklog{path: cfg.ItemsPath, defaultWorkflow: cfg.DefaultWorkflow}
 		store, err := OpenStore(cfg.ItemsPath)
 		if err != nil {
 			return err
 		}
 		wl, err = NewWorkList(backlog, store, cfg.Dispatcher, cfg.Gateway, cfg.Workflows, log)
 		if err != nil {
+			return err
+		}
+		if wl, err = wl.WithDefaultWorkflow(cfg.DefaultWorkflow); err != nil {
 			return err
 		}
 		if wl, err = wl.WithModelRules(cfg.ModelRules); err != nil {

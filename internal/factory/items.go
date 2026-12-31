@@ -63,13 +63,21 @@ type fileItem struct {
 	Priority *int `yaml:"priority"`
 }
 
-// LoadItems reads and validates the work items file at path.
+// LoadItems reads and validates the work items file at path without a
+// workflow default.
 func LoadItems(path string) ([]Item, error) {
+	return LoadItemsWithWorkflowDefault(path, "")
+}
+
+// LoadItemsWithWorkflowDefault reads and validates the work items file at
+// path, allowing an item with neither instructions nor a workflow only when
+// defaultWorkflow names one that dispatch can inherit.
+func LoadItemsWithWorkflowDefault(path, defaultWorkflow string) ([]Item, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	items, err := ParseItems(data)
+	items, err := parseItems(data, defaultWorkflow)
 	if err != nil {
 		return nil, fmt.Errorf("the work items file %s: %v", path, err)
 	}
@@ -83,6 +91,10 @@ func LoadItems(path string) ([]Item, error) {
 // the factory cannot parse is an error naming the fault, so the command
 // stops before it works an item.
 func ParseItems(data []byte) ([]Item, error) {
+	return parseItems(data, "")
+}
+
+func parseItems(data []byte, defaultWorkflow string) ([]Item, error) {
 	var file []fileItem
 	if err := yaml.Unmarshal(data, &file); err != nil {
 		return nil, fmt.Errorf("not a list of items: %v", err)
@@ -101,7 +113,7 @@ func ParseItems(data []byte) ([]Item, error) {
 			return nil, fmt.Errorf("duplicate id %q (items %d and %d)", f.ID, at+1, i+1)
 		}
 		seen[f.ID] = i
-		if err := checkItem(f); err != nil {
+		if err := checkItemWithWorkflowDefault(f, defaultWorkflow); err != nil {
 			return nil, err
 		}
 		priority := 0
@@ -129,7 +141,11 @@ func ParseItems(data []byte) ([]Item, error) {
 // workflow whose steps stand in for them — are what the item is worked on,
 // so an item carrying neither is refused.
 func checkItem(f fileItem) error {
-	if f.Instructions == "" && f.Workflow == "" {
+	return checkItemWithWorkflowDefault(f, "")
+}
+
+func checkItemWithWorkflowDefault(f fileItem, defaultWorkflow string) error {
+	if f.Instructions == "" && f.Workflow == "" && defaultWorkflow == "" {
 		return fmt.Errorf("item %q has neither instructions nor a workflow", f.ID)
 	}
 	return validateItemFields(f.ID, f.Dir, f.Tags)

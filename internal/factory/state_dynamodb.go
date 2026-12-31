@@ -311,7 +311,8 @@ func (w *dynamoState) now() int64 { return time.Now().UTC().Unix() }
 type dynamoBacklog struct {
 	w *dynamoState
 
-	fp string // the fingerprint of the rows the last Load saw
+	defaultWorkflow string
+	fp              string // the fingerprint of the rows the last Load saw
 }
 
 func (b *dynamoBacklog) fingerprint(rows []map[string]types.AttributeValue) string {
@@ -345,6 +346,8 @@ func (b *dynamoBacklog) Changed() (bool, error) {
 	return b.fingerprint(rows) != b.fp, nil
 }
 
+func (b *dynamoBacklog) DefaultWorkflow() string { return b.defaultWorkflow }
+
 func (b *dynamoBacklog) Load() ([]Item, error) {
 	ctx := context.Background()
 	rows, err := b.rows(ctx)
@@ -364,7 +367,7 @@ func (b *dynamoBacklog) Load() ([]Item, error) {
 			Priority:     &priority,
 		})
 	}
-	items, err := ParseItems(marshalFiles(files))
+	items, err := parseItems(marshalFiles(files), b.defaultWorkflow)
 	if err != nil {
 		return nil, fmt.Errorf("the backlog of namespace %q: %v", b.w.ns, err)
 	}
@@ -1371,7 +1374,7 @@ func (s *dynamoStore) Close() {
 // where the section names a bucket. A backlog another factory holds is a
 // refusal naming its holder; a table or bucket that cannot be reached is
 // a refusal naming the fix; nothing is created.
-func openDynamoState(ctx context.Context, itemsPath string, cfg *StateConfig) (*OpenedState, error) {
+func openDynamoState(ctx context.Context, itemsPath string, cfg *StateConfig, defaultWorkflow string) (*OpenedState, error) {
 	tbl, err := newDynamoTable(ctx, cfg.Table)
 	if err != nil {
 		return nil, err
@@ -1419,7 +1422,7 @@ func openDynamoState(ctx context.Context, itemsPath string, cfg *StateConfig) (*
 		return nil, err
 	}
 
-	backlog := &dynamoBacklog{w: w}
+	backlog := &dynamoBacklog{w: w, defaultWorkflow: defaultWorkflow}
 	if _, err := backlog.Load(); err != nil {
 		store.Close()
 		return nil, err

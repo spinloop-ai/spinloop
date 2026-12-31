@@ -54,17 +54,76 @@ instructions:
 ```
 
 An item with neither `instructions` nor `workflow` is a fault naming the
-item. An item with both runs the workflow with its own instructions
-appended to the first step — the item's brief setting the context the
-whole sequence works in, while every step after the first carries its
-definition alone. The workflow is defined in
-workflows.yaml — beside the run's factory.yaml by default, or the one
-`--workflows` names — and an item naming a workflow the definitions
-do not define fails the command at startup, naming the item and the name.
-An item gained mid-run naming one fails alone when it is admitted, the
-rest of the backlog going on; where the file changes an item's workflow
-under a record that holds step progress, the item is failed on the next
-admission, naming the change.
+item unless `factory.yaml` sets [`workflow.default`](#a-default-workflow-at-dispatch).
+An item with both runs the workflow with its own instructions appended to
+the first step — the item's brief setting the context the whole sequence
+works in, while every step after the first carries its definition alone.
+The workflow is defined in workflows.yaml — beside the run's factory.yaml
+by default, or the one `--workflows` names — and an item naming a workflow
+the definitions do not define fails the command at startup, naming the item
+and the name. An item gained mid-run naming one fails alone when it is
+admitted, the rest of the backlog going on; where the file changes an item's
+workflow under a record that holds step progress, the item is failed on the
+next admission, naming the change.
+
+## Repository-backed workflow IDs
+
+A work item can name a workflow in a Git repository instead of a local
+`workflows.yaml` entry. The ID carries both the repository and the workflow
+path. For example, the short GitHub form:
+
+```yaml
+- id: shared-design
+  workflow: spinloop-ai/spinloop-workflows/design-build-review
+  dir: ./shared
+```
+
+And the full SSH form:
+
+```yaml
+- id: ssh-design
+  workflow: git@github.com:another-org/some-workflows/some-workflow
+  dir: ./ssh
+```
+
+The factory fetches a missing workflow into spinloop's machine-local cache and
+then runs its steps like any other workflow item. You can prefetch it with
+[`spinloop workflow pull`](../commands/workflow.md). These qualified IDs are
+item fields, not keys in `workflows.yaml`; the local `design-build` example
+above continues to work unchanged. See the
+[workflow command reference](../commands/workflow.md) for `--repo`, listing,
+showing, and removing cached workflows.
+
+## A default workflow at dispatch
+
+`factory.yaml` can name a workflow for items that do not carry their own
+`workflow` field:
+
+```yaml
+# factory.yaml
+workflow:
+  default: design-build
+```
+
+The value is a workflow name from `workflows.yaml`, not a path to that file.
+It can also be a qualified repository/path ID, for example
+`spinloop-ai/spinloop-workflows/design-build-review` or an SSH repository ID;
+the factory resolves it through the same cache as an explicit item reference.
+
+An item with instructions but no `workflow` inherits the default at dispatch.
+An item with neither instructions nor a workflow can use it too:
+
+```yaml
+# work.yaml
+- id: shared-default
+  dir: ./shared
+```
+
+An item's own `workflow` always wins. With no default, the existing plain-item
+behaviour and the fault for an item carrying neither field remain unchanged.
+The default is applied only to the dispatch copy: it is not written into the
+authored items file, durable item row, or work-list API view. See the
+[runnable default example](../../examples/factory-workflows/).
 
 ## What each step does
 
@@ -156,7 +215,9 @@ card — the step's name and its position among the item's steps, as
 workflow's order with each one's name, state and times, and the work
 list API's view of the item, which carries `workflow`, `step` and `steps`.
 The add path carries plain items only — an add naming a workflow is
-refused, naming that workflow items enter through the items file.
+refused, naming that workflow items enter through the items file. With
+`workflow.default` configured, a plain add may carry neither instructions
+nor a workflow and inherit the default at dispatch.
 
 ## A runnable example
 

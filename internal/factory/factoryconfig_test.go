@@ -29,6 +29,31 @@ func TestLoadFactoryConfig_DefaultBesideItemsFile(t *testing.T) {
 	}
 }
 
+func TestLoadFactoryConfig_WorkflowDefault(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "factory.yaml")
+	if err := os.WriteFile(path, []byte("workflow:\n  default: spinloop-ai/spinloop-workflows/design-build-review\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hc, err := LoadFactoryConfig(path, "")
+	if err != nil {
+		t.Fatalf("LoadFactoryConfig: %v", err)
+	}
+	if got := hc.DefaultWorkflow(); got != "spinloop-ai/spinloop-workflows/design-build-review" {
+		t.Errorf("DefaultWorkflow() = %q", got)
+	}
+	if err := os.WriteFile(path, []byte("workflow: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hc, err = LoadFactoryConfig(path, "")
+	if err != nil {
+		t.Fatalf("an empty workflow section should parse: %v", err)
+	}
+	if got := hc.DefaultWorkflow(); got != "" {
+		t.Errorf("an empty section should mean no default, got %q", got)
+	}
+}
+
 // The concurrency section parses into the limits the run admits under: a
 // total and per-tag limits, each as declared.
 func TestLoadFactoryConfig_TheConcurrencySectionParses(t *testing.T) {

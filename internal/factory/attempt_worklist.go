@@ -301,7 +301,7 @@ func (w *WorkList) reconcileExpiredAttemptStops() {
 			}
 			var stepDef WorkflowStep
 			if record.Step != "" {
-				for _, candidate := range w.workflows[item.Workflow] {
+				for _, candidate := range w.workflows[w.workflowForAttempt(item, record)] {
 					if candidate.Name == record.Step {
 						stepDef = candidate
 						break
@@ -474,7 +474,7 @@ func (w *WorkList) resumeAttempts() error {
 				var stepDef WorkflowStep
 				if record.Step != "" {
 					foundStep := false
-					for _, candidate := range w.workflows[item.Workflow] {
+					for _, candidate := range w.workflows[w.workflowForAttempt(item, record)] {
 						if candidate.Name == record.Step {
 							stepDef = candidate
 							foundStep = true
@@ -643,7 +643,7 @@ func (w *WorkList) resumeAttempts() error {
 		var stepDef WorkflowStep
 		if record.Step != "" {
 			foundStep := false
-			for _, candidate := range w.workflows[item.Workflow] {
+			for _, candidate := range w.workflows[w.workflowForAttempt(item, record)] {
 				if candidate.Name == record.Step {
 					stepDef = candidate
 					foundStep = true
@@ -693,7 +693,7 @@ func (w *WorkList) resumeClaimedAttempt(record AttemptRecord) error {
 	var stepDef WorkflowStep
 	if record.Step != "" {
 		found := false
-		for _, candidate := range w.workflows[item.Workflow] {
+		for _, candidate := range w.workflows[w.workflowForAttempt(item, record)] {
 			if candidate.Name == record.Step {
 				stepDef = candidate
 				found = true
@@ -975,7 +975,7 @@ func (w *WorkList) resumeAttemptWatch(record AttemptRecord) error {
 	var stepDef WorkflowStep
 	if record.Step != "" {
 		found := false
-		for _, candidate := range w.workflows[item.Workflow] {
+		for _, candidate := range w.workflows[w.workflowForAttempt(item, record)] {
 			if candidate.Name == record.Step {
 				stepDef = candidate
 				found = true
@@ -1014,6 +1014,16 @@ func (w *WorkList) resumeAttemptWatch(record AttemptRecord) error {
 		w.results <- result{id: record.ItemID, flight: fl, err: err}
 	}()
 	return nil
+}
+
+// workflowForAttempt resolves the workflow an existing attempt is resuming.
+// Recovery reads the authored backlog item, so an inherited workflow must come
+// from the durable launch (or the run default), not from Item.Workflow alone.
+func (w *WorkList) workflowForAttempt(item Item, record AttemptRecord) string {
+	if workflow := record.Dispatch.workflowOrDefault(w.defaultWorkflow); workflow != "" {
+		return workflow
+	}
+	return item.Workflow
 }
 
 // attemptRecoveryItem reconstructs the non-authoritative item view needed to
@@ -1078,7 +1088,7 @@ func (w *WorkList) resumeAttemptStop(record AttemptRecord) error {
 	var stepDef WorkflowStep
 	if record.Step != "" {
 		found := false
-		for _, candidate := range w.workflows[item.Workflow] {
+		for _, candidate := range w.workflows[w.workflowForAttempt(item, record)] {
 			if candidate.Name == record.Step {
 				stepDef = candidate
 				found = true
@@ -1150,8 +1160,15 @@ func (w *WorkList) launchAttempt(item, launchItem Item, stepDef WorkflowStep, st
 			return nil, "", nil, err
 		}
 	}
+	authored := item
+	for _, candidate := range w.items {
+		if candidate.ID == item.ID {
+			authored = candidate
+			break
+		}
+	}
 	request := AttemptRequest{
-		Item: item, Launch: launchItem, Step: stepDef.Name, StepIndex: stepIndex,
+		Item: authored, Launch: launchItem, Step: stepDef.Name, StepIndex: stepIndex,
 		SessionID: sessionID, FactoryAPIURL: w.factoryAPIURL, Workflows: w.workflows,
 	}
 	attempt, err := w.beginAttempt(request)

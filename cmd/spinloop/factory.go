@@ -81,8 +81,11 @@ a workflow instead of instructions — workflow: design-build — naming a
 workflow workflows.yaml defines: an ordered list of steps the factory
 runs in the item's place, one at a time, each as its own
 agent invocation in the item's own directory, each step paced on its own
-tags. An item carries exactly one of the two. What it keeps — one record
-per item, and each agent's output — lives beside the items file:
+tags. An item may carry both, with its instructions leading the first step.
+factory.yaml's workflow.default supplies a workflow at dispatch when the
+item names none; without a default, an item carrying neither field is
+refused. What it keeps — one record per item, and each agent's output —
+lives beside the items file:
 <file>.state.json and <file>.logs/. An item that has ended is not run again
 on a restart.
 
@@ -618,6 +621,10 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		return err
 	}
 	wl = wl.WithBaseDir(hc.BaseDir)
+	if wl, err = wl.WithDefaultWorkflow(hc.DefaultWorkflow()); err != nil {
+		state.Store.Close()
+		return err
+	}
 	if backend == "agentcore" {
 		wl = wl.WithAttemptStore(factory.AttemptStoreFor(state.Store)).WithFactoryAPIURL(factoryAPIURL)
 	}
@@ -662,6 +669,7 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		Health:          factory.NewGatewayHealth(gatewayAddr, token),
 		GatewayPatience: gatewayPatience,
 		Concurrency:     limits,
+		DefaultWorkflow: hc.DefaultWorkflow(),
 		Dispatcher:      dispatch,
 		Log:             logger,
 		WorkList:        wl,

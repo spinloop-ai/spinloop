@@ -74,13 +74,17 @@ func NewHostedHandlerFromEnvironment() (http.Handler, error) {
 	// Validate the staged items before opening AWS clients. They are not
 	// retained as an in-memory backlog: DynamoDB remains the source of every
 	// subsequent list and mutation, including items added by other handlers.
-	items, err := LoadItems(itemsPath)
+	items, err := LoadItemsWithWorkflowDefault(itemsPath, hc.DefaultWorkflow())
 	if err != nil {
 		return nil, fmt.Errorf("reading staged factory items %s: %v", itemsPath, err)
 	}
 	workflows, err := LoadWorkflows(workflowsPath, filepath.Dir(configPath))
 	if err != nil {
 		return nil, fmt.Errorf("reading staged factory workflows: %v", err)
+	}
+	workflows, workflowResolver, err := ResolveWorkflowReferencesWithDefault(items, workflows, hc.DefaultWorkflow())
+	if err != nil {
+		return nil, fmt.Errorf("resolving staged factory workflows: %v", err)
 	}
 	if err := ValidateWorkflows(workflows); err != nil {
 		return nil, fmt.Errorf("validating staged factory workflows: %v", err)
@@ -107,10 +111,12 @@ func NewHostedHandlerFromEnvironment() (http.Handler, error) {
 	// credential cannot probe-write or seed the backlog.
 	openState := func(ctx context.Context, seed bool) (DurableState, error) {
 		opts := DurableStateOptions{
-			ModelRules: ModelRules{Default: hc.Model},
-			Workflows:  workflows,
-			BaseDir:    hc.BaseDir,
-			Log:        slog.Default(),
+			ModelRules:       ModelRules{Default: hc.Model},
+			Workflows:        workflows,
+			WorkflowResolver: workflowResolver,
+			DefaultWorkflow:  hc.DefaultWorkflow(),
+			BaseDir:          hc.BaseDir,
+			Log:              slog.Default(),
 		}
 		if hc.Workspace != nil {
 			opts.WorkspaceBucket = hc.Workspace.Bucket

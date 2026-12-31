@@ -900,7 +900,7 @@ func loadFactoryDeployInput(opts factoryDeployOptions) (factoryHostingInput, err
 	if itemsPath == "" {
 		itemsPath = "./work.yaml"
 	}
-	items, err := factory.LoadItems(itemsPath)
+	items, err := factory.LoadItemsWithWorkflowDefault(itemsPath, hc.DefaultWorkflow())
 	if err != nil {
 		return factoryHostingInput{}, fmt.Errorf("reading work items file %s: %w", itemsPath, err)
 	}

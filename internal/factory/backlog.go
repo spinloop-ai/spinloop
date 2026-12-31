@@ -70,13 +70,16 @@ type Backlog interface {
 // fileBacklog is the items file: the backlog the factory has always
 // worked, with the abort markers beside it.
 type fileBacklog struct {
-	path     string
-	lastMod  time.Time
-	lastSize int64
+	path            string
+	defaultWorkflow string
+	lastMod         time.Time
+	lastSize        int64
 }
 
+func (b *fileBacklog) DefaultWorkflow() string { return b.defaultWorkflow }
+
 func (b *fileBacklog) Load() ([]Item, error) {
-	items, err := LoadItems(b.path)
+	items, err := LoadItemsWithWorkflowDefault(b.path, b.defaultWorkflow)
 	if err != nil {
 		return nil, err
 	}
@@ -151,14 +154,14 @@ type OpenedState struct {
 func OpenState(ctx context.Context, itemsPath string, hc FactoryConfig) (*OpenedState, error) {
 	cfg := hc.State
 	if cfg.StoreName() == StateFile {
-		backlog := &fileBacklog{path: itemsPath}
+		backlog := &fileBacklog{path: itemsPath, defaultWorkflow: hc.DefaultWorkflow()}
 		store, err := OpenStore(itemsPath)
 		if err != nil {
 			return nil, err
 		}
 		return &OpenedState{Backlog: backlog, Store: store, Addr: itemsPath}, nil
 	}
-	return openDynamoState(withAWSRegion(ctx, cfg.Region), itemsPath, cfg)
+	return openDynamoState(withAWSRegion(ctx, cfg.Region), itemsPath, cfg, hc.DefaultWorkflow())
 }
 
 // sortItemsByPos orders rows by their position column, stable by id where

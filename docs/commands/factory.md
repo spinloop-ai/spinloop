@@ -78,12 +78,14 @@ own directory, and the model it runs against:
   and workspace keys cannot escape their directories.
 - **`instructions`** — the task the agent is given, whole. Beside a
   `workflow`, the item's brief instead rides appended to the first step.
-- **`workflow`** — the name of a [workflow](#workflows-an-items-steps-in-order)
-  from workflows.yaml: a named sequence of steps, each its own agent
+- **`workflow`** — a local [workflow](#workflows-an-items-steps-in-order) name
+  from workflows.yaml, or a qualified repository/path ID from the
+  [workflow catalogue](workflow.md): a named sequence of steps, each its own agent
   invocation in the item's workspace. An item carries `instructions`, a
   `workflow`, or both — with both, the item's instructions are appended
   to the first step's own, and later steps carry their definitions alone.
-  An item with neither is a fault naming the item.
+  An item with neither is a fault naming the item unless `factory.yaml`
+  sets [`workflow.default`](#factoryyaml-environment-and-lifecycle-scripts).
 - **`dir`** — the item's own directory: everything the factory keeps
   about that item's launch lives under it (see [What it
   keeps](#what-it-keeps)). A missing directory fails that item and only that
@@ -144,6 +146,13 @@ An item references a workflow by name, in place of its own instructions:
   dir: ./parser
 ```
 
+A `workflow` value can instead be a qualified repository/path ID such as
+`spinloop-ai/spinloop-workflows/design-build-review` or
+`git@github.com:another-org/some-workflows/some-workflow`. The factory resolves
+it through the same cache as [`spinloop workflow`](workflow.md), fetching a
+missing workflow when needed. The [workflows guide](../guides/workflows.md#repository-backed-workflow-ids)
+has both forms.
+
 Each step runs as its own agent invocation — its own launch, its own
 session, its own kept log — in the item's own workspace, in the workflow's
 order. The item's [workspace store](#the-workspace-store) is the handoff
@@ -169,13 +178,15 @@ until a successful stop response and the conditional durable confirmation commit
 Recovery reattaches a pending stop without invoking another agent, and a new late
 completion cannot overwrite the aborted state.
 
-The definitions are read once when the command starts and held for the run:
+Local definitions are read once when the command starts and held for the run:
 an item naming a workflow workflows.yaml does not define fails the command
 before it works an item, naming the item and the name; an item gained
 mid-run naming one fails alone when it is admitted, the rest of the backlog
-going on. Where the file changes an item's workflow under a record that
-holds step progress, the item is failed on the next admission, naming the
-change.
+going on. A qualified repository/path ID is resolved through the workflow
+cache at startup or admission; an unavailable remote workflow fails naming
+the item, its ID, and `spinloop workflow pull`. Where the file or a resolved
+definition changes an item's workflow under a record that holds step progress,
+the item is failed on the next admission, naming the change.
 
 ## What it keeps
 
@@ -841,11 +852,15 @@ found beside the items file by default, or named with
 `--factory-config <path>`. Where neither is present, nothing changes. The
 [workflow](#workflows-an-items-steps-in-order) definitions are not in this
 file: they stand beside it in `workflows.yaml`, and a factory.yaml that
-still carries a `workflows` section is refused, naming that fix.
+still carries a plural `workflows` section is refused, naming that fix. The
+singular `workflow` section is configuration for the run's `default` workflow,
+as described below.
 
 ```yaml
 dispatch: docker
 harness: opencode
+workflow:
+  default: design-build
 baseDir: ../work
 concurrency:
   total: 2
@@ -881,6 +896,14 @@ shutdown: |
   runtime configuration; missing required settings fail before deployment or
   admission. There is no managed harness whose deployed model silently
   overrides the item's configuration.
+- **`workflow.default`** — the workflow an item inherits at dispatch when it
+  names no `workflow` of its own. It is a local `workflows.yaml` name or a
+  qualified repository/path ID, resolved through the same cache as an explicit
+  reference. An item's own workflow always wins; no default means no assignment.
+  The authored backlog and API views do not acquire the default. With a default
+  configured, an item carrying neither instructions nor a workflow may use it;
+  without one, that item remains a fault. See the
+  [workflows guide](../guides/workflows.md#a-default-workflow-at-dispatch).
 - **`workspace`** — the durable [workspace store](#the-workspace-store)
   every attempt mirrors from and syncs back to, an axis chosen
   independently of the backend: `store` is `local` (the default) or

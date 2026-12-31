@@ -239,6 +239,20 @@ func TestParseItems_AnItemCarryingBothParsesAndNeitherIsRefused(t *testing.T) {
 	}
 }
 
+func TestParseItems_DefaultOnlyItemNeedsAWorkflowDefault(t *testing.T) {
+	data := []byte("- id: a\n  dir: ./a\n")
+	if _, err := ParseItems(data); err == nil || !strings.Contains(err.Error(), "neither") {
+		t.Fatalf("the no-default behaviour should remain a refusal, got %v", err)
+	}
+	items, err := parseItems(data, "design-build")
+	if err != nil {
+		t.Fatalf("a configured default should admit a default-only item: %v", err)
+	}
+	if items[0].Instructions != "" || items[0].Workflow != "" {
+		t.Fatalf("the authored item must remain unchanged, got %+v", items[0])
+	}
+}
+
 func TestItemsRoundTrip_TheWorkflowFieldRides(t *testing.T) {
 	items := []Item{
 		{ID: "a", Workflow: "design-build", Dir: "./a"},

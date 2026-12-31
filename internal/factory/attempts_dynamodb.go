@@ -598,11 +598,18 @@ func (s *DynamoAttemptStore) BeginAttempt(ctx context.Context, req AttemptReques
 	if launch.ID == "" {
 		launch = req.Item
 	}
+	// Item remains the authored backlog snapshot. Launch may carry an
+	// inherited workflow and the effective step, so use that effective name
+	// only to resolve the workflow; never write it back into Item.
+	workflowItem := req.Item
+	if workflowItem.Workflow == "" && launch.Workflow != "" {
+		workflowItem.Workflow = launch.Workflow
+	}
 	step := req.Step
 	stepIndex := req.StepIndex
 	var launchPointer *DispatchItem
-	if req.Item.Workflow != "" {
-		canonicalLaunch, canonicalStep, canonicalIndex, _, err := ds.durableWorkflowLaunch(req.Item, statePointer(current, hasState))
+	if workflowItem.Workflow != "" {
+		canonicalLaunch, canonicalStep, canonicalIndex, _, err := ds.durableWorkflowLaunch(workflowItem, statePointer(current, hasState))
 		if err != nil {
 			return Attempt{}, err
 		}
@@ -1643,7 +1650,7 @@ func (s *DynamoAttemptStore) completeWithOptions(ctx context.Context, id, creden
 	run := &hostedFargateRun{
 		intent: record.Dispatch, claimID: record.ClaimID, state: current,
 		stateRow: stateRow, hasState: true, stepIndex: stepIndex, startedAt: startedAt,
-		workflows: s.workflows, attemptRecord: &record, completion: &normalized,
+		workflows: s.workflows, workflow: record.Dispatch.workflowOrDefault(""), attemptRecord: &record, completion: &normalized,
 		workspaceLocation: normalized.WorkspaceLocation,
 		completionKey:     key, completionHash: digest,
 		expectedAttemptRevision: opts.expectedAttemptRevision, expectedClaimExpiry: opts.expectedClaimExpiry,
@@ -1926,7 +1933,7 @@ func (s *DynamoAttemptStore) AbortAttempt(ctx context.Context, itemID, attemptID
 	now := s.timestamp()
 	nextState := cloneItemState(current)
 	if hasState && current.State == StateRunning {
-		if record.Dispatch.Item.Workflow != "" {
+		if record.Dispatch.workflowOrDefault("") != "" {
 			nextState = backToBacklogLocked(current, record.Step)
 		} else {
 			nextState = ItemState{}
@@ -2013,7 +2020,7 @@ func (s *DynamoAttemptStore) AbortAttempt(ctx context.Context, itemID, attemptID
 	abortWrite := durableWrite{kind: dynamoRowOutbox + controlID, attrs: abortAttrs, condition: condition, names: names, values: values}
 	writes := []durableWrite{attemptWrite, targetWrite, markerWrite, abortWrite, durableRemovalGuard(itemID)}
 	if hasState && currentAttempt == attemptID && current.State == StateRunning {
-		if record.Dispatch.Item.Workflow != "" {
+		if record.Dispatch.workflowOrDefault("") != "" {
 			attrs, err := durableStateAttrsForAttempt(itemID, nextState, now, currentAttempt)
 			if err != nil {
 				return err

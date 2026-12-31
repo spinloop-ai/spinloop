@@ -7,9 +7,12 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 )
 
 // DurableState is the hosted API's state seam. Every method reads the
@@ -30,10 +33,12 @@ type DurableState interface {
 // DurableStateOptions carries the configuration needed to turn an item into
 // a launch without putting harness or credential material in the outbox.
 type DurableStateOptions struct {
-	ModelRules ModelRules
-	Workflows  map[string][]WorkflowStep
-	BaseDir    string
-	Log        *slog.Logger
+	ModelRules       ModelRules
+	Workflows        map[string][]WorkflowStep
+	WorkflowResolver WorkflowResolver
+	DefaultWorkflow  string
+	BaseDir          string
+	Log              *slog.Logger
 	// WorkspaceBucket and WorkspacePrefix enable custom-runtime snapshot
 	// promotion validation. They are empty for legacy/file-only state users.
 	WorkspaceBucket string
@@ -49,11 +54,14 @@ type DynamoDurableState struct {
 	objects logObjectStore
 	ns      string
 
-	models    ModelRules
-	workflows map[string][]WorkflowStep
-	baseDir   string
-	log       *slog.Logger
-	attempts  *DynamoAttemptStore
+	models           ModelRules
+	workflows        map[string][]WorkflowStep
+	workflowResolver WorkflowResolver
+	defaultWorkflow  string
+	workflowMu       sync.Mutex
+	baseDir          string
+	log              *slog.Logger
+	attempts         *DynamoAttemptStore
 
 	now       func() time.Time
 	attemptID func() (string, error)
@@ -69,7 +77,7 @@ func NewDynamoDurableState(tbl dynamoTable, ns string, objects logObjectStore, o
 	}
 	state := &DynamoDurableState{
 		tbl: tbl, objects: objects, ns: ns,
-		models: opts.ModelRules, workflows: opts.Workflows, baseDir: opts.BaseDir, log: log,
+		models: opts.ModelRules, workflows: opts.Workflows, workflowResolver: opts.WorkflowResolver, defaultWorkflow: opts.DefaultWorkflow, baseDir: opts.BaseDir, log: log,
 		now: durableClock, attemptID: newDurableAttemptID,
 	}
 	state.attempts = NewDynamoAttemptStore(tbl, ns, objects, opts.Workflows)
@@ -250,7 +258,7 @@ func (s *DynamoDurableState) snapshot(ctx context.Context) (*durableSnapshot, er
 		})
 		snap.itemRows[attrStr(row, "id")] = row
 	}
-	items, err := ParseItems(marshalFiles(files))
+	items, err := parseItems(marshalFiles(files), s.defaultWorkflow)
 	if err != nil {
 		return nil, fmt.Errorf("the backlog of namespace %q: %v", s.ns, err)
 	}
@@ -306,7 +314,7 @@ func (s *DynamoDurableState) Log(ctx context.Context, id string) (string, bool, 
 		return "", false, nil
 	}
 	state, recorded := snap.records[id]
-	if item.Workflow != "" {
+	if withWorkflowDefault(item, s.defaultWorkflow).Workflow != "" {
 		return s.workflowLog(ctx, id, item, state, recorded)
 	}
 	canonical, ok, err := s.objects.fetch(ctx, id+".log")
@@ -397,7 +405,7 @@ func (s *DynamoDurableState) workflowLog(ctx context.Context, id string, item It
 			addStep(step.Name)
 		}
 	}
-	if defs, ok := s.workflows[item.Workflow]; ok {
+	if defs, ok := s.workflows[withWorkflowDefault(item, s.defaultWorkflow).Workflow]; ok {
 		for _, def := range defs {
 			addStep(def.Name)
 		}
@@ -822,7 +830,18 @@ func (s *DynamoDurableState) latestAttempt(ctx context.Context, itemID string) (
 // record. The returned launch is the exact item a supervisor should run for
 // this attempt; the original item remains in DispatchIntent.Item.
 func (s *DynamoDurableState) durableWorkflowLaunch(item Item, state *ItemState) (DispatchItem, string, int, []StepState, error) {
+	item = withWorkflowDefault(item, s.defaultWorkflow)
+	s.workflowMu.Lock()
+	defer s.workflowMu.Unlock()
 	defs, ok := s.workflows[item.Workflow]
+	if !ok && isQualifiedWorkflow(item.Workflow) {
+		var err error
+		defs, err = s.resolveWorkflowLocked(item)
+		if err != nil {
+			return DispatchItem{}, "", -1, nil, &errInvalid{msg: err.Error()}
+		}
+		ok = true
+	}
 	if !ok {
 		return DispatchItem{}, "", -1, nil, &errInvalid{msg: fmt.Sprintf("item %q names the workflow %q, which workflows.yaml does not define", item.ID, item.Workflow)}
 	}
@@ -849,6 +868,31 @@ func (s *DynamoDurableState) durableWorkflowLaunch(item Item, state *ItemState) 
 	return dispatchItemFromItem(launch), step.Name, index, steps, nil
 }
 
+// resolveWorkflowLocked resolves a qualified workflow for durable dispatch.
+// The caller holds workflowMu, which also protects the map update.
+func (s *DynamoDurableState) resolveWorkflowLocked(item Item) ([]WorkflowStep, error) {
+	if s.workflowResolver == nil {
+		resolver, err := newWorkflowResolver()
+		if err != nil {
+			return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+		}
+		s.workflowResolver = resolver
+	}
+	ref, err := workflowrepo.ParseID(item.Workflow)
+	if err != nil {
+		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+	}
+	def, err := s.workflowResolver.Resolve(ref)
+	if err != nil {
+		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+	}
+	if s.workflows == nil {
+		s.workflows = map[string][]WorkflowStep{}
+	}
+	s.workflows[item.Workflow] = def.Steps
+	return def.Steps, nil
+}
+
 func statePointer(state ItemState, present bool) *ItemState {
 	if !present {
 		return nil
@@ -865,7 +909,7 @@ func (s *DynamoDurableState) Add(ctx context.Context, item Item) error {
 	if file.ID == "" {
 		return &errInvalid{msg: "the item has no id"}
 	}
-	if err := checkItem(file); err != nil {
+	if err := checkItemWithWorkflowDefault(file, s.defaultWorkflow); err != nil {
 		return &errInvalid{msg: err.Error()}
 	}
 	if item.Workflow != "" {
@@ -890,10 +934,29 @@ func (s *DynamoDurableState) Add(ctx context.Context, item Item) error {
 	if _, err := s.models.resolve(&work); err != nil {
 		return &errInvalid{msg: err.Error()}
 	}
-	intent, err := s.newIntent(work, OutboxOperationDispatch, "", statePointer(record, recorded), nil)
+	work = withWorkflowDefault(work, s.defaultWorkflow)
+	var launch *DispatchItem
+	var step string
+	var stepIndex *int
+	if work.Workflow != "" {
+		launchItem, stepName, index, _, err := s.durableWorkflowLaunch(work, statePointer(record, recorded))
+		if err != nil {
+			return err
+		}
+		if launchItem.ID == "" {
+			return &errConflict{msg: fmt.Sprintf("item %q has no pending workflow step", item.ID)}
+		}
+		launch = &launchItem
+		step, stepIndex = stepName, &index
+	}
+	intent, err := s.newIntent(work, OutboxOperationDispatch, "", statePointer(record, recorded), launch)
 	if err != nil {
 		return err
 	}
+	// The durable item row and this authored snapshot stay workflow-less;
+	// only the step Launch carries an inherited workflow.
+	intent.Item.Workflow = item.Workflow
+	intent.Step, intent.StepIndex = step, stepIndex
 	outbox, err := s.outboxWrite(intent)
 	if err != nil {
 		return err
@@ -1030,6 +1093,11 @@ func (s *DynamoDurableState) EnsureBacklog(ctx context.Context, items []Item) er
 	if err := ValidateWorkflows(s.workflows); err != nil {
 		return fmt.Errorf("validating staged factory workflows: %v", err)
 	}
+	if s.defaultWorkflow != "" && !isQualifiedWorkflow(s.defaultWorkflow) {
+		if _, ok := s.workflows[s.defaultWorkflow]; !ok {
+			return fmt.Errorf("workflow.default names the workflow %q, which workflows.yaml does not define", s.defaultWorkflow)
+		}
+	}
 	if err := CheckItemsWorkflows(items, s.workflows); err != nil {
 		return fmt.Errorf("validating staged factory items: %v", err)
 	}
@@ -1061,6 +1129,7 @@ func (s *DynamoDurableState) EnsureBacklog(ctx context.Context, items []Item) er
 		if _, err := s.models.resolve(&work); err != nil {
 			return &errInvalid{msg: err.Error()}
 		}
+		work = withWorkflowDefault(work, s.defaultWorkflow)
 		record, recorded := snap.records[authored.ID]
 		_, itemExists := s.item(snap, authored.ID)
 		_, removalFound, err := s.tbl.get(ctx, s.ns, dynamoRowRemoval+authored.ID)
@@ -1092,6 +1161,7 @@ func (s *DynamoDurableState) EnsureBacklog(ctx context.Context, items []Item) er
 		if err != nil {
 			return err
 		}
+		intent.Item.Workflow = authored.Workflow
 		intent.Step, intent.StepIndex = step, stepIndex
 		outbox, err := s.outboxWrite(intent)
 		if err != nil {
@@ -1204,12 +1274,15 @@ func (s *DynamoDurableState) Retry(ctx context.Context, id string) error {
 	if _, err := s.models.resolve(&work); err != nil {
 		return &errInvalid{msg: err.Error()}
 	}
+	work = withWorkflowDefault(work, s.defaultWorkflow)
+	workflow := work.Workflow != ""
+	hasSteps := workflow && len(state.Steps) > 0
 	var nextState ItemState
 	var stateWrite durableWrite
 	var launch *DispatchItem
 	var step string
 	var stepIndex *int
-	if item.Workflow != "" && len(state.Steps) > 0 {
+	if hasSteps {
 		nextState = cloneItemState(state)
 		nextState.State = StateBacklog
 		nextState.Why = ""
@@ -1221,14 +1294,6 @@ func (s *DynamoDurableState) Retry(ctx context.Context, id string) error {
 			}
 		}
 		syncStep(&nextState)
-		launchItem, stepName, index, _, err := s.durableWorkflowLaunch(work, &nextState)
-		if err != nil {
-			return err
-		}
-		if launchItem.ID != "" {
-			launch = &launchItem
-			step, stepIndex = stepName, &index
-		}
 		attrs, err := durableStateAttrsPreservingRow(id, nextState, s.timestamp(), snap.stateRows[id])
 		if err != nil {
 			return err
@@ -1237,18 +1302,31 @@ func (s *DynamoDurableState) Retry(ctx context.Context, id string) error {
 	} else {
 		stateWrite = durableDeleteWrite(dynamoRowState+id, snap.stateRows[id], recorded)
 	}
+	if workflow {
+		launchItem, stepName, index, _, err := s.durableWorkflowLaunch(work, statePointer(nextState, hasSteps))
+		if err != nil {
+			return err
+		}
+		if launchItem.ID != "" {
+			launch = &launchItem
+			step, stepIndex = stepName, &index
+		} else if item.Workflow == "" {
+			return &errConflict{msg: fmt.Sprintf("item %q has no pending step in its default workflow", id)}
+		}
+	}
 	durableAttemptCondition(&stateWrite, attrStr(snap.stateRows[id], "attemptId"))
-	intent, err := s.newIntent(work, OutboxOperationDispatch, "", statePointer(nextState, item.Workflow != "" && len(state.Steps) > 0), launch)
+	intent, err := s.newIntent(work, OutboxOperationDispatch, "", statePointer(nextState, hasSteps), launch)
 	if err != nil {
 		return err
 	}
+	intent.Item.Workflow = item.Workflow
 	intent.Step, intent.StepIndex = step, stepIndex
 	outbox, err := s.outboxWrite(intent)
 	if err != nil {
 		return err
 	}
 	// Use one timestamp for the record and intent where a record stands.
-	if item.Workflow != "" && len(state.Steps) > 0 {
+	if hasSteps {
 		attrs, err := durableStateAttrsPreservingRow(id, nextState, intent.CreatedAt, snap.stateRows[id])
 		if err != nil {
 			return err
@@ -1306,7 +1384,7 @@ func (s *DynamoDurableState) Abort(ctx context.Context, id string) error {
 	}
 	var nextState ItemState
 	var stateWrite durableWrite
-	workflow := item.Workflow != "" && len(state.Steps) > 0
+	workflow := withWorkflowDefault(item, s.defaultWorkflow).Workflow != "" && len(state.Steps) > 0
 	if workflow {
 		nextState = backToBacklogLocked(state, state.Step)
 		attrs, err := durableStateAttrsPreservingRow(id, nextState, s.timestamp(), snap.stateRows[id])
