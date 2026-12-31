@@ -4,8 +4,8 @@ export interface AttemptInput {
   attemptId: string;
   claim: string;
   prompt: string;
-  // Either value may come from the deployment environment or, when no
-  // deployment value exists, from the factory's validated attempt payload.
+  // The control plane is trusted. Deployment environment values take
+  // precedence; these fields are compatibility fallbacks for older deployments.
   factoryApiUrl?: string;
   factoryApiSecretArn?: string;
   // The exact secret version whose value produced this attempt's credential.

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   AttemptCredentialCache, canonicalJSON, canonicalOutcome, canonicalTranscript, effectiveTimeoutSeconds, factoryAPIBase,
-  factorySecretArn, invocationTimeoutSignal, isUnsafeFactoryHost, parseJSONResult, redactCredentials,
+  factorySecretArn, invocationTimeoutSignal, parseJSONResult, redactCredentials,
   registerCredential, runtimeUUID,
 } from '../invocation.ts';
 import {
@@ -41,7 +41,8 @@ assert.notEqual(runtimeUUID(), runtimeUUID());
 
 process.env.SPINLOOP_TIMEOUT_SECONDS = '0.05';
 assert.equal(effectiveTimeoutSeconds({}), 0.05);
-const timeout = invocationTimeoutSignal({});
+assert.equal(invocationTimeoutSignal({}), undefined, 'the environment fallback must not bound invocation work');
+const timeout = invocationTimeoutSignal({ timeoutSeconds: 0.05 });
 assert.ok(timeout);
 await new Promise((resolve) => setTimeout(resolve, 80));
 assert.equal(timeout.aborted, true);
@@ -51,34 +52,16 @@ assert.throws(() => effectiveTimeoutSeconds({}));
 delete process.env.SPINLOOP_TIMEOUT_SECONDS;
 
 clearEnv();
-// With no deployment URL, the factory's per-attempt URL remains valid, but
-// credential-bearing requests may not target local or link-local destinations.
-assert.equal(factoryAPIBase({ ...input, factoryApiUrl: 'http://factory.test/v1/' }), 'http://factory.test/v1');
+// Trusted control-plane payloads remain compatible with older deployments.
+assert.equal(factoryAPIBase({ ...input, factoryApiUrl: 'https://factory.test/v1/' }), 'https://factory.test/v1');
 assert.equal(factorySecretArn(input), arn);
-for (const unsafe of [
-  'http://127.0.0.1/v1', 'http://localhost/v1', 'http://169.254.169.254/v1',
-  'http://10.0.0.1/v1', 'http://192.168.1.1/v1', 'http://[::1]/v1', 'http://[fe80::1]/v1',
-  'http://[::ffff:127.0.0.1]/v1', 'http://0.0.0.0/v1', 'http://100.64.0.1/v1',
-]) {
-  assert.throws(() => factoryAPIBase({ ...input, factoryApiUrl: unsafe }), unsafe);
-}
-assert.equal(isUnsafeFactoryHost('factory.example'), false);
-assert.equal(isUnsafeFactoryHost('127.0.0.1'), true);
 
 clearEnv();
-process.env.SPINLOOP_RUNTIME_NAME = 'strands';
-process.env.SPINLOOP_REGION = 'us-east-1';
-process.env.SPINLOOP_ACCOUNT = '123456789012';
-process.env.SPINLOOP_FACTORY_API_URL = 'https://factory.example/v1';
+process.env.SPINLOOP_FACTORY_API_URL = 'https://deployment.example/v1/';
 process.env.SPINLOOP_FACTORY_API_SECRET_ARN = arn;
-assert.equal(factoryAPIBase({ ...input, factoryApiUrl: 'https://factory.example/v1/' }), 'https://factory.example/v1');
-assert.equal(factorySecretArn({ ...input, factoryApiSecretArn: undefined }), arn);
-assert.throws(() => factoryAPIBase({ ...input, factoryApiUrl: 'https://evil.example/v1' }));
-assert.throws(() => factoryAPIBase({ ...input, factoryApiUrl: 'https://user:pass@factory.example/v1' }));
-assert.throws(() => factoryAPIBase({ ...input, factoryApiUrl: 'https://factory.example/v1/../other' }));
-assert.throws(() => factoryAPIBase({ ...input, factoryApiUrl: 'https:factory.example/v1' }));
-assert.throws(() => factorySecretArn({ ...input, factoryApiSecretArn: rotatedArn }));
-assert.throws(() => factorySecretArn({ ...input, factoryApiSecretArn: arn.replace(/-abc123$/, '') }));
+// Deployment configuration is authoritative when both sources are present.
+assert.equal(factoryAPIBase({ ...input, factoryApiUrl: 'https://ignored.example' }), 'https://deployment.example/v1');
+assert.equal(factorySecretArn({ ...input, factoryApiSecretArn: rotatedArn }), arn);
 
 clearEnv();
 let secretReads = 0;
@@ -137,8 +120,8 @@ process.env.SPINLOOP_WORKSPACE_BUCKET = 'workspaces';
 process.env.SPINLOOP_WORKSPACE_PREFIX = '/workspaces/';
 process.env.SPINLOOP_LOG_BUCKET = 'logs';
 process.env.SPINLOOP_LOG_PREFIX = '/logs/';
-assert.throws(() => workspaceBucketAndPrefix({ ...input, workspaceBucket: 'other-bucket' }));
-assert.throws(() => logBucketAndPrefix({ ...input, logPrefix: 'other-prefix' }));
+assert.deepEqual(workspaceBucketAndPrefix({ ...input, workspaceBucket: 'other-bucket' }), { bucket: 'workspaces', prefix: 'workspaces' });
+assert.deepEqual(logBucketAndPrefix({ ...input, logPrefix: 'other-prefix' }), { bucket: 'logs', prefix: 'logs' });
 const evidenceInput = {
   ...input,
   attemptId: 'attempt-evidence',

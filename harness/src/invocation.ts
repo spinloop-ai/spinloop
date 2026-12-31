@@ -1,6 +1,5 @@
 // spinloop-managed by spinloop runtime deploy.
 import { randomUUID } from 'node:crypto';
-import { BlockList, isIP } from 'node:net';
 import type { AttemptInput } from './types.js';
 
 // Runtime V2 snapshots can reuse a process-wide entropy cache. Ask for OS
@@ -90,26 +89,23 @@ export function canonicalJSON(value: unknown): string {
   return encoded;
 }
 
-// A result may be plain text or an already encoded JSON value. Both the log and
-// completion path parse it through this same helper before serialization. The
-// fallback is redacted too, so a primitive can never leak on a later encode.
+// Parse once at the boundary. Serialization performs the single redaction and
+// canonicalization pass; plain-text results remain strings and are redacted too.
+function parseSerialized(serialized: string): unknown {
+  try { return JSON.parse(serialized); } catch { return serialized; }
+}
+
 export function parseJSONResult(result: string): unknown {
-  let parsed: unknown;
-  try { parsed = JSON.parse(result); } catch { return redactCredentials(result); }
-  return redactResult(canonicalize(parsed));
+  return redactResult(parseSerialized(result));
 }
 
 export function canonicalTranscript(transcript: string): string {
-  let parsed: unknown;
-  try { parsed = JSON.parse(transcript); } catch { return redactCredentials(transcript); }
-  return canonicalJSON(parsed);
+  return canonicalJSON(parseSerialized(transcript));
 }
 
-// Freeze one canonical outcome for every later log and completion write, so
-// they start from the same value rather than independently parsing SDK result
-// representations.
+// Freeze one canonical outcome for every later log and completion write.
 export function canonicalOutcome(result: string, transcript: string): { result: string; transcript: string } {
-  return { result: canonicalJSON(parseJSONResult(result)), transcript: canonicalTranscript(transcript) };
+  return { result: canonicalJSON(parseSerialized(result)), transcript: canonicalJSON(parseSerialized(transcript)) };
 }
 
 export function effectiveTimeoutSeconds(input: Pick<AttemptInput, 'timeoutSeconds'>): number | undefined {
@@ -123,121 +119,38 @@ export function effectiveTimeoutSeconds(input: Pick<AttemptInput, 'timeoutSecond
 }
 
 export function invocationTimeoutSignal(input: Pick<AttemptInput, 'timeoutSeconds'>): AbortSignal | undefined {
-  const seconds = effectiveTimeoutSeconds(input);
-  return seconds === undefined ? undefined : AbortSignal.timeout(Math.max(1, Math.ceil(seconds * 1000)));
-}
-
-const unsafeFactoryHosts = new BlockList();
-for (const [network, prefix] of [
-  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
-  ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16],
-  ['224.0.0.0', 4], ['240.0.0.0', 4],
-] as const) unsafeFactoryHosts.addSubnet(network, prefix, 'ipv4');
-for (const [network, prefix] of [
-  ['::', 128], ['::1', 128], ['::ffff:0:0', 96], ['fe80::', 10],
-  ['fc00::', 7], ['ff00::', 8],
-] as const) unsafeFactoryHosts.addSubnet(network, prefix, 'ipv6');
-
-export function isUnsafeFactoryHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (!host || host.endsWith('.')) return true;
-  if (host === 'localhost' || host.endsWith('.localhost') ||
-      host === 'localhost.localdomain' || host === 'ip6-localhost' || host === 'ip6-loopback' ||
-      host === 'metadata.google.internal') return true;
-  const family = isIP(host);
-  if (family === 4) return unsafeFactoryHosts.check(host, 'ipv4');
-  if (family === 6) return unsafeFactoryHosts.check(host, 'ipv6');
-  // DNS resolution is deliberately not performed here: an invocation must not
-  // trigger network access merely to validate its destination.
-  return false;
-}
-
-function assertSafeURLPath(path: string): void {
-  for (const segment of path.split('/')) {
-    let decoded = segment;
-    try { decoded = decodeURIComponent(segment); } catch { throw new Error('the factory API URL has invalid encoding'); }
-    if (decoded === '.' || decoded === '..' || /[\\/]/.test(decoded)) {
-      throw new Error('the factory API URL contains a dot segment or encoded separator');
-    }
+  const seconds = input.timeoutSeconds;
+  if (seconds === undefined) return undefined;
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    throw new Error('timeoutSeconds must be a positive number');
   }
+  return AbortSignal.timeout(Math.max(1, Math.ceil(seconds * 1000)));
 }
 
-function parseFactoryURL(raw: string, invocationSupplied = false): URL {
-  if (!raw || !/^https?:\/\//i.test(raw) || /[\\\s\x00]/.test(raw)) {
-    throw new Error('the factory API URL is unsafe');
-  }
-  let parsed: URL;
-  try { parsed = new URL(raw); } catch { throw new Error('the factory API URL is not absolute'); }
-  if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password || parsed.search || parsed.hash) {
-    throw new Error('the factory API URL must be HTTP(S) without userinfo, query or fragment');
-  }
-  if (invocationSupplied && isUnsafeFactoryHost(parsed.hostname)) {
-    throw new Error('the invocation factory API URL names an unsafe host');
-  }
-  const authority = raw.slice(raw.indexOf('://') + 3);
-  const slash = authority.indexOf('/');
-  if (slash >= 0) assertSafeURLPath(authority.slice(slash).split(/[?#]/, 1)[0]);
-  assertSafeURLPath(parsed.pathname);
-  return parsed;
-}
-
-function canonicalFactoryURL(raw: string, invocationSupplied = false): string {
-  const parsed = parseFactoryURL(raw, invocationSupplied);
-  return parsed.origin + parsed.pathname.replace(/\/+$/, '');
-}
-
-// Deployment environment is authoritative. A payload may repeat the same value
-// for compatibility, but a different host, path or secret reference is rejected.
+// The control plane is trusted. Deployment environment values are authoritative;
+// invocation fields remain as compatibility fallbacks for existing deployments.
 export function factoryAPIBase(input: AttemptInput): string {
-  const deployed = process.env.SPINLOOP_FACTORY_API_URL || '';
-  if (!deployed && !input.factoryApiUrl) throw new Error('no factory API URL is configured');
-  if (input.factoryApiUrl) {
-    // Every invocation-supplied URL is checked, even when a deployment URL is
-    // present. A deployment-owned local endpoint is only used when the payload
-    // does not attempt to override it.
-    const invocation = canonicalFactoryURL(input.factoryApiUrl, true);
-    if (deployed && invocation !== canonicalFactoryURL(deployed)) {
-      throw new Error('the invocation factory API URL does not match the deployment');
-    }
-    if (!deployed) return invocation;
-  }
-  return canonicalFactoryURL(deployed);
+  const base = process.env.SPINLOOP_FACTORY_API_URL || input.factoryApiUrl || '';
+  if (!base) throw new Error('no factory API URL is configured');
+  return base.replace(/\/+$/, '');
 }
 
 export function deploymentGatewayURL(): string {
   const raw = process.env.SPINLOOP_GATEWAY_URL || '';
   if (!raw) throw new Error('no deployment-owned gateway URL is configured');
-  return canonicalFactoryURL(raw);
-}
-
-const secretARNPattern = /^arn:(aws|aws-us-gov|aws-cn):secretsmanager:([a-z]{2}(?:-[a-z0-9]+)+-[0-9]+):([0-9]{12}):secret:spinloop\/runtime\/([A-Za-z][A-Za-z0-9_]{0,47})\/(gateway|factory-api)-([A-Za-z0-9]+)$/;
-
-function validateSecretArn(raw: string, kind: 'gateway' | 'factory-api'): string {
-  const match = secretARNPattern.exec(raw);
-  if (!match || match[5] !== kind) throw new Error('the ' + kind + ' secret ARN is invalid');
-  const runtimeName = process.env.SPINLOOP_RUNTIME_NAME;
-  const region = process.env.SPINLOOP_REGION;
-  const account = process.env.SPINLOOP_ACCOUNT;
-  if ((runtimeName && match[4] !== runtimeName) || (region && match[2] !== region) || (account && match[3] !== account)) {
-    throw new Error('the ' + kind + ' secret ARN does not match the deployment identity');
-  }
-  return raw;
+  return raw.replace(/\/+$/, '');
 }
 
 export function factorySecretArn(input: AttemptInput): string {
-  const deployed = process.env.SPINLOOP_FACTORY_API_SECRET_ARN || '';
-  const candidate = deployed || input.factoryApiSecretArn || '';
-  if (!candidate) throw new Error('no factory API secret ARN is configured');
-  if (deployed && input.factoryApiSecretArn && input.factoryApiSecretArn !== deployed) {
-    throw new Error('the invocation factory secret ARN does not match the deployment');
-  }
-  return validateSecretArn(candidate, 'factory-api');
+  const arn = process.env.SPINLOOP_FACTORY_API_SECRET_ARN || input.factoryApiSecretArn || '';
+  if (!arn) throw new Error('no factory API secret ARN is configured');
+  return arn;
 }
 
 export function deploymentSecretArn(kind: 'gateway' | 'factory-api'): string {
   const raw = kind === 'gateway' ? process.env.SPINLOOP_GATEWAY_SECRET_ARN || '' : process.env.SPINLOOP_FACTORY_API_SECRET_ARN || '';
   if (!raw) throw new Error('no deployment-owned ' + kind + ' secret ARN is configured');
-  return validateSecretArn(raw, kind);
+  return raw;
 }
 
 // The outer map is attempt identity; the inner map is the secret reference and

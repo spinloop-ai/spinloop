@@ -145,11 +145,10 @@ function excludeMatch(pattern: string, value: string): boolean {
 }
 
 function snapshotKey(input: AttemptInput): { bucket: string; key: string } {
-  const { bucket } = workspaceBucketAndPrefix(input);
+  const { bucket, prefix } = workspaceBucketAndPrefix(input);
   if (!input.itemId || input.itemId === '.' || input.itemId === '..' || input.itemId.includes('/') || input.itemId.includes('\\')) {
     throw new Error('the workspace invocation has an unsafe item id');
   }
-  const { prefix } = workspaceBucketAndPrefix(input);
   return { bucket, key: joinS3Key(prefix, 'items/' + input.itemId + '.tar.gz') };
 }
 
@@ -286,7 +285,7 @@ export async function prepareWorkspace(input: AttemptInput, parentSignal?: Abort
   }
 }
 
-export function createWorkspaceTools(input: AttemptInput, root: string, parentSignal?: AbortSignal): ToolList {
+export function createWorkspaceTools(root: string, parentSignal?: AbortSignal): ToolList {
   if (!root) return [];
   const safe = async (filePath: string, createParent = false): Promise<string> => {
     if (filePath.startsWith('/') || filePath.includes('\0')) throw new Error('workspace paths must be relative');

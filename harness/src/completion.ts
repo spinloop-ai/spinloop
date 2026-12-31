@@ -42,6 +42,9 @@ export async function factoryApiCredential(input: AttemptInput, signal?: AbortSi
       new GetSecretValueCommand({ SecretId: secretArn, VersionId: secretVersion || undefined }),
       signal ? { abortSignal: signal } : {},
     ), signal);
+    if (secretVersion && response.VersionId !== secretVersion) {
+      throw new Error('Secrets Manager returned a different factory API secret version');
+    }
     const secret = response.SecretString;
     if (!secret) throw new Error('the factory API secret has no string value');
     registerCredential(secret);

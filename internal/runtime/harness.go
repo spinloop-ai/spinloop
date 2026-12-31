@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -156,11 +157,35 @@ Run npm install, then agentcore build and agentcore deploy from the
 containing AgentCore project.
 `
 
+// previousScaffoldSHA256 identifies the exact generated files from the
+// pre-simplification scaffold. It lets a pristine generated application be
+// redeployed without treating a local edit as generated content.
+var previousScaffoldSHA256 = map[string]string{
+	"src/agent.ts":      "8c235e2a7f5fea58b565e15aa5b709fcb141196bafa141f59368e6730e7384a3",
+	"src/completion.ts": "5c6775e3058131f4c4a8394c548b9cf45c926c86eb0efc93678a7c5536fba6d3",
+	"src/invocation.ts": "031b97ead245752e1aada3454e1dc09f7887c2ca32b5f1cdc7b8c41f98bfe687",
+	"src/keys.ts":       "c4076d7497c95daedb72bec30a1df32ca09d6f648cafa419029dcf35b6762bd0",
+	"src/main.ts":       "7687c7931afa663105f5a7319b4bd8f5da95ec5a1fa3eaae9c7c2be11d1c00cd",
+	"src/types.ts":      "135eb8ccff36386679fbf7db4ed7bb47ead4570a2d4dc043e439910d3962f349",
+	"src/workspace.ts":  "bc657c81cc2d1a0fc184990cb586a44fc9e794441416f6315ec2a24dad516b84",
+}
+
+func previousScaffoldBodyMatches(asset, actual string) bool {
+	if asset == "src/agent.ts" {
+		actual = normalizeLegacyAgentPrompt(actual)
+	}
+	expected, ok := previousScaffoldSHA256[asset]
+	if !ok {
+		return false
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(actual))) == expected
+}
+
 // scaffoldFileBodyMatches recognises pristine current files and the known
 // generated legacy variants. A marker alone is not proof that a file is
 // unchanged: local edits must be refused rather than silently discarded.
 func scaffoldFileBodyMatches(file generatedFile, actual string, bodyByAsset map[string]string) bool {
-	if actual == file.body {
+	if actual == file.body || previousScaffoldBodyMatches(file.asset, actual) {
 		return true
 	}
 	switch file.asset {

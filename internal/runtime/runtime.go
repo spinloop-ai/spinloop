@@ -173,9 +173,9 @@ func JoinS3Key(prefix, relative string) (string, error) {
 	return key, nil
 }
 
-// ValidateHTTPURL rejects ambiguous URLs before they cross a deployment or
-// invocation trust boundary. In particular, URL parsers normalize dot segments,
-// so inspect both the raw and parsed paths.
+// ValidateHTTPURL rejects ambiguous URLs before they cross a deployment
+// boundary. In particular, URL parsers normalize dot segments, so inspect both
+// the raw and parsed paths.
 func ValidateHTTPURL(raw, label string) error {
 	lower := strings.ToLower(raw)
 	if raw == "" || (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) || strings.ContainsAny(raw, "\\\x00\r\n\t ") {
