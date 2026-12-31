@@ -387,6 +387,21 @@ func runtimeSubprocessEnv(tokenEnv, token string) []string {
 	return sanitizeRuntimeSubprocessEnv(os.Environ(), tokenEnv, token)
 }
 
+// runtimeNPMSubprocessEnv removes the AWS configuration and credential chain
+// from npm subprocesses. Dependency installation does not need AWS access; the
+// AgentCore subprocesses retain it for their own deployment operations.
+func runtimeNPMSubprocessEnv(env []string) []string {
+	filtered := make([]string, 0, len(env))
+	for _, entry := range env {
+		name, _, hasValue := strings.Cut(entry, "=")
+		if hasValue && strings.HasPrefix(strings.ToUpper(name), "AWS_") {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return filtered
+}
+
 // runtimeCallerAccountFn verifies the ambient credential identity before any
 // bucket or secret mutation. Tests replace this seam; production uses STS.
 var runtimeCallerAccountFn = func(ctx context.Context, region string) (string, error) {
@@ -450,7 +465,7 @@ var runRuntimeNPM = func(dir string, args []string, env []string) error {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "npm", args...)
 	cmd.Dir = dir
-	cmd.Env = env
+	cmd.Env = runtimeNPMSubprocessEnv(env)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
@@ -477,8 +492,9 @@ var checkRuntimePackageManager = func(env []string) error {
 	defer os.RemoveAll(probeDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	probeEnv := make([]string, 0, len(env)+1)
-	for _, entry := range env {
+	npmEnv := runtimeNPMSubprocessEnv(env)
+	probeEnv := make([]string, 0, len(npmEnv)+1)
+	for _, entry := range npmEnv {
 		name, _, ok := strings.Cut(entry, "=")
 		if ok && strings.EqualFold(name, "npm_config_manage_package_manager_versions") {
 			continue
@@ -1027,7 +1043,7 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 	}
 	// Fail before STS, workspace, secret, or runtime provisioning when the
 	// required local package manager is unavailable or unsupported.
-	if err := checkRuntimePackageManager(env); err != nil {
+	if err := checkRuntimePackageManager(runtimeNPMSubprocessEnv(env)); err != nil {
 		return err
 	}
 	identityCtx, identityCancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1132,7 +1148,7 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 		return err
 	}
 	appDir := filepath.Join(opts.Project, "app", opts.Name)
-	if err := runRuntimeNPM(appDir, []string{"install", "--no-audit", "--no-fund"}, env); err != nil {
+	if err := runRuntimeNPM(appDir, []string{"install", "--ignore-scripts", "--no-audit", "--no-fund"}, runtimeNPMSubprocessEnv(env)); err != nil {
 		return err
 	}
 	if err := runRuntimeStep(opts.Project, []string{"build", "--region", opts.Region}, nil, env); err != nil {

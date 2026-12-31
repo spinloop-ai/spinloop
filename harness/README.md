@@ -28,9 +28,8 @@ or copied into generated applications.
 
 ## Use
 
-Run `npm install`, then `agentcore build` and `agentcore deploy` from the
-containing AgentCore project. Node.js 22 includes npm, so no additional package
-manager is required. Deployment checks that npm is available and runnable on
-`PATH` before provisioning. The generated package's `allowScripts` field approves
-only esbuild's install script, which `tsx` needs, and explicitly denies the
-optional `fsevents` script; other dependency install scripts remain blocked.
+Run `npm install --ignore-scripts`, then `agentcore build` and `agentcore deploy`
+from the containing AgentCore project. Node.js 22 includes npm, so no additional
+package manager is required. Deployment checks that npm is available and runnable
+on `PATH` before provisioning, uses `--ignore-scripts` so no dependency lifecycle
+scripts execute, and removes AWS settings from the npm subprocess environment.

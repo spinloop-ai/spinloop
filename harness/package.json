@@ -9,10 +9,6 @@
     "node": "22.x"
   },
   "x-spinloop-managed": "spinloop runtime deploy",
-  "allowScripts": {
-    "esbuild": true,
-    "fsevents": false
-  },
   "scripts": {
     "build": "tsc --noEmit",
     "dev": "tsx watch main.ts",

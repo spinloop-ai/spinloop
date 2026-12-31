@@ -84,11 +84,11 @@ deployment target for `agentcore` dispatch.
 
 ### Requirement: The generated application uses npm
 
-The generated application SHALL install dependencies with npm. Its `package.json`
-SHALL approve only esbuild's install script and explicitly deny the optional
-`fsevents` script; other dependency install scripts SHALL remain blocked.
-Redeployment SHALL remove an obsolete spinloop-generated pnpm workspace file
-without deleting hand-written files.
+The generated application SHALL install dependencies with npm using
+`--ignore-scripts`, so no dependency lifecycle scripts execute. npm subprocesses
+SHALL NOT inherit AWS settings or the deployment credential chain. Redeployment
+SHALL remove an obsolete spinloop-generated pnpm workspace file without deleting
+hand-written files.
 
 #### Scenario: An npm scaffold is regenerated
 - **WHEN** a legacy generated scaffold is redeployed
@@ -342,11 +342,12 @@ be obtained.
 
 ### Requirement: Deployment subprocesses do not inherit gateway credentials
 
-AgentCore and npm subprocesses SHALL receive an explicit environment that
-removes the resolved gateway token variable and copies of its value while
-preserving required AWS and Node settings. Status SHALL use a restricted
-fallback environment when gateway resolution fails rather than passing an
-unfiltered environment.
+AgentCore subprocesses SHALL receive an explicit environment that removes the
+resolved gateway token variable and copies of its value while preserving required
+AWS and Node settings. npm subprocesses SHALL receive the gateway-filtered
+environment with all AWS settings removed. Status SHALL use a restricted fallback
+environment when gateway resolution fails rather than passing an unfiltered
+environment.
 
 #### Scenario: A token loaded from the fleet file is not inherited
 - **WHEN** deployment or status starts AgentCore or npm with a token loaded from `.env`

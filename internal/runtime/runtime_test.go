@@ -221,7 +221,7 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"\"node\": \"22.x\"", "@strands-agents/sdk", "x-spinloop-managed", "\"allowScripts\": {", "\"esbuild\": true", "\"fsevents\": false", "\"main\": \"main.ts\"", "tsx watch main.ts", "tsx main.ts"} {
+	for _, want := range []string{"\"node\": \"22.x\"", "@strands-agents/sdk", "x-spinloop-managed", "\"main\": \"main.ts\"", "tsx watch main.ts", "tsx main.ts"} {
 		if !strings.Contains(string(pkg), want) {
 			t.Errorf("package.json missing %q", want)
 		}

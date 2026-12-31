@@ -16,6 +16,7 @@ const runtimeSubprocessHelperStatus = `{"projectName":"p","target":"default","re
 type runtimeSubprocessHelperReport struct {
 	TokenEnvPresent bool              `json:"tokenEnvPresent"`
 	TokenValueNames []string          `json:"tokenValueNames"`
+	AWSNames        []string          `json:"awsNames"`
 	Values          map[string]string `json:"values"`
 }
 
@@ -54,6 +55,9 @@ func TestRuntimeSubprocessHelperProcess(_ *testing.T) {
 		}
 		if token != "" && value == token {
 			report.TokenValueNames = append(report.TokenValueNames, name)
+		}
+		if strings.HasPrefix(strings.ToUpper(name), "AWS_") {
+			report.AWSNames = append(report.AWSNames, name)
 		}
 		if wantedValues[name] {
 			report.Values[name] = value
@@ -141,8 +145,11 @@ func setRuntimeSubprocessCanaries(t *testing.T) {
 	}
 }
 
-func assertRuntimeSubprocessEnvironment(t *testing.T, report runtimeSubprocessHelperReport, tokenEnv string) {
+func assertRuntimeSubprocessEnvironment(t *testing.T, report runtimeSubprocessHelperReport, tokenEnv string, preserveAWS bool) {
 	t.Helper()
+	if !preserveAWS && len(report.AWSNames) > 0 {
+		t.Errorf("npm subprocess retained AWS settings: %v", report.AWSNames)
+	}
 	if report.TokenEnvPresent {
 		t.Errorf("%s remained in the subprocess environment", tokenEnv)
 	}
@@ -158,6 +165,9 @@ func assertRuntimeSubprocessEnvironment(t *testing.T, report runtimeSubprocessHe
 		"AWS_SESSION_TOKEN":        "runtime-aws-session-token",
 		"RUNTIME_UNRELATED_CANARY": "preserved",
 	} {
+		if !preserveAWS && strings.HasPrefix(name, "AWS_") {
+			continue
+		}
 		if got := report.Values[name]; got != want {
 			t.Errorf("%s = %q, want %q", name, got, want)
 		}
@@ -194,7 +204,7 @@ func TestRuntimeSubprocessEnvironmentIsolation(t *testing.T) {
 						t.Fatalf("runRuntimeCapture: %v", err)
 					}
 				case "npm":
-					if err := runRuntimeNPM(project, []string{"install"}, env); err != nil {
+					if err := runRuntimeNPM(project, []string{"install", "--ignore-scripts", "--no-audit", "--no-fund"}, env); err != nil {
 						t.Fatalf("runRuntimeNPM: %v", err)
 					}
 				case "preflight":
@@ -203,7 +213,7 @@ func TestRuntimeSubprocessEnvironmentIsolation(t *testing.T) {
 					}
 				}
 
-				assertRuntimeSubprocessEnvironment(t, readRuntimeSubprocessHelperReport(t, reportPath), tokenEnv)
+				assertRuntimeSubprocessEnvironment(t, readRuntimeSubprocessHelperReport(t, reportPath), tokenEnv, operation == "step" || operation == "capture")
 			})
 		}
 	}
@@ -282,7 +292,7 @@ func TestRuntimeStatusSubprocessEnvironmentIsolationFromDotEnv(t *testing.T) {
 					t.Fatalf("runRuntimeStatus: %v", err)
 				}
 			})
-			assertRuntimeSubprocessEnvironment(t, readRuntimeSubprocessHelperReport(t, reportPath), tokenEnv)
+			assertRuntimeSubprocessEnvironment(t, readRuntimeSubprocessHelperReport(t, reportPath), tokenEnv, true)
 		})
 	}
 }
