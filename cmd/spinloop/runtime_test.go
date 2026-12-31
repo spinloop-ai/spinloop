@@ -632,6 +632,42 @@ func TestRuntimeInit_RefusesExistingProject(t *testing.T) {
 	}
 }
 
+func TestRuntimeInit_RefusesOverwriteOfNonProjectDirectory(t *testing.T) {
+	isolateConfig(t)
+	calls := stubRuntimeSeams(t)
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("myproject", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join("myproject", "keep.txt"), "keep\n")
+	if _, err := rootExec(t, "runtime", "init", "myproject", "--overwrite"); err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
+		t.Fatalf("non-project overwrite error = %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join("myproject", "keep.txt")); err != nil || string(data) != "keep\n" {
+		t.Fatalf("non-project directory changed: %q, %v", data, err)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("unsafe overwrite invoked external commands: %v", *calls)
+	}
+}
+
+func TestRuntimeInit_CreationWithoutMarkerRollsBack(t *testing.T) {
+	isolateConfig(t)
+	stubRuntimeSeams(t)
+	runRuntimeStep = func(string, []string, []byte, []string) error {
+		return os.MkdirAll("myproject", 0o755)
+	}
+	t.Chdir(t.TempDir())
+	if _, err := rootExec(t, "runtime", "init", "myproject"); err == nil || !strings.Contains(err.Error(), "validating created AgentCore project") {
+		t.Fatalf("missing marker error = %v", err)
+	}
+	for _, name := range []string{factoryConfigName, workflowsConfigName, "myproject"} {
+		if _, err := os.Stat(name); !os.IsNotExist(err) {
+			t.Errorf("%s exists after invalid creation: %v", name, err)
+		}
+	}
+}
+
 func TestRuntimeInit_OverwriteReplacesProjectAndConfiguration(t *testing.T) {
 	isolateConfig(t)
 	calls := stubRuntimeSeams(t)
@@ -721,16 +757,16 @@ func TestRuntimeInit_CreationFailureLeavesNoConfiguration(t *testing.T) {
 func TestRuntimeDeploy_MissingProjectSuggestsInit(t *testing.T) {
 	isolateConfig(t)
 	t.Chdir(t.TempDir())
-	if _, _, err := resolveRuntimeDeploy(runtimeDeployFlags{project: "missingproject"}); err == nil || !strings.Contains(err.Error(), "spinloop runtime init missingproject") {
+	if _, err := rootExec(t, "runtime", "deploy", "--project", "missingproject"); err == nil || !strings.Contains(err.Error(), "spinloop runtime init missingproject") {
 		t.Fatalf("missing project hint = %v", err)
 	}
 	if err := os.MkdirAll("incomplete", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := resolveRuntimeDeploy(runtimeDeployFlags{project: "incomplete"}); err == nil || !strings.Contains(err.Error(), "spinloop runtime init incomplete") {
+	if _, err := rootExec(t, "runtime", "deploy", "--project", "incomplete"); err == nil || !strings.Contains(err.Error(), "spinloop runtime init incomplete") {
 		t.Fatalf("missing project marker hint = %v", err)
 	}
-	if _, _, err := resolveRuntimeDeploy(runtimeDeployFlags{}); err == nil || !strings.Contains(err.Error(), "--project is required") {
+	if _, err := rootExec(t, "runtime", "deploy"); err == nil || !strings.Contains(err.Error(), "--project is required") {
 		t.Fatalf("missing project flag error = %v", err)
 	}
 }

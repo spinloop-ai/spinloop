@@ -10,8 +10,8 @@
 ## 2. Tests and documentation
 
 - [x] 2.1 Add CLI tests for project creation, existing-project refusal, overwrite, configuration replacement, missing-project hints, and deploy's unchanged existing-project requirement; verify `go test ./cmd/spinloop -run 'TestRuntimeInit' -count=1` passes.
-- [ ] 2.2 Update `docs/commands/runtime.md` and generated getting-started text for the positional argument and `--overwrite`; verify the documented commands and `go test ./cmd/spinloop` pass.
+- [x] 2.2 Update `docs/commands/runtime.md` and generated getting-started text for the positional argument and `--overwrite`; verify the documented commands and `go test ./cmd/spinloop` pass.
 
 ## 3. Verification
 
-- [ ] 3.1 Run gofmt, `go test ./...`, `go vet ./...`, strict OpenSpec validation, and coverage checks; verify all pass and total coverage remains at least 80%.
+- [x] 3.1 Run gofmt, `go test ./...`, `go vet ./...`, strict OpenSpec validation, and coverage checks; verify all pass and total coverage remains at least 80%.
