@@ -120,6 +120,27 @@ func TestValidateRuntimeARNIdentityAllowsValidPartitionsAndResourceForms(t *test
 	}
 }
 
+func TestValidateRuntimeARNIdentityAcceptsProjectQualifiedRuntime(t *testing.T) {
+	for _, raw := range []string{
+		"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/myproject_default_strands-abc",
+		"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/myproject_prod_strands-abc",
+	} {
+		if err := ValidateRuntimeARNIdentity(raw, "us-east-1", "123456789012", "strands"); err != nil {
+			t.Errorf("qualified runtime ARN was rejected: %s: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{
+		"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/myproject_default_other-abc",
+		"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/myproject_strands-abc",
+		"arn:aws:bedrock-agentcore:us-east-1:123456789012:harness/myproject_default_strands-abc",
+		"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/myproject_default_strands-abc/endpoint/default",
+	} {
+		if err := ValidateRuntimeARNIdentity(raw, "us-east-1", "123456789012", "strands"); err == nil {
+			t.Errorf("invalid qualified runtime identity was accepted: %s", raw)
+		}
+	}
+}
+
 func TestFindRuntimeARN_RejectsHarnessAndFindsRuntime(t *testing.T) {
 	doc := map[string]any{
 		"resources": []any{

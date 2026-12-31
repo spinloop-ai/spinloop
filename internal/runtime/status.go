@@ -6,6 +6,7 @@ package runtime
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
@@ -153,7 +154,7 @@ func ValidateRuntimeARNIdentity(raw, region, account, name string) error {
 	if len(parts) != 2 || (parts[0] != "runtime" && parts[0] != "agent") || !runtimeResourcePattern.MatchString(parts[1]) {
 		return fmt.Errorf("the status ARN is not a base custom Runtime V2 ARN")
 	}
-	if name != "" && parts[1] != name && !strings.HasPrefix(parts[1], name+"-") {
+	if name != "" && parts[1] != name && !strings.HasPrefix(parts[1], name+"-") && !qualifiedRuntimeARNResource(parts[1], name) {
 		return fmt.Errorf("the runtime ARN names %q, not %q", parts[1], name)
 	}
 	if region != "" && parsed.Region != region {
@@ -163,6 +164,37 @@ func ValidateRuntimeARNIdentity(raw, region, account, name string) error {
 		return fmt.Errorf("the runtime ARN names account %q, not %q", parsed.AccountID, account)
 	}
 	return nil
+}
+
+var agentcoreProjectNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
+
+// qualifiedRuntimeARNResource recognises the AgentCore CLI's current
+// project_target_runtime-suffix resource form. The base runtime form remains
+// valid too. A qualified resource must name the requested runtime at the end
+// of its project/target prefix; a different runtime or an endpoint is not a
+// compatibility fallback.
+func qualifiedRuntimeARNResource(resource, name string) bool {
+	marker := "_" + name
+	for offset := 0; offset < len(resource); {
+		index := strings.Index(resource[offset:], marker)
+		if index < 0 {
+			return false
+		}
+		index += offset
+		prefix := resource[:index]
+		remainder := resource[index+len(marker):]
+		project, target, found := strings.Cut(prefix, "_")
+		if found && agentcoreProjectNamePattern.MatchString(project) && targetNamePattern.MatchString(target) {
+			if remainder == "" {
+				return true
+			}
+			if strings.HasPrefix(remainder, "-") && secretSuffixPattern.MatchString(strings.TrimPrefix(remainder, "-")) {
+				return true
+			}
+		}
+		offset = index + 1
+	}
+	return false
 }
 
 func appendStatusResource(resources []StatusResource, resource statusResourceJSON) []StatusResource {
