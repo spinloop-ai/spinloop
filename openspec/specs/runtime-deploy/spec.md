@@ -82,6 +82,53 @@ deployment target for `agentcore` dispatch.
 - **WHEN** the custom runtime is deployed
 - **THEN** no managed harness, `harness.yaml` or managed credential provider is created
 
+### Requirement: The generated application uses npm
+
+The generated application SHALL install dependencies with npm using
+`--ignore-scripts --workspaces=false --prefix .`, so no dependency lifecycle
+scripts execute and ancestor workspaces cannot redirect the install. npm
+subprocesses SHALL NOT inherit AWS settings or the deployment credential chain.
+
+#### Scenario: npm install is isolated
+- **WHEN** the generated app is installed beneath an ancestor workspace
+- **THEN** dependencies stay in the generated app with lifecycle scripts disabled and no AWS settings inherited
+
+### Requirement: npm redeployment migrates pnpm artifacts safely
+
+Redeployment SHALL move aside pnpm-owned dependency artifacts, restore them if
+installation fails, and remove them only after a successful npm install. It SHALL
+remove an obsolete spinloop-generated pnpm workspace file without deleting
+hand-written or locally modified files.
+
+#### Scenario: A pnpm artifact migration fails
+- **WHEN** npm installation fails while previous pnpm artifacts are present
+- **THEN** the previous artifacts are restored
+
+### Requirement: Legacy scaffold migration preserves local changes
+
+Current and legacy scaffold targets SHALL be preflighted before writes. Pristine
+flat generated modules SHALL be migrated to `src/`; hand-written or locally
+modified modules SHALL be refused without changing the application.
+
+#### Scenario: An npm scaffold is regenerated
+- **WHEN** a legacy generated scaffold is redeployed
+- **THEN** its npm metadata and entrypoint are refreshed and pristine flat generated modules are migrated
+
+#### Scenario: Unsafe legacy content is refused
+- **WHEN** a current or legacy target has hand-written or locally modified content
+- **THEN** the redeploy is refused before changing the application
+
+### Requirement: Deployment preflights the local package manager
+
+`spinloop runtime deploy` SHALL verify that npm, included with Node.js 22, is
+available and runnable on `PATH` before STS, workspace, secret, or runtime
+provisioning. A missing or unusable npm SHALL fail with installation and `PATH`
+guidance without creating resources.
+
+#### Scenario: Missing npm stops before provisioning
+- **WHEN** deployment starts without a runnable npm on `PATH`
+- **THEN** it fails before AWS or runtime resource access and names the fix
+
 ### Requirement: Deployment metadata preserves the last good deployment
 
 A redeploy SHALL leave an existing deployed `agentcore/spinloop-runtime.json`
@@ -319,11 +366,12 @@ be obtained.
 
 ### Requirement: Deployment subprocesses do not inherit gateway credentials
 
-AgentCore and npm subprocesses SHALL receive an explicit environment that
-removes the resolved gateway token variable and copies of its value while
-preserving required AWS and Node settings. Status SHALL use a restricted
-fallback environment when gateway resolution fails rather than passing an
-unfiltered environment.
+AgentCore subprocesses SHALL receive an explicit environment that removes the
+resolved gateway token variable and copies of its value while preserving required
+AWS and Node settings. npm subprocesses SHALL receive the gateway-filtered
+environment with all AWS settings removed. Status SHALL use a restricted fallback
+environment when gateway resolution fails rather than passing an unfiltered
+environment.
 
 #### Scenario: A token loaded from the fleet file is not inherited
 - **WHEN** deployment or status starts AgentCore or npm with a token loaded from `.env`

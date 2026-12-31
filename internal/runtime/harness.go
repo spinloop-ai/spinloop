@@ -1,0 +1,306 @@
+package runtime
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	runtimeharness "github.com/spinloop-ai/spinloop/harness"
+)
+
+// WriteScaffold writes the spinloop-managed TypeScript application. Existing
+// files are replaced only when they carry spinloop's generated-file marker;
+// hand-written application code is never overwritten. All targets are checked
+// before the transaction starts so a refusal leaves the application unchanged.
+func WriteScaffold(project string, opts DeployOptions) error {
+	if opts.Name == "" {
+		return fmt.Errorf("the runtime name is required for the scaffold")
+	}
+	if opts.Model == "" || opts.GatewayURL == "" || opts.GatewaySecretArn == "" {
+		return fmt.Errorf("the model, gateway endpoint and gateway secret ARN are required for the scaffold")
+	}
+	if err := ValidateDeployOptions(opts); err != nil {
+		return err
+	}
+	dir := filepath.Join(project, "app", opts.Name)
+	packageName := strings.ToLower(opts.Name)
+	packageName = strings.NewReplacer("_", "-", ".", "-").Replace(packageName)
+	if packageName == "" {
+		packageName = "agent"
+	}
+	systemPrompt := WorkspaceContract(opts.Instructions)
+	files := []generatedFile{
+		{path: filepath.Join(dir, "main.ts"), asset: "main.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "types.ts"), asset: "src/types.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "invocation.ts"), asset: "src/invocation.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "keys.ts"), asset: "src/keys.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "signal.ts"), asset: "src/signal.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "model", "load.ts"), asset: "src/model/load.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "workspace.ts"), asset: "src/workspace.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "agent.ts"), asset: "src/agent.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "completion.ts"), asset: "src/completion.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "main.ts"), asset: "src/main.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "package.json"), asset: "package.json", marker: `"x-spinloop-managed"`},
+		{path: filepath.Join(dir, "tsconfig.json"), asset: "tsconfig.json", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, ".gitignore"), asset: "gitignore", marker: "# spinloop-managed"},
+		{path: filepath.Join(dir, "README.md"), asset: "README.md", marker: "# spinloop-managed", allowExisting: true},
+	}
+	bodyByAsset := make(map[string]string, len(files))
+	for i := range files {
+		data, err := runtimeharness.Assets.ReadFile(files[i].asset)
+		if err != nil {
+			return fmt.Errorf("reading embedded harness asset %s: %v", files[i].asset, err)
+		}
+		files[i].body = string(data)
+		switch files[i].asset {
+		case "src/agent.ts":
+			files[i].body = strings.ReplaceAll(files[i].body, "__SYSTEM_PROMPT__", jsString(systemPrompt))
+		case "src/keys.ts":
+			// Preserve the generated keys.ts ending without a blank line in the source.
+			files[i].body += "\n"
+		case "package.json":
+			files[i].body = fmt.Sprintf(files[i].body, packageName, ScaffoldContractVersion)
+		}
+		bodyByAsset[files[i].asset] = files[i].body
+	}
+
+	mutations := make([]scaffoldMutation, 0, len(files)+10)
+	for _, file := range files {
+		state, err := readScaffoldFileState(file.path)
+		if err != nil {
+			return err
+		}
+		if state.exists {
+			if file.allowExisting && !strings.Contains(string(state.data), file.marker) {
+				continue
+			}
+			if !strings.Contains(string(state.data), file.marker) {
+				return fmt.Errorf("refusing to overwrite %s: it is not a spinloop-generated file; choose another runtime name or move the hand-written file", file.path)
+			}
+			if !scaffoldFileBodyMatches(file, string(state.data), bodyByAsset) {
+				return fmt.Errorf("refusing to overwrite modified generated file %s: it has local changes; choose another runtime name or move the file", file.path)
+			}
+		}
+		mutations = append(mutations, scaffoldMutation{path: file.path, body: []byte(file.body), state: state})
+	}
+
+	// The flat layout predates src/. Pristine generated modules can be moved to
+	// the new layout; a hand-written or locally edited module must be refused
+	// rather than silently bypassed by the new src implementation.
+	for _, asset := range []string{
+		"src/types.ts", "src/invocation.ts", "src/keys.ts", "src/signal.ts",
+		"src/model/load.ts", "src/workspace.ts", "src/agent.ts", "src/completion.ts",
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(asset, "src/")))
+		state, err := readScaffoldFileState(path)
+		if err != nil {
+			return err
+		}
+		if !state.exists {
+			continue
+		}
+		if !legacyScaffoldBodyMatches(asset, string(state.data), bodyByAsset[asset]) {
+			if strings.Contains(string(state.data), "// spinloop-managed") {
+				return fmt.Errorf("refusing to migrate modified legacy file %s: it has local changes; choose another runtime name or move the file", path)
+			}
+			return fmt.Errorf("refusing to overwrite hand-written legacy file %s: choose another runtime name or move the file", path)
+		}
+		mutations = append(mutations, scaffoldMutation{path: path, remove: true, state: state})
+	}
+
+	const legacyPNPMWorkspace = "# spinloop-managed by spinloop runtime deploy.\nallowBuilds:\n  esbuild: true\n"
+	workspacePath := filepath.Join(dir, "pnpm-workspace.yaml")
+	state, err := readScaffoldFileState(workspacePath)
+	if err != nil {
+		return err
+	}
+	if state.exists {
+		switch {
+		case string(state.data) == legacyPNPMWorkspace:
+			mutations = append(mutations, scaffoldMutation{path: workspacePath, remove: true, state: state})
+		case strings.Contains(string(state.data), "# spinloop-managed"):
+			return fmt.Errorf("refusing to remove modified legacy file %s: it has local changes; choose another runtime name or move the file", workspacePath)
+		}
+	}
+
+	transaction := scaffoldTransaction{}
+	for _, mutation := range mutations {
+		if err := transaction.apply(mutation); err != nil {
+			return transaction.rollback(err)
+		}
+	}
+	return nil
+}
+
+type generatedFile struct {
+	path   string
+	asset  string
+	body   string
+	marker string
+	// allowExisting preserves documentation written by the AgentCore CLI.
+	// Code and configuration still refuse to overwrite hand-written files.
+	allowExisting bool
+}
+
+const legacyScaffoldReadme = `# spinloop-managed custom Runtime V2 agent
+
+This application is generated by spinloop runtime deploy. It serves
+POST /invocations and GET /ping on port 8080 (or PORT). Invocation
+acceptance is asynchronous; the factory completion API is the durable
+completion boundary. Do not add credentials to this directory.
+
+Run npm install, then agentcore build and agentcore deploy from the
+containing AgentCore project.
+`
+
+// scaffoldFileBodyMatches recognises pristine current files and the known
+// generated legacy variants. A marker alone is not proof that a file is
+// unchanged: local edits must be refused rather than silently discarded.
+func scaffoldFileBodyMatches(file generatedFile, actual string, bodyByAsset map[string]string) bool {
+	if actual == file.body {
+		return true
+	}
+	switch file.asset {
+	case "src/agent.ts":
+		return normalizeLegacyAgentPrompt(actual) == normalizeLegacyAgentPrompt(file.body)
+	case "main.ts":
+		return actual == bodyByAsset["src/main.ts"]
+	case "tsconfig.json":
+		legacy := strings.Replace(file.body, `"include": ["main.ts", "src/**/*.ts"]`, `"include": ["**/*.ts"]`, 1)
+		return actual == legacy
+	case "package.json":
+		legacy := strings.Replace(file.body, "  \"main\": \"main.ts\",\n", "  \"main\": \"main.ts\",\n  \"packageManager\": \"pnpm@10.33.0\",\n", 1)
+		return actual == legacy
+	case "README.md":
+		return actual == legacyScaffoldReadme
+	default:
+		return false
+	}
+}
+
+func legacyScaffoldBodyMatches(asset, actual, expected string) bool {
+	if asset == "src/agent.ts" {
+		actual = normalizeLegacyAgentPrompt(actual)
+		expected = normalizeLegacyAgentPrompt(expected)
+	}
+	return actual == expected
+}
+
+// Instructions are deployment-owned and may change between redeploys. Normalize
+// only that generated assignment when recognising a pristine legacy agent.ts.
+func normalizeLegacyAgentPrompt(body string) string {
+	lines := strings.Split(body, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "const SYSTEM_PROMPT = ") && strings.HasSuffix(line, ";") {
+			lines[i] = "const SYSTEM_PROMPT = __SYSTEM_PROMPT__;"
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+type scaffoldFileState struct {
+	data   []byte
+	mode   os.FileMode
+	exists bool
+}
+
+type scaffoldMutation struct {
+	path   string
+	body   []byte
+	remove bool
+	state  scaffoldFileState
+}
+
+type scaffoldTransaction struct {
+	applied     []scaffoldMutation
+	createdDirs []string
+}
+
+func readScaffoldFileState(path string) (scaffoldFileState, error) {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return scaffoldFileState{}, nil
+	}
+	if err != nil {
+		return scaffoldFileState{}, fmt.Errorf("reading the existing scaffold file %s: %v", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return scaffoldFileState{}, fmt.Errorf("refusing to use non-regular scaffold file %s", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return scaffoldFileState{}, fmt.Errorf("reading the existing scaffold file %s: %v", path, err)
+	}
+	return scaffoldFileState{data: data, mode: info.Mode().Perm(), exists: true}, nil
+}
+
+func (tx *scaffoldTransaction) apply(mutation scaffoldMutation) error {
+	tx.applied = append(tx.applied, mutation)
+	if mutation.remove {
+		if err := os.Remove(mutation.path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("removing the obsolete generated file %s: %v", mutation.path, err)
+		}
+		return nil
+	}
+	if err := tx.makeDirs(filepath.Dir(mutation.path)); err != nil {
+		return err
+	}
+	if err := os.WriteFile(mutation.path, mutation.body, 0o600); err != nil {
+		return fmt.Errorf("writing %s: %v", mutation.path, err)
+	}
+	return nil
+}
+
+func (tx *scaffoldTransaction) makeDirs(path string) error {
+	missing := make([]string, 0)
+	for current := path; ; current = filepath.Dir(current) {
+		if _, err := os.Stat(current); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("checking the scaffold directory %s: %v", current, err)
+		}
+		missing = append(missing, current)
+		if parent := filepath.Dir(current); parent == current {
+			break
+		}
+	}
+	for i := len(missing) - 1; i >= 0; i-- {
+		tx.createdDirs = append(tx.createdDirs, missing[i])
+	}
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		return fmt.Errorf("creating the runtime scaffold directory %s: %v", path, err)
+	}
+	return nil
+}
+
+func (tx *scaffoldTransaction) rollback(cause error) error {
+	var errs []error
+	for i := len(tx.applied) - 1; i >= 0; i-- {
+		mutation := tx.applied[i]
+		if mutation.state.exists {
+			if err := os.WriteFile(mutation.path, mutation.state.data, mutation.state.mode); err != nil {
+				errs = append(errs, fmt.Errorf("restoring %s: %v", mutation.path, err))
+				continue
+			}
+			if err := os.Chmod(mutation.path, mutation.state.mode); err != nil {
+				errs = append(errs, fmt.Errorf("restoring permissions on %s: %v", mutation.path, err))
+			}
+		} else if err := os.Remove(mutation.path); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("removing the partial scaffold file %s: %v", mutation.path, err))
+		}
+	}
+	for i := len(tx.createdDirs) - 1; i >= 0; i-- {
+		if err := os.Remove(tx.createdDirs[i]); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("removing the partial scaffold directory %s: %v", tx.createdDirs[i], err))
+		}
+	}
+	return errors.Join(cause, errors.Join(errs...))
+}
+
+func jsString(value string) string {
+	data, _ := json.Marshal(value)
+	return string(data)
+}

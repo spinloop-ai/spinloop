@@ -174,20 +174,27 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(project, "app", "strands")
-	main, err := os.ReadFile(filepath.Join(dir, "main.ts"))
+	main, err := os.ReadFile(filepath.Join(dir, "src", "main.ts"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	entrypoint, err := os.ReadFile(filepath.Join(dir, "main.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(entrypoint), "import './src/main.js';") {
+		t.Error("root main.ts does not delegate to the src implementation")
 	}
 	for _, want := range []string{"/invocations", "/ping", "202", "addAsyncTask", "completeAsyncTask", "runAgent", "completeAttempt", "staged", "activeAttempts", "identity conflict", "duplicate"} {
 		if !strings.Contains(string(main), want) {
 			t.Errorf("main.ts missing %q", want)
 		}
 	}
-	completion, err := os.ReadFile(filepath.Join(dir, "completion.ts"))
+	completion, err := os.ReadFile(filepath.Join(dir, "src", "completion.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	invocation, err := os.ReadFile(filepath.Join(dir, "invocation.ts"))
+	invocation, err := os.ReadFile(filepath.Join(dir, "src", "invocation.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +210,7 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 	if strings.Contains(string(completion), "factoryApiToken") {
 		t.Error("the completion client must not carry a raw attempt credential")
 	}
-	model, err := os.ReadFile(filepath.Join(dir, "model", "load.ts"))
+	model, err := os.ReadFile(filepath.Join(dir, "src", "model", "load.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,9 +221,18 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"\"node\": \"22.x\"", "@strands-agents/sdk", "x-spinloop-managed"} {
+	for _, want := range []string{"\"node\": \"22.x\"", "@strands-agents/sdk", "x-spinloop-managed", "\"main\": \"main.ts\"", "tsx watch main.ts", "tsx main.ts"} {
 		if !strings.Contains(string(pkg), want) {
 			t.Errorf("package.json missing %q", want)
+		}
+	}
+	tsconfig, err := os.ReadFile(filepath.Join(dir, "tsconfig.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"\"rootDir\": \".\"", "\"include\": [\"main.ts\", \"src/**/*.ts\"]"} {
+		if !strings.Contains(string(tsconfig), want) {
+			t.Errorf("tsconfig.json missing %q", want)
 		}
 	}
 	all := string(main) + string(completion) + string(model) + string(pkg)
@@ -229,10 +245,10 @@ func TestWriteScaffold_RefusesHandWrittenFiles(t *testing.T) {
 	project := t.TempDir()
 	opts := testRuntimeOptions(project)
 	dir := filepath.Join(project, "app", "strands")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "main.ts")
+	path := filepath.Join(dir, "src", "main.ts")
 	if err := os.WriteFile(path, []byte("// my own agent\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -242,6 +258,356 @@ func TestWriteScaffold_RefusesHandWrittenFiles(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != "// my own agent\n" {
 		t.Fatalf("hand-written file was changed: %q, %v", data, err)
+	}
+}
+
+func TestWriteScaffold_ReplacesLegacyRootEntrypoint(t *testing.T) {
+	project := t.TempDir()
+	opts := testRuntimeOptions(project)
+	dir := writeLegacyFlatScaffold(t, project, opts)
+	if err := WriteScaffold(project, opts); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "main.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "const invocationSchema") || !strings.Contains(string(data), "import './src/main.js';") {
+		t.Fatalf("legacy root entrypoint was not replaced: %q", data)
+	}
+}
+
+func writeLegacyFlatScaffold(t *testing.T, project string, opts DeployOptions) string {
+	t.Helper()
+	dir := filepath.Join(project, "app", "strands")
+	if err := WriteScaffold(project, opts); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"types.ts", "invocation.ts", "keys.ts", "signal.ts", "workspace.ts", "agent.ts", "completion.ts"} {
+		data, err := os.ReadFile(filepath.Join(dir, "src", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	modelData, err := os.ReadFile(filepath.Join(dir, "src", "model", "load.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "model"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "model", "load.ts"), modelData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mainData, err := os.ReadFile(filepath.Join(dir, "src", "main.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.ts"), mainData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tsconfigPath := filepath.Join(dir, "tsconfig.json")
+	tsconfigData, err := os.ReadFile(tsconfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyTSConfig := strings.Replace(string(tsconfigData), `"include": ["main.ts", "src/**/*.ts"]`, `"include": ["**/*.ts"]`, 1)
+	if legacyTSConfig == string(tsconfigData) {
+		t.Fatal("could not construct the legacy tsconfig fixture")
+	}
+	if err := os.WriteFile(tsconfigPath, []byte(legacyTSConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "src")); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestWriteScaffold_MigratesCompleteLegacyFlatLayout(t *testing.T) {
+	project := t.TempDir()
+	opts := testRuntimeOptions(project)
+	dir := writeLegacyFlatScaffold(t, project, opts)
+	opts.Instructions = "Updated deployment prompt."
+	if err := WriteScaffold(project, opts); err != nil {
+		t.Fatalf("migrating a pristine legacy scaffold: %v", err)
+	}
+	for _, name := range []string{"types.ts", "invocation.ts", "keys.ts", "signal.ts", "workspace.ts", "agent.ts", "completion.ts", "model/load.ts"} {
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(name))); !os.IsNotExist(err) {
+			t.Errorf("legacy flat module %s remains after migration (err = %v)", name, err)
+		}
+	}
+	root, err := os.ReadFile(filepath.Join(dir, "main.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(root), "import './src/main.js';") {
+		t.Error("legacy root implementation was not replaced by the CodeZip shim")
+	}
+	agent, err := os.ReadFile(filepath.Join(dir, "src", "agent.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(agent), "Updated deployment prompt.") {
+		t.Error("migration did not apply the updated deployment prompt")
+	}
+}
+
+func TestWriteScaffold_RefusesUnsafeLegacyModuleBeforeWriting(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		modified bool
+	}{
+		{name: "hand-written"},
+		{name: "modified generated", modified: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := t.TempDir()
+			opts := testRuntimeOptions(project)
+			dir := writeLegacyFlatScaffold(t, project, opts)
+			rootPath := filepath.Join(dir, "main.ts")
+			rootBefore, err := os.ReadFile(rootPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			agentPath := filepath.Join(dir, "agent.ts")
+			agentBefore, err := os.ReadFile(agentPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			agentBody := "// my own legacy agent\n"
+			if tc.modified {
+				agentBody = string(agentBefore) + "// local edit\n"
+			}
+			if err := os.WriteFile(agentPath, []byte(agentBody), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteScaffold(project, opts); err == nil {
+				t.Fatal("expected an unsafe legacy module to be refused")
+			}
+			rootAfter, err := os.ReadFile(rootPath)
+			if err != nil || string(rootAfter) != string(rootBefore) {
+				t.Fatalf("root entrypoint changed during refusal: %q, %v", rootAfter, err)
+			}
+			agentAfter, err := os.ReadFile(agentPath)
+			if err != nil || string(agentAfter) != agentBody {
+				t.Fatalf("legacy module changed during refusal: %q, %v", agentAfter, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "src", "main.ts")); !os.IsNotExist(err) {
+				t.Fatalf("new scaffold was written during refusal (err = %v)", err)
+			}
+		})
+	}
+}
+
+func TestWriteScaffold_UpdatesDeploymentPrompt(t *testing.T) {
+	project := t.TempDir()
+	opts := testRuntimeOptions(project)
+	if err := WriteScaffold(project, opts); err != nil {
+		t.Fatal(err)
+	}
+	opts.Instructions = "Updated deployment prompt."
+	if err := WriteScaffold(project, opts); err != nil {
+		t.Fatalf("updating the deployment-owned prompt: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(project, "app", "strands", "src", "agent.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "Updated deployment prompt.") {
+		t.Error("deployment prompt was not updated")
+	}
+}
+
+func TestWriteScaffold_RefusesModifiedCurrentEntrypoint(t *testing.T) {
+	project := t.TempDir()
+	opts := testRuntimeOptions(project)
+	if err := WriteScaffold(project, opts); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(project, "app", "strands")
+	path := filepath.Join(dir, "src", "main.ts")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modified := string(data) + "// local edit\n"
+	if err := os.WriteFile(path, []byte(modified), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteScaffold(project, opts); err == nil || !strings.Contains(err.Error(), "modified generated file") {
+		t.Fatalf("modified current entrypoint error = %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != modified {
+		t.Fatalf("modified current entrypoint was changed: %q, %v", after, err)
+	}
+}
+
+func TestWriteScaffold_RefusesModifiedLegacyRootEntrypoint(t *testing.T) {
+	project := t.TempDir()
+	opts := testRuntimeOptions(project)
+	dir := writeLegacyFlatScaffold(t, project, opts)
+	path := filepath.Join(dir, "main.ts")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modified := string(data) + "// local edit\n"
+	if err := os.WriteFile(path, []byte(modified), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteScaffold(project, opts); err == nil || !strings.Contains(err.Error(), "modified generated file") {
+		t.Fatalf("modified legacy root entrypoint error = %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != modified {
+		t.Fatalf("modified legacy root entrypoint was changed: %q, %v", after, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "src", "main.ts")); !os.IsNotExist(err) {
+		t.Fatalf("new entrypoint was written during refusal (err = %v)", err)
+	}
+}
+
+func TestWriteScaffold_RefusalLeavesWholeApplicationUnchanged(t *testing.T) {
+	project := t.TempDir()
+	opts := testRuntimeOptions(project)
+	dir := filepath.Join(project, "app", "strands")
+	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	referenceDir := writeReviewScaffold(t)
+	rootBody, err := os.ReadFile(filepath.Join(referenceDir, "main.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	typesBody, err := os.ReadFile(filepath.Join(referenceDir, "src", "types.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		filepath.Join(dir, "main.ts"):         string(rootBody),
+		filepath.Join(dir, "src", "types.ts"): string(typesBody),
+		filepath.Join(dir, "src", "main.ts"):  "// my own agent\n",
+	}
+	for path, body := range files {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := WriteScaffold(project, opts); err == nil {
+		t.Fatal("expected the hand-written src/main.ts to be refused")
+	}
+	for path, want := range files {
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != want {
+			t.Errorf("file %s changed during refusal: %q, %v", path, data, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "src", "agent.ts")); !os.IsNotExist(err) {
+		t.Fatalf("a later scaffold file was written during refusal (err = %v)", err)
+	}
+}
+
+func TestWriteScaffold_RefusesModifiedLegacyWorkspace(t *testing.T) {
+	project := t.TempDir()
+	opts := testRuntimeOptions(project)
+	dir := filepath.Join(project, "app", "strands")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "pnpm-workspace.yaml")
+	body := "# spinloop-managed by spinloop runtime deploy.\nallowBuilds:\n  esbuild: true\n# local edit\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteScaffold(project, opts); err == nil || !strings.Contains(err.Error(), "modified legacy file") {
+		t.Fatalf("modified generated workspace error = %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != body {
+		t.Fatalf("modified workspace was changed: %q, %v", data, err)
+	}
+}
+
+func TestWriteScaffold_RemovesOnlyGeneratedLegacyWorkspace(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		body        string
+		wantRemoved bool
+	}{
+		{name: "generated", body: "# spinloop-managed by spinloop runtime deploy.\nallowBuilds:\n  esbuild: true\n", wantRemoved: true},
+		{name: "hand-written", body: "# my workspace settings\n", wantRemoved: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := t.TempDir()
+			opts := testRuntimeOptions(project)
+			dir := filepath.Join(project, "app", "strands")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "pnpm-workspace.yaml")
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteScaffold(project, opts); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if tc.wantRemoved {
+				if !os.IsNotExist(err) {
+					t.Fatalf("obsolete generated workspace was not removed: %v", err)
+				}
+				return
+			}
+			if err != nil || string(data) != tc.body {
+				t.Fatalf("hand-written workspace was changed: %q, %v", data, err)
+			}
+		})
+	}
+}
+
+func TestScaffoldTransactionRollbackRestoresFilesAndDirectories(t *testing.T) {
+	root := t.TempDir()
+	existing := filepath.Join(root, "existing.txt")
+	if err := os.WriteFile(existing, []byte("before"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newPath := filepath.Join(root, "newdir", "new.txt")
+	blocker := filepath.Join(root, "blocker")
+	if err := os.WriteFile(blocker, []byte("blocker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	transaction := scaffoldTransaction{}
+	if err := transaction.apply(scaffoldMutation{
+		path: existing, body: []byte("after"),
+		state: scaffoldFileState{data: []byte("before"), mode: 0o600, exists: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := transaction.apply(scaffoldMutation{path: newPath, body: []byte("new")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := transaction.apply(scaffoldMutation{path: filepath.Join(blocker, "child.txt"), body: []byte("bad")}); err == nil {
+		t.Fatal("expected the invalid nested path to fail")
+	} else {
+		_ = transaction.rollback(err)
+	}
+	data, err := os.ReadFile(existing)
+	if err != nil || string(data) != "before" {
+		t.Fatalf("existing file was not restored: %q, %v", data, err)
+	}
+	for _, path := range []string{newPath, filepath.Join(root, "newdir")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("partial path %s remains after rollback (err = %v)", path, err)
+		}
+	}
+	data, err = os.ReadFile(blocker)
+	if err != nil || string(data) != "blocker" {
+		t.Fatalf("unrelated blocker changed during rollback: %q, %v", data, err)
 	}
 }
 

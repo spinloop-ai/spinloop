@@ -29,11 +29,14 @@ func stubRuntimeSeams(t *testing.T) *[]recordedCall {
 	origStep, origCapture, origNPM := runRuntimeStep, runRuntimeCapture, runRuntimeNPM
 	origBucket, origSecret, origFactorySecret := ensureWorkspaceBucket, ensureGatewaySecret, ensureFactoryAPISecret
 	origCallerAccount := runtimeCallerAccountFn
+	origPackageManager := checkRuntimePackageManager
 	t.Cleanup(func() {
 		runRuntimeStep, runRuntimeCapture, runRuntimeNPM = origStep, origCapture, origNPM
 		ensureWorkspaceBucket, ensureGatewaySecret, ensureFactoryAPISecret = origBucket, origSecret, origFactorySecret
 		runtimeCallerAccountFn = origCallerAccount
+		checkRuntimePackageManager = origPackageManager
 	})
+	checkRuntimePackageManager = func([]string) error { return nil }
 	runtimeCallerAccountFn = func(context.Context, string) (string, error) { return "123456789012", nil }
 	runRuntimeStep = func(project string, args []string, _ []byte, env []string) error {
 		calls = append(calls, recordedCall{Args: append([]string(nil), args...), Dir: project, Env: append([]string(nil), env...)})
@@ -198,11 +201,23 @@ func TestRuntimeDeploy_CustomHappyPath(t *testing.T) {
 				t.Errorf("credential appeared in subprocess environment variable %s", name)
 			}
 		}
+		if len(call.Args) > 0 && call.Args[0] == "npm" {
+			if got, want := strings.Join(call.Args, " "), "npm install --ignore-scripts --no-audit --no-fund --workspaces=false --prefix ."; got != want {
+				t.Errorf("npm install arguments = %q, want %q", got, want)
+			}
+			for _, entry := range call.Env {
+				name, _, ok := strings.Cut(entry, "=")
+				if ok && strings.HasPrefix(strings.ToUpper(name), "AWS_") {
+					t.Errorf("npm subprocess inherited AWS setting %s", name)
+				}
+			}
+			continue
+		}
 		if region, ok := envValue(call.Env, "AWS_REGION"); !ok || region != "us-east-1" {
 			t.Errorf("AWS_REGION was not preserved for %v", call.Args)
 		}
 	}
-	for _, want := range []string{"add runtime", "--language typescript", "--platform-version V2", "npm install", "build", "deploy"} {
+	for _, want := range []string{"add runtime", "--language typescript", "--platform-version V2", "npm install --ignore-scripts", "build", "deploy"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("deploy calls missing %q:\n%s", want, joined)
 		}

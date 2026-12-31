@@ -1,0 +1,30 @@
+// spinloop-managed by spinloop runtime deploy.
+// Attempt identity and claim are required so the factory can fence completion.
+export interface AttemptInput {
+  attemptId: string;
+  claim: string;
+  prompt: string;
+  // Either value may come from the deployment environment or, when no
+  // deployment value exists, from the factory's validated attempt payload.
+  factoryApiUrl?: string;
+  factoryApiSecretArn?: string;
+  // The exact secret version whose value produced this attempt's credential.
+  factoryApiSecretVersion?: string;
+  itemId?: string;
+  logKey?: string;
+  sessionId?: string;
+  // Assigned by the HTTP runtime for each accepted invocation. It is not
+  // supplied by the factory and is never a credential.
+  deliveryId?: string;
+  workspaceBucket?: string;
+  workspacePrefix?: string;
+  workspaceExcludes?: string[];
+  logBucket?: string;
+  logPrefix?: string;
+  // Set by the runtime before the staging intent and final transcript. It is
+  // carried in both so the factory can reconcile or promote the exact object.
+  stagedWorkspaceLocation?: string;
+  maxIterations?: number;
+  maxTokens?: number;
+  timeoutSeconds?: number;
+}

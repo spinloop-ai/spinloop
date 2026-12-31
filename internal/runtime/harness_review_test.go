@@ -18,6 +18,9 @@ func writeReviewScaffold(t *testing.T) string {
 
 func readReviewScaffoldFile(t *testing.T, dir, name string) string {
 	t.Helper()
+	if strings.HasSuffix(name, ".ts") {
+		name = filepath.Join("src", name)
+	}
 	data, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		t.Fatal(err)

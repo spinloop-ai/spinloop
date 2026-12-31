@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,6 +30,79 @@ func TestRuntimeDeployRejectsInvalidDestinationBeforeAWSOrProvisioning(t *testin
 	}
 	if len(*calls) != 0 {
 		t.Fatalf("AWS/secret/runtime calls occurred for an invalid destination: %+v", *calls)
+	}
+}
+
+func TestRuntimeDeployMissingNPMStopsBeforeAWS(t *testing.T) {
+	calls := stubRuntimeSeams(t)
+	project := runtimeProject(t)
+	fleetPath := runtimeFleet(t)
+	t.Chdir(t.TempDir())
+	writeRuntimeFactory(t, project, "")
+	checkRuntimePackageManager = func([]string) error { return errors.New("npm not found on PATH") }
+	runtimeCallerAccountFn = func(context.Context, string) (string, error) {
+		t.Fatal("STS was called with a missing npm prerequisite")
+		return "", nil
+	}
+	err := runRuntimeDeploy(runtimeDeployFlags{fleet: fleetPath})
+	if err == nil || !strings.Contains(err.Error(), "npm not found") {
+		t.Fatalf("missing npm error = %v", err)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("AWS/secret/runtime calls occurred with missing npm: %+v", *calls)
+	}
+}
+
+func TestCheckRuntimePackageManagerRejectsMissingOrUnusableNPM(t *testing.T) {
+	t.Run("missing", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		if err := checkRuntimePackageManager([]string{"PATH=" + os.Getenv("PATH")}); err == nil || !strings.Contains(err.Error(), "npm not found") {
+			t.Fatalf("missing npm error = %v", err)
+		}
+	})
+	t.Run("unusable", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "npm"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir)
+		if err := checkRuntimePackageManager([]string{"PATH=" + dir}); err == nil || !strings.Contains(err.Error(), "checking npm version") {
+			t.Fatalf("unusable npm error = %v", err)
+		}
+	})
+	t.Run("empty version", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "npm"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir)
+		if err := checkRuntimePackageManager([]string{"PATH=" + dir}); err == nil || !strings.Contains(err.Error(), "npm version is unreadable") {
+			t.Fatalf("empty npm version error = %v", err)
+		}
+	})
+}
+
+func TestCheckRuntimePackageManagerUsesNeutralDirectory(t *testing.T) {
+	caller := t.TempDir()
+	if err := os.WriteFile(filepath.Join(caller, "package.json"), []byte(`{"packageManager":"npm@0.0.0"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(caller)
+	t.Setenv("TMPDIR", caller)
+	bin := t.TempDir()
+	script := `#!/bin/sh
+if [ -f package.json ] || [ "$npm_config_manage_package_manager_versions" != "false" ] || [ -n "$NPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS" ]; then
+  exit 1
+fi
+echo 11.0.0
+`
+	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	env := []string{"PATH=" + bin, "TMPDIR=" + caller, "npm_config_manage_package_manager_versions=true", "NPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS=true"}
+	if err := checkRuntimePackageManager(env); err != nil {
+		t.Fatalf("caller configuration affected the neutral probe: %v", err)
 	}
 }
 
