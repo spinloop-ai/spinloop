@@ -8,27 +8,27 @@ does not create a managed harness, write `harness.yaml`, or create a managed
 credential provider.
 
 ```sh
-spinloop runtime init      # creates factory.yaml and workflows.yaml
-spinloop runtime deploy    # validates, builds and deploys the custom runtime
-spinloop runtime status    # reports live and recorded deployment facts
-spinloop factory           # dispatches per factory.yaml
+spinloop runtime init <project-name>  # creates the empty project and configuration
+spinloop runtime deploy               # validates, builds and deploys the custom runtime
+spinloop runtime status               # reports live and recorded deployment facts
+spinloop factory                      # dispatches per factory.yaml
 ```
 
 ## The project and fleet
 
-Create an empty AgentCore project first; spinloop does not silently create or
-replace a project:
+`spinloop runtime init <project-name>` creates an empty AgentCore project and
+writes `factory.yaml` and `workflows.yaml`. An existing named project is refused
+unless `--overwrite` is supplied. `--overwrite` also replaces an existing
+`factory.yaml` and `workflows.yaml`; the old `--force` flag is not used.
 
-```sh
-npm install -g @aws/agentcore
-agentcore create --name myproject --template empty
-```
-
-The project must contain `agentcore/agentcore.json`. Deploy also needs a fleet
-file with a `gateway` section naming the gateway URL and the environment variable
-holding its bearer token. The token is read from the environment (then the `.env`
-beside the fleet file), stored only in AWS Secrets Manager, and never passed to
-the AgentCore CLI as an argument or written into the scaffold.
+`runtime deploy` still requires an existing project and does not create or
+replace one. If the named project is missing, deploy suggests running
+`spinloop runtime init <project-name>`. The project must contain
+`agentcore/agentcore.json`. Deploy also needs a fleet file with a `gateway`
+section naming the gateway URL and the environment variable holding its bearer
+token. The token is read from the environment (then the `.env` beside the fleet
+file), stored only in AWS Secrets Manager, and never passed to the AgentCore CLI
+as an argument or written into the scaffold.
 
 The custom runtime requires an S3 workspace. Set `workspace.store: s3` and
 `workspace.bucket`; a local workspace is refused before provisioning. Deployment
@@ -42,8 +42,9 @@ be used.
 
 ## Configuration
 
-`spinloop runtime init` writes `factory.yaml` and `workflows.yaml`. An existing
-`factory.yaml` is refused unless `--force` is supplied. The custom fields are:
+`spinloop runtime init <project-name>` writes `factory.yaml` and `workflows.yaml`.
+An existing `factory.yaml` or `workflows.yaml` is refused unless `--overwrite`
+is supplied. The custom fields are:
 
 | factory.yaml field | Deploy flag | Meaning |
 | --- | --- | --- |
