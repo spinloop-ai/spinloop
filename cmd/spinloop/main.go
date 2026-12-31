@@ -94,10 +94,17 @@ func main() {
 func run(args []string) error {
 	// The Lambda runtime invokes the binary with no arguments and no command
 	// name: each hosted function serves in Lambda mode exactly when its own
-	// function carries the marker, before the command tree is built. The factory
-	// marker is checked first so the two functions never share a handler by
-	// accident. The markers are detected here, not in subcommands — the runtime
-	// never names a command, so a subcommand would print help instead of serving.
+	// function carries the marker, before the command tree is built. The
+	// dispatcher, supervisor and API markers are distinct so the functions never
+	// share a handler by accident. The markers are detected here, not in
+	// subcommands — the runtime never names a command, so a subcommand would
+	// print help instead of serving.
+	if os.Getenv(factory.AgentcoreDispatcherEnvVar) == "1" {
+		return factory.RunAgentcoreDispatcherFromEnvironment()
+	}
+	if os.Getenv(factory.HostedRecoveryLambdaEnvVar) == "1" {
+		return factory.RunHostedRecoveryFromEnvironment()
+	}
 	if os.Getenv(factory.FargateSupervisorEnvVar) == "1" {
 		return factory.RunFargateSupervisorFromEnvironment()
 	}

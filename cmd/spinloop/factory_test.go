@@ -1126,7 +1126,7 @@ func TestCmdFactory_AgentcoreBackendRequiresACustomDeployment(t *testing.T) {
 	}
 	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore", "--dispatch-agentcore-project", ".", "--dispatch-agentcore-runtime", "strands"})
-	if err == nil || !strings.Contains(err.Error(), "spinloop-runtime.json") || !strings.Contains(err.Error(), "spinloop runtime deploy") {
+	if err == nil || !strings.Contains(err.Error(), "spinloop-runtime.json") || !strings.Contains(err.Error(), "spinloop factory deploy") {
 		t.Fatalf("missing deployment error = %v", err)
 	}
 }
@@ -1226,7 +1226,7 @@ func intPtr(n int) *int { return &n }
 // identity cannot work — here a denied s3:GetObject on the items'
 // prefix — refuses at startup with the missing grant named, before an
 // item is admitted to a run that could only fail it. Creation is
-// 'runtime deploy's under create-if-not-exists, never a backlog's.
+// 'factory deploy's under create-if-not-exists, never a backlog's.
 func TestCmdFactory_S3StoreRefusedWhenAccessCannotBeProven(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "the-token")

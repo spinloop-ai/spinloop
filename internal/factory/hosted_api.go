@@ -30,11 +30,13 @@ type HostedHandler struct {
 	// stateFactory is used by the Lambda environment entrypoint. It is invoked
 	// only after authenticate has accepted the request, so a cold start cannot
 	// open or mutate durable state for an unauthenticated caller.
-	stateFactory        hostedStateFactory
-	attemptStateFactory hostedStateFactory
-	stateMu             sync.Mutex
-	attemptState        DurableState
-	attemptAuthState    DurableState
+	stateFactory         hostedStateFactory
+	attemptStateFactory  hostedStateFactory
+	recoveryStateFactory hostedStateFactory
+	stateMu              sync.Mutex
+	attemptState         DurableState
+	attemptAuthState     DurableState
+	recoveryState        DurableState
 }
 
 type hostedStateFactory func(context.Context) (DurableState, error)
@@ -70,6 +72,38 @@ func newLazyHostedHandler(token string, factory hostedStateFactory, log *slog.Lo
 func (h *HostedHandler) withAttemptStateFactory(factory hostedStateFactory) *HostedHandler {
 	h.attemptStateFactory = factory
 	return h
+}
+
+func (h *HostedHandler) withRecoveryStateFactory(factory hostedStateFactory) *HostedHandler {
+	h.recoveryStateFactory = factory
+	return h
+}
+
+// recoveryStateForRequest opens evidence-enabled durable state without
+// seeding the staged backlog. It is used only by the IAM-invoked internal
+// recovery entrypoint, never by an unauthenticated public request.
+func (h *HostedHandler) recoveryStateForRequest(ctx context.Context) (DurableState, error) {
+	h.stateMu.Lock()
+	defer h.stateMu.Unlock()
+	if h.state != nil {
+		return h.state, nil
+	}
+	if h.recoveryState != nil {
+		return h.recoveryState, nil
+	}
+	factory := h.recoveryStateFactory
+	if factory == nil {
+		factory = h.stateFactory
+	}
+	if factory == nil {
+		return nil, fmt.Errorf("the hosted factory recovery state is not configured")
+	}
+	state, err := factory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	h.recoveryState = state
+	return state, nil
 }
 
 func (h *HostedHandler) stateForRequest(ctx context.Context) (DurableState, error) {

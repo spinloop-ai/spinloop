@@ -27,6 +27,21 @@ type FactorySecretArns struct {
 	RuntimeEnvironmentCreated bool
 }
 
+type factorySecretOptionsKey struct{}
+
+// WithoutFactorySupervisorEnvironment marks a provisioning call for a backend
+// which does not consume the Fargate supervisor environment. The API token is
+// still created or rotated, and existing supervisor secrets are left for the
+// normal destroy cleanup path.
+func WithoutFactorySupervisorEnvironment(ctx context.Context) context.Context {
+	return context.WithValue(ctx, factorySecretOptionsKey{}, true)
+}
+
+func factorySupervisorEnvironmentDisabled(ctx context.Context) bool {
+	disabled, _ := ctx.Value(factorySecretOptionsKey{}).(bool)
+	return disabled
+}
+
 type factorySecretsClient interface {
 	CreateSecret(context.Context, *secretsmanager.CreateSecretInput, ...func(*secretsmanager.Options)) (*secretsmanager.CreateSecretOutput, error)
 	DescribeSecret(context.Context, *secretsmanager.DescribeSecretInput, ...func(*secretsmanager.Options)) (*secretsmanager.DescribeSecretOutput, error)
@@ -109,6 +124,9 @@ func ensureFactorySecrets(ctx context.Context, client factorySecretsClient, name
 	}
 	if err != nil {
 		return FactorySecretArns{}, errors.Join(err, cleanupCreated())
+	}
+	if factorySupervisorEnvironmentDisabled(ctx) {
+		return FactorySecretArns{APIToken: apiARN, APITokenCreated: apiCreated}, nil
 	}
 	runtimeARN, runtimeCreated, err := ensureFactorySecret(ctx, client, factorySecretName(namespace, "supervisor-environment"), string(document))
 	if runtimeCreated {

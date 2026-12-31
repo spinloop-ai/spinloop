@@ -17,6 +17,8 @@ import { type LlmConfig } from './config';
 
 export interface FactoryStackProps extends cdk.StackProps {
   config: LlmConfig;
+  /** Hosted dispatch backend. The default preserves the existing Fargate path. */
+  dispatch?: 'fargate' | 'agentcore';
   /**
    * Path to the staged factory API ZIP. The ZIP contains the custom-runtime
    * binary and the sanitized factory configuration. Required except when
@@ -25,8 +27,19 @@ export interface FactoryStackProps extends cdk.StackProps {
   assetPath?: string;
   /** ARN of the Secrets Manager object holding the factory API bearer token. */
   apiTokenSecretArn?: string;
-  /** ARN of the Secrets Manager object holding the supervisor environment JSON. */
+  /** ARN of the Secrets Manager object holding the supervisor environment JSON. Required for Fargate. */
   runtimeEnvironmentSecretArn?: string;
+  /** Optional AgentCore Runtime V2 ARN. Omit during bootstrap before runtime deployment. */
+  runtimeArn?: string;
+  /** Optional AgentCore Runtime V2 endpoint qualifier/target. */
+  runtimeQualifier?: string;
+  /** Optional recorded runtime region and target metadata. */
+  runtimeRegion?: string;
+  runtimeTarget?: string;
+  /** Non-secret factory API credential reference used by the AgentCore dispatcher. */
+  factoryApiSecretArn?: string;
+  /** Non-secret factory API endpoint metadata for the AgentCore dispatcher. */
+  factoryApiUrl?: string;
   /**
    * The supervisor image, either a registry URI or a CDK container image.
    * Use `supervisorAssetPath` when the image should be built from a Dockerfile.
@@ -84,13 +97,14 @@ const PIPE_MAXIMUM_RECORD_AGE_SECONDS = 6 * 60 * 60;
 // Grant data-plane access explicitly rather than using grantReadWriteData:
 // that convenience grant also adds principal-only stream reads on this CDK
 // version, which are not needed by either the API or a supervisor.
+// DynamoDB authorizes each transaction item using its underlying item action;
+// there is no separate dynamodb:TransactWriteItems IAM action.
 const FACTORY_API_TABLE_ACTIONS = [
   'dynamodb:GetItem',
   'dynamodb:Query',
   'dynamodb:PutItem',
   'dynamodb:DeleteItem',
   'dynamodb:ConditionCheckItem',
-  'dynamodb:TransactWriteItems',
 ];
 const FACTORY_SUPERVISOR_TABLE_ACTIONS = [
   'dynamodb:GetItem',
@@ -98,7 +112,13 @@ const FACTORY_SUPERVISOR_TABLE_ACTIONS = [
   'dynamodb:PutItem',
   'dynamodb:DeleteItem',
   'dynamodb:ConditionCheckItem',
-  'dynamodb:TransactWriteItems',
+];
+const FACTORY_DISPATCHER_TABLE_ACTIONS = [
+  'dynamodb:GetItem',
+  'dynamodb:Query',
+  'dynamodb:PutItem',
+  'dynamodb:DeleteItem',
+  'dynamodb:ConditionCheckItem',
 ];
 
 function grantFactoryTable(
@@ -119,8 +139,54 @@ function grantFactoryTable(
   );
 }
 
-function grantFactoryLogs(role: iam.Role, bucket: s3.IBucket, prefix: string): void {
+function exactFactoryArn(value: string, label: string): RegExpMatchArray {
+  if (!value || /[*?]/.test(value)) {
+    throw new Error(`${label} must be exact`);
+  }
+  const match = value.match(
+    /^arn:(aws|aws-cn|aws-us-gov):([a-z0-9-]+):([a-z0-9-]+):(\d{12}):(.+)$/,
+  );
+  if (!match) {
+    throw new Error(`${label} must be an exact ARN`);
+  }
+  return match;
+}
+
+function exactFactorySecretArn(value: string, label: string, runtimeOwned = false): void {
+  const match = exactFactoryArn(value, label);
+  if (match[2] !== 'secretsmanager' || !match[5].startsWith('secret:')) {
+    throw new Error(`${label} must be a Secrets Manager ARN`);
+  }
+  if (
+    runtimeOwned &&
+    !/^secret:spinloop\/runtime\/[A-Za-z][A-Za-z0-9_]{0,47}\/factory-api-[A-Za-z0-9]+$/.test(
+      match[5],
+    )
+  ) {
+    throw new Error(`${label} must name the runtime factory API secret`);
+  }
+}
+
+function exactFactoryRuntimeArn(value: string): void {
+  const match = exactFactoryArn(value, 'the AgentCore runtime ARN');
+  if (
+    match[2] !== 'bedrock-agentcore' ||
+    !/^(runtime|agent)\/[A-Za-z0-9][A-Za-z0-9_-]*$/.test(match[5])
+  ) {
+    throw new Error('the AgentCore runtime ARN must name a base Runtime V2 resource');
+  }
+}
+
+function factoryIAMPrefix(prefix: string, label: string): string {
   const normalized = prefix.replace(/\/+$/, '');
+  if (/[*?]/.test(normalized)) {
+    throw new Error(`${label} must not contain IAM wildcard characters`);
+  }
+  return normalized;
+}
+
+function grantFactoryLogs(role: iam.Role, bucket: s3.IBucket, prefix: string): void {
+  const normalized = factoryIAMPrefix(prefix, 'the factory log prefix');
   role.addToPolicy(
     new iam.PolicyStatement({
       actions: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'],
@@ -138,8 +204,21 @@ function grantFactoryLogs(role: iam.Role, bucket: s3.IBucket, prefix: string): v
   );
 }
 
+function grantFactoryApiStagingRead(role: iam.Role, bucket: s3.IBucket, prefix: string): void {
+  const normalized = factoryIAMPrefix(prefix, 'the factory workspace prefix');
+  role.addToPolicy(
+    new iam.PolicyStatement({
+      // HeadObject is authorized by s3:GetObject. Completion only verifies the
+      // immutable attempt/claim snapshot; it needs no canonical per-item
+      // snapshot writes.
+      actions: ['s3:GetObject'],
+      resources: [bucket.arnForObjects(`${normalized}/staging/*/*/*.tar.gz`)],
+    }),
+  );
+}
+
 function grantFactoryWorkspace(role: iam.Role, bucket: s3.IBucket, prefix: string): void {
-  const normalized = prefix.replace(/\/+$/, '');
+  const normalized = factoryIAMPrefix(prefix, 'the factory workspace prefix');
   role.addToPolicy(
     new iam.PolicyStatement({
       actions: ['s3:GetObject', 's3:PutObject'],
@@ -212,31 +291,71 @@ export class FactoryStack extends cdk.Stack {
         'the factory stack needs the API token secret ARN — pass -c factoryApiTokenSecretArn=<arn>',
       );
     }
+    const dispatch = props.dispatch ?? 'fargate';
+    if (dispatch !== 'fargate' && dispatch !== 'agentcore') {
+      throw new Error('the factory stack dispatch must be fargate or agentcore');
+    }
+    const agentCore = dispatch === 'agentcore';
     const runtimeEnvironmentSecretArn = props.runtimeEnvironmentSecretArn ?? '';
-    if (!runtimeEnvironmentSecretArn) {
+    if (!agentCore && !runtimeEnvironmentSecretArn) {
       throw new Error(
         'the factory stack needs the supervisor environment secret ARN — pass -c factoryRuntimeEnvironmentSecretArn=<arn>',
       );
     }
+    // Runtime metadata is optional during bootstrap. In particular, do not
+    // turn a missing ARN into an account-wide AgentCore invoke permission.
+    const runtimeArn = props.runtimeArn ?? '';
+    const runtimeQualifier = props.runtimeQualifier ?? '';
+    const runtimeRegion = props.runtimeRegion ?? '';
+    const runtimeTarget = props.runtimeTarget ?? '';
+    const factoryApiSecretArn = props.factoryApiSecretArn ?? '';
+    const factoryApiUrl = props.factoryApiUrl ?? '';
+
+    exactFactorySecretArn(apiTokenSecretArn, 'the factory API token secret ARN');
+    if (runtimeEnvironmentSecretArn) {
+      exactFactorySecretArn(runtimeEnvironmentSecretArn, 'the supervisor environment secret ARN');
+    }
+    if (factoryApiSecretArn) {
+      exactFactorySecretArn(factoryApiSecretArn, 'the AgentCore factory API secret ARN', true);
+    }
+    if (runtimeArn) {
+      exactFactoryRuntimeArn(runtimeArn);
+    }
+    const runtimeEndpointQualifier =
+      runtimeQualifier ||
+      (runtimeTarget && runtimeTarget.toLowerCase() !== 'default'
+        ? runtimeTarget
+        : 'DEFAULT');
+    if (runtimeArn && !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(runtimeEndpointQualifier)) {
+      throw new Error('the AgentCore runtime endpoint qualifier is invalid');
+    }
+    // Invoke and stop authorize both the base runtime and the qualified
+    // runtime-endpoint resource, including DEFAULT.
+    const runtimeEndpointArn = runtimeArn
+      ? `${runtimeArn}/runtime-endpoint/${runtimeEndpointQualifier}`
+      : '';
+
     let supervisorImage: ecs.ContainerImage | undefined;
     let supervisorEcrRepositoryName: string | undefined;
-    if (typeof props.supervisorImage === 'string' && props.supervisorImage) {
-      supervisorImage = ecs.ContainerImage.fromRegistry(props.supervisorImage);
-      supervisorEcrRepositoryName = privateEcrRepositoryName(props.supervisorImage);
-    } else if (typeof props.supervisorImage !== 'string' && props.supervisorImage) {
-      supervisorImage = props.supervisorImage;
-    } else if (props.supervisorAssetPath) {
-      supervisorImage = ecs.ContainerImage.fromAsset(props.supervisorAssetPath, {
-        // Match the task runtime platform, including on a developer's x86 host.
-        platform: ecrAssets.Platform.LINUX_ARM64,
-      });
+    if (!agentCore) {
+      if (typeof props.supervisorImage === 'string' && props.supervisorImage) {
+        supervisorImage = ecs.ContainerImage.fromRegistry(props.supervisorImage);
+        supervisorEcrRepositoryName = privateEcrRepositoryName(props.supervisorImage);
+      } else if (typeof props.supervisorImage !== 'string' && props.supervisorImage) {
+        supervisorImage = props.supervisorImage;
+      } else if (props.supervisorAssetPath) {
+        supervisorImage = ecs.ContainerImage.fromAsset(props.supervisorAssetPath, {
+          // Match the task runtime platform, including on a developer's x86 host.
+          platform: ecrAssets.Platform.LINUX_ARM64,
+        });
+      }
+      if (!supervisorImage) {
+        throw new Error(
+          'the factory stack needs a supervisor image — pass -c factorySupervisorImage=<image-uri> or -c factorySupervisorAsset=<path-to-docker-context>',
+        );
+      }
     }
-    if (!supervisorImage) {
-      throw new Error(
-        'the factory stack needs a supervisor image — pass -c factorySupervisorImage=<image-uri> or -c factorySupervisorAsset=<path-to-docker-context>',
-      );
-    }
-    if (!props.gatewayUrl) {
+    if (!agentCore && !props.gatewayUrl) {
       throw new Error(
         'the factory stack needs a gateway URL for supervisors — pass -c factoryGatewayUrl=<url>',
       );
@@ -308,15 +427,15 @@ export class FactoryStack extends cdk.Stack {
         removalPolicy: cdk.RemovalPolicy.RETAIN,
       });
     }
+    const workspaceBucket = s3.Bucket.fromBucketName(
+      this,
+      'FactoryWorkspaceBucketImport',
+      props.workspaceBucket!,
+    );
 
     const apiLogGroup = new logs.LogGroup(this, 'FactoryApiLogGroup', {
       logGroupName: '/cloud-vm-llm/lambda/factory-api',
       retention: lambdaRetention,
-      removalPolicy: cdk.RemovalPolicy.DESTROY,
-    });
-    const supervisorLogGroup = new logs.LogGroup(this, 'FactorySupervisorLogGroup', {
-      logGroupName: '/cloud-vm-llm/ecs/factory-supervisor',
-      retention: supervisorRetention,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
     const pipeLogGroup = new logs.LogGroup(this, 'FactoryPipeLogGroup', {
@@ -325,20 +444,35 @@ export class FactoryStack extends cdk.Stack {
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
-    // Each principal gets only the data and log permissions it needs. In
-    // particular, the API does not get ECS RunTask and the pipe does not get
-    // S3 or general DynamoDB table access.
+    // Each principal gets only the data, log, and workspace permissions it
+    // needs. In particular, the API does not get ECS RunTask and the pipe does
+    // not get S3 or general DynamoDB table access.
     const apiRole = new iam.Role(this, 'FactoryApiRole', {
       assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
     });
     grantFactoryTable(apiRole, table, FACTORY_API_TABLE_ACTIONS, namespace);
     grantFactoryLogs(apiRole, logBucket, logPrefix);
+    grantFactoryApiStagingRead(apiRole, workspaceBucket, workspacePrefix);
     apiRole.addToPolicy(
       new iam.PolicyStatement({
         actions: ['secretsmanager:GetSecretValue'],
         resources: [apiTokenSecretArn],
       }),
     );
+    // Hosted admission derives attempt credentials from the recorded runtime
+    // secret and pins its version. The dispatcher only carries the reference;
+    // this read belongs to the API role that performs admission.
+    if (factoryApiSecretArn?.includes('*')) {
+      throw new Error('the AgentCore factory API secret ARN must be exact');
+    }
+    if (factoryApiSecretArn) {
+      apiRole.addToPolicy(
+        new iam.PolicyStatement({
+          actions: ['secretsmanager:GetSecretValue', 'secretsmanager:DescribeSecret'],
+          resources: [factoryApiSecretArn],
+        }),
+      );
+    }
     apiRole.addToPolicy(
       new iam.PolicyStatement({
         actions: ['logs:CreateLogStream', 'logs:PutLogEvents'],
@@ -360,6 +494,10 @@ export class FactoryStack extends cdk.Stack {
       logGroup: apiLogGroup,
       environment: {
         SPINLOOP_FACTORY_LAMBDA: '1',
+        // The CLI's explicit --dispatch override must win over the staged
+        // YAML as well as over the CDK context. The API otherwise seeds the
+        // old backend's outbox contract while the pipe selects the new one.
+        SPINLOOP_FACTORY_DISPATCH: dispatch,
         SPINLOOP_FACTORY_API_TOKEN_SECRET_ARN: apiTokenSecretArn,
         SPINLOOP_FACTORY_TABLE: table.tableName,
         SPINLOOP_FACTORY_LOG_BUCKET: logBucket.bucketName,
@@ -376,165 +514,293 @@ export class FactoryStack extends cdk.Stack {
       invokeMode: lambda.InvokeMode.RESPONSE_STREAM,
     });
 
-    // Fargate needs an awsvpc network. Reuse the control plane's private
-    // subnets when supplied; otherwise create private, NAT-routed subnets so
-    // the fallback is explicit and tasks never receive public IPs.
-    let vpc: ec2.IVpc;
-    let taskSubnets: ec2.ISubnet[];
-    if (props.vpcId) {
-      const subnetIds = list(props.privateSubnetIds);
-      const subnetAzs = list(props.privateSubnetAZs);
-      if (subnetIds.length === 0) {
-        throw new Error(
-          'the factory stack needs at least one private subnet id — pass -c factoryPrivateSubnetIds=<id,id,...>',
-        );
-      }
-      if (subnetAzs.length !== subnetIds.length) {
-        throw new Error(
-          `the factory stack needs one availability zone per subnet id (got ${subnetIds.length} ids, ${subnetAzs.length} zones) — pass -c factoryPrivateSubnetAZs=<az,az,...> in the same order`,
-        );
-      }
-      vpc = ec2.Vpc.fromVpcAttributes(this, 'FactoryVpc', {
-        vpcId: props.vpcId,
-        availabilityZones: subnetAzs,
-        privateSubnetIds: subnetIds,
-      });
-      taskSubnets = vpc.privateSubnets;
-    } else {
-      if (props.privateSubnetIds || props.privateSubnetAZs) {
-        throw new Error(
-          'the factory stack private subnet settings require factoryVpcId=<vpc-id>',
-        );
-      }
-      vpc = new ec2.Vpc(this, 'FactoryVpc', {
-        maxAzs: 2,
-        natGateways: 1,
-        subnetConfiguration: [
-          { name: 'public', subnetType: ec2.SubnetType.PUBLIC },
-          { name: 'private', subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
-        ],
-      });
-      taskSubnets = vpc.privateSubnets;
-    }
+    let agentCoreDispatcherFn: lambda.Function | undefined;
+    let agentCoreRecoveryFn: lambda.Function | undefined;
+    let fargateResources: {
+      cluster: ecs.Cluster;
+      taskDefinition: ecs.FargateTaskDefinition;
+      taskSubnets: ec2.ISubnet[];
+      supervisorSg: ec2.SecurityGroup;
+      executionRole: iam.Role;
+      taskRole: iam.Role;
+    } | undefined;
 
-    const supervisorSg = new ec2.SecurityGroup(this, 'FactorySupervisorSg', {
-      vpc,
-      description: 'The spinloop factory supervisor - outbound only',
-      allowAllOutbound: true,
-    });
-    const cluster = new ecs.Cluster(this, 'FactoryCluster', {
-      clusterName: DEFAULT_CLUSTER_NAME,
-      vpc,
-      enableFargateCapacityProviders: true,
-    });
+    if (!agentCore) {
+      const supervisorLogGroup = new logs.LogGroup(this, 'FactorySupervisorLogGroup', {
+        logGroupName: '/cloud-vm-llm/ecs/factory-supervisor',
+        retention: supervisorRetention,
+        removalPolicy: cdk.RemovalPolicy.DESTROY,
+      });
 
-    const executionRole = new iam.Role(this, 'FactorySupervisorExecutionRole', {
-      assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com'),
-    });
-    // GetAuthorizationToken is account-wide in IAM; the other ECR actions
-    // must be restricted to the selected repository.
-    executionRole.addToPolicy(
-      new iam.PolicyStatement({
-        actions: ['ecr:GetAuthorizationToken'],
-        resources: ['*'],
-      }),
-    );
-    // Asset and ECR container images grant pull on their actual repository
-    // when bound to the task. A private ECR registry URI needs the same
-    // repository-scoped grant here.
-    if (supervisorEcrRepositoryName) {
-      ecr.Repository.fromRepositoryName(
-        this,
-        'FactorySupervisorEcrRepository',
-        supervisorEcrRepositoryName,
-      ).grant(
-        executionRole,
-        'ecr:BatchGetImage',
-        'ecr:BatchCheckLayerAvailability',
-        'ecr:GetDownloadUrlForLayer',
+      // Fargate needs an awsvpc network. Reuse the control plane's private
+      // subnets when supplied; otherwise create private, NAT-routed subnets so
+      // the fallback is explicit and tasks never receive public IPs.
+      let vpc: ec2.IVpc;
+      let taskSubnets: ec2.ISubnet[];
+      if (props.vpcId) {
+        const subnetIds = list(props.privateSubnetIds);
+        const subnetAzs = list(props.privateSubnetAZs);
+        if (subnetIds.length === 0) {
+          throw new Error(
+            'the factory stack needs at least one private subnet id — pass -c factoryPrivateSubnetIds=<id,id,...>',
+          );
+        }
+        if (subnetAzs.length !== subnetIds.length) {
+          throw new Error(
+            `the factory stack needs one availability zone per subnet id (got ${subnetIds.length} ids, ${subnetAzs.length} zones) — pass -c factoryPrivateSubnetAZs=<az,az,...> in the same order`,
+          );
+        }
+        vpc = ec2.Vpc.fromVpcAttributes(this, 'FactoryVpc', {
+          vpcId: props.vpcId,
+          availabilityZones: subnetAzs,
+          privateSubnetIds: subnetIds,
+        });
+        taskSubnets = vpc.privateSubnets;
+      } else {
+        if (props.privateSubnetIds || props.privateSubnetAZs) {
+          throw new Error(
+            'the factory stack private subnet settings require factoryVpcId=<vpc-id>',
+          );
+        }
+        vpc = new ec2.Vpc(this, 'FactoryVpc', {
+          maxAzs: 2,
+          natGateways: 1,
+          subnetConfiguration: [
+            { name: 'public', subnetType: ec2.SubnetType.PUBLIC },
+            { name: 'private', subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
+          ],
+        });
+        taskSubnets = vpc.privateSubnets;
+      }
+
+      const supervisorSg = new ec2.SecurityGroup(this, 'FactorySupervisorSg', {
+        vpc,
+        description: 'The spinloop factory supervisor - outbound only',
+        allowAllOutbound: true,
+      });
+      const cluster = new ecs.Cluster(this, 'FactoryCluster', {
+        clusterName: DEFAULT_CLUSTER_NAME,
+        vpc,
+        enableFargateCapacityProviders: true,
+      });
+
+      const executionRole = new iam.Role(this, 'FactorySupervisorExecutionRole', {
+        assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com'),
+      });
+      // GetAuthorizationToken is account-wide in IAM; the other ECR actions
+      // must be restricted to the selected repository.
+      executionRole.addToPolicy(
+        new iam.PolicyStatement({
+          actions: ['ecr:GetAuthorizationToken'],
+          resources: ['*'],
+        }),
       );
-    }
-    executionRole.addToPolicy(
-      new iam.PolicyStatement({
-        actions: ['logs:CreateLogStream', 'logs:PutLogEvents'],
-        resources: [
-          supervisorLogGroup.logGroupArn,
-          `${supervisorLogGroup.logGroupArn}:*`,
-        ],
-      }),
-    );
+      // Asset and ECR container images grant pull on their actual repository
+      // when bound to the task. A private ECR registry URI needs the same
+      // repository-scoped grant here.
+      if (supervisorEcrRepositoryName) {
+        ecr.Repository.fromRepositoryName(
+          this,
+          'FactorySupervisorEcrRepository',
+          supervisorEcrRepositoryName,
+        ).grant(
+          executionRole,
+          'ecr:BatchGetImage',
+          'ecr:BatchCheckLayerAvailability',
+          'ecr:GetDownloadUrlForLayer',
+        );
+      }
+      executionRole.addToPolicy(
+        new iam.PolicyStatement({
+          actions: ['logs:CreateLogStream', 'logs:PutLogEvents'],
+          resources: [
+            supervisorLogGroup.logGroupArn,
+            `${supervisorLogGroup.logGroupArn}:*`,
+          ],
+        }),
+      );
 
-    const taskRole = new iam.Role(this, 'FactorySupervisorTaskRole', {
-      assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com'),
-    });
-    grantFactoryTable(taskRole, table, FACTORY_SUPERVISOR_TABLE_ACTIONS, namespace);
-    grantFactoryLogs(taskRole, logBucket, logPrefix);
-    taskRole.addToPolicy(
-      new iam.PolicyStatement({
-        actions: ['secretsmanager:GetSecretValue'],
-        resources: [runtimeEnvironmentSecretArn],
-      }),
-    );
-    if (props.workspaceBucket) {
-      const workspaceBucket = s3.Bucket.fromBucketName(
-        this,
-        'FactoryWorkspaceBucketImport',
-        props.workspaceBucket,
+      const taskRole = new iam.Role(this, 'FactorySupervisorTaskRole', {
+        assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com'),
+      });
+      grantFactoryTable(taskRole, table, FACTORY_SUPERVISOR_TABLE_ACTIONS, namespace);
+      grantFactoryLogs(taskRole, logBucket, logPrefix);
+      taskRole.addToPolicy(
+        new iam.PolicyStatement({
+          actions: ['secretsmanager:GetSecretValue'],
+          resources: [runtimeEnvironmentSecretArn],
+        }),
       );
       grantFactoryWorkspace(taskRole, workspaceBucket, workspacePrefix);
-    }
-    // Abort intents stop the supervisor's own ECS task. StopTask's resource is
-    // the task ARN; the ecs:cluster condition keeps that grant on this cluster.
-    taskRole.addToPolicy(
-      new iam.PolicyStatement({
-        actions: ['ecs:StopTask'],
-        resources: [cluster.arnForTasks('*')],
-        conditions: { StringEquals: { 'ecs:cluster': cluster.clusterArn } },
-      }),
-    );
+      // Abort intents stop the supervisor's own ECS task. StopTask's resource is
+      // the task ARN; the ecs:cluster condition keeps that grant on this cluster.
+      taskRole.addToPolicy(
+        new iam.PolicyStatement({
+          actions: ['ecs:StopTask'],
+          resources: [cluster.arnForTasks('*')],
+          conditions: { StringEquals: { 'ecs:cluster': cluster.clusterArn } },
+        }),
+      );
 
-    const taskDefinition = new ecs.FargateTaskDefinition(this, 'FactoryTaskDefinition', {
-      family: DEFAULT_TASK_FAMILY,
-      cpu: 512,
-      memoryLimitMiB: 2048,
-      runtimePlatform: {
-        operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
-        cpuArchitecture: ecs.CpuArchitecture.ARM64,
-      },
-      executionRole,
-      taskRole,
-    });
-    taskDefinition.addContainer('FactorySupervisorContainer', {
-      containerName: 'supervisor',
-      image: supervisorImage,
-      essential: true,
-      logging: ecs.LogDrivers.awsLogs({
-        logGroup: supervisorLogGroup,
-        streamPrefix: 'supervisor',
-      }),
-      environment: {
-        SPINLOOP_FACTORY_ENV_SECRET_ARN: runtimeEnvironmentSecretArn,
-        AWS_REGION: this.region,
-        AWS_DEFAULT_REGION: this.region,
-        SPINLOOP_FACTORY_DISPATCH: 'fargate',
-        SPINLOOP_FACTORY_SUPERVISOR: '1',
-        SPINLOOP_FACTORY_CLUSTER: cluster.clusterName,
-        SPINLOOP_FACTORY_REGION: this.region,
-        SPINLOOP_FACTORY_TABLE: table.tableName,
-        SPINLOOP_FACTORY_LOG_BUCKET: logBucket.bucketName,
-        SPINLOOP_FACTORY_LOG_PREFIX: logPrefix,
-        SPINLOOP_FACTORY_NAMESPACE: namespace,
-        ...hostedEnvironment,
-        SPINLOOP_FACTORY_TASK_DEFINITION: DEFAULT_TASK_FAMILY,
-        SPINLOOP_FACTORY_SUBNETS: taskSubnets.map((subnet) => subnet.subnetId).join(','),
-        SPINLOOP_FACTORY_SECURITY_GROUPS: supervisorSg.securityGroupId,
-        SPINLOOP_FACTORY_ASSIGN_PUBLIC_IP: 'false',
-        SPINLOOP_FACTORY_GATEWAY: props.gatewayUrl ?? '',
-        SPINLOOP_FACTORY_LOG_GROUP: supervisorLogGroup.logGroupName,
-        SPINLOOP_FACTORY_CONTAINER_NAME: 'supervisor',
-        ...(props.gatewayUrl ? { SPINLOOP_FACTORY_GATEWAY_URL: props.gatewayUrl } : {}),
-      },
-    });
+      const taskDefinition = new ecs.FargateTaskDefinition(this, 'FactoryTaskDefinition', {
+        family: DEFAULT_TASK_FAMILY,
+        cpu: 512,
+        memoryLimitMiB: 2048,
+        runtimePlatform: {
+          operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
+          cpuArchitecture: ecs.CpuArchitecture.ARM64,
+        },
+        executionRole,
+        taskRole,
+      });
+      taskDefinition.addContainer('FactorySupervisorContainer', {
+        containerName: 'supervisor',
+        image: supervisorImage!,
+        essential: true,
+        logging: ecs.LogDrivers.awsLogs({
+          logGroup: supervisorLogGroup,
+          streamPrefix: 'supervisor',
+        }),
+        environment: {
+          SPINLOOP_FACTORY_ENV_SECRET_ARN: runtimeEnvironmentSecretArn,
+          AWS_REGION: this.region,
+          AWS_DEFAULT_REGION: this.region,
+          SPINLOOP_FACTORY_DISPATCH: 'fargate',
+          SPINLOOP_FACTORY_SUPERVISOR: '1',
+          SPINLOOP_FACTORY_CLUSTER: cluster.clusterName,
+          SPINLOOP_FACTORY_REGION: this.region,
+          SPINLOOP_FACTORY_TABLE: table.tableName,
+          SPINLOOP_FACTORY_LOG_BUCKET: logBucket.bucketName,
+          SPINLOOP_FACTORY_LOG_PREFIX: logPrefix,
+          SPINLOOP_FACTORY_NAMESPACE: namespace,
+          ...hostedEnvironment,
+          SPINLOOP_FACTORY_TASK_DEFINITION: DEFAULT_TASK_FAMILY,
+          SPINLOOP_FACTORY_SUBNETS: taskSubnets.map((subnet) => subnet.subnetId).join(','),
+          SPINLOOP_FACTORY_SECURITY_GROUPS: supervisorSg.securityGroupId,
+          SPINLOOP_FACTORY_ASSIGN_PUBLIC_IP: 'false',
+          SPINLOOP_FACTORY_GATEWAY: props.gatewayUrl ?? '',
+          SPINLOOP_FACTORY_LOG_GROUP: supervisorLogGroup.logGroupName,
+          SPINLOOP_FACTORY_CONTAINER_NAME: 'supervisor',
+          ...(props.gatewayUrl ? { SPINLOOP_FACTORY_GATEWAY_URL: props.gatewayUrl } : {}),
+        },
+      });
+      fargateResources = {
+        cluster,
+        taskDefinition,
+        taskSubnets,
+        supervisorSg,
+        executionRole,
+        taskRole,
+      };
+    } else {
+      const agentCoreIdentityEnvironment = {
+        SPINLOOP_FACTORY_API_URL: factoryApiUrl || apiUrl.url,
+        ...(runtimeArn ? { SPINLOOP_FACTORY_RUNTIME_ARN: runtimeArn } : {}),
+        ...(runtimeQualifier ? { SPINLOOP_FACTORY_RUNTIME_QUALIFIER: runtimeQualifier } : {}),
+        ...(runtimeRegion ? { SPINLOOP_FACTORY_RUNTIME_REGION: runtimeRegion } : {}),
+        ...(runtimeTarget ? { SPINLOOP_FACTORY_RUNTIME_TARGET: runtimeTarget } : {}),
+        ...(factoryApiSecretArn
+          ? { SPINLOOP_FACTORY_API_SECRET_ARN: factoryApiSecretArn }
+          : {}),
+      };
+      // Recovery is a separate direct-Lambda entrypoint so the public Function
+      // URL keeps its streaming bearer-token adapter. It shares the API role,
+      // which alone can read S3 evidence and derive attempt credentials.
+      agentCoreRecoveryFn = new lambda.Function(this, 'FactoryAgentCoreRecoveryFn', {
+        description: 'The spinloop hosted factory internal attempt recovery entrypoint',
+        runtime: lambda.Runtime.PROVIDED_AL2,
+        architecture: lambda.Architecture.ARM_64,
+        code: lambda.Code.fromAsset(assetPath),
+        handler: 'bootstrap',
+        timeout: cdk.Duration.seconds(60),
+        memorySize: 512,
+        role: apiRole,
+        logGroup: apiLogGroup,
+        environment: {
+          SPINLOOP_FACTORY_RECOVERY_LAMBDA: '1',
+          SPINLOOP_FACTORY_DISPATCH: 'agentcore',
+          SPINLOOP_FACTORY_API_TOKEN_SECRET_ARN: apiTokenSecretArn,
+          SPINLOOP_FACTORY_TABLE: table.tableName,
+          SPINLOOP_FACTORY_LOG_BUCKET: logBucket.bucketName,
+          SPINLOOP_FACTORY_LOG_PREFIX: logPrefix,
+          SPINLOOP_FACTORY_NAMESPACE: namespace,
+          ...hostedEnvironment,
+          ...(props.gatewayUrl ? { SPINLOOP_FACTORY_GATEWAY_URL: props.gatewayUrl } : {}),
+          ...agentCoreIdentityEnvironment,
+        },
+      });
+      const dispatcherLogGroup = new logs.LogGroup(this, 'FactoryAgentCoreDispatcherLogGroup', {
+        logGroupName: '/cloud-vm-llm/lambda/factory-agentcore-dispatcher',
+        retention: lambdaRetention,
+        removalPolicy: cdk.RemovalPolicy.DESTROY,
+      });
+      const dispatcherRole = new iam.Role(this, 'FactoryAgentCoreDispatcherRole', {
+        assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
+      });
+      grantFactoryTable(
+        dispatcherRole,
+        table,
+        FACTORY_DISPATCHER_TABLE_ACTIONS,
+        namespace,
+      );
+      dispatcherRole.addToPolicy(
+        new iam.PolicyStatement({
+          actions: ['logs:CreateLogStream', 'logs:PutLogEvents'],
+          resources: [dispatcherLogGroup.logGroupArn, `${dispatcherLogGroup.logGroupArn}:*`],
+        }),
+      );
+      // The dispatcher carries the secret reference into the invocation
+      // payload; it never reads the secret. The custom runtime's execution
+      // role owns secret reads. Bootstrap remains permission-free for
+      // AgentCore invoke/stop until a runtime has been deployed.
+      if (runtimeArn) {
+        dispatcherRole.addToPolicy(
+          new iam.PolicyStatement({
+            actions: [
+              'bedrock-agentcore:InvokeAgentRuntime',
+              'bedrock-agentcore:StopRuntimeSession',
+            ],
+            resources: [runtimeArn, runtimeEndpointArn],
+          }),
+        );
+      }
+      if (!agentCoreRecoveryFn) {
+        throw new Error('the AgentCore recovery function was not provisioned');
+      }
+      dispatcherRole.addToPolicy(
+        new iam.PolicyStatement({
+          actions: ['lambda:InvokeFunction'],
+          resources: [agentCoreRecoveryFn.functionArn],
+        }),
+      );
+      agentCoreDispatcherFn = new lambda.Function(this, 'FactoryAgentCoreDispatcherFn', {
+        description: 'The spinloop hosted factory AgentCore dispatcher',
+        runtime: lambda.Runtime.PROVIDED_AL2,
+        architecture: lambda.Architecture.ARM_64,
+        code: lambda.Code.fromAsset(assetPath),
+        handler: 'bootstrap',
+        // AgentCore invocation has a two-minute deadline and renews its
+        // durable lease during the call. Thirty seconds could terminate the
+        // dispatcher before either the returned marker or first renewal.
+        timeout: cdk.Duration.seconds(300),
+        memorySize: 512,
+        role: dispatcherRole,
+        logGroup: dispatcherLogGroup,
+        environment: {
+          SPINLOOP_FACTORY_AGENTCORE_DISPATCHER: '1',
+          SPINLOOP_FACTORY_DISPATCH: 'agentcore',
+          SPINLOOP_FACTORY_TABLE: table.tableName,
+          SPINLOOP_FACTORY_LOG_BUCKET: logBucket.bucketName,
+          SPINLOOP_FACTORY_LOG_PREFIX: logPrefix,
+          SPINLOOP_FACTORY_NAMESPACE: namespace,
+          SPINLOOP_FACTORY_LOG_GROUP: dispatcherLogGroup.logGroupName,
+          ...hostedEnvironment,
+          ...(props.gatewayUrl ? { SPINLOOP_FACTORY_GATEWAY_URL: props.gatewayUrl } : {}),
+          ...agentCoreIdentityEnvironment,
+          SPINLOOP_FACTORY_RECOVERY_FUNCTION_ARN: agentCoreRecoveryFn.functionArn,
+        },
+      });
+    }
 
     const pipeDlq = new sqs.Queue(this, 'FactoryPipeDlq', {
       encryption: sqs.QueueEncryption.SQS_MANAGED,
@@ -572,23 +838,39 @@ export class FactoryStack extends cdk.Stack {
         resources: ['*'],
       }),
     );
-    pipeRole.addToPolicy(
-      new iam.PolicyStatement({
-        actions: ['ecs:RunTask'],
-        resources: [cluster.clusterArn, taskDefinition.taskDefinitionArn],
-      }),
-    );
-    // RunTask needs to pass both roles into the ECS service. Restrict the
-    // grant to those two roles and to the ECS task service principal.
-    pipeRole.addToPolicy(
-      new iam.PolicyStatement({
-        actions: ['iam:PassRole'],
-        resources: [executionRole.roleArn, taskRole.roleArn],
-        conditions: {
-          StringEquals: { 'iam:PassedToService': 'ecs-tasks.amazonaws.com' },
-        },
-      }),
-    );
+    if (agentCore) {
+      if (!agentCoreDispatcherFn) {
+        throw new Error('the AgentCore dispatcher was not provisioned');
+      }
+      pipeRole.addToPolicy(
+        new iam.PolicyStatement({
+          actions: ['lambda:InvokeFunction'],
+          resources: [agentCoreDispatcherFn.functionArn],
+        }),
+      );
+    } else {
+      const fargate = fargateResources;
+      if (!fargate) {
+        throw new Error('the Fargate supervisor was not provisioned');
+      }
+      pipeRole.addToPolicy(
+        new iam.PolicyStatement({
+          actions: ['ecs:RunTask'],
+          resources: [fargate.cluster.clusterArn, fargate.taskDefinition.taskDefinitionArn],
+        }),
+      );
+      // RunTask needs to pass both roles into the ECS service. Restrict the
+      // grant to those two roles and to the ECS task service principal.
+      pipeRole.addToPolicy(
+        new iam.PolicyStatement({
+          actions: ['iam:PassRole'],
+          resources: [fargate.executionRole.roleArn, fargate.taskRole.roleArn],
+          conditions: {
+            StringEquals: { 'iam:PassedToService': 'ecs-tasks.amazonaws.com' },
+          },
+        }),
+      );
+    }
     pipeRole.addToPolicy(
       new iam.PolicyStatement({
         actions: ['logs:CreateLogStream', 'logs:PutLogEvents'],
@@ -598,11 +880,87 @@ export class FactoryStack extends cdk.Stack {
 
     // CloudFormation has no L2 Pipe construct in this CDK version, so use the
     // L1 resource directly. The filter prevents ordinary item/state writes
-    // from starting supervisors; only new or returned-to-pending outbox rows
-    // explicitly marked dispatch:true take the fast path.
+    // from starting supervisors; only outbox rows explicitly marked
+    // dispatch:true and matching the selected backend's admission contract
+    // take the fast path. AgentCore rows are asynchronous; legacy Fargate rows
+    // have async false or absent.
+    const asyncPattern = agentCore
+      ? { async: { BOOL: [true] } }
+      : {
+          $or: [
+            { async: { BOOL: [false] } },
+            { async: { BOOL: [{ exists: false }] } },
+          ],
+        };
+    // AgentCore dispatch starts from a running row, while AbortAttempt writes
+    // a separate pending control row. Keep those operations distinct so a
+    // pending dispatch or a running/terminal abort control is not delivered.
+    const admissionPattern = agentCore
+      ? {
+          $or: [
+            {
+              status: { S: ['running'] },
+              operation: { S: ['dispatch'] },
+            },
+            {
+              status: { S: ['pending'] },
+              operation: { S: ['abort'] },
+            },
+          ],
+        }
+      : { status: { S: ['pending'] } };
+    const pipeTarget: {
+      target: string;
+      targetParameters: pipes.CfnPipe.PipeTargetParametersProperty;
+    } = agentCore
+      ? {
+          target: agentCoreDispatcherFn!.functionArn,
+          targetParameters: {
+            lambdaFunctionParameters: { invocationType: 'REQUEST_RESPONSE' },
+            inputTemplate: JSON.stringify({
+              attemptId: '<$.dynamodb.NewImage.attemptId.S>',
+            }),
+          },
+        }
+      : {
+          target: fargateResources!.cluster.clusterArn,
+          targetParameters: {
+            ecsTaskParameters: {
+              taskDefinitionArn: fargateResources!.taskDefinition.taskDefinitionArn,
+              launchType: 'FARGATE',
+              taskCount: 1,
+              overrides: {
+                containerOverrides: [
+                  {
+                    name: 'supervisor',
+                    environment: [
+                      {
+                        name: 'SPINLOOP_FACTORY_ATTEMPT_ID',
+                        // Only the small attempt identity crosses the ECS override
+                        // boundary. The supervisor reads the full durable row from
+                        // DynamoDB, avoiding the 8 KiB container-override limit.
+                        value: '$.dynamodb.NewImage.attemptId.S',
+                      },
+                    ],
+                  },
+                ],
+              },
+              networkConfiguration: {
+                awsvpcConfiguration: {
+                  subnets: fargateResources!.taskSubnets.map((subnet) => subnet.subnetId),
+                  securityGroups: [fargateResources!.supervisorSg.securityGroupId],
+                  assignPublicIp: 'DISABLED',
+                },
+              },
+            },
+          },
+        };
+
     new pipes.CfnPipe(this, 'FactoryPipe', {
       name: DEFAULT_PIPE_NAME,
-      description: 'DynamoDB factory outbox to ECS Fargate supervisor',
+      description: agentCore
+        ? 'DynamoDB factory outbox to AgentCore dispatcher'
+        : 'DynamoDB factory outbox to ECS Fargate supervisor',
       roleArn: pipeRole.roleArn,
       source: tableStreamArn,
       sourceParameters: {
@@ -631,17 +989,13 @@ export class FactoryStack extends cdk.Stack {
                     // Priority/audit outbox rows can carry dispatch:false (or
                     // no dispatch field); only an explicit true starts a task.
                     dispatch: { BOOL: [true] },
-                    // A failed claim can be released back to pending. That
-                    // MODIFY must be delivered again; running/terminal updates
-                    // must not start duplicate supervisors.
-                    status: { S: ['pending'] },
+                    // Fargate admits pending claims. AgentCore admits running
+                    // dispatch rows and pending abort-control rows only.
+                    ...admissionPattern,
                     // Custom asynchronous attempts own their invocation path.
                     // Legacy Fargate rows predate the async field, so match
                     // both an explicit false and an absent async.BOOL leaf.
-                    $or: [
-                      { async: { BOOL: [false] } },
-                      { async: { BOOL: [{ exists: false }] } },
-                    ],
+                    ...asyncPattern,
                   },
                 },
               }),
@@ -649,37 +1003,7 @@ export class FactoryStack extends cdk.Stack {
           ],
         },
       },
-      target: cluster.clusterArn,
-      targetParameters: {
-        ecsTaskParameters: {
-          taskDefinitionArn: taskDefinition.taskDefinitionArn,
-          launchType: 'FARGATE',
-          taskCount: 1,
-          overrides: {
-            containerOverrides: [
-              {
-                name: 'supervisor',
-                environment: [
-                  {
-                    name: 'SPINLOOP_FACTORY_ATTEMPT_ID',
-                    // Only the small attempt identity crosses the ECS override
-                    // boundary. The supervisor reads the full durable row from
-                    // DynamoDB, avoiding the 8 KiB container-override limit.
-                    value: '$.dynamodb.NewImage.attemptId.S',
-                  },
-                ],
-              },
-            ],
-          },
-          networkConfiguration: {
-            awsvpcConfiguration: {
-              subnets: taskSubnets.map((subnet) => subnet.subnetId),
-              securityGroups: [supervisorSg.securityGroupId],
-              assignPublicIp: 'DISABLED',
-            },
-          },
-        },
-      },
+      ...pipeTarget,
       logConfiguration: {
         level: 'INFO',
         cloudwatchLogsLogDestination: { logGroupArn: pipeLogGroup.logGroupArn },
@@ -693,8 +1017,18 @@ export class FactoryStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'FactoryLogPrefix', { value: logPrefix });
     new cdk.CfnOutput(this, 'FactoryWorkspaceBucket', { value: props.workspaceBucket ?? '' });
     new cdk.CfnOutput(this, 'FactoryWorkspacePrefix', { value: workspacePrefix });
-    new cdk.CfnOutput(this, 'FactoryClusterName', { value: cluster.clusterName });
-    new cdk.CfnOutput(this, 'FactoryTaskDefinitionName', { value: taskDefinition.family });
+    if (agentCore) {
+      new cdk.CfnOutput(this, 'FactoryAgentCoreDispatcherArn', {
+        value: agentCoreDispatcherFn!.functionArn,
+      });
+      new cdk.CfnOutput(this, 'FactoryAgentCoreRecoveryArn', {
+        value: agentCoreRecoveryFn!.functionArn,
+      });
+    } else {
+      const fargate = fargateResources!;
+      new cdk.CfnOutput(this, 'FactoryClusterName', { value: fargate.cluster.clusterName });
+      new cdk.CfnOutput(this, 'FactoryTaskDefinitionName', { value: fargate.taskDefinition.family });
+    }
     new cdk.CfnOutput(this, 'FactoryPipeName', { value: DEFAULT_PIPE_NAME });
     new cdk.CfnOutput(this, 'Region', { value: this.region });
   }

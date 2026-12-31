@@ -87,7 +87,7 @@ func TestAgentcoreDeploymentRejectsCallerAccountMismatch(t *testing.T) {
 }
 
 func TestAgentcoreDeploymentMetadataRequiresCustomRuntime(t *testing.T) {
-	if err := CheckAgentcoreDeployment(t.TempDir()); err == nil || !strings.Contains(err.Error(), "spinloop runtime deploy") {
+	if err := CheckAgentcoreDeployment(t.TempDir()); err == nil || !strings.Contains(err.Error(), "spinloop factory init") {
 		t.Fatalf("missing deployment error = %v", err)
 	}
 }

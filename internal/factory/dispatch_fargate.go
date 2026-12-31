@@ -232,6 +232,14 @@ type fargateLaunchSpec struct {
 	// intents already have a pending row and leave this false.
 	CreateIntent bool `json:"-"`
 
+	// Hosted AgentCore admission can add the authored item row and replace a
+	// removal tombstone in the same transaction as the attempt. These fields are
+	// local transaction metadata, never part of a supervisor launch document.
+	additionalWrites []durableWrite
+	removalWrite     *durableWrite
+	retryState       *ItemState
+	retryFromFailed  bool
+
 	Command []string `json:"command"`
 	// Environment carries provider and lifecycle values that are not already
 	// present in the task's own environment. It contains no launch document or

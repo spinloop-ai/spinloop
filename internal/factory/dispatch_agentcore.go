@@ -19,23 +19,31 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockagentcore"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/smithy-go"
 	"github.com/spinloop-ai/spinloop/internal/harness"
 	runtimecontract "github.com/spinloop-ai/spinloop/internal/runtime"
 )
 
 // agentcoreDeploymentMetadata is the non-secret Runtime V2 deployment record
-// written by spinloop runtime deploy. It is deliberately read here rather than
+// written by spinloop factory deploy. It is deliberately read here rather than
 // through a managed-harness lookup: a harness ARN is never a valid substitute.
 type agentcoreDeploymentMetadata struct {
+	Version                 int    `json:"version,omitempty"`
 	ScaffoldContractVersion int    `json:"scaffoldContractVersion,omitempty"`
+	Project                 string `json:"project,omitempty"`
 	Runtime                 string `json:"runtime"`
 	RuntimeARN              string `json:"runtimeArn"`
 	Region                  string `json:"region"`
 	Target                  string `json:"target"`
 	Account                 string `json:"account"`
 	State                   string `json:"state"`
+	Model                   string `json:"model,omitempty"`
+	Endpoint                string `json:"endpoint,omitempty"`
 	FactoryAPIURL           string `json:"factoryApiUrl"`
 	FactoryAPISecretArn     string `json:"factoryApiSecretArn,omitempty"`
+	MaxIterations           int    `json:"maxIterations,omitempty"`
+	MaxTokens               int    `json:"maxTokens,omitempty"`
+	TimeoutSeconds          int    `json:"timeoutSeconds,omitempty"`
 	Workspace               struct {
 		Bucket     string   `json:"bucket"`
 		Prefix     string   `json:"prefix"`
@@ -47,10 +55,11 @@ type agentcoreDeploymentMetadata struct {
 
 func (d agentcoreDeploymentMetadata) runtimeDeployment() runtimecontract.Deployment {
 	return runtimecontract.Deployment{
-		ScaffoldContractVersion: d.ScaffoldContractVersion,
-		Runtime:                 d.Runtime, RuntimeArn: d.RuntimeARN, Region: d.Region,
-		Target: d.Target, Account: d.Account, State: d.State,
+		Version: d.Version, ScaffoldContractVersion: d.ScaffoldContractVersion,
+		Project: d.Project, Runtime: d.Runtime, RuntimeArn: d.RuntimeARN, Region: d.Region,
+		Target: d.Target, Account: d.Account, State: d.State, Model: d.Model, Endpoint: d.Endpoint,
 		FactoryAPIURL: d.FactoryAPIURL, FactoryAPISecretArn: d.FactoryAPISecretArn,
+		MaxIterations: d.MaxIterations, MaxTokens: d.MaxTokens, TimeoutSeconds: d.TimeoutSeconds,
 		Workspace: runtimecontract.WorkspaceConfig{
 			Bucket: d.Workspace.Bucket, Prefix: d.Workspace.Prefix,
 			LogsBucket: d.Workspace.LogsBucket, LogsPrefix: d.Workspace.LogsPrefix,
@@ -279,7 +288,7 @@ func validateAgentcoreScaffoldFile(project, runtimeName string, contractVersion 
 		return fmt.Errorf("reading the custom runtime scaffold contract %s: %v", path, err)
 	}
 	if pkg.ScaffoldContractVersion == nil || *pkg.ScaffoldContractVersion != contractVersion {
-		return fmt.Errorf("the custom runtime scaffold at %s has a missing or unsupported contract version; run `spinloop runtime deploy` again or use a new runtime/project", path)
+		return fmt.Errorf("the custom runtime scaffold at %s has a missing or unsupported contract version; run `spinloop factory deploy` again or use a new runtime/project", path)
 	}
 	return nil
 }
@@ -288,7 +297,16 @@ func readAgentcoreDeployment(project, runtimeName string) (agentcoreDeploymentMe
 	path := filepath.Join(project, "agentcore", "spinloop-runtime.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return agentcoreDeploymentMetadata{}, fmt.Errorf("the custom AgentCore runtime has no recorded deployment (%s): run `spinloop runtime deploy` in the project: %v", path, err)
+		if os.IsNotExist(err) {
+			if _, markerErr := os.Stat(filepath.Join(project, "agentcore", "agentcore.json")); os.IsNotExist(markerErr) {
+				name := filepath.Base(filepath.Clean(project))
+				if name == "" || name == "." || name == string(filepath.Separator) {
+					name = "PROJECT"
+				}
+				return agentcoreDeploymentMetadata{}, fmt.Errorf("the custom AgentCore project %q is not initialised: run `spinloop factory init %s` before `spinloop factory deploy` (%s: %v)", project, name, path, err)
+			}
+		}
+		return agentcoreDeploymentMetadata{}, fmt.Errorf("the custom AgentCore runtime has no recorded deployment (%s): run `spinloop factory deploy` in the project: %v", path, err)
 	}
 	var deployment agentcoreDeploymentMetadata
 	if err := json.Unmarshal(data, &deployment); err != nil {
@@ -298,13 +316,13 @@ func readAgentcoreDeployment(project, runtimeName string) (agentcoreDeploymentMe
 		return agentcoreDeploymentMetadata{}, fmt.Errorf("the custom runtime deployment %s names no runtime", path)
 	}
 	if runtimeName != "" && deployment.Runtime != runtimeName {
-		return agentcoreDeploymentMetadata{}, fmt.Errorf("the project deployment is for runtime %q, not %q: redeploy with `spinloop runtime deploy`", deployment.Runtime, runtimeName)
+		return agentcoreDeploymentMetadata{}, fmt.Errorf("the project deployment is for runtime %q, not %q: redeploy with `spinloop factory deploy`", deployment.Runtime, runtimeName)
 	}
 	if deployment.State != "" && deployment.State != "deployed" {
-		return agentcoreDeploymentMetadata{}, fmt.Errorf("the custom runtime deployment is %s, not deployed: run `spinloop runtime deploy`", deployment.State)
+		return agentcoreDeploymentMetadata{}, fmt.Errorf("the custom runtime deployment is %s, not deployed: run `spinloop factory deploy`", deployment.State)
 	}
 	if deployment.RuntimeARN == "" {
-		return agentcoreDeploymentMetadata{}, fmt.Errorf("the custom runtime deployment %s records no Runtime V2 ARN: run `spinloop runtime deploy`", path)
+		return agentcoreDeploymentMetadata{}, fmt.Errorf("the custom runtime deployment %s records no Runtime V2 ARN: run `spinloop factory deploy`", path)
 	}
 	normalizeAgentcoreDeploymentIdentity(&deployment)
 	if err := runtimecontract.ValidateScaffoldContractVersion(deployment.ScaffoldContractVersion); err != nil {
@@ -387,6 +405,15 @@ type agentcoreLauncher struct {
 	resolve func(context.Context) (string, string, error)
 	invoke  func(context.Context, agentcoreRuntimeInvocation) (agentcoreRuntimeAcceptance, error)
 	stop    func(context.Context, agentcoreRuntimeStopInvocation) error
+	// beforeInvoke is installed by the hosted dispatcher to recheck durable
+	// fences immediately before and after the runtime call. Foreground launchers
+	// retain their existing watch policy and do not install this callback.
+	beforeInvoke func(context.Context, AttemptRecord) (bool, error)
+	afterInvoke  func(context.Context, AttemptRecord) (bool, error)
+
+	// invocationCalls distinguishes a live hosted call in this process from a
+	// crashed caller whose durable call lease has expired.
+	invocationCalls sync.Map
 
 	attempts      AttemptStore
 	factoryAPIURL string
@@ -529,20 +556,15 @@ func (l *agentcoreLauncher) LaunchAttempt(item Item, logPath string, attempt Att
 	if _, err := resolveItemDir(l.dispatchConfig, item); err != nil {
 		return nil, "", err
 	}
-	deployment, err := l.runtimeMetadata(ctx)
+	// Use the same outcome-aware claim/invoke/accept service as the hosted
+	// dispatcher. The foreground caller retains its watch and fencing policy;
+	// the hosted caller instead returns invocation failures to EventBridge.
+	result, err := l.invokeDurableAttempt(ctx, item, attempt)
+	mayInvoke = result.won
 	if err != nil {
 		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
 	}
-	payload, err := l.runtimePayload(item, attempt)
-	if err != nil {
-		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
-	}
-	invocations, ok := l.attempts.(AttemptInvocationStore)
-	if !ok {
-		return nil, "", fmt.Errorf("item %q: the attempt store cannot atomically claim a runtime invocation", item.ID)
-	}
-	won, claimErr := invocations.TryMarkAttemptInvoking(ctx, attempt.AttemptID, attempt.ClaimID)
-	if claimErr != nil {
+	if result.claimErr != nil {
 		// A transport/transaction error is not proof that another launcher
 		// won. If the durable record is still claimed/unclaimed, return the
 		// error so the exact pre-invocation fence can decide whether it is safe
@@ -553,36 +575,19 @@ func (l *agentcoreLauncher) LaunchAttempt(item Item, logPath string, attempt Att
 			return nil, "", fmt.Errorf("reading the attempt after invocation-claim failure: %w", getErr)
 		}
 		if current.Status == AttemptStatusActive && normalizedAttemptInvocationState(current) == AttemptInvocationClaimed && normalizedAttemptExecutionState(current) == AttemptExecutionUnclaimed {
-			return nil, "", fmt.Errorf("claiming the runtime invocation: %w", claimErr)
+			return nil, "", fmt.Errorf("claiming the runtime invocation: %w", result.claimErr)
 		}
 		return watch(current)
 	}
-	if !won {
+	if !result.won {
 		// Another launcher may have won, or the record may have completed while
 		// this snapshot was in flight. Watch the latest durable identity and
 		// never call InvokeAgentRuntime from this path.
-		current, getErr := l.attempts.GetAttempt(ctx, attempt.AttemptID)
-		if getErr == nil {
-			return watch(current)
-		}
-		return watch(attempt.AttemptRecord)
+		return watch(result.record)
 	}
-	mayInvoke = true
-	_, invokeErr := l.invoke(ctx, agentcoreRuntimeInvocation{
-		arn: deployment.RuntimeARN, region: deployment.Region, target: deployment.Target,
-		sessionID: attempt.SessionID, payload: payload,
-	})
-	if invokeErr != nil {
-		// The response may have been lost after acceptance. Keep the durable
-		// claim and let recovery observe the runtime's completion; never claim
-		// that the agent did not start.
-		return watch(attempt.AttemptRecord)
-	}
-	if err := invocations.MarkAttemptAccepted(ctx, attempt.AttemptID, attempt.ClaimID); err != nil {
-		// Acceptance is observability, not the execution claim. The runtime's
-		// durable start gate remains authoritative if this update is lost.
-		return watch(attempt.AttemptRecord)
-	}
+	// Once the invocation claim is won, an ambiguous invoke or acceptance
+	// outcome is watched rather than fenced or invoked again. Acceptance is
+	// observability; the runtime's durable start gate remains authoritative.
 	return watch(attempt.AttemptRecord)
 }
 
@@ -1042,6 +1047,16 @@ func stopAgentcoreRuntimeSessionWithClient(ctx context.Context, inv agentcoreRun
 	}
 	out, err := client.StopRuntimeSession(ctx, input)
 	if err != nil {
+		var apiErr smithy.APIError
+		if errors.As(err, &apiErr) {
+			switch apiErr.ErrorCode() {
+			case "ResourceNotFoundException", "NotFoundException", "ResourceNotFound":
+				// The exact session is already absent. This is the safe
+				// confirmation for a crash between the attempted marker and the
+				// AWS call, and makes a repeated stop idempotent.
+				return nil
+			}
+		}
 		return err
 	}
 	if out == nil {

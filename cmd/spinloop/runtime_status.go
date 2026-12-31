@@ -1,5 +1,5 @@
-// spinloop runtime status: custom Runtime V2 deployment facts from the local
-// dispatch record and, when available, the AgentCore CLI's live status.
+// Custom Runtime V2 deployment facts from the local dispatch record and, when
+// available, the AgentCore CLI's live status. Exposed through factory status.
 package main
 
 import (
@@ -10,53 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/spf13/cobra"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/runtime"
 )
-
-// runtimeStatusCmd builds the `status` subcommand.
-func runtimeStatusCmd() *cobra.Command {
-	var (
-		factoryConfig string
-		fleet         string
-		project       string
-		name          string
-		target        string
-		region        string
-		verbose       bool
-	)
-	c := &cobra.Command{
-		Use:   "status",
-		Short: "report the custom runtime's state",
-		Long: `reports the custom AgentCore Runtime V2 configured by spinloop:
-project, runtime name, target, region, live state, runtime ARN, model and
-fleet gateway endpoint. The local agentcore/spinloop-runtime.json record is
-printed when the CLI cannot answer, with the reason noted on stderr.
---verbose adds invocation limits, workspace/log locations and deployed
-resources without printing credentials.`,
-		Args:              cobra.NoArgs,
-		SilenceErrors:     true,
-		SilenceUsage:      true,
-		ValidArgsFunction: noPositionals,
-		RunE: func(c *cobra.Command, _ []string) error {
-			resolve(c)
-			return runRuntimeStatusSelectedFleet(factoryConfig, project, name, target, region, resolvedFleetFile(), verbose)
-		},
-	}
-	fs := c.Flags()
-	fs.StringVar(&factoryConfig, "factory-config", "", "the factory.yaml to read (default: ./factory.yaml, where one exists)")
-	fs.StringVar(&fleet, "fleet", "", fleetFileUsage)
-	fs.StringVar(&project, "project", "", "the AgentCore project to report on; factory.yaml's dispatch-agentcore-project where not given")
-	fs.StringVar(&name, "name", "", "the custom runtime to report on; factory.yaml's dispatch-agentcore-runtime where not given")
-	fs.StringVar(&target, "target", "", "the AgentCore deployment target; factory.yaml's dispatch-agentcore-target or the recorded target where not given")
-	fs.StringVar(&region, "region", "", "the AWS region; factory.yaml's dispatch-agentcore-region or the recorded region where not given")
-	fs.BoolVarP(&verbose, "verbose", "v", false, "print more detailed diagnostic information")
-	compRegister(c, "factory-config", compFiles)
-	compRegister(c, "fleet", compFiles)
-	compRegister(c, "project", compFiles)
-	return c
-}
 
 // runRuntimeStatus resolves the same project and runtime as deploy, then
 // combines the non-secret local record with the live CLI answer.
@@ -178,7 +134,7 @@ func runRuntimeStatusSelectedFleet(factoryConfig, project, name, target, region,
 			if !hasLocalRuntime {
 				return noRuntimeError(project, name)
 			}
-			return fmt.Errorf("the AgentCore status reply does not name requested runtime %q in project %s — run `spinloop runtime deploy` to deploy or reconcile it", name, project)
+			return fmt.Errorf("the AgentCore status reply does not name requested runtime %q in project %s — run `spinloop factory deploy` to deploy or reconcile it", name, project)
 		}
 	}
 
@@ -208,7 +164,7 @@ func runRuntimeStatusSelectedFleet(factoryConfig, project, name, target, region,
 			}
 		} else {
 			fmt.Printf("state:       %s (not deployed)\n", stateWord(liveResource))
-			fmt.Fprintf(os.Stderr, "note: runtime %q is registered but not deployed — run `spinloop runtime deploy`\n", name)
+			fmt.Fprintf(os.Stderr, "note: runtime %q is registered but not deployed — run `spinloop factory deploy`\n", name)
 		}
 	case deployment.State != "":
 		printLocalRuntimeState(deployment)
@@ -387,7 +343,7 @@ func printLocalRuntimeState(deployment runtime.Deployment) {
 // noRuntimeError is the failure every "nothing here to report" answer takes,
 // naming the command that would change it.
 func noRuntimeError(project, name string) error {
-	return fmt.Errorf("the project %s carries no custom runtime %q — run `spinloop runtime deploy` to deploy it", project, name)
+	return fmt.Errorf("the project %s carries no custom runtime %q — run `spinloop factory deploy` to deploy it", project, name)
 }
 
 func printRuntimeDeploymentDetails(deployment runtime.Deployment) {

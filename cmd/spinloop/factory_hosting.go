@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/factory"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/harness"
+	"github.com/spinloop-ai/spinloop/internal/runtime"
 	"github.com/spinloop-ai/spinloop/internal/workspace"
 	"gopkg.in/yaml.v3"
 )
@@ -30,39 +32,48 @@ import (
 // runtime and the shared-state resources; destroy removes that stack only.
 const factoryStackName = "cloud-vm-llm-factory"
 const factoryDefaultPipeName = "cloud-vm-llm-factory-dispatch"
+const factoryAPIFunctionLogicalMarker = "FactoryApiFn"
 
 // The CDK context keys used by factory deploy. They are deliberately names
 // and addresses, never token values. The remote stack reads the staged
 // configuration from factoryAsset for the rest of the runtime contract.
 const (
-	factoryAssetContext             = "factoryAsset"
-	factoryTableContext             = "factoryTableName"
-	factoryNamespaceContext         = "factoryNamespace"
-	factoryLogBucketContext         = "factoryLogBucketName"
-	factoryLogPrefixContext         = "factoryLogPrefix"
-	factoryWorkspaceBucketContext   = "factoryWorkspaceBucket"
-	factoryWorkspacePrefixContext   = "factoryWorkspacePrefix"
-	factoryGatewayContext           = "factoryGatewayUrl"
-	factorySupervisorImageContext   = "factorySupervisorImage"
-	factorySupervisorAssetContext   = "factorySupervisorAsset"
-	factoryTableExistingContext     = "factoryTableExisting"
-	factoryTableStreamContext       = "factoryTableStreamArn"
-	factoryLogBucketExistingContext = "factoryLogBucketExisting"
-	factoryAPISecretARNContext      = "factoryApiTokenSecretArn"
-	factoryRuntimeSecretARNContext  = "factoryRuntimeEnvironmentSecretArn"
-	factoryVPCContext               = "factoryVpcId"
-	factoryPrivateSubnetContext     = "factoryPrivateSubnetIds"
-	factoryPrivateAZContext         = "factoryPrivateSubnetAZs"
-	factoryDefaultWorkspacePrefix   = "workspaces"
-	factoryDefaultLogPrefix         = factory.DefaultLogPrefix
-	factoryStagedConfigDir          = "config"
-	factoryStagedItemsName          = "work.yaml"
-	factoryStagedWorkflowsName      = "workflows.yaml"
-	factoryStagedMetadataName       = "metadata.json"
-	factoryStagedConfigName         = "factory.yaml"
-	factoryStagedBinaryName         = "bootstrap"
-	factoryStagedZipName            = "factory.zip"
-	factoryFunctionURLOutputKeys    = "FactoryUrl,FactoryURL,FactoryFunctionUrl,FactoryFunctionURL,FactoryApiUrl,FactoryAPIUrl,FunctionUrl,FunctionURL,ApiUrl,APIUrl"
+	factoryAssetContext               = "factoryAsset"
+	factoryTableContext               = "factoryTableName"
+	factoryNamespaceContext           = "factoryNamespace"
+	factoryLogBucketContext           = "factoryLogBucketName"
+	factoryLogPrefixContext           = "factoryLogPrefix"
+	factoryWorkspaceBucketContext     = "factoryWorkspaceBucket"
+	factoryWorkspacePrefixContext     = "factoryWorkspacePrefix"
+	factoryGatewayContext             = "factoryGatewayUrl"
+	factoryDispatchContext            = "factoryDispatch"
+	factoryRuntimeArnContext          = "factoryRuntimeArn"
+	factoryRuntimeQualifierContext    = "factoryRuntimeQualifier"
+	factoryRuntimeRegionContext       = "factoryRuntimeRegion"
+	factoryRuntimeTargetContext       = "factoryRuntimeTarget"
+	factoryDispatcherAPISecretContext = "factoryApiSecretArn"
+	factoryDispatcherAPIURLContext    = "factoryApiUrl"
+	factorySupervisorImageContext     = "factorySupervisorImage"
+	factorySupervisorAssetContext     = "factorySupervisorAsset"
+	factoryTableExistingContext       = "factoryTableExisting"
+	factoryTableStreamContext         = "factoryTableStreamArn"
+	factoryLogBucketExistingContext   = "factoryLogBucketExisting"
+	factoryAPISecretARNContext        = "factoryApiTokenSecretArn"
+	factoryRuntimeSecretARNContext    = "factoryRuntimeEnvironmentSecretArn"
+	factoryVPCContext                 = "factoryVpcId"
+	factoryPrivateSubnetContext       = "factoryPrivateSubnetIds"
+	factoryPrivateAZContext           = "factoryPrivateSubnetAZs"
+	factoryDefaultWorkspacePrefix     = "workspaces"
+	factoryDefaultLogPrefix           = factory.DefaultLogPrefix
+	factoryStagedConfigDir            = "config"
+	factoryStagedItemsName            = "work.yaml"
+	factoryStagedWorkflowsName        = "workflows.yaml"
+	factoryStagedMetadataName         = "metadata.json"
+	factoryStagedConfigName           = "factory.yaml"
+	factoryStagedRuntimeMetadata      = "agentcore/spinloop-runtime.json"
+	factoryStagedBinaryName           = "bootstrap"
+	factoryStagedZipName              = "factory.zip"
+	factoryFunctionURLOutputKeys      = "FactoryUrl,FactoryURL,FactoryFunctionUrl,FactoryFunctionURL,FactoryApiUrl,FactoryAPIUrl,FunctionUrl,FunctionURL,ApiUrl,APIUrl"
 )
 
 // factoryDeployOptions is the complete input to the deploy body. Token fields
@@ -94,6 +105,26 @@ type factoryDeployOptions struct {
 	GatewayToken string
 	TokenEnv     string
 	FleetPath    string
+	Dispatch     string
+	// Bootstrap is set internally by runFactoryBootstrap. It relaxes item and
+	// harness requirements without relaxing hosted state/workspace validation.
+	Bootstrap bool
+
+	// Custom Runtime V2 flags are accepted by factory deploy so one command can
+	// deploy the runtime and the hosted dispatcher. The dispatch-agentcore-*
+	// spellings mirror factory.yaml and the foreground factory flags.
+	Project         string
+	Name            string
+	DispatchProject string
+	DispatchRuntime string
+	Target          string
+	Model           string
+	Instructions    string
+	FactoryAPIURL   string
+	GatewayTokenEnv string
+	MaxIterations   int
+	MaxTokens       int
+	TimeoutSeconds  int
 }
 
 // factoryResourceAdoption records live create-versus-import decisions. Only
@@ -105,10 +136,16 @@ type factoryResourceAdoption struct {
 }
 
 type factoryStatusOptions struct {
-	ConfigPath string
-	ItemsPath  string
-	Region     string
-	Verbose    bool
+	ConfigPath      string
+	ItemsPath       string
+	Region          string
+	FleetPath       string
+	Project         string
+	Name            string
+	DispatchProject string
+	DispatchRuntime string
+	Target          string
+	Verbose         bool
 }
 
 type factoryDestroyOptions struct {
@@ -128,9 +165,13 @@ type factoryHostingInput struct {
 	ConfigPath      string
 	ItemsPath       string
 	Items           []factory.Item
+	ItemsExists     bool
 	WorkflowsPath   string
 	Workflows       map[string][]factory.WorkflowStep
 	WorkflowsExists bool
+	// RuntimeDeployment is nil during bootstrap and for Fargate. AgentCore deploy
+	// fills it only after the existing runtime flow records its metadata.
+	RuntimeDeployment *runtime.Deployment
 }
 
 // factoryStateDetails contains only non-secret addressing information. It is
@@ -160,6 +201,13 @@ type factoryFunctionInfo struct {
 	// the function configuration. Credentials and tokens are never copied.
 	State factoryStateDetails
 }
+
+type factoryHostingMode int
+
+const (
+	factoryHostingDeploy factoryHostingMode = iota
+	factoryHostingBootstrap
+)
 
 // The wrappers keep the existing gateway/bootstrap seams useful to factory
 // tests while also giving this command its own injectable surface. A test can
@@ -207,21 +255,30 @@ var (
 	factoryDeleteSecretsCreatedFn = cloud.DeleteFactorySecretsCreated
 	factoryDisablePipeFn          = cloud.DisableFactoryPipe
 	factoryDrainTasksFn           = cloud.DrainFactoryTasks
+	factoryDrainAgentcoreFn       = drainFactoryAgentcore
+	factoryClearAgentcoreDrainFn  = factory.ClearAgentcoreDrainMarker
+	// Combined AgentCore deploy keeps the existing runtime implementation behind
+	// a seam so ordering and validation tests remain hermetic.
+	runFactoryRuntimeDeployFn = runRuntimeDeploy
+	// Hosted diagnostics are separate from the custom runtime diagnostics so
+	// factory status can report both without sharing credentials or output.
+	runFactoryHostedStatusFn = runFactoryHostedStatus
 )
 
-// factoryDeployCmd deploys the hosted factory API and its Fargate runtime.
-// The parent factory command registers this with status and destroy.
+// factoryDeployCmd deploys the hosted factory and, for agentcore, its custom
+// Runtime V2 agent. Bootstrap remains a separate infrastructure phase.
 func factoryDeployCmd() *cobra.Command {
 	opts := factoryDeployOptions{ItemsPath: "./work.yaml"}
 	c := &cobra.Command{
 		Use:   "deploy",
-		Short: "deploy the hosted factory to AWS Lambda and Fargate",
-		Long: `deploys the hosted factory API to AWS Lambda and its item supervisors
-to ECS Fargate. The factory.yaml must use DynamoDB state, an S3 workspace
-store and dispatch: fargate. The deploy stages a linux/arm64 bootstrap and
-sanitized configuration, then drives the version-matched remote CDK project.
-The plan is shown before anything is built or changed; --dry-run changes
-nothing and --yes skips confirmation.`,
+		Short: "deploy the hosted factory and its selected runtime",
+		Long: `deploys the hosted factory API and the dispatch compute selected by
+factory.yaml. With dispatch: fargate it stages the ECS supervisor as before.
+With dispatch: agentcore it requires a bootstrapped factory API, deploys the
+custom Node.js 22 TypeScript Strands Runtime V2 agent using that Function URL,
+and stages its non-secret metadata for the dispatcher. The plan is shown before
+anything is built or changed; --dry-run changes nothing and --yes skips
+confirmation.`,
 		Args:              cobra.NoArgs,
 		SilenceErrors:     true,
 		SilenceUsage:      true,
@@ -234,10 +291,63 @@ nothing and --yes skips confirmation.`,
 			return runFactoryDeploy(opts)
 		},
 	}
+	registerFactoryHostingFlags(c, &opts, true)
+	return c
+}
+
+// factoryBootstrapCmd provisions only the hosted infrastructure. It deliberately
+// does not resolve or require agentcore/spinloop-runtime.json.
+func factoryBootstrapCmd() *cobra.Command {
+	opts := factoryDeployOptions{ItemsPath: "./work.yaml"}
+	c := &cobra.Command{
+		Use:   "bootstrap",
+		Short: "provision the hosted factory infrastructure",
+		Long: `provisions the hosted factory API, durable DynamoDB/S3 state and the
+ dispatcher selected by factory.yaml. With dispatch: agentcore no custom runtime
+metadata, project deployment or runtime invocation is required. The plan is
+shown before anything is changed; --dry-run changes nothing and --yes skips
+confirmation. The completed command prints the API Function URL for the next
+factory deploy.`,
+		Args:              cobra.NoArgs,
+		SilenceErrors:     true,
+		SilenceUsage:      true,
+		ValidArgsFunction: noPositionals,
+		RunE: func(c *cobra.Command, _ []string) error {
+			resolve(c)
+			if !c.Flags().Changed("fleet") {
+				opts.FleetPath = resolvedFleetFile()
+			}
+			return runFactoryBootstrap(opts)
+		},
+	}
+	registerFactoryHostingFlags(c, &opts, false)
+	registerFactoryRuntimeSelectorFlags(c, &opts)
+	return c
+}
+
+// registerFactoryRuntimeSelectorFlags adds optional selectors used to find an
+// existing runtime record during bootstrap. They are never required for a fresh
+// infrastructure-only bootstrap.
+func registerFactoryRuntimeSelectorFlags(c *cobra.Command, opts *factoryDeployOptions) {
+	fs := c.Flags()
+	fs.StringVar(&opts.Project, "project", "", "optional AgentCore project whose existing runtime record should be preserved")
+	fs.StringVar(&opts.Name, "name", "", "optional custom runtime name for the existing record")
+	fs.StringVar(&opts.DispatchProject, "dispatch-agentcore-project", "", "optional AgentCore project for agentcore bootstrap")
+	fs.StringVar(&opts.DispatchRuntime, "dispatch-agentcore-runtime", "", "optional custom Runtime V2 name for agentcore bootstrap")
+	fs.StringVar(&opts.Target, "target", "", "optional AgentCore deployment target for identity validation")
+	compRegister(c, "project", compFiles)
+	compRegister(c, "dispatch-agentcore-project", compFiles)
+}
+
+// registerFactoryHostingFlags registers the shared infrastructure flags and,
+// for deploy, the custom Runtime V2 flags. Token values are never flag defaults
+// or staged data.
+func registerFactoryHostingFlags(c *cobra.Command, opts *factoryDeployOptions, runtimeDeploy bool) {
 	fs := c.Flags()
 	fs.StringVar(&opts.ConfigPath, "factory-config", "", "the hosted factory.yaml (default: factory.yaml beside the items file)")
 	fs.StringVar(&opts.ItemsPath, "items", "./work.yaml", "the work items file to stage")
 	fs.StringVar(&opts.WorkflowsPath, "workflows", "", "the workflows.yaml to stage (default: beside factory.yaml)")
+	fs.StringVar(&opts.Dispatch, "dispatch", "", "override factory.yaml's dispatch backend: fargate or agentcore")
 	fs.StringVarP(&opts.FleetPath, "fleet", "f", "", "optional fleet file supplying the gateway address and token variable")
 	fs.StringVar(&opts.Gateway, "gateway", "", "the fleet gateway address (overrides the fleet file)")
 	fs.StringVar(&opts.TokenEnv, "token-env", "", "the environment variable holding the gateway token (default: the fleet section or OPENAI_API_KEY)")
@@ -251,43 +361,75 @@ nothing and --yes skips confirmation.`,
 	fs.StringVar(&opts.PackageManager, "package-manager", "", "package manager to use: pnpm or npm (default: auto-detect, preferring pnpm)")
 	fs.StringVar(&opts.SupervisorImage, "supervisor-image", "", "existing ECS supervisor image (default: stage one from this binary and the agent image)")
 	fs.BoolVar(&opts.AdoptExisting, "adopt-existing", false, "explicitly adopt compatible pre-existing table/log-bucket resources on a fresh deploy")
+	if runtimeDeploy {
+		fs.StringVar(&opts.Project, "project", "", "the existing AgentCore project; factory.yaml's dispatch-agentcore-project where not given")
+		fs.StringVar(&opts.Name, "name", "", "the custom runtime name; factory.yaml's dispatch-agentcore-runtime where not given")
+		fs.StringVar(&opts.DispatchProject, "dispatch-agentcore-project", "", "the AgentCore project for agentcore dispatch and deployment")
+		fs.StringVar(&opts.DispatchRuntime, "dispatch-agentcore-runtime", "", "the custom Runtime V2 name for agentcore dispatch and deployment")
+		fs.StringVar(&opts.Target, "target", "", "the AgentCore deployment target")
+		fs.StringVar(&opts.Model, "model", "", "the model alias the custom runtime asks the gateway for")
+		fs.StringVar(&opts.Instructions, "instructions", "", "the custom agent's system prompt")
+		fs.StringVar(&opts.FactoryAPIURL, "factory-api-url", "", "the factory completion API address; agentcore deploy uses the bootstrapped Function URL")
+		fs.StringVar(&opts.GatewayTokenEnv, "gateway-token-env", "", "environment variable holding the gateway token; never the token itself")
+		fs.IntVar(&opts.MaxIterations, "max-iterations", 0, "max agent loop iterations per invocation")
+		fs.IntVar(&opts.MaxTokens, "max-tokens", 0, "max output tokens per invocation")
+		fs.IntVar(&opts.TimeoutSeconds, "timeout-seconds", 0, "max duration in seconds per invocation")
+	}
 	fs.SetInterspersed(false)
 	compRegister(c, "factory-config", compFiles)
 	compRegister(c, "items", compFiles)
 	compRegister(c, "workflows", compFiles)
 	compRegister(c, "fleet", compFiles)
 	compRegister(c, "dir", compFiles)
-	return c
+	if runtimeDeploy {
+		compRegister(c, "project", compFiles)
+		compRegister(c, "dispatch-agentcore-project", compFiles)
+	}
+	compRegister(c, "dispatch", compDispatchBackends)
 }
 
-// factoryStatusCmd reads the deployed stack and function live. It does not
-// resolve or print either bearer token.
+// factoryStatusCmd reads hosted diagnostics and, when configured, the custom
+// runtime's live and local facts. It never resolves or prints bearer tokens.
 func factoryStatusCmd() *cobra.Command {
 	opts := factoryStatusOptions{ItemsPath: "./work.yaml"}
 	c := &cobra.Command{
 		Use:   "status",
-		Short: "print the hosted factory's live address and diagnostics",
+		Short: "print hosted factory and custom runtime diagnostics",
 		Long: `prints the hosted factory's Function URL, stack state, Lambda and
 log-group diagnostics, and the DynamoDB table, namespace and S3 log bucket.
-The reads are live AWS reads; local factory.yaml supplies values only when
-the stack does not report them. No token or secret value is printed.`,
+For an agentcore configuration it also prints the custom runtime project, name,
+target, region, live state, ARN, model and endpoint. Live reads fall back to
+non-secret local runtime facts with the reason noted. No token or secret value
+is printed.`,
 		Args:              cobra.NoArgs,
 		SilenceErrors:     true,
 		SilenceUsage:      true,
 		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, _ []string) error {
 			resolve(c)
+			if !c.Flags().Changed("fleet") {
+				opts.FleetPath = resolvedFleetFile()
+			}
 			return runFactoryStatus(opts)
 		},
 	}
 	fs := c.Flags()
-	fs.StringVar(&opts.ConfigPath, "factory-config", "", "the factory.yaml to use for state addresses not reported by the stack")
+	fs.StringVar(&opts.ConfigPath, "factory-config", "", "the factory.yaml to use for state and runtime addresses not reported by the stack")
 	fs.StringVar(&opts.ItemsPath, "items", "./work.yaml", "the items file beside which factory.yaml is found by default")
+	fs.StringVarP(&opts.FleetPath, "fleet", "f", "", fleetFileUsage)
 	fs.StringVar(&opts.Region, "region", "", "AWS region (default: AWS_REGION or us-east-1)")
-	fs.BoolVarP(&opts.Verbose, "verbose", "v", false, "print VPC, subnet and security-group diagnostics")
+	fs.StringVar(&opts.Project, "project", "", "the AgentCore project to report on; factory.yaml's dispatch-agentcore-project where not given")
+	fs.StringVar(&opts.Name, "name", "", "the custom runtime to report on; factory.yaml's dispatch-agentcore-runtime where not given")
+	fs.StringVar(&opts.DispatchProject, "dispatch-agentcore-project", "", "the AgentCore project for agentcore status")
+	fs.StringVar(&opts.DispatchRuntime, "dispatch-agentcore-runtime", "", "the custom Runtime V2 name for agentcore status")
+	fs.StringVar(&opts.Target, "target", "", "the AgentCore deployment target")
+	fs.BoolVarP(&opts.Verbose, "verbose", "v", false, "print more detailed diagnostic information")
 	fs.SetInterspersed(false)
 	compRegister(c, "factory-config", compFiles)
 	compRegister(c, "items", compFiles)
+	compRegister(c, "fleet", compFiles)
+	compRegister(c, "project", compFiles)
+	compRegister(c, "dispatch-agentcore-project", compFiles)
 	return c
 }
 
@@ -299,8 +441,8 @@ func factoryDestroyCmd() *cobra.Command {
 		Use:   "destroy",
 		Short: "remove hosted factory compute and retain durable state",
 		Long: `removes cloud-vm-llm-factory — the API Lambda, Function URL,
-Fargate runtime, pipe and other hosted compute — and nothing else. The
-DynamoDB table (including backlog, records and abort asks) and the S3 log
+selected dispatch runtime, pipe and other hosted compute — and nothing else.
+The DynamoDB table (including backlog, records and abort asks) and the S3 log
 bucket (including kept logs) are retained for a later deploy.`,
 		Args:              cobra.NoArgs,
 		SilenceErrors:     true,
@@ -328,12 +470,40 @@ bucket (including kept logs) are retained for a later deploy.`,
 }
 
 // runFactoryDeploy is the body of `spinloop factory deploy`.
-func runFactoryDeploy(opts factoryDeployOptions) (retErr error) {
+func runFactoryDeploy(opts factoryDeployOptions) error {
+	if err := validateFactoryProjectHint(opts); err != nil {
+		return err
+	}
+	return runFactoryHosting(opts, factoryHostingDeploy)
+}
+
+// runFactoryBootstrap is the body of `spinloop factory bootstrap`.
+func runFactoryBootstrap(opts factoryDeployOptions) error {
+	opts.Bootstrap = true
+	return runFactoryHosting(opts, factoryHostingBootstrap)
+}
+
+// runFactoryHosting shares the validated plan, confirmation and CDK path between
+// bootstrap and deploy. AgentCore deploy adds its runtime phase only after the
+// bootstrapped Function URL has been read; bootstrap never enters that phase.
+func runFactoryHosting(opts factoryDeployOptions, mode factoryHostingMode) (retErr error) {
+	if mode == factoryHostingBootstrap {
+		opts.Bootstrap = true
+	}
 	in, err := loadFactoryDeployInput(opts)
 	if err != nil {
 		return err
 	}
-	gatewayURL, gatewayTokenEnv, gatewayToken, err := resolveFactoryGateway(opts)
+	backend := in.Config.Dispatch
+	agentcore := backend == "agentcore"
+	// Infrastructure-only AgentCore bootstrap does not consume the Fargate
+	// gateway credential. Resolve any supplied gateway permissively, while the
+	// real deploy path below retains the strict runtime credential checks.
+	gatewayOpts := opts
+	if agentcore && mode == factoryHostingBootstrap {
+		gatewayOpts.DryRun = true
+	}
+	gatewayURL, gatewayTokenEnv, gatewayToken, err := resolveFactoryGatewayForConfig(gatewayOpts, in.Config)
 	if err != nil {
 		return err
 	}
@@ -357,9 +527,19 @@ func runFactoryDeploy(opts factoryDeployOptions) (retErr error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	resolvedRegion := resolveRegion(opts.Region)
+	// The stack's DynamoDB table lives in the stack region. Keep that region
+	// explicit for AgentCore instead of letting a cross-region runtime record
+	// silently redirect durable state to a different table region.
+	if agentcore && in.Config.State != nil {
+		if in.Config.State.Region != "" && in.Config.State.Region != resolvedRegion {
+			return fmt.Errorf("the hosted state region %q does not match the factory stack region %q; deploy the factory stack in the runtime region", in.Config.State.Region, resolvedRegion)
+		}
+		in.Config.State.Region = resolvedRegion
+	}
 
 	account := "unknown"
 	deployed := false
+	var factoryOutputs map[string]string
 	cfgAWS, credsErr := factoryLoadCredsFn(ctx, resolvedRegion)
 	if credsErr == nil {
 		if acct, err := factoryAccountFn(ctx, cfgAWS); err != nil {
@@ -377,12 +557,12 @@ func runFactoryDeploy(opts factoryDeployOptions) (retErr error) {
 		} else {
 			deployed = dep
 			if deployed {
-				outputs, err := factoryOutputsFn(ctx, cfgAWS, factoryStackName)
+				factoryOutputs, err = factoryOutputsFn(ctx, cfgAWS, factoryStackName)
 				if err != nil {
 					if !opts.DryRun {
 						return fmt.Errorf("reading the existing factory stack outputs: %w", err)
 					}
-				} else if err := factoryCheckExistingStateIdentity(in.Config, outputs); err != nil {
+				} else if err := factoryCheckExistingStateIdentity(in.Config, factoryOutputs); err != nil {
 					return err
 				}
 			}
@@ -390,7 +570,78 @@ func runFactoryDeploy(opts factoryDeployOptions) (retErr error) {
 	} else if !opts.DryRun {
 		return fmt.Errorf("resolving AWS credentials: %w (configure env credentials, a profile or an SSO session)", credsErr)
 	}
-	if credsErr == nil {
+
+	bootstrappedFactoryAPIURL := ""
+	runtimeMetadataPath := ""
+	var agentcoreRuntimeFlags runtimeDeployFlags
+	if agentcore && mode == factoryHostingBootstrap && deployed {
+		// Keep the raw output here. A fresh infrastructure-only bootstrap does
+		// not need a Function URL at all; the existing-record check validates and
+		// normalizes it only when there is a runtime record to preserve.
+		bootstrappedFactoryAPIURL = factoryOutput(factoryOutputs, strings.Split(factoryFunctionURLOutputKeys, ",")...)
+	}
+	if agentcore && mode == factoryHostingDeploy {
+		// Runtime deployment needs the public API URL, while the hosted dispatcher
+		// needs the resulting runtime metadata. Refuse to reverse that cycle or to
+		// create a runtime against an unbootstrapped stack.
+		if credsErr != nil {
+			return fmt.Errorf("agentcore factory deploy requires bootstrapped infrastructure; run `spinloop factory bootstrap` first (AWS credentials could not be read: %w)", credsErr)
+		}
+		if !deployed {
+			return fmt.Errorf("agentcore factory deploy requires bootstrapped infrastructure — run `spinloop factory bootstrap` first")
+		}
+		bootstrappedFactoryAPIURL = factoryOutput(factoryOutputs, strings.Split(factoryFunctionURLOutputKeys, ",")...)
+		if bootstrappedFactoryAPIURL == "" {
+			return fmt.Errorf("the bootstrapped factory stack reported no Function URL — run `spinloop factory bootstrap` again or inspect its outputs")
+		}
+		normalized, err := agentcoreFactoryAPIURL(bootstrappedFactoryAPIURL, "")
+		if err != nil {
+			return fmt.Errorf("the bootstrapped factory Function URL is not usable by the custom runtime: %w", err)
+		}
+		bootstrappedFactoryAPIURL = normalized
+		if opts.FactoryAPIURL != "" {
+			configured, err := agentcoreFactoryAPIURL(opts.FactoryAPIURL, "")
+			if err != nil {
+				return err
+			}
+			if configured != bootstrappedFactoryAPIURL {
+				return fmt.Errorf("--factory-api-url %q does not match the bootstrapped Function URL %q; use the URL printed by `spinloop factory bootstrap`", configured, bootstrappedFactoryAPIURL)
+			}
+		}
+		agentcoreRuntimeFlags, err = factoryRuntimeDeployFlagsForHosting(opts, in, gatewayURL, gatewayTokenEnv, gatewayToken, bootstrappedFactoryAPIURL)
+		if err != nil {
+			return err
+		}
+		if err := validateFactoryRuntimeDeploy(agentcoreRuntimeFlags); err != nil {
+			return err
+		}
+	}
+	if agentcore && mode == factoryHostingBootstrap && deployed {
+		// An absent stack has no Function URL against which an old runtime
+		// record can be validated. Bootstrap the fresh infrastructure without
+		// staging that record; deploy will validate it against the new URL and
+		// refuse an incompatible in-place migration rather than silently using
+		// the old endpoint. With no record, an existing stack's missing or
+		// malformed URL remains irrelevant to infrastructure-only bootstrap.
+		deployment, metadataPath, found, err := factoryExistingRuntimeDeployment(opts, in, gatewayURL, gatewayTokenEnv, gatewayToken, bootstrappedFactoryAPIURL)
+		if err != nil {
+			return err
+		}
+		if found {
+			in.RuntimeDeployment = &deployment
+			if err := applyFactoryAgentcoreDeployment(&in, &deployment); err != nil {
+				return err
+			}
+			in.RuntimeDeployment = &deployment
+			runtimeMetadataPath = metadataPath
+		}
+	}
+	if agentcore && mode == factoryHostingBootstrap {
+		if err := validateFactoryHostedConfig(in.Config); err != nil {
+			return err
+		}
+	}
+	if credsErr == nil && !agentcore {
 		controlOutputs, err := factoryOutputsFn(ctx, cfgAWS, controlPlaneStackName)
 		if err != nil {
 			if !opts.DryRun {
@@ -407,10 +658,11 @@ func runFactoryDeploy(opts factoryDeployOptions) (retErr error) {
 			return fmt.Errorf("the control plane has no VpcId output — run spinloop cloud bootstrap before deploying the factory")
 		}
 	}
-	if err := validateFactoryGateway(gatewayURL, gatewayToken, !opts.DryRun); err != nil {
+	requireGatewayCredentials := !opts.DryRun && !(agentcore && mode == factoryHostingBootstrap)
+	if err := validateFactoryGateway(gatewayURL, gatewayToken, requireGatewayCredentials); err != nil {
 		return err
 	}
-	if !opts.DryRun && opts.SupervisorImage == "" {
+	if !opts.DryRun && !agentcore && opts.SupervisorImage == "" {
 		if err := factoryCheckDockerFn(); err != nil {
 			return fmt.Errorf("building the hosted supervisor image needs a reachable Docker daemon: %w", err)
 		}
@@ -476,8 +728,24 @@ func runFactoryDeploy(opts factoryDeployOptions) (retErr error) {
 		return nil
 	}
 
-	if credsErr == nil {
-		workspaceStore := workspace.NewS3WithRegion(in.Config.Workspace.Bucket, in.Config.Workspace.Prefix, in.Config.Workspace.Excludes, resolvedRegion)
+	if agentcore && mode == factoryHostingDeploy {
+		deployment, metadataPath, err := runFactoryAgentcoreRuntimePhase(agentcoreRuntimeFlags)
+		if err != nil {
+			return err
+		}
+		if err := applyFactoryAgentcoreDeployment(&in, &deployment); err != nil {
+			return err
+		}
+		in.RuntimeDeployment = &deployment
+		runtimeMetadataPath = metadataPath
+	}
+
+	if credsErr == nil && (!agentcore || mode == factoryHostingDeploy) {
+		workspaceRegion := resolvedRegion
+		if agentcore && in.RuntimeDeployment != nil && in.RuntimeDeployment.Region != "" {
+			workspaceRegion = in.RuntimeDeployment.Region
+		}
+		workspaceStore := workspace.NewS3WithRegion(in.Config.Workspace.Bucket, in.Config.Workspace.Prefix, in.Config.Workspace.Excludes, workspaceRegion)
 		if err := factoryVerifyWorkspaceFn(workspaceStore); err != nil {
 			return fmt.Errorf("verifying the hosted workspace bucket: %w", err)
 		}
@@ -489,12 +757,13 @@ func runFactoryDeploy(opts factoryDeployOptions) (retErr error) {
 	}
 
 	stagingDir, err := stageFactoryAsset(ctx, factoryStageOptions{
-		Input:           in,
-		Version:         version,
-		GatewayURL:      gatewayURL,
-		GatewayTokenEnv: gatewayTokenEnv,
-		APIToken:        apiToken,
-		GatewayToken:    gatewayToken,
+		Input:               in,
+		Version:             version,
+		GatewayURL:          gatewayURL,
+		GatewayTokenEnv:     gatewayTokenEnv,
+		APIToken:            apiToken,
+		GatewayToken:        gatewayToken,
+		RuntimeMetadataPath: runtimeMetadataPath,
 	}, factoryDownloadBinaryFn, factoryBuildBinaryFn)
 	if err != nil {
 		return err
@@ -509,23 +778,32 @@ func runFactoryDeploy(opts factoryDeployOptions) (retErr error) {
 	// Secret values are written only to Secrets Manager after confirmation.
 	// CDK receives their ARNs, never this map, a token, or a JSON document.
 	runtimeEnv := map[string]string{}
-	for name, value := range in.Config.Env {
-		if factoryReservedRuntimeEnv(name) {
-			continue
+	if in.Config.Dispatch != "agentcore" {
+		// Fargate supervisors consume this environment. The custom AgentCore
+		// runtime owns its gateway secret during the separate deploy phase; the
+		// hosted API and dispatcher must not create an unused supervisor secret.
+		for name, value := range in.Config.Env {
+			if factoryReservedRuntimeEnv(name) {
+				continue
+			}
+			if strings.HasPrefix(value, "{env:") && strings.HasSuffix(value, "}") {
+				value = os.Getenv(value[len("{env:") : len(value)-1])
+			}
+			runtimeEnv[name] = value
 		}
-		if strings.HasPrefix(value, "{env:") && strings.HasSuffix(value, "}") {
-			value = os.Getenv(value[len("{env:") : len(value)-1])
+		if gatewayURL != "" {
+			runtimeEnv["SPINLOOP_FACTORY_GATEWAY_URL"] = gatewayURL
+			runtimeEnv["SPINLOOP_FACTORY_GATEWAY_LABEL"] = gatewayURL
 		}
-		runtimeEnv[name] = value
+		if gatewayToken != "" {
+			runtimeEnv["SPINLOOP_FACTORY_GATEWAY_TOKEN"] = gatewayToken
+		}
 	}
-	if gatewayURL != "" {
-		runtimeEnv["SPINLOOP_FACTORY_GATEWAY_URL"] = gatewayURL
-		runtimeEnv["SPINLOOP_FACTORY_GATEWAY_LABEL"] = gatewayURL
+	secretCtx := ctx
+	if agentcore {
+		secretCtx = cloud.WithoutFactorySupervisorEnvironment(secretCtx)
 	}
-	if gatewayToken != "" {
-		runtimeEnv["SPINLOOP_FACTORY_GATEWAY_TOKEN"] = gatewayToken
-	}
-	secrets, err := factoryEnsureSecretsFn(ctx, cfgAWS, in.Config.State.Namespace, apiToken, runtimeEnv)
+	secrets, err := factoryEnsureSecretsFn(secretCtx, cfgAWS, in.Config.State.Namespace, apiToken, runtimeEnv)
 	if err != nil {
 		return fmt.Errorf("provisioning hosted factory secrets: %w", err)
 	}
@@ -553,15 +831,21 @@ func runFactoryDeploy(opts factoryDeployOptions) (retErr error) {
 			return err
 		}
 	}
-	deployArgs := factoryCDKDeployArgs(zipPath, filepath.Join(stagingDir, "supervisor"), opts.SupervisorImage, in, gatewayURL, pm, opts.Adoption, opts.Secrets)
+	supervisorAssetPath := ""
+	if !agentcore {
+		supervisorAssetPath = filepath.Join(stagingDir, "supervisor")
+	}
+	deployArgs := factoryCDKDeployArgs(zipPath, supervisorAssetPath, opts.SupervisorImage, in, gatewayURL, pm, opts.Adoption, opts.Secrets)
 	deployArgs = append(deployArgs, "-c", "region="+resolvedRegion)
-	for _, context := range []struct{ key, value string }{
-		{factoryVPCContext, opts.VPCID},
-		{factoryPrivateSubnetContext, opts.PrivateSubnetIDs},
-		{factoryPrivateAZContext, opts.PrivateSubnetAZs},
-	} {
-		if context.value != "" {
-			deployArgs = append(deployArgs, "-c", context.key+"="+context.value)
+	if !agentcore {
+		for _, context := range []struct{ key, value string }{
+			{factoryVPCContext, opts.VPCID},
+			{factoryPrivateSubnetContext, opts.PrivateSubnetIDs},
+			{factoryPrivateAZContext, opts.PrivateSubnetAZs},
+		} {
+			if context.value != "" {
+				deployArgs = append(deployArgs, "-c", context.key+"="+context.value)
+			}
 		}
 	}
 	cdkDeployStarted = true
@@ -578,7 +862,23 @@ func runFactoryDeploy(opts factoryDeployOptions) (retErr error) {
 		return fmt.Errorf("the factory stack deployed but reported no Function URL — check the stack's outputs in the AWS console")
 	}
 	details := factoryStateDetailsFor(in.Config, outputs)
-	fmt.Printf("\nThe hosted factory is deployed.\nFunction URL: %s\n", url)
+	if agentcore && mode == factoryHostingDeploy {
+		if err := factoryClearAgentcoreDrainFn(ctx, cfgAWS, details.Table, details.Namespace); err != nil {
+			return fmt.Errorf("releasing the AgentCore drain fence after deploy: %w", err)
+		}
+	}
+	switch {
+	case mode == factoryHostingBootstrap:
+		fmt.Printf("\nThe hosted factory infrastructure is bootstrapped.\nFunction URL: %s\n", url)
+		fmt.Println("Next: spinloop factory deploy (with dispatch: agentcore or fargate as configured).")
+	case agentcore:
+		fmt.Printf("\nThe hosted factory and custom AgentCore runtime are deployed.\nFunction URL: %s\n", url)
+		if in.RuntimeDeployment != nil {
+			fmt.Printf("Runtime ARN: %s\n", in.RuntimeDeployment.RuntimeArn)
+		}
+	default:
+		fmt.Printf("\nThe hosted factory is deployed.\nFunction URL: %s\n", url)
+	}
 	fmt.Printf("Shared state: dynamodb table %s, namespace %s\n", details.Table, details.Namespace)
 	if details.LogBucket != "" {
 		fmt.Printf("Log bucket:   s3://%s/%s/\n", details.LogBucket, details.LogPrefix)
@@ -586,8 +886,61 @@ func runFactoryDeploy(opts factoryDeployOptions) (retErr error) {
 	return pruneSourceCaches(loc)
 }
 
-// runFactoryStatus is the body of `spinloop factory status`.
+// runFactoryStatus combines hosted diagnostics with the custom runtime report
+// when agentcore (or an explicit runtime selector) is configured.
 func runFactoryStatus(opts factoryStatusOptions) error {
+	hc, configPath, err := loadFactoryHostingConfig(opts.ConfigPath, opts.ItemsPath, false)
+	if err != nil {
+		return err
+	}
+	hostedErr := runFactoryHostedStatusFn(opts)
+	project := opts.Project
+	if opts.DispatchProject != "" {
+		if project != "" && project != opts.DispatchProject {
+			return fmt.Errorf("--project and --dispatch-agentcore-project name different AgentCore projects")
+		}
+		project = opts.DispatchProject
+	}
+	name := opts.Name
+	if opts.DispatchRuntime != "" {
+		if name != "" && name != opts.DispatchRuntime {
+			return fmt.Errorf("--name and --dispatch-agentcore-runtime name different custom runtimes")
+		}
+		name = opts.DispatchRuntime
+	}
+	if project == "" {
+		project = hc.DispatchAgentcoreProject
+	}
+	if name == "" {
+		name = hc.DispatchAgentcoreRuntime
+	}
+	runtimeRequested := hc.Dispatch == "agentcore" || opts.Project != "" || opts.Name != "" || opts.DispatchProject != "" || opts.DispatchRuntime != ""
+	if !runtimeRequested {
+		return hostedErr
+	}
+	if hostedErr != nil {
+		fmt.Fprintf(os.Stderr, "note: hosted factory diagnostics were not read (%s) — showing custom runtime facts\n", hostedErr)
+	}
+	fmt.Println("\ncustom runtime:")
+	fleetPath := opts.FleetPath
+	if fleetPath == "" {
+		fleetPath = fleet.DefaultFile
+	}
+	runtimeErr := runRuntimeStatusSelectedFleet(configPath, project, name, opts.Target, opts.Region, fleetPath, opts.Verbose)
+	if hostedErr != nil {
+		if runtimeErr != nil {
+			return errors.Join(hostedErr, runtimeErr)
+		}
+		// The runtime's own live-read fallback has already printed its local
+		// facts. Preserve the hosted error without hiding those facts.
+		return hostedErr
+	}
+	return runtimeErr
+}
+
+// runFactoryHostedStatus reads only the hosted stack and function. It deliberately
+// does not resolve either bearer token or print Lambda environment values.
+func runFactoryHostedStatus(opts factoryStatusOptions) error {
 	hc, _, err := loadFactoryHostingConfig(opts.ConfigPath, opts.ItemsPath, false)
 	if err != nil {
 		return err
@@ -768,6 +1121,13 @@ func runFactoryDestroy(opts factoryDestroyOptions) error {
 	// or install failure must not leave a deployed factory with its pipe
 	// stopped and its supervisors drained. An absent stack still gets these
 	// cleanup steps so a previous partial destroy can be retried.
+	// Live outputs, not a possibly stale local factory.yaml, identify the
+	// backend. Refuse an unknown deployed backend before disabling the pipe.
+	liveAgentcore := factoryOutput(outputs, "FactoryAgentCoreDispatcherArn") != ""
+	liveFargate := factoryOutput(outputs, "FactoryClusterName") != ""
+	if deployed && !liveAgentcore && !liveFargate {
+		return fmt.Errorf("the live factory stack has no identifiable dispatch backend; cannot drain active work before destroy")
+	}
 	pipeName := factoryOutput(outputs, "FactoryPipeName", "FactoryPipe")
 	if pipeName == "" {
 		pipeName = factoryDefaultPipeName
@@ -775,12 +1135,22 @@ func runFactoryDestroy(opts factoryDestroyOptions) error {
 	if err := factoryDisablePipeFn(ctx, cfgAWS, pipeName); err != nil {
 		return fmt.Errorf("quiescing the factory dispatch pipe before destroy: %w", err)
 	}
-	cluster := factoryOutput(outputs, "FactoryClusterName")
-	if cluster == "" {
-		cluster = "cloud-vm-llm-factory"
+	// Drain every backend identified by the live stack. For an absent stack,
+	// retain the legacy Fargate cleanup retry; no local AgentCore configuration
+	// can make an unknown live backend appear safe to destroy.
+	if liveAgentcore {
+		if err := factoryDrainAgentcoreFn(ctx, cfgAWS, factoryOutput(outputs, "FactoryAgentCoreDispatcherArn")); err != nil {
+			return fmt.Errorf("draining AgentCore sessions before destroy: %w", err)
+		}
 	}
-	if err := factoryDrainTasksFn(ctx, cfgAWS, cluster); err != nil {
-		return fmt.Errorf("draining factory supervisors before destroy: %w", err)
+	if liveFargate || !deployed && hc.Dispatch == "fargate" {
+		cluster := factoryOutput(outputs, "FactoryClusterName")
+		if cluster == "" {
+			cluster = "cloud-vm-llm-factory"
+		}
+		if err := factoryDrainTasksFn(ctx, cfgAWS, cluster); err != nil {
+			return fmt.Errorf("draining factory supervisors before destroy: %w", err)
+		}
 	}
 	if deployed {
 		if err := run("destroy:factory", pm.script("destroy:factory", "-c", "region="+resolvedRegion, "-c", "factoryDestroy=true", "--force")...); err != nil {
@@ -814,7 +1184,7 @@ func runFactoryDestroy(opts factoryDestroyOptions) error {
 // loadFactoryHostingConfig resolves factory.yaml without requiring an items
 // file. Status and destroy can therefore read a deployment from a different
 // machine; deploy passes required=true and gets a named missing-input error.
-func loadFactoryHostingConfig(configPath, itemsPath string, required bool) (factory.FactoryConfig, string, error) {
+func loadFactoryHostingConfig(configPath, itemsPath string, required bool, allowAgentcoreFallback ...bool) (factory.FactoryConfig, string, error) {
 	if itemsPath == "" {
 		itemsPath = "./work.yaml"
 	}
@@ -831,7 +1201,11 @@ func loadFactoryHostingConfig(configPath, itemsPath string, required bool) (fact
 		}
 		return factory.FactoryConfig{}, "", fmt.Errorf("reading factory configuration %s: %w", path, err)
 	}
-	hc, err := factory.LoadFactoryConfig(configPath, itemsPath)
+	loadConfig := factory.LoadFactoryConfig
+	if len(allowAgentcoreFallback) > 0 && allowAgentcoreFallback[0] {
+		loadConfig = factory.LoadFactoryConfigForHostedDeploy
+	}
+	hc, err := loadConfig(configPath, itemsPath)
 	if err != nil {
 		return factory.FactoryConfig{}, "", err
 	}
@@ -844,7 +1218,7 @@ func loadFactoryHostingConfig(configPath, itemsPath string, required bool) (fact
 // validateFactoryHostedConfig is kept local to the CLI staging boundary so
 // this file remains usable before the shared hosted validator is integrated.
 // It mirrors the hosted contract: durable shared state, a remote-reachable
-// workspace and the Fargate dispatch backend, with no foreground fallback.
+// workspace and either hosted dispatch backend, with no foreground fallback.
 func validateFactoryHostedConfig(hc factory.FactoryConfig) error {
 	if hc.State == nil || hc.State.StoreName() != factory.StateDynamoDB {
 		return fmt.Errorf("hosted factory deployment needs state.store: dynamodb with state.table and state.namespace")
@@ -861,29 +1235,163 @@ func validateFactoryHostedConfig(hc factory.FactoryConfig) error {
 	if err := hc.Workspace.Validate(); err != nil {
 		return fmt.Errorf("hosted factory workspace: %v", err)
 	}
-	if hc.Dispatch != "fargate" {
-		return fmt.Errorf("hosted factory deployment needs dispatch: fargate; bare, docker and agentcore are foreground backends")
+	if hc.Dispatch != "fargate" && hc.Dispatch != "agentcore" {
+		return fmt.Errorf("hosted factory deployment needs dispatch: fargate or agentcore; bare and docker are foreground backends")
 	}
 	return nil
 }
 
+// applyFactoryAgentcoreDeployment resolves the recorded non-secret deployment
+// into the hosted configuration before validation, staging and CDK argument
+// generation. Explicit destinations are checked first; only omitted values
+// inherit the record. The state region remains the stack region.
+func applyFactoryAgentcoreDeployment(in *factoryHostingInput, deployment *runtime.Deployment) error {
+	return applyFactoryAgentcoreDeploymentWithModelChange(in, deployment, false)
+}
+
+// applyFactoryAgentcoreDeploymentFallbackOnly is used before a real redeploy.
+// It fills omitted destinations without pre-empting the runtime deployer's own
+// immutable-identity checks; the full check runs again after that phase.
+func applyFactoryAgentcoreDeploymentFallbackOnly(in *factoryHostingInput, deployment *runtime.Deployment) error {
+	if in == nil || deployment == nil || in.Config.Dispatch != factory.DispatchAgentcore {
+		return nil
+	}
+	if in.Config.Model == "" {
+		in.Config.Model = deployment.Model
+	}
+	if in.Config.State != nil && in.Config.State.Region != "" && deployment.Region != "" && in.Config.State.Region != deployment.Region {
+		return fmt.Errorf("the hosted state region %q does not match the AgentCore runtime region %q; deploy the factory stack in the runtime region", in.Config.State.Region, deployment.Region)
+	}
+	return factory.ApplyAgentcoreDeploymentFallback(&in.Config, deployment)
+}
+
+func applyFactoryAgentcoreDeploymentWithModelChange(in *factoryHostingInput, deployment *runtime.Deployment, allowModelChange bool) error {
+	if in == nil || deployment == nil || in.Config.Dispatch != factory.DispatchAgentcore {
+		return nil
+	}
+	if !allowModelChange && deployment.Model != "" {
+		// The recorded deployment is the source of truth for the hosted API and
+		// dispatcher. A deploy flag may have changed the runtime model; staging
+		// the resulting record keeps those two sides on the same model.
+		in.Config.Model = deployment.Model
+	} else if in.Config.Model == "" {
+		in.Config.Model = deployment.Model
+	}
+	if in.Config.State != nil && in.Config.State.Region != "" && deployment.Region != "" && in.Config.State.Region != deployment.Region {
+		return fmt.Errorf("the hosted state region %q does not match the AgentCore runtime region %q; deploy the factory stack in the runtime region", in.Config.State.Region, deployment.Region)
+	}
+	if err := factory.ValidateAgentcoreDeploymentConfig(in.Config, *deployment); err != nil {
+		return err
+	}
+	if err := factory.ApplyAgentcoreDeploymentFallback(&in.Config, deployment); err != nil {
+		return err
+	}
+	return validateFactoryHostedConfig(in.Config)
+}
+
+// recordedFactoryAgentcoreDeployment reads only the local non-secret record.
+// It lets a redeploy use the same destination/model fallback during a dry-run
+// and during infrastructure-only bootstrap, before any AWS mutation.
+func recordedFactoryAgentcoreDeployment(opts factoryDeployOptions, hc factory.FactoryConfig) (*runtime.Deployment, bool, error) {
+	project := opts.DispatchProject
+	if project == "" {
+		project = opts.Project
+	}
+	if project == "" {
+		project = hc.DispatchAgentcoreProject
+	}
+	if project == "" {
+		return nil, false, nil
+	}
+	deployment, err := runtime.ReadDeployment(project)
+	if os.IsNotExist(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("reading the recorded AgentCore deployment for hosted configuration: %w", err)
+	}
+	deployment = runtime.NormalizeDeploymentIdentity(deployment)
+	if deployment.State != runtime.DeployedState {
+		return nil, false, fmt.Errorf("the recorded AgentCore deployment state is %q, not deployed", deployment.State)
+	}
+	if err := runtime.ValidateDeploymentIdentity(deployment); err != nil {
+		return nil, false, fmt.Errorf("the recorded AgentCore deployment is invalid: %w", err)
+	}
+	return &deployment, true, nil
+}
+
 func loadFactoryDeployInput(opts factoryDeployOptions) (factoryHostingInput, error) {
-	hc, configPath, err := loadFactoryHostingConfig(opts.ConfigPath, opts.ItemsPath, true)
+	hc, configPath, err := loadFactoryHostingConfig(opts.ConfigPath, opts.ItemsPath, true, true)
 	if err != nil {
 		return factoryHostingInput{}, err
 	}
-	if err := validateFactoryHostedConfig(hc); err != nil {
-		return factoryHostingInput{}, err
+	if opts.Dispatch != "" {
+		hc.Dispatch = opts.Dispatch
 	}
-	h, _, err := harness.Resolve(hc.Harness)
-	if err != nil {
-		return factoryHostingInput{}, fmt.Errorf("resolving the hosted factory harness: %w", err)
+	// The runtime deployment and the hosted API/dispatcher must consume the
+	// same effective invocation contract. Flags are explicit overrides, not
+	// deployment-only values that disappear when the YAML is staged.
+	if opts.Model != "" {
+		hc.Model = opts.Model
 	}
-	if !factory.HasOneShotForm(h.Name()) {
-		return factoryHostingInput{}, fmt.Errorf("the %s harness has no single-task form the hosted factory can run", h.Name())
+	if opts.Instructions != "" {
+		hc.Instructions = opts.Instructions
 	}
-	if _, ok := h.(harness.ConfigRenderer); !ok {
-		return factoryHostingInput{}, fmt.Errorf("the %s harness cannot render a config for the fargate backend", h.Name())
+	if opts.FactoryAPIURL != "" {
+		hc.DispatchAgentcoreFactoryAPIURL = opts.FactoryAPIURL
+	}
+	if opts.MaxIterations != 0 {
+		hc.MaxIterations = opts.MaxIterations
+	}
+	if opts.MaxTokens != 0 {
+		hc.MaxTokens = opts.MaxTokens
+	}
+	if opts.TimeoutSeconds != 0 {
+		hc.TimeoutSeconds = opts.TimeoutSeconds
+	}
+	if hc.MaxIterations < 0 || hc.MaxTokens < 0 || hc.TimeoutSeconds < 0 {
+		return factoryHostingInput{}, fmt.Errorf("invocation limits must be positive when supplied")
+	}
+	var recordedDeployment *runtime.Deployment
+	if hc.Dispatch == factory.DispatchAgentcore && !opts.Bootstrap {
+		deployment, found, err := recordedFactoryAgentcoreDeployment(opts, hc)
+		if err != nil {
+			return factoryHostingInput{}, err
+		}
+		if found {
+			recordedDeployment = deployment
+			resolved := factoryHostingInput{Config: hc}
+			if opts.DryRun {
+				if err := applyFactoryAgentcoreDeploymentWithModelChange(&resolved, deployment, true); err != nil {
+					return factoryHostingInput{}, err
+				}
+			} else if err := applyFactoryAgentcoreDeploymentFallbackOnly(&resolved, deployment); err != nil {
+				return factoryHostingInput{}, err
+			}
+			hc = resolved.Config
+		}
+	}
+	// AgentCore bootstrap deliberately defers destination validation until an
+	// existing stack and its validated runtime record have been inspected. A
+	// fresh bootstrap still gets the same complete validation before any write.
+	if !opts.Bootstrap || hc.Dispatch != factory.DispatchAgentcore {
+		if err := validateFactoryHostedConfig(hc); err != nil {
+			return factoryHostingInput{}, err
+		}
+	}
+	// Bootstrap provisions infrastructure, not a supervisor image or a local
+	// harness. AgentCore deploy likewise never resolves a managed harness.
+	if !opts.Bootstrap && hc.Dispatch == "fargate" {
+		h, _, err := harness.Resolve(hc.Harness)
+		if err != nil {
+			return factoryHostingInput{}, fmt.Errorf("resolving the hosted factory harness: %w", err)
+		}
+		if !factory.HasOneShotForm(h.Name()) {
+			return factoryHostingInput{}, fmt.Errorf("the %s harness has no single-task form the hosted factory can run", h.Name())
+		}
+		if _, ok := h.(harness.ConfigRenderer); !ok {
+			return factoryHostingInput{}, fmt.Errorf("the %s harness cannot render a config for the fargate backend", h.Name())
+		}
 	}
 	for name := range hc.Env {
 		if factoryReservedRuntimeEnv(name) {
@@ -900,11 +1408,22 @@ func loadFactoryDeployInput(opts factoryDeployOptions) (factoryHostingInput, err
 	if itemsPath == "" {
 		itemsPath = "./work.yaml"
 	}
-	items, err := factory.LoadItemsWithWorkflowDefault(itemsPath, hc.DefaultWorkflow())
-	if err != nil {
-		return factoryHostingInput{}, fmt.Errorf("reading work items file %s: %w", itemsPath, err)
+	items := []factory.Item{}
+	itemsExists := true
+	if _, statErr := os.Stat(itemsPath); statErr != nil {
+		if os.IsNotExist(statErr) && opts.Bootstrap {
+			itemsExists = false
+		} else {
+			return factoryHostingInput{}, fmt.Errorf("reading work items file %s: %w", itemsPath, statErr)
+		}
 	}
-	if err := factory.ValidateHostedModels(items, hc.Model); err != nil {
+	if itemsExists {
+		items, err = factory.LoadItemsWithWorkflowDefault(itemsPath, hc.DefaultWorkflow())
+		if err != nil {
+			return factoryHostingInput{}, fmt.Errorf("reading work items file %s: %w", itemsPath, err)
+		}
+	}
+	if err := factory.ValidateHostedModelsWithRules(items, factory.ModelRules{Default: hc.Model, IgnoresItemModels: hc.Dispatch == factory.DispatchAgentcore}); err != nil {
 		return factoryHostingInput{}, fmt.Errorf("validating hosted item models: %w", err)
 	}
 	configDir := filepath.Dir(configPath)
@@ -931,19 +1450,49 @@ func loadFactoryDeployInput(opts factoryDeployOptions) (factoryHostingInput, err
 		return factoryHostingInput{}, err
 	}
 	return factoryHostingInput{
-		Config:          hc,
-		ConfigPath:      configPath,
-		ItemsPath:       itemsPath,
-		Items:           items,
-		WorkflowsPath:   workflowsPath,
-		Workflows:       workflows,
-		WorkflowsExists: workflowsExists,
+		Config:            hc,
+		RuntimeDeployment: recordedDeployment,
+		ConfigPath:        configPath,
+		ItemsPath:         itemsPath,
+		Items:             items,
+		ItemsExists:       itemsExists,
+		WorkflowsPath:     workflowsPath,
+		Workflows:         workflows,
+		WorkflowsExists:   workflowsExists,
 	}, nil
+}
+
+// resolveFactoryGatewayForConfig lets the custom AgentCore runtime's gateway
+// fields participate in hosted gateway resolution without changing the existing
+// Fargate path.
+func resolveFactoryGatewayForConfig(opts factoryDeployOptions, hc factory.FactoryConfig) (url, tokenEnv, token string, err error) {
+	if hc.Dispatch == "agentcore" {
+		if opts.GatewayTokenEnv != "" && opts.TokenEnv == "" {
+			opts.TokenEnv = opts.GatewayTokenEnv
+		}
+		if opts.Gateway == "" {
+			configPath := opts.ConfigPath
+			if configPath == "" {
+				configPath = hc.Path
+			}
+			_, fields, err := loadRuntimeFactoryConfig(configPath)
+			if err != nil {
+				return "", "", "", err
+			}
+			if fields.Gateway != "" {
+				opts.Gateway = fields.Gateway
+				if opts.TokenEnv == "" {
+					opts.TokenEnv = fields.GatewayTokenEnv
+				}
+			}
+		}
+	}
+	return resolveFactoryGateway(opts)
 }
 
 // resolveFactoryGateway optionally resolves the gateway address and token
 // variable for the staged metadata and CDK environment. A missing token is
-// left for the deployed API/stack to report; no secret is needed to make a
+// left for the deployed API/stack to report; no secret is needed to allow a
 // dry-run plan.
 func resolveFactoryGateway(opts factoryDeployOptions) (url, tokenEnv, token string, err error) {
 	tokenEnv = opts.TokenEnv
@@ -1159,6 +1708,7 @@ func factoryCDKDeployArgs(zipPath, supervisorAssetPath, supervisorImage string, 
 	details := factoryStateDetailsFor(in.Config, nil)
 	args := pm.script("deploy:factory",
 		"-c", factoryAssetContext+"="+zipPath,
+		"-c", factoryDispatchContext+"="+in.Config.Dispatch,
 		"-c", factoryTableContext+"="+details.Table,
 		"-c", factoryNamespaceContext+"="+details.Namespace,
 	)
@@ -1173,10 +1723,12 @@ func factoryCDKDeployArgs(zipPath, supervisorAssetPath, supervisorImage string, 
 			args = append(args, "-c", context.key+"="+context.value)
 		}
 	}
-	if supervisorImage != "" {
-		args = append(args, "-c", factorySupervisorImageContext+"="+supervisorImage)
-	} else if supervisorAssetPath != "" {
-		args = append(args, "-c", factorySupervisorAssetContext+"="+supervisorAssetPath)
+	if in.Config.Dispatch != "agentcore" {
+		if supervisorImage != "" {
+			args = append(args, "-c", factorySupervisorImageContext+"="+supervisorImage)
+		} else if supervisorAssetPath != "" {
+			args = append(args, "-c", factorySupervisorAssetContext+"="+supervisorAssetPath)
+		}
 	}
 	if adoption.TableExisting {
 		args = append(args, "-c", factoryTableExistingContext+"=true")
@@ -1190,8 +1742,23 @@ func factoryCDKDeployArgs(zipPath, supervisorAssetPath, supervisorImage string, 
 	if secrets.APIToken != "" {
 		args = append(args, "-c", factoryAPISecretARNContext+"="+secrets.APIToken)
 	}
-	if secrets.RuntimeEnvironment != "" {
+	if secrets.RuntimeEnvironment != "" && in.Config.Dispatch != "agentcore" {
 		args = append(args, "-c", factoryRuntimeSecretARNContext+"="+secrets.RuntimeEnvironment)
+	}
+	if in.Config.Dispatch == "agentcore" && in.RuntimeDeployment != nil {
+		deployment := in.RuntimeDeployment
+		for _, context := range []struct{ key, value string }{
+			{factoryRuntimeArnContext, deployment.RuntimeArn},
+			{factoryRuntimeQualifierContext, factoryRuntimeQualifier(deployment.Target)},
+			{factoryRuntimeRegionContext, deployment.Region},
+			{factoryRuntimeTargetContext, deployment.Target},
+			{factoryDispatcherAPISecretContext, deployment.FactoryAPISecretArn},
+			{factoryDispatcherAPIURLContext, deployment.FactoryAPIURL},
+		} {
+			if context.value != "" {
+				args = append(args, "-c", context.key+"="+context.value)
+			}
+		}
 	}
 	return args
 }
@@ -1200,24 +1767,45 @@ func factoryCDKDeployArgs(zipPath, supervisorAssetPath, supervisorImage string, 
 func renderFactoryDeployPlan(opts factoryDeployOptions, in factoryHostingInput, gatewayURL, account, region string, loc sourceLocation, deployed bool, pm packageManager) {
 	w := os.Stderr
 	details := factoryStateDetailsFor(in.Config, nil)
-	fmt.Fprintln(w, "spinloop factory deploy — hosted API on Lambda with Fargate supervisors")
+	agentcore := in.Config.Dispatch == "agentcore"
+	title := "spinloop factory deploy — hosted API on Lambda with Fargate supervisors"
+	if opts.Bootstrap {
+		title = "spinloop factory bootstrap — hosted factory infrastructure"
+	} else if agentcore {
+		title = "spinloop factory deploy — custom Runtime V2 and AgentCore dispatcher"
+	}
+	fmt.Fprintln(w, title)
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "AWS account:  %s\n", account)
 	fmt.Fprintf(w, "Region:       %s\n", region)
 	fmt.Fprintf(w, "Factory:      %s\n", in.ConfigPath)
 	fmt.Fprintf(w, "Stack:        %s\n", factoryStackName)
-	fmt.Fprintf(w, "Items:        %s\n", in.ItemsPath)
+	if in.ItemsExists {
+		fmt.Fprintf(w, "Items:        %s\n", in.ItemsPath)
+	} else {
+		fmt.Fprintln(w, "Items:        (empty backlog; bootstrap does not require work.yaml)")
+	}
 	fmt.Fprintf(w, "Workflows:    %s\n", in.WorkflowsPath)
 	fmt.Fprintf(w, "Sources:      github.com/spinloop-ai/spinloop @ %s  ->  %s\n", loc.ref, loc.dir)
 	if deployed {
 		fmt.Fprintln(w, "Note:         the factory stack is already deployed; this will update it.")
+	}
+	if agentcore && !opts.Bootstrap {
+		fmt.Fprintln(w, "Runtime phase: read the bootstrapped Function URL, deploy the custom runtime, then configure the dispatcher.")
 	}
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "The factory stack creates or updates:")
 	fmt.Fprintln(w, "  • a custom-runtime API Lambda (ARM_64) and its Function URL")
 	fmt.Fprintln(w, "  • a DynamoDB table, outbox and stream for shared backlog state")
 	fmt.Fprintln(w, "  • an S3 log bucket and bounded-retention log groups")
-	fmt.Fprintln(w, "  • an ECS Fargate supervisor runtime and an EventBridge Pipe")
+	if agentcore {
+		fmt.Fprintln(w, "  • an AgentCore dispatcher Lambda and an EventBridge Pipe")
+		if opts.Bootstrap {
+			fmt.Fprintln(w, "  • no custom runtime metadata is required during bootstrap")
+		}
+	} else {
+		fmt.Fprintln(w, "  • an ECS Fargate supervisor runtime and an EventBridge Pipe")
+	}
 	fmt.Fprintln(w, "  • scoped execution roles; no EC2 instance, environment or AMI bake")
 	fmt.Fprintf(w, "Shared state: DynamoDB table %s, namespace %s\n", details.Table, details.Namespace)
 	if deployed {
@@ -1237,7 +1825,11 @@ func renderFactoryDeployPlan(opts factoryDeployOptions, in factoryHostingInput, 
 		fmt.Fprintf(w, "Gateway:      %s (token variable %s; value not staged)\n", gatewayURL, factoryGatewayTokenEnvName(opts))
 	}
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Cost: Lambda requests/duration, Fargate while supervisors run, DynamoDB and S3 at rest,")
+	if agentcore {
+		fmt.Fprintln(w, "Cost: Lambda requests/duration, AgentCore invocations, DynamoDB and S3 at rest,")
+	} else {
+		fmt.Fprintln(w, "Cost: Lambda requests/duration, Fargate while supervisors run, DynamoDB and S3 at rest,")
+	}
 	fmt.Fprintln(w, "and log ingestion. There is no EC2 or GPU instance charge in this stack.")
 	fmt.Fprintln(w, "The ZIP carries sanitized configuration and metadata only; tokens and credentials are not staged.")
 	fmt.Fprintln(w)
@@ -1266,8 +1858,8 @@ func renderFactoryDestroyPlan(account, region string, loc sourceLocation, deploy
 	fmt.Fprintf(w, "Sources:      github.com/spinloop-ai/spinloop @ %s  ->  %s\n", loc.ref, loc.dir)
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "This removes exactly one stack:")
-	fmt.Fprintln(w, "  • "+factoryStackName+" (API Lambda, Function URL, Fargate runtime, pipe and hosted compute)")
-	fmt.Fprintln(w, "  • running factory supervisor tasks are stopped and drained before the stack is removed")
+	fmt.Fprintln(w, "  • "+factoryStackName+" (API Lambda, Function URL, selected dispatch runtime, pipe and hosted compute)")
+	fmt.Fprintln(w, "  • running factory dispatch workers are stopped and drained before the stack is removed")
 	fmt.Fprintln(w, "and no environment, instance, control-plane function, gateway or other stack.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Explicitly retained:")
@@ -1291,7 +1883,7 @@ func renderFactoryDestroyPlan(account, region string, loc sourceLocation, deploy
 	}
 	fmt.Fprintln(w)
 	if !deployed {
-		fmt.Fprintln(w, "Cleanup:       the dispatch pipe, ECS tasks and deploy-time secrets will be checked; no CDK destroy is needed")
+		fmt.Fprintln(w, "Cleanup:       the dispatch pipe, dispatch workers and deploy-time secrets will be checked; no CDK destroy is needed")
 		return
 	}
 	fmt.Fprintf(w, "Commands (in %s, using %s):\n", loc.dir, pm.name)
@@ -1309,6 +1901,9 @@ type factoryStageOptions struct {
 	GatewayTokenEnv string
 	APIToken        string
 	GatewayToken    string
+	// RuntimeMetadataPath is empty during bootstrap and for Fargate. AgentCore
+	// deploy stages only this non-secret metadata file, never the project tree.
+	RuntimeMetadataPath string
 }
 
 // stageFactoryAsset builds the custom-runtime ZIP. The asset directory is
@@ -1353,7 +1948,9 @@ func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBi
 	secrets := factorySecretValues(opts.Input.Config, opts.APIToken, opts.GatewayToken)
 	textFiles := []struct{ src, dst string }{
 		{opts.Input.ConfigPath, filepath.Join(configDir, factoryStagedConfigName)},
-		{opts.Input.ItemsPath, filepath.Join(configDir, factoryStagedItemsName)},
+	}
+	if opts.Input.ItemsExists {
+		textFiles = append(textFiles, struct{ src, dst string }{opts.Input.ItemsPath, filepath.Join(configDir, factoryStagedItemsName)})
 	}
 	if opts.Input.WorkflowsExists {
 		textFiles = append(textFiles, struct{ src, dst string }{opts.Input.WorkflowsPath, filepath.Join(configDir, factoryStagedWorkflowsName)})
@@ -1364,7 +1961,20 @@ func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBi
 	}
 	secrets = append(secrets, factoryYAMLSecretValues(sourcePaths...)...)
 	for _, file := range textFiles {
+		if file.dst == filepath.Join(configDir, factoryStagedConfigName) {
+			if err := writeFactorySanitizedYAMLWithConfig(file.src, file.dst, secrets, &opts.Input.Config); err != nil {
+				return fail(err)
+			}
+			continue
+		}
 		if err := writeFactorySanitizedYAML(file.src, file.dst, secrets); err != nil {
+			return fail(err)
+		}
+	}
+	if !opts.Input.ItemsExists {
+		// Bootstrap can provision an empty hosted backlog without requiring a
+		// work.yaml. Deploy still requires and stages the operator's items file.
+		if err := os.WriteFile(filepath.Join(configDir, factoryStagedItemsName), []byte("[]\n"), 0o644); err != nil {
 			return fail(err)
 		}
 	}
@@ -1372,8 +1982,20 @@ func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBi
 	if err := writeFactoryMetadata(metadataPath, opts); err != nil {
 		return fail(err)
 	}
+	runtimeMetadataPath := ""
+	if opts.RuntimeMetadataPath != "" {
+		runtimeMetadataPath = filepath.Join(configDir, factoryStagedRuntimeMetadata)
+		if err := stageFactoryRuntimeMetadata(opts.RuntimeMetadataPath, runtimeMetadataPath, secrets); err != nil {
+			return fail(err)
+		}
+	}
 	pathsToCheck := textFilesToPaths(textFiles)
 	pathsToCheck = append(pathsToCheck, metadataPath)
+	if runtimeMetadataPath != "" {
+		pathsToCheck = append(pathsToCheck, runtimeMetadataPath)
+	} else if !opts.Input.ItemsExists {
+		pathsToCheck = append(pathsToCheck, filepath.Join(configDir, factoryStagedItemsName))
+	}
 	for _, path := range pathsToCheck {
 		if err := factoryAssertNoSecrets(path, secrets); err != nil {
 			return fail(err)
@@ -1383,12 +2005,14 @@ func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBi
 	// The Fargate task needs the same binary and sanitized configuration, but
 	// in an image rather than in the Lambda ZIP. Keep this context outside the
 	// API asset so the ZIP contains only the custom-runtime payload.
-	supervisorDir := filepath.Join(stagingDir, "supervisor")
-	if err := writeFactorySupervisorContext(supervisorDir, binaryPath, configDir, opts.Version); err != nil {
-		return fail(err)
-	}
-	if err := factoryAssertNoSecrets(filepath.Join(supervisorDir, "Dockerfile"), secrets); err != nil {
-		return fail(err)
+	if opts.Input.Config.Dispatch != "agentcore" {
+		supervisorDir := filepath.Join(stagingDir, "supervisor")
+		if err := writeFactorySupervisorContext(supervisorDir, binaryPath, configDir, opts.Version); err != nil {
+			return fail(err)
+		}
+		if err := factoryAssertNoSecrets(filepath.Join(supervisorDir, "Dockerfile"), secrets); err != nil {
+			return fail(err)
+		}
 	}
 
 	zipPath := filepath.Join(stagingDir, factoryStagedZipName)
@@ -1396,6 +2020,46 @@ func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBi
 		return fail(err)
 	}
 	return stagingDir, nil
+}
+
+// factoryValidateRuntimeMetadata refuses credential fields even when their
+// values are not present in the process environment. ARN fields are references,
+// not secret values, and remain valid in the deployment record.
+func factoryValidateRuntimeMetadata(data []byte) error {
+	if err := factory.ValidateAgentcoreMetadataFields(data); err != nil {
+		return fmt.Errorf("refusing to stage runtime metadata: %v", err)
+	}
+	return nil
+}
+
+// stageFactoryRuntimeMetadata copies only the non-secret deployment record.
+// It never walks the AgentCore project or includes credentials, target inventories
+// or other project files.
+func stageFactoryRuntimeMetadata(src, dst string, secrets []string) error {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return fmt.Errorf("reading runtime metadata for staging: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing to stage %s: runtime metadata must be a regular file", filepath.Base(src))
+	}
+	if err := factoryAssertNoSecrets(src, secrets); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return fmt.Errorf("reading runtime metadata for staging: %w", err)
+	}
+	if err := factoryValidateRuntimeMetadata(data); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(dst, data, 0o644); err != nil {
+		return err
+	}
+	return factoryAssertNoSecrets(dst, secrets)
 }
 
 // writeFactorySupervisorContext stages a small image definition around the
@@ -1442,6 +2106,14 @@ func textFilesToPaths(files []struct{ src, dst string }) []string {
 // values. Unknown non-sensitive fields are retained rather than dropping them
 // through a FactoryConfig round-trip.
 func writeFactorySanitizedYAML(src, dst string, secrets []string) error {
+	return writeFactorySanitizedYAMLWithConfig(src, dst, secrets, nil)
+}
+
+// writeFactorySanitizedYAMLWithConfig preserves unknown YAML fields while
+// overlaying the effective hosted configuration. This is important for flag
+// overrides and recorded deployment fallbacks: the staged API must not revert
+// to the original YAML after the CLI has resolved the deployment contract.
+func writeFactorySanitizedYAMLWithConfig(src, dst string, secrets []string, resolved *factory.FactoryConfig) error {
 	info, err := os.Lstat(src)
 	if err != nil {
 		return fmt.Errorf("reading %s for staging: %w", src, err)
@@ -1457,6 +2129,11 @@ func writeFactorySanitizedYAML(src, dst string, secrets []string) error {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return fmt.Errorf("parsing %s for staging: %w", src, err)
 	}
+	if resolved != nil {
+		if err := overlayFactoryResolvedYAML(&doc, *resolved); err != nil {
+			return fmt.Errorf("resolving %s for staging: %w", src, err)
+		}
+	}
 	sanitizeFactoryYAMLNode(&doc)
 	data, err = yaml.Marshal(&doc)
 	if err != nil {
@@ -1468,6 +2145,112 @@ func writeFactorySanitizedYAML(src, dst string, secrets []string) error {
 	}
 	if err := os.WriteFile(dst, data, 0o644); err != nil {
 		return err
+	}
+	return nil
+}
+
+func factoryYAMLKeyExists(mapping *yaml.Node, key string) bool {
+	if mapping == nil || mapping.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == key {
+			return true
+		}
+	}
+	return false
+}
+
+func factoryYAMLSet(mapping *yaml.Node, key string, value *yaml.Node) {
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == key {
+			mapping.Content[i+1] = value
+			return
+		}
+	}
+	mapping.Content = append(mapping.Content, factoryYAMLScalar(key), value)
+}
+
+func factoryYAMLEnsureMapping(mapping *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == key {
+			if mapping.Content[i+1].Kind == yaml.MappingNode {
+				return mapping.Content[i+1]
+			}
+			mapping.Content[i+1] = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			return mapping.Content[i+1]
+		}
+	}
+	child := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	factoryYAMLSet(mapping, key, child)
+	return child
+}
+
+func factoryYAMLSetStringIfNeeded(mapping *yaml.Node, key, value string) {
+	if value == "" && !factoryYAMLKeyExists(mapping, key) {
+		return
+	}
+	factoryYAMLSet(mapping, key, factoryYAMLScalar(value))
+}
+
+func factoryYAMLSetIntIfNeeded(mapping *yaml.Node, key string, value int) {
+	if value == 0 && !factoryYAMLKeyExists(mapping, key) {
+		return
+	}
+	factoryYAMLSet(mapping, key, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.Itoa(value)})
+}
+
+func factoryYAMLSetBoolIfNeeded(mapping *yaml.Node, key string, value bool) {
+	if !value && !factoryYAMLKeyExists(mapping, key) {
+		return
+	}
+	factoryYAMLSet(mapping, key, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: strconv.FormatBool(value)})
+}
+
+func overlayFactoryResolvedYAML(doc *yaml.Node, hc factory.FactoryConfig) error {
+	if doc == nil {
+		return fmt.Errorf("the configuration document is empty")
+	}
+	root := doc
+	if doc.Kind == yaml.DocumentNode {
+		if len(doc.Content) != 1 {
+			return fmt.Errorf("the configuration document must contain one mapping")
+		}
+		root = doc.Content[0]
+	}
+	if root.Kind != yaml.MappingNode {
+		return fmt.Errorf("the configuration root must be a mapping")
+	}
+	factoryYAMLSetStringIfNeeded(root, "dispatch", hc.Dispatch)
+	factoryYAMLSetStringIfNeeded(root, "model", hc.Model)
+	factoryYAMLSetStringIfNeeded(root, "instructions", hc.Instructions)
+	factoryYAMLSetStringIfNeeded(root, "dispatch-agentcore-factory-api-url", hc.DispatchAgentcoreFactoryAPIURL)
+	factoryYAMLSetIntIfNeeded(root, "max-iterations", hc.MaxIterations)
+	factoryYAMLSetIntIfNeeded(root, "max-tokens", hc.MaxTokens)
+	factoryYAMLSetIntIfNeeded(root, "timeout-seconds", hc.TimeoutSeconds)
+	if hc.Workspace != nil {
+		workspace := factoryYAMLEnsureMapping(root, "workspace")
+		factoryYAMLSetStringIfNeeded(workspace, "store", hc.Workspace.Store)
+		factoryYAMLSetStringIfNeeded(workspace, "bucket", hc.Workspace.Bucket)
+		factoryYAMLSetStringIfNeeded(workspace, "prefix", hc.Workspace.Prefix)
+		factoryYAMLSetStringIfNeeded(workspace, "region", hc.Workspace.Region)
+		factoryYAMLSetBoolIfNeeded(workspace, "create-if-not-exists", hc.Workspace.CreateIfNotExists)
+		if hc.Workspace.Excludes != nil {
+			sequence := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+			for _, exclude := range hc.Workspace.Excludes {
+				sequence.Content = append(sequence.Content, factoryYAMLScalar(exclude))
+			}
+			factoryYAMLSet(workspace, "excludes", sequence)
+		}
+	}
+	if hc.State != nil {
+		state := factoryYAMLEnsureMapping(root, "state")
+		factoryYAMLSetStringIfNeeded(state, "store", hc.State.Store)
+		factoryYAMLSetStringIfNeeded(state, "table", hc.State.Table)
+		factoryYAMLSetStringIfNeeded(state, "namespace", hc.State.Namespace)
+		factoryYAMLSetStringIfNeeded(state, "logs-bucket", hc.State.LogsBucket)
+		factoryYAMLSetStringIfNeeded(state, "logs-prefix", hc.State.LogsPrefix)
+		factoryYAMLSetStringIfNeeded(state, "region", hc.State.Region)
 	}
 	return nil
 }
@@ -1512,9 +2295,11 @@ func factoryYAMLScalar(value string) *yaml.Node {
 
 func factorySensitiveConfigKey(key string) bool {
 	normalized := factoryNormalizeName(key)
-	// These fields name a variable; they do not contain its value.
+	// These fields name a variable or an invocation limit; they do not contain
+	// a credential value. In particular, max-tokens must remain an integer in
+	// staged YAML rather than becoming the string "[redacted]".
 	switch normalized {
-	case "tokenenv", "gatewaytokenenv", "apitokenenv", "worktokenenv":
+	case "tokenenv", "gatewaytokenenv", "apitokenenv", "worktokenenv", "maxtokens":
 		return false
 	}
 	return factorySensitiveName(key)
@@ -1670,6 +2455,9 @@ func writeFactoryMetadata(path string, opts factoryStageOptions) error {
 	if opts.GatewayURL != "" {
 		metadata["gateway"] = opts.GatewayURL
 	}
+	if opts.RuntimeMetadataPath != "" {
+		metadata["runtime"] = factoryStagedRuntimeMetadata
+	}
 	if opts.Input.WorkflowsExists {
 		metadata["workflows"] = factoryStagedWorkflowsName
 	}
@@ -1684,6 +2472,18 @@ func writeFactoryMetadata(path string, opts factoryStageOptions) error {
 	return factoryAssertNoSecrets(path, factorySecretValues(opts.Input.Config, opts.APIToken, opts.GatewayToken))
 }
 
+// factoryAPIFunctionName selects the API Lambda by its stable CDK logical-name
+// marker. AgentCore deployments also contain a dispatcher Lambda with the same
+// stack prefix; it must never be reported as the API.
+func factoryAPIFunctionName(names []string) string {
+	for _, name := range names {
+		if strings.HasPrefix(name, factoryStackName) && strings.Contains(name, factoryAPIFunctionLogicalMarker) {
+			return name
+		}
+	}
+	return ""
+}
+
 // readFactoryFunctionInfo is the small local AWS adapter used until the
 // shared cloud package gains a factory-specific reader. It lists only the
 // factory function prefix and reads configuration, never environment values.
@@ -1696,11 +2496,13 @@ func readFactoryFunctionInfo(ctx context.Context, cfg aws.Config) (factoryFuncti
 		if err != nil {
 			return factoryFunctionInfo{}, fmt.Errorf("reading the hosted factory function: %w", err)
 		}
+		var names []string
 		for _, fn := range listed.Functions {
-			if name := aws.ToString(fn.FunctionName); strings.HasPrefix(name, factoryStackName) {
-				functionName = name
-				break
-			}
+			names = append(names, aws.ToString(fn.FunctionName))
+		}
+		if name := factoryAPIFunctionName(names); name != "" {
+			functionName = name
+			break
 		}
 		if functionName != "" || listed.NextMarker == nil {
 			break
@@ -1708,7 +2510,7 @@ func readFactoryFunctionInfo(ctx context.Context, cfg aws.Config) (factoryFuncti
 		marker = listed.NextMarker
 	}
 	if functionName == "" {
-		return factoryFunctionInfo{}, fmt.Errorf("the hosted factory is not deployed — no function matches %s*", factoryStackName)
+		return factoryFunctionInfo{}, fmt.Errorf("the hosted factory API is not deployed — no function matches %s with logical marker %s", factoryStackName, factoryAPIFunctionLogicalMarker)
 	}
 	config, err := client.GetFunctionConfiguration(ctx, &lambda.GetFunctionConfigurationInput{FunctionName: aws.String(functionName)})
 	if err != nil {

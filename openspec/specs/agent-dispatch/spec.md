@@ -461,12 +461,10 @@ fallback when no attempt index exists.
 #### Scenario: An unconfirmed foreground stop remains fenced
 - **WHEN** ECS remains `RUNNING` past the stop-confirmation deadline
 - **THEN** the foreground abort returns an error, retains its admission fence and any abort marker, and does not admit a replacement; a later retry can complete after `STOPPED` is observed
+
 ### Requirement: The custom AgentCore runtime backend
 
-`agentcore` SHALL run each admitted item on the spinloop-deployed
-AgentCore Runtime V2 using the custom agent and its own tools. It SHALL use the
-runtime ARN, region and deployment target recorded by `spinloop runtime deploy`,
-not a managed harness ARN.
+`agentcore` SHALL run each admitted item on the spinloop-deployed AgentCore Runtime V2 using the custom agent and its own tools. It SHALL use the runtime ARN, region and deployment target recorded by `spinloop factory deploy`, not a managed harness ARN.
 
 #### Scenario: An item runs on the custom runtime
 - **WHEN** the run admits an item under `agentcore`
@@ -474,7 +472,7 @@ not a managed harness ARN.
 
 #### Scenario: A missing runtime deployment fails before admission
 - **WHEN** the custom runtime project has no recorded deployment
-- **THEN** the command fails naming the project and the deploy fix before working an item
+- **THEN** the command fails naming the project and the `factory deploy` fix before working an item
 
 ### Requirement: AgentCore target qualifiers are coherent
 

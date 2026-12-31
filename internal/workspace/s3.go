@@ -288,7 +288,7 @@ func (s *S3Store) accessProbeKey() string {
 // VerifyAccess is the factory's startup question, answered once before
 // an item is admitted: does the bucket stand, and can this identity do
 // what working an item means — read a snapshot and write one. Nothing
-// here creates: standing a bucket up is `spinloop runtime deploy`'s,
+// here creates: standing a bucket up is `spinloop factory deploy`'s,
 // under workspace.create-if-not-exists, and never a backlog's. Each
 // refusal names what is missing — the absent bucket and the command
 // that makes it stand, or the permission and the resources to grant it
@@ -305,7 +305,7 @@ func (s *S3Store) VerifyAccess(ctx context.Context) error {
 	}
 	if _, err := client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(s.Bucket)}); err != nil && !isForbidden(err) {
 		if isNotFound(err) {
-			return fmt.Errorf("the workspace bucket %q does not exist — run 'spinloop runtime deploy' where factory.yaml sets create-if-not-exists, or create it; the factory never creates one", s.Bucket)
+			return fmt.Errorf("the workspace bucket %q does not exist — run 'spinloop factory deploy' where factory.yaml sets create-if-not-exists, or create it; the factory never creates one", s.Bucket)
 		}
 		return MaskURLsErr(fmt.Errorf("reaching the workspace bucket %q: %w", s.Bucket, err))
 	}

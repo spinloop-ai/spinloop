@@ -492,8 +492,8 @@ on a shared machine wants, and the reason the token is not optional there.
 
 ## See also
 
-- [`spinloop runtime`](runtime.md) — deploy the strands harness carrying this
-  gateway as its model endpoint
+- [`spinloop factory`](factory.md#hosted-factory-and-custom-runtime-lifecycle-on-aws) —
+  deploy the custom AgentCore runtime carrying this gateway as its model endpoint
 - [`spinloop fleet`](fleet.md) — the file the gateway serves, and the nodes it
   drives
 - [`spinloop logs`](logs.md) — what the gateway, and every engine, has said

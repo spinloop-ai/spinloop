@@ -119,7 +119,7 @@ func NewSecretsManagerAttemptCredentialProvider(ctx context.Context, region, sec
 }
 
 // NewSecretsManagerAttemptCredentialProviderForDeployment also carries the
-// account recorded by runtime deploy. The first credential request verifies
+// account recorded by factory deploy. The first credential request verifies
 // that account with a bounded STS identity check before reading the secret.
 func NewSecretsManagerAttemptCredentialProviderForDeployment(ctx context.Context, region, account, secretRef string) (*SecretsManagerAttemptCredentialProvider, error) {
 	return newSecretsManagerAttemptCredentialProvider(ctx, region, account, secretRef)
@@ -127,7 +127,7 @@ func NewSecretsManagerAttemptCredentialProviderForDeployment(ctx context.Context
 
 func newSecretsManagerAttemptCredentialProvider(ctx context.Context, region, account, secretRef string) (*SecretsManagerAttemptCredentialProvider, error) {
 	if secretRef == "" {
-		return nil, fmt.Errorf("the custom runtime deployment has no factory API secret reference; run `spinloop runtime deploy` again")
+		return nil, fmt.Errorf("the custom runtime deployment has no factory API secret reference; run `spinloop factory deploy` again")
 	}
 	cfg, err := loadFactoryAWSConfig(withAWSRegion(ctx, region))
 	if err != nil {

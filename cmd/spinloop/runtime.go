@@ -1,6 +1,6 @@
-// spinloop runtime: deploy spinloop's custom Node.js 22 TypeScript Strands
-// agent as an AgentCore Runtime V2. The group itself does nothing; init,
-// deploy and status are its subcommands.
+// Factory-owned custom AgentCore Runtime V2 lifecycle. The named-project
+// scaffold and deployment implementation live here; the commands are registered
+// under `spinloop factory`, never as a top-level runtime alias.
 package main
 
 import (
@@ -28,28 +28,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// runtimeCmd builds the `runtime` command group.
-func runtimeCmd() *cobra.Command {
-	c := &cobra.Command{
-		Use:   "runtime",
-		Short: "deploy a custom AgentCore Runtime V2 agent",
-		Long: `deploys a spinloop-managed Node.js 22 TypeScript Strands agent
-as a custom AgentCore Runtime V2, so the factory can dispatch items to it.
-The AgentCore CLI performs the custom add runtime, build and deploy flow.
-The group does nothing on its own — init, deploy and status are its subcommands.`,
-		Args:          groupArgs,
-		SilenceErrors: true,
-		SilenceUsage:  true,
-		RunE:          groupFallback,
-	}
-	c.AddCommand(runtimeInitCmd())
-	c.AddCommand(runtimeDeployCmd())
-	c.AddCommand(runtimeStatusCmd())
-	return c
-}
-
-// runtimeInitCmd builds the `init` subcommand.
-func runtimeInitCmd() *cobra.Command {
+// factoryInitCmd builds the factory-owned `init <project-name>` subcommand.
+// It reuses the named-project scaffold and its overwrite safeguards; the old
+// top-level runtime command is deliberately not registered as an alias.
+func factoryInitCmd() *cobra.Command {
 	var overwrite bool
 	c := &cobra.Command{
 		Use:   "init <project-name>",
@@ -59,10 +41,11 @@ factory.yaml and workflows.yaml in the working directory. The files select the
 custom agentcore runtime backend and carry the project, runtime, model, gateway,
 workspace and invocation settings shared by deploy and factory. An existing
 project or configuration file is refused unless --overwrite is supplied.
-Nothing is deployed.`,
-		Args:          cobra.ExactArgs(1),
-		SilenceErrors: true,
-		SilenceUsage:  true,
+Nothing is deployed and no deployed AWS resource is removed.`,
+		Args:              cobra.ExactArgs(1),
+		SilenceErrors:     true,
+		SilenceUsage:      true,
+		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, args []string) error {
 			return runRuntimeInit(args[0], overwrite)
 		},
@@ -76,7 +59,7 @@ const factoryConfigName = "factory.yaml"
 // factoryConfigTemplate is the custom Runtime V2 starting configuration.
 // Credentials are deliberately absent: the gateway token is read from its
 // environment variable and stored only in Secrets Manager by deploy.
-const factoryConfigTemplate = `# factory.yaml — shared by 'spinloop runtime deploy' and
+const factoryConfigTemplate = `# factory.yaml — shared by 'spinloop factory deploy' and
 # 'spinloop factory'. An explicit flag wins over the file, field by field.
 
 # The local harness used by bare/docker launches. The custom AgentCore runtime
@@ -84,7 +67,7 @@ const factoryConfigTemplate = `# factory.yaml — shared by 'spinloop runtime de
 harness: strands
 
 # bare (a host process), docker (a container), fargate (hosted ECS), or
-# agentcore (the custom Runtime V2 deployed by spinloop runtime deploy).
+# agentcore (the custom Runtime V2 deployed by spinloop factory deploy).
 # An explicit --dispatch wins.
 #
 # dispatch: bare
@@ -92,7 +75,7 @@ harness: strands
 # dispatch: fargate
 dispatch: agentcore
 
-# The empty AgentCore project created by spinloop runtime init.
+# The empty AgentCore project created by spinloop factory init.
 dispatch-agentcore-project: ./myproject
 
 # The custom Runtime V2 name, not a managed harness name.
@@ -132,15 +115,15 @@ workspace:
   #   - node_modules
   #   - .venv
 
-# Durable state required by asynchronous agentcore attempts. Create the table
-# before the first factory run; attempt logs use the workspace bucket unless a
-# separate logs-bucket is added here.
+# Durable state required by asynchronous agentcore attempts. 'spinloop factory
+# bootstrap' creates the hosted table and outbox; attempt logs use the concrete
+# logs bucket below unless it is overridden.
 state:
   store: dynamodb
   table: my-state
   namespace: my-backlog
-  # logs-bucket: my-logs
-  # logs-prefix: logs
+  logs-bucket: my-factory-logs
+  logs-prefix: logs
 
 # bare/docker/fargate options; agentcore carries its own remote configuration.
 # baseDir: ./items
@@ -172,6 +155,18 @@ const workflowsConfigTemplate = `# workflows.yaml — workflow definitions read 
 
 var agentcoreProjectNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
 
+// runtimeInitProjectHint returns a command that the init command accepts. A
+// path such as "." or a hyphenated directory is not a valid project name, so
+// the guidance must ask for a valid name rather than repeating the path.
+func runtimeInitProjectHint(project string) string {
+	clean := filepath.Clean(project)
+	name := filepath.Base(clean)
+	if clean != "." && agentcoreProjectNamePattern.MatchString(name) {
+		return "spinloop factory init " + name
+	}
+	return "spinloop factory init <project-name> with a valid project name"
+}
+
 // runRuntimeInit creates the named empty AgentCore project and the two custom
 // runtime configuration files. Overwrite is limited to the local project
 // scaffold and those files; deployed AWS resources are never removed.
@@ -180,11 +175,17 @@ func runRuntimeInit(projectName string, overwrite bool) error {
 		return fmt.Errorf("invalid AgentCore project name %q — use a letter followed by letters and numbers", projectName)
 	}
 	projectDir := projectName
-	for _, name := range []string{factoryConfigName, workflowsConfigName} {
-		if _, err := os.Stat(name); err == nil {
+	configNames := []string{factoryConfigName, workflowsConfigName}
+	existingConfigs := map[string]bool{}
+	for _, name := range configNames {
+		if info, err := os.Stat(name); err == nil {
 			if !overwrite {
 				return fmt.Errorf("%s already exists — pass --overwrite to replace it", name)
 			}
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("%s already exists and is not a regular file — refusing to overwrite it", name)
+			}
+			existingConfigs[name] = true
 		} else if !os.IsNotExist(err) {
 			return fmt.Errorf("checking %s: %v", name, err)
 		}
@@ -206,29 +207,49 @@ func runRuntimeInit(projectName string, overwrite bool) error {
 		return fmt.Errorf("checking AgentCore project %q: %v", projectDir, err)
 	}
 
-	backupParent, backupPath := "", ""
+	backupParent, err := os.MkdirTemp(".", ".spinloop-init-backup-")
+	if err != nil {
+		return fmt.Errorf("preparing project overwrite: %v", err)
+	}
+	backupPath := ""
+	projectBackedUp := false
 	if projectExists {
-		var err error
-		backupParent, err = os.MkdirTemp(".", ".spinloop-init-backup-")
-		if err != nil {
-			return fmt.Errorf("preparing project overwrite: %v", err)
-		}
 		backupPath = filepath.Join(backupParent, projectName)
 		if err := os.Rename(projectDir, backupPath); err != nil {
 			_ = os.RemoveAll(backupParent)
 			return fmt.Errorf("preparing project overwrite: %v", err)
 		}
+		projectBackedUp = true
 	}
+	configBackups := map[string]string{}
+	configWriteStarted := map[string]bool{}
 	rollback := func() {
-		if backupPath != "" {
+		if projectBackedUp || !projectExists {
 			_ = os.RemoveAll(projectDir)
+		}
+		if projectBackedUp {
 			_ = os.Rename(backupPath, projectDir)
-		} else {
-			_ = os.RemoveAll(projectDir)
 		}
-		if backupParent != "" {
-			_ = os.RemoveAll(backupParent)
+		for _, name := range configNames {
+			if backup, ok := configBackups[name]; ok {
+				_ = os.RemoveAll(name)
+				_ = os.Rename(backup, name)
+			} else if configWriteStarted[name] {
+				_ = os.RemoveAll(name)
+			}
 		}
+		_ = os.RemoveAll(backupParent)
+	}
+	for _, name := range configNames {
+		if !existingConfigs[name] {
+			continue
+		}
+		backup := filepath.Join(backupParent, name)
+		if err := os.Rename(name, backup); err != nil {
+			rollback()
+			return fmt.Errorf("preparing %s overwrite: %v", name, err)
+		}
+		configBackups[name] = backup
 	}
 
 	if err := runRuntimeStep(".", []string{"create", "--name", projectName, "--template", "empty"}, nil, nil); err != nil {
@@ -241,20 +262,20 @@ func runRuntimeInit(projectName string, overwrite bool) error {
 	}
 
 	config := strings.ReplaceAll(factoryConfigTemplate, "myproject", projectName)
+	configWriteStarted[factoryConfigName] = true
 	if err := os.WriteFile(factoryConfigName, []byte(config), 0o600); err != nil {
 		rollback()
 		return fmt.Errorf("writing %s: %v", factoryConfigName, err)
 	}
+	configWriteStarted[workflowsConfigName] = true
 	if err := os.WriteFile(workflowsConfigName, []byte(workflowsConfigTemplate), 0o600); err != nil {
 		rollback()
 		return fmt.Errorf("writing %s: %v", workflowsConfigName, err)
 	}
-	if backupParent != "" {
-		_ = os.RemoveAll(backupParent)
-	}
+	_ = os.RemoveAll(backupParent)
 	fmt.Printf("Created empty AgentCore project %q.\n", projectName)
 	fmt.Printf("Wrote %s and %s — custom Runtime V2 configuration and workflow definitions.\n\n", factoryConfigName, workflowsConfigName)
-	fmt.Print(`getting started with spinloop runtime:
+	fmt.Print(`getting started with spinloop factory:
 
   1. Install Node.js 22 and the AgentCore CLI if needed:
        npm install -g @aws/agentcore
@@ -263,17 +284,17 @@ func runRuntimeInit(projectName string, overwrite bool) error {
   2. Deploy the fleet gateway and name its Function URL in fleet.yaml:
        spinloop gateway deploy --fleet ./fleet.yaml
 
-  3. Create the durable state table (partition key ns, sort key k):
-       aws dynamodb create-table --table-name my-state \
-         --billing-mode PAY_PER_REQUEST \
-         --attribute-definitions AttributeName=ns,AttributeType=S AttributeName=k,AttributeType=S \
-         --key-schema AttributeName=ns,KeyType=HASH AttributeName=k,KeyType=RANGE
+  3. Provision the hosted API, durable state, logs and dispatcher (the plan is
+     reviewed before anything is changed; the generated log bucket is
+     my-factory-logs):
+       spinloop factory bootstrap --fleet ./fleet.yaml
 
-  4. Validate the S3 workspace and deploy the custom Runtime V2 agent:
-       spinloop runtime deploy --fleet ./fleet.yaml
+  4. Validate the S3 workspace, deploy the custom Runtime V2 agent and
+     configure the dispatcher using the bootstrapped Function URL:
+       spinloop factory deploy --fleet ./fleet.yaml
 
-  5. Check the deployment and its recorded ARN:
-       spinloop runtime status
+  5. Check the hosted factory and custom runtime together:
+       spinloop factory status
 
   6. If the workspace bucket is missing, either create it yourself or allow
      the explicit workspace.create-if-not-exists setting in factory.yaml:
@@ -282,7 +303,7 @@ func runRuntimeInit(projectName string, overwrite bool) error {
   7. Dispatch items through the custom runtime:
        spinloop factory
 
-see 'spinloop runtime deploy --help' for the full flag set.
+see 'spinloop factory deploy --help' for the full flag set.
 `)
 	return nil
 }
@@ -304,54 +325,12 @@ type runtimeDeployFlags struct {
 	maxIterations   int
 	maxTokens       int
 	timeoutSeconds  int
-}
 
-// runtimeDeployCmd builds the `deploy` subcommand.
-func runtimeDeployCmd() *cobra.Command {
-	var f runtimeDeployFlags
-	c := &cobra.Command{
-		Use:   "deploy",
-		Short: "build and deploy a custom AgentCore Runtime V2 agent",
-		Long: `validates the custom runtime configuration and S3 workspace, then
-uses the AgentCore CLI to add a Node.js 22 TypeScript Strands runtime with
-platform version V2, build it, and deploy it. The generated application serves
-/invocations and /ping and reports asynchronous attempt completion through the
-factory API. No managed harness or harness.yaml is created.
-
-Configuration resolves field by field: an explicit flag wins, then the file
---factory-config names (default ./factory.yaml), then the default. The runtime
-ARN, region, target, model and endpoint are recorded in agentcore/spinloop-runtime.json
-for dispatch. Gateway credentials are stored only in Secrets Manager; factory
-credentials are supplied per attempt and are never written to the project.`,
-		Args:              cobra.NoArgs,
-		SilenceErrors:     true,
-		SilenceUsage:      true,
-		ValidArgsFunction: noPositionals,
-		RunE: func(c *cobra.Command, _ []string) error {
-			resolve(c)
-			f.fleet = resolvedFleetFile()
-			return runRuntimeDeploy(f)
-		},
-	}
-	fs := c.Flags()
-	fs.StringVar(&f.factoryConfig, "factory-config", "", "the factory.yaml to read (default: ./factory.yaml, where one exists)")
-	fs.StringVar(&f.project, "project", "", "the existing AgentCore project; factory.yaml's dispatch-agentcore-project where not given")
-	fs.StringVar(&f.name, "name", "", "the custom runtime name; factory.yaml's dispatch-agentcore-runtime where not given")
-	fs.StringVar(&f.fleet, "fleet", "", "the fleet file whose gateway the runtime carries (default: ./fleet.yaml)")
-	fs.StringVar(&f.gateway, "gateway", "", "the gateway endpoint override; factory.yaml's dispatch-agentcore-gateway where not given")
-	fs.StringVar(&f.gatewayTokenEnv, "gateway-token-env", "", "environment variable holding the gateway token for --gateway; never the token itself")
-	fs.StringVar(&f.region, "region", "", "the AWS region; factory.yaml's dispatch-agentcore-region, AWS_REGION, or a recorded target where not given")
-	fs.StringVar(&f.target, "target", "", "the AgentCore deployment target; factory.yaml's dispatch-agentcore-target or the recorded target where not given")
-	fs.StringVar(&f.model, "model", "", "the model alias the runtime asks the gateway for; factory.yaml's model where not given")
-	fs.StringVar(&f.instructions, "instructions", "", "the custom agent's system prompt; factory.yaml's instructions where not given")
-	fs.StringVar(&f.factoryAPIURL, "factory-api-url", "", "the factory completion API address; factory.yaml's dispatch-agentcore-factory-api-url where not given")
-	fs.IntVar(&f.maxIterations, "max-iterations", 0, "max agent loop iterations per invocation; factory.yaml's max-iterations where not given")
-	fs.IntVar(&f.maxTokens, "max-tokens", 0, "max output tokens per invocation; factory.yaml's max-tokens where not given")
-	fs.IntVar(&f.timeoutSeconds, "timeout-seconds", 0, "max duration in seconds per invocation; factory.yaml's timeout-seconds where not given")
-	compRegister(c, "factory-config", compFiles)
-	compRegister(c, "project", compFiles)
-	compRegister(c, "fleet", compFiles)
-	return c
+	// gatewayToken is supplied only by the combined factory deploy path after
+	// resolving the hosted gateway credential. It is never a CLI argument or a
+	// staged value. allowMissingGatewayToken is used for dry-run plans.
+	gatewayToken             string
+	allowMissingGatewayToken bool
 }
 
 // runtimeGatewayCredential is the resolved gateway credential metadata. The
@@ -650,24 +629,42 @@ func loadRuntimeFactoryConfig(path string) (factory.FactoryConfig, runtimeFactor
 // --gateway-token-env (or the named file field); otherwise the fleet gateway
 // section supplies both.
 func resolveDeployGateway(fleetPath, endpoint, tokenEnv string) (string, runtimeGatewayCredential, error) {
+	return resolveDeployGatewayWithToken(fleetPath, endpoint, tokenEnv, "", false)
+}
+
+// resolveDeployGatewayWithToken also accepts a credential already resolved by
+// the combined factory command. The value stays in memory; it is never added
+// to subprocess arguments or staged configuration. Dry-run plans may omit the
+// token, while real deployment still requires it.
+func resolveDeployGatewayWithToken(fleetPath, endpoint, tokenEnv, suppliedToken string, allowMissingToken bool) (string, runtimeGatewayCredential, error) {
 	if endpoint != "" {
 		if tokenEnv == "" {
 			return "", runtimeGatewayCredential{}, fmt.Errorf("--gateway-token-env is required with --gateway (name the environment variable, never the token)")
 		}
-		token := os.Getenv(tokenEnv)
+		token := suppliedToken
+		if token == "" {
+			token = os.Getenv(tokenEnv)
+		}
 		if token == "" {
 			path := fleetPath
 			if path == "" {
 				path = fleet.DefaultFile
 			}
 			if cfg, err := fleet.Load(path); err == nil {
-				token, err = cfg.GatewayToken(tokenEnv)
-				if err != nil {
-					return "", runtimeGatewayCredential{}, err
+				resolved, resolveErr := cfg.GatewayToken(tokenEnv)
+				if resolveErr != nil {
+					if allowMissingToken && strings.Contains(resolveErr.Error(), "is not set") {
+						return endpoint, runtimeGatewayCredential{tokenEnv: tokenEnv}, nil
+					}
+					return "", runtimeGatewayCredential{}, resolveErr
 				}
+				token = resolved
 			}
 		}
 		if token == "" {
+			if allowMissingToken {
+				return endpoint, runtimeGatewayCredential{tokenEnv: tokenEnv}, nil
+			}
 			return "", runtimeGatewayCredential{}, fmt.Errorf("the gateway token is not set in %s", tokenEnv)
 		}
 		return endpoint, runtimeGatewayCredential{tokenEnv: tokenEnv, token: token}, nil
@@ -687,9 +684,19 @@ func resolveDeployGateway(fleetPath, endpoint, tokenEnv string) (string, runtime
 	if !ok {
 		return "", runtimeGatewayCredential{}, fmt.Errorf("the fleet file %s names no gateway: add a gateway section or set --gateway", path)
 	}
-	token, err := cfg.GatewayToken(gw.TokenEnv)
-	if err != nil {
-		return "", runtimeGatewayCredential{}, err
+	token := suppliedToken
+	if token == "" {
+		resolved, resolveErr := cfg.GatewayToken(gw.TokenEnv)
+		if resolveErr != nil {
+			if allowMissingToken && strings.Contains(resolveErr.Error(), "is not set") {
+				return gw.URL, runtimeGatewayCredential{tokenEnv: gw.TokenEnv}, nil
+			}
+			return "", runtimeGatewayCredential{}, resolveErr
+		}
+		token = resolved
+	}
+	if token == "" && allowMissingToken {
+		return gw.URL, runtimeGatewayCredential{tokenEnv: gw.TokenEnv}, nil
 	}
 	return gw.URL, runtimeGatewayCredential{tokenEnv: gw.TokenEnv, token: token}, nil
 }
@@ -713,13 +720,13 @@ func resolveRuntimeDeploy(f runtimeDeployFlags) (runtime.DeployOptions, runtimeG
 	}
 	if _, err := os.Stat(project); err != nil {
 		if os.IsNotExist(err) {
-			return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("the AgentCore project %q is missing — run `spinloop runtime init %s` first", project, filepath.Base(filepath.Clean(project)))
+			return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("the AgentCore project %q is missing — run `%s` first", project, runtimeInitProjectHint(project))
 		}
 		return runtime.DeployOptions{}, runtimeGatewayCredential{}, err
 	}
 	if err := runtime.ValidateRuntimeProject(project); err != nil {
 		if strings.Contains(err.Error(), "has no agentcore/agentcore.json") {
-			return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("%v; run `spinloop runtime init %s` to create it", err, filepath.Base(filepath.Clean(project)))
+			return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("%v; run `%s` to create it", err, runtimeInitProjectHint(project))
 		}
 		return runtime.DeployOptions{}, runtimeGatewayCredential{}, err
 	}
@@ -819,9 +826,30 @@ func resolveRuntimeDeploy(f runtimeDeployFlags) (runtime.DeployOptions, runtimeG
 	if tokenEnv == "" {
 		tokenEnv = fields.GatewayTokenEnv
 	}
-	gatewayURL, credential, err := resolveDeployGateway(f.fleet, gateway, tokenEnv)
-	if err != nil {
-		return runtime.DeployOptions{}, runtimeGatewayCredential{}, err
+	var gatewayURL string
+	var credential runtimeGatewayCredential
+	if gateway == "" && f.fleet == "" && previous != nil && previous.Endpoint != "" {
+		// An omitted gateway inherits the recorded endpoint rather than
+		// requiring an unrelated fleet file during redeploy. This is a
+		// non-secret identity fallback; a real deployment still needs the
+		// corresponding token before it can rotate the gateway secret.
+		gatewayURL = fleet.EndpointBaseURL(previous.Endpoint)
+		if tokenEnv == "" {
+			tokenEnv = fleet.DefaultGatewayTokenEnv
+		}
+		credential.tokenEnv = tokenEnv
+		credential.token = f.gatewayToken
+		if credential.token == "" {
+			credential.token = os.Getenv(tokenEnv)
+		}
+		if credential.token == "" && !f.allowMissingGatewayToken {
+			return runtime.DeployOptions{}, runtimeGatewayCredential{}, fmt.Errorf("the gateway token is not set in %s", tokenEnv)
+		}
+	} else {
+		gatewayURL, credential, err = resolveDeployGatewayWithToken(f.fleet, gateway, tokenEnv, f.gatewayToken, f.allowMissingGatewayToken)
+		if err != nil {
+			return runtime.DeployOptions{}, runtimeGatewayCredential{}, err
+		}
 	}
 	gatewayURL = fleet.EndpointBaseURL(gatewayURL)
 	if err := validateRuntimeHTTPURL(gatewayURL, "the gateway URL"); err != nil {
@@ -967,7 +995,7 @@ func validateRuntimeRedeploy(previous *runtime.Deployment, opts runtime.DeployOp
 	return nil
 }
 
-// runRuntimeDeploy is the body of `spinloop runtime deploy`.
+// runRuntimeDeploy is the body of `spinloop factory deploy`.
 func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 	opts, credential, err := resolveRuntimeDeploy(f)
 	if err != nil {
@@ -1160,7 +1188,7 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 
 	out, err := runRuntimeCapture(opts.Project, []string{"status", "--target", opts.Target, "--region", opts.Region, "--json"}, env)
 	if err != nil {
-		return fmt.Errorf("the runtime was deployed but its ARN could not be read — rerun `spinloop runtime deploy` to reconcile it: %v", err)
+		return fmt.Errorf("the runtime was deployed but its ARN could not be read — rerun `spinloop factory deploy` to reconcile it: %v", err)
 	}
 	report, err := runtime.ParseStatus(out)
 	if err != nil {
@@ -1168,17 +1196,17 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 	}
 	resource, found := report.Runtime(opts.Name)
 	if !found {
-		return fmt.Errorf("the runtime was deployed but the status reply names no Runtime V2 ARN for %q — rerun `spinloop runtime deploy`", opts.Name)
+		return fmt.Errorf("the runtime was deployed but the status reply names no Runtime V2 ARN for %q — rerun `spinloop factory deploy`", opts.Name)
 	}
 	if resource.State != runtime.DeployedState {
-		return fmt.Errorf("the runtime status is %s, not deployed — rerun `spinloop runtime deploy`", resource.State)
+		return fmt.Errorf("the runtime status is %s, not deployed — rerun `spinloop factory deploy`", resource.State)
 	}
 	arn := resource.Arn
 	if arn == "" {
-		return fmt.Errorf("the runtime was deployed but its matching Runtime V2 resource has no ARN — rerun `spinloop runtime deploy`")
+		return fmt.Errorf("the runtime was deployed but its matching Runtime V2 resource has no ARN — rerun `spinloop factory deploy`")
 	}
 	if report.Target == "" || report.Region == "" {
-		return fmt.Errorf("the runtime was deployed but its status reply omits the target or region — rerun `spinloop runtime deploy`")
+		return fmt.Errorf("the runtime was deployed but its status reply omits the target or region — rerun `spinloop factory deploy`")
 	}
 	if err := runtime.ValidateStatusTarget(report, opts.Target, opts.Region); err != nil {
 		return fmt.Errorf("the runtime was deployed but its status does not match the selected target: %v", err)

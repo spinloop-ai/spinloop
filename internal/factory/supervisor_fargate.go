@@ -511,6 +511,13 @@ func sameDispatchLaunch(got, want DispatchItem) bool {
 	return sameTagSet(got.Tags, want.Tags)
 }
 
+// sameDispatchLaunchExact is the strict identity comparison used for attempt
+// replay. In particular, an empty model is not a wildcard for replay even
+// though legacy stale-intent validation permits that inheritance above.
+func sameDispatchLaunchExact(got, want DispatchItem) bool {
+	return got.Model == want.Model && sameDispatchLaunch(got, want)
+}
+
 // fargateSpecForIntent resolves a hosted intent into the same launch plan and
 // scoped container config the Docker launcher uses. The item's original host
 // directory is deliberately replaced by /item: a Fargate task cannot use the
@@ -544,6 +551,12 @@ func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep,
 		}
 		if intent.Step != "" && intent.Step != stepName {
 			return fargateLaunchSpec{}, &errConflict{msg: fmt.Sprintf("item %q attempt %s names workflow step %q, but the next pending step is %q", intent.ItemID, intent.AttemptID, intent.Step, stepName)}
+		}
+		if intent.Async && intent.Launch != nil && intent.Launch.Model != "" {
+			// AgentCore admission carries the effective model separately from
+			// the authored item. Recompute the canonical step with that same
+			// override before checking the rest of the launch identity.
+			launchItem.Model = intent.Launch.Model
 		}
 		if intent.Launch != nil && !sameDispatchLaunch(*intent.Launch, launchItem) {
 			return fargateLaunchSpec{}, &errConflict{msg: fmt.Sprintf("item %q attempt %s carries a stale workflow launch for step %q", intent.ItemID, intent.AttemptID, stepName)}
@@ -1154,6 +1167,15 @@ func beginHostedFargateRunWithDefault(ctx context.Context, tx dynamoTransactor, 
 			return nil, fmt.Errorf("reading the item record for %q: %v", intent.ItemID, err)
 		}
 	}
+	if spec.retryFromFailed {
+		if !hasState || st.State != StateFailed {
+			return nil, &errConflict{msg: fmt.Sprintf("item %q is not failed and cannot be retried by attempt %s", intent.ItemID, intent.AttemptID)}
+		}
+		if spec.retryState == nil || spec.retryState.State != StateBacklog {
+			return nil, &errInvalid{msg: "retry attempt admission requires a backlog state"}
+		}
+		st = cloneItemState(*spec.retryState)
+	}
 	run := &hostedFargateRun{intent: intent, spec: spec, state: st, stateRow: stateRow, hasState: hasState, stepIndex: -1, startedAt: now, workflows: workflows, workflow: workflowItem.Workflow}
 	currentAttempt := attrStr(stateRow, "attemptId")
 	if hasState {
@@ -1210,6 +1232,12 @@ func beginHostedFargateRunWithDefault(ctx context.Context, tx dynamoTransactor, 
 		}
 		if intent.Step != "" && intent.Step != stepName {
 			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s is stale: it names step %q, but the current next step is %q", intent.ItemID, intent.AttemptID, intent.Step, stepName)}
+		}
+		if intent.Async && intent.Launch != nil && intent.Launch.Model != "" {
+			// Preserve only the effective model override carried by custom
+			// asynchronous admission. Every other launch field is still checked
+			// against the canonical workflow step below.
+			launchItem.Model = intent.Launch.Model
 		}
 		if intent.Launch != nil && !sameDispatchLaunch(*intent.Launch, launchItem) {
 			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s carries a stale workflow launch", intent.ItemID, intent.AttemptID)}
@@ -1303,7 +1331,13 @@ func beginHostedFargateRunWithDefault(ctx context.Context, tx dynamoTransactor, 
 		outboxWrite.condition = "(attribute_not_exists(#k) OR #s = :pending)"
 		outboxWrite.names["#k"] = "k"
 	}
-	writes := []durableWrite{stateWrite, outboxWrite, durableRemovalGuard(intent.ItemID)}
+	writes := []durableWrite{stateWrite, outboxWrite}
+	if spec.removalWrite != nil {
+		writes = append(writes, *spec.removalWrite)
+	} else {
+		writes = append(writes, durableRemovalGuard(intent.ItemID))
+	}
+	writes = append(writes, spec.additionalWrites...)
 	if spec.AttemptRecord != nil {
 		writes = append(writes, durableAbortAbsentGuard(intent.ItemID))
 		record := *spec.AttemptRecord
@@ -2006,7 +2040,7 @@ func loadHostedSupervisorConfig() (FactoryConfig, map[string][]WorkflowStep, err
 	if err != nil {
 		return FactoryConfig{}, nil, fmt.Errorf("reading staged factory items: %v", err)
 	}
-	if err := ValidateHostedModels(items, hc.Model); err != nil {
+	if err := ValidateHostedModelsWithRules(items, ModelRules{Default: hc.Model, IgnoresItemModels: hc.Dispatch == DispatchAgentcore}); err != nil {
 		return FactoryConfig{}, nil, err
 	}
 	workflows, err := LoadWorkflows(workflowsPath, filepath.Dir(configPath))

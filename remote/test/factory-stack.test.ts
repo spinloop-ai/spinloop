@@ -39,6 +39,34 @@ function actionsOf(statement: TestPolicyStatement): string[] {
   return Array.isArray(statement.Action) ? statement.Action : [statement.Action];
 }
 
+function rolePolicyStatements(template: Template, roleLogicalId: string): TestPolicyStatement[] {
+  return Object.values(template.findResources('AWS::IAM::Policy'))
+    .filter((policy) =>
+      JSON.stringify(
+        (policy as { Properties: { Roles?: unknown } }).Properties.Roles,
+      ).includes(roleLogicalId),
+    )
+    .flatMap(
+      (policy) =>
+        (
+          policy as {
+            Properties: { PolicyDocument: { Statement: TestPolicyStatement[] } };
+          }
+        ).Properties.PolicyDocument.Statement,
+    );
+}
+
+function pipePattern(template: Template): unknown {
+  const pipe = Object.values(template.findResources('AWS::Pipes::Pipe'))[0] as {
+    Properties: {
+      SourceParameters: {
+        FilterCriteria: { Filters: Array<{ Pattern: string }> };
+      };
+    };
+  };
+  return JSON.parse(pipe.Properties.SourceParameters.FilterCriteria.Filters[0].Pattern);
+}
+
 // A small event-pattern matcher for the DynamoDB stream shape used by the
 // pipe test. Arrays are alternatives, objects match recursively, and the
 // prefix operator is the one used by the outbox key filter.
@@ -76,6 +104,29 @@ function matchesEventPattern(pattern: unknown, value: unknown): boolean {
   return pattern === value;
 }
 
+function streamEvent(
+  key: string,
+  dispatch?: boolean,
+  ns = 'nightly',
+  eventName = 'INSERT',
+  status = 'pending',
+  asyncAttempt?: boolean,
+  operation = 'dispatch',
+) {
+  return {
+    eventName,
+    dynamodb: {
+      Keys: { ns: { S: ns }, k: { S: key } },
+      NewImage: {
+        ...(dispatch === undefined ? {} : { dispatch: { BOOL: dispatch } }),
+        ...(asyncAttempt === undefined ? {} : { async: { BOOL: asyncAttempt } }),
+        status: { S: status },
+        operation: { S: operation },
+      },
+    },
+  };
+}
+
 function factoryTemplate(overrides: Partial<FactoryStackProps> = {}): Template {
   const app = new cdk.App();
   const config = loadConfig(app, NO_DOTENV);
@@ -96,6 +147,17 @@ function factoryTemplate(overrides: Partial<FactoryStackProps> = {}): Template {
       ...overrides,
     }),
   );
+}
+
+function agentCoreTemplate(overrides: Partial<FactoryStackProps> = {}): Template {
+  return factoryTemplate({
+    dispatch: 'agentcore',
+    // AgentCore bootstrap must not need any Fargate supervisor inputs.
+    supervisorImage: '',
+    supervisorAssetPath: '',
+    runtimeEnvironmentSecretArn: '',
+    ...overrides,
+  });
 }
 
 describe('factory stack', () => {
@@ -530,7 +592,7 @@ describe('factory stack', () => {
     expect(serialized).toContain('ForAllValues:StringEquals');
     expect(serialized).not.toContain('dynamodb:Scan');
     expect(serialized).not.toContain('dynamodb:BatchGetItem');
-    expect(serialized).toContain('dynamodb:TransactWriteItems');
+    expect(serialized).not.toContain('dynamodb:TransactWriteItems');
     expect(serialized).toContain('factory-api');
     expect(serialized).toContain('factory-runtime');
     const statements = policyStatements(template);
@@ -538,9 +600,10 @@ describe('factory stack', () => {
       statements.filter((statement) => actionsOf(statement).includes('dynamodb:Query')),
     ).toHaveLength(2);
     expect(
-      statements.filter((statement) =>
-        actionsOf(statement).includes('dynamodb:TransactWriteItems'),
-      ),
+      statements.filter((statement) => actionsOf(statement).includes('dynamodb:PutItem')),
+    ).toHaveLength(2);
+    expect(
+      statements.filter((statement) => actionsOf(statement).includes('dynamodb:DeleteItem')),
     ).toHaveLength(2);
     const secretReads = statements.filter((statement) =>
       actionsOf(statement).includes('secretsmanager:GetSecretValue'),
@@ -570,6 +633,54 @@ describe('factory stack', () => {
           actionsOf(statement).includes('s3:ListBucket') && !statement.Condition,
       ),
     ).toHaveLength(0);
+  });
+
+  it('grants API completion reads on logs and immutable staging objects only', () => {
+    const template = factoryTemplate();
+    const apiStatements = rolePolicyStatements(template, 'FactoryApiRole');
+    const logRead = apiStatements.find(
+      (statement) =>
+        actionsOf(statement).includes('s3:GetObject') &&
+        JSON.stringify(statement.Resource).includes('logs/*'),
+    );
+    expect(logRead).toBeDefined();
+
+    const stagingRead = apiStatements.find((statement) =>
+      JSON.stringify(statement.Resource).includes('workspaces-test/staging/'),
+    );
+    expect(stagingRead).toBeDefined();
+    expect(actionsOf(stagingRead!)).toEqual(['s3:GetObject']);
+    expect(JSON.stringify(stagingRead?.Resource)).toContain(
+      'workspaces-test/staging/*/*/*.tar.gz',
+    );
+    expect(JSON.stringify(stagingRead?.Resource)).not.toContain('workspaces-test/items/');
+    expect(JSON.stringify(stagingRead?.Resource)).not.toContain('"*"');
+
+    const workspaceWrites = apiStatements.filter(
+      (statement) =>
+        JSON.stringify(statement.Resource).includes('factory-workspaces-test') &&
+        actionsOf(statement).some(
+          (action) => action === 's3:PutObject' || action === 's3:DeleteObject',
+        ),
+    );
+    expect(workspaceWrites).toHaveLength(0);
+
+    // The Fargate supervisor retains its existing item snapshot and probe
+    // permissions; the API-only staging read does not broaden that role.
+    const supervisorStatements = rolePolicyStatements(
+      template,
+      'FactorySupervisorTaskRole',
+    );
+    const itemSnapshot = supervisorStatements.find((statement) =>
+      JSON.stringify(statement.Resource).includes('workspaces-test/items/*'),
+    );
+    expect(actionsOf(itemSnapshot!)).toEqual(['s3:GetObject', 's3:PutObject']);
+    const probe = supervisorStatements.find((statement) =>
+      JSON.stringify(statement.Resource).includes('workspaces-test/.access-probe'),
+    );
+    expect(actionsOf(probe!)).toEqual(
+      expect.arrayContaining(['s3:GetObject', 's3:PutObject', 's3:DeleteObject']),
+    );
   });
 
   it('imports compatible retained state instead of recreating it', () => {
@@ -624,5 +735,297 @@ describe('factory stack', () => {
     expect(() =>
       factoryTemplate({ vpcId: 'vpc-test', privateSubnetIds: 'subnet-a' }),
     ).toThrow(/factoryPrivateSubnetAZs/);
+  });
+
+  it('allows AgentCore bootstrap without a gateway URL or runtime metadata', () => {
+    const template = agentCoreTemplate({ gatewayUrl: '' });
+    template.resourceCountIs('AWS::Lambda::Function', 3);
+    template.resourceCountIs('AWS::ECS::Cluster', 0);
+    const outputs = template.findOutputs('*');
+    expect(JSON.stringify(outputs)).toContain('FactoryAgentCoreDispatcherArn');
+    expect(JSON.stringify(outputs)).toContain('FactoryAgentCoreRecoveryArn');
+    expect(JSON.stringify(outputs)).not.toContain('FactoryClusterName');
+  });
+
+  it('provisions an AgentCore Lambda dispatcher with the exact attempt-only input template', () => {
+    const runtimeArn = 'arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc';
+    const factoryApiSecretArn = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123';
+    const template = agentCoreTemplate({
+      runtimeArn,
+      runtimeQualifier: 'prod',
+      runtimeRegion: 'us-east-1',
+      runtimeTarget: 'prod',
+      factoryApiSecretArn,
+      factoryApiUrl: 'https://factory.test',
+    });
+
+    template.resourceCountIs('AWS::Lambda::Function', 3);
+    template.resourceCountIs('AWS::ECS::Cluster', 0);
+    template.resourceCountIs('AWS::ECS::TaskDefinition', 0);
+    template.resourceCountIs('AWS::EC2::VPC', 0);
+    const functions = Object.values(template.findResources('AWS::Lambda::Function')) as Array<{
+      Properties: {
+        Runtime: string;
+        Architectures: string[];
+        Handler: string;
+        Code: unknown;
+        Environment: { Variables: Record<string, unknown> };
+      };
+    }>;
+    const dispatcher = functions.find((fn) =>
+      JSON.stringify(fn).includes('SPINLOOP_FACTORY_AGENTCORE_DISPATCHER'),
+    );
+    expect(dispatcher).toBeDefined();
+    if (!dispatcher) {
+      return;
+    }
+    const api = functions.find((fn) =>
+      JSON.stringify(fn).includes('SPINLOOP_FACTORY_LAMBDA'),
+    );
+    expect(api).toBeDefined();
+    expect(dispatcher.Properties.Code).toEqual(api?.Properties.Code);
+    template.hasResourceProperties('AWS::SQS::Queue', { SqsManagedSseEnabled: true });
+    expect(dispatcher.Properties).toMatchObject({
+      Runtime: 'provided.al2',
+      Architectures: ['arm64'],
+      Handler: 'bootstrap',
+    });
+    expect(dispatcher.Properties.Environment.Variables).toMatchObject({
+      SPINLOOP_FACTORY_AGENTCORE_DISPATCHER: '1',
+      SPINLOOP_FACTORY_DISPATCH: 'agentcore',
+      SPINLOOP_FACTORY_CONFIG_DIR: '/var/task/config',
+      SPINLOOP_FACTORY_RUNTIME_ARN: runtimeArn,
+      SPINLOOP_FACTORY_RUNTIME_QUALIFIER: 'prod',
+      SPINLOOP_FACTORY_API_SECRET_ARN: factoryApiSecretArn,
+      SPINLOOP_FACTORY_API_URL: 'https://factory.test',
+    });
+    expect(
+      JSON.stringify(dispatcher.Properties.Environment.Variables.SPINLOOP_FACTORY_RECOVERY_FUNCTION_ARN),
+    ).toContain('FactoryAgentCoreRecoveryFn');
+    const recovery = functions.find((fn) =>
+      JSON.stringify(fn).includes('SPINLOOP_FACTORY_RECOVERY_LAMBDA'),
+    );
+    expect(recovery).toBeDefined();
+    expect(recovery?.Properties.Environment.Variables.SPINLOOP_FACTORY_RECOVERY_LAMBDA).toBe('1');
+    expect(recovery?.Properties.Environment.Variables.SPINLOOP_FACTORY_API_TOKEN_SECRET_ARN).toBeDefined();
+
+    const pipe = Object.values(template.findResources('AWS::Pipes::Pipe'))[0] as {
+      Properties: {
+        Target: unknown;
+        TargetParameters: {
+          InputTemplate: string;
+          LambdaFunctionParameters: { InvocationType: string };
+          EcsTaskParameters?: unknown;
+        };
+      };
+    };
+    expect(pipe.Properties.TargetParameters.InputTemplate).toBe(
+      '{"attemptId":"<$.dynamodb.NewImage.attemptId.S>"}',
+    );
+    expect(JSON.parse(pipe.Properties.TargetParameters.InputTemplate)).toEqual({
+      attemptId: '<$.dynamodb.NewImage.attemptId.S>',
+    });
+    expect(pipe.Properties.TargetParameters.LambdaFunctionParameters).toEqual({
+      InvocationType: 'REQUEST_RESPONSE',
+    });
+    expect(pipe.Properties.TargetParameters).not.toHaveProperty('EcsTaskParameters');
+    expect(JSON.stringify(pipe.Properties.Target)).toContain('FactoryAgentCoreDispatcherFn');
+  });
+
+  it('admits running dispatch and pending abort-control AgentCore rows while retaining Fargate pending legacy rows', () => {
+    const agentCorePattern = pipePattern(agentCoreTemplate());
+    expect(
+      matchesEventPattern(
+        agentCorePattern,
+        streamEvent('outbox#attempt', true, 'nightly', 'INSERT', 'running', true),
+      ),
+    ).toBe(true);
+    expect(
+      matchesEventPattern(
+        agentCorePattern,
+        streamEvent('outbox#abort-control', true, 'nightly', 'INSERT', 'pending', true, 'abort'),
+      ),
+    ).toBe(true);
+    expect(
+      matchesEventPattern(
+        agentCorePattern,
+        streamEvent('outbox#pending', true, 'nightly', 'INSERT', 'pending', true),
+      ),
+    ).toBe(false);
+    expect(
+      matchesEventPattern(
+        agentCorePattern,
+        streamEvent('outbox#running-abort', true, 'nightly', 'MODIFY', 'running', true, 'abort'),
+      ),
+    ).toBe(false);
+    expect(
+      matchesEventPattern(
+        agentCorePattern,
+        streamEvent('outbox#done-abort', true, 'nightly', 'MODIFY', 'done', true, 'abort'),
+      ),
+    ).toBe(false);
+    expect(
+      matchesEventPattern(
+        agentCorePattern,
+        streamEvent('outbox#legacy', true, 'nightly', 'INSERT', 'running', false),
+      ),
+    ).toBe(false);
+    expect(
+      matchesEventPattern(
+        agentCorePattern,
+        streamEvent('outbox#missing-async', true, 'nightly', 'INSERT', 'running'),
+      ),
+    ).toBe(false);
+    expect(
+      matchesEventPattern(
+        agentCorePattern,
+        streamEvent('outbox#done', true, 'nightly', 'MODIFY', 'done', true),
+      ),
+    ).toBe(false);
+
+    const fargatePattern = pipePattern(factoryTemplate());
+    expect(
+      matchesEventPattern(
+        fargatePattern,
+        streamEvent('outbox#legacy', true, 'nightly', 'INSERT', 'pending', false),
+      ),
+    ).toBe(true);
+    expect(
+      matchesEventPattern(
+        fargatePattern,
+        streamEvent('outbox#legacy-absent', true, 'nightly', 'INSERT', 'pending'),
+      ),
+    ).toBe(true);
+    expect(
+      matchesEventPattern(
+        fargatePattern,
+        streamEvent('outbox#async', true, 'nightly', 'INSERT', 'pending', true),
+      ),
+    ).toBe(false);
+    expect(
+      matchesEventPattern(
+        fargatePattern,
+        streamEvent('outbox#running', true, 'nightly', 'MODIFY', 'running', false),
+      ),
+    ).toBe(false);
+  });
+
+  it('scopes AgentCore pipe and dispatcher IAM to exact resources', () => {
+    const runtimeArn = 'arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc';
+    const factoryApiSecretArn = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123';
+    const template = agentCoreTemplate({
+      runtimeArn,
+      runtimeQualifier: 'prod',
+      factoryApiSecretArn,
+    });
+
+    const pipeStatements = rolePolicyStatements(template, 'FactoryPipeRole');
+    const invoke = pipeStatements.find((statement) =>
+      actionsOf(statement).includes('lambda:InvokeFunction'),
+    );
+    expect(invoke).toBeDefined();
+    expect(actionsOf(invoke!)).toEqual(['lambda:InvokeFunction']);
+    expect(JSON.stringify(invoke?.Resource)).toContain('FactoryAgentCoreDispatcherFn');
+    expect(JSON.stringify(invoke?.Resource)).not.toContain('"*"');
+    expect(
+      pipeStatements.some((statement) =>
+        actionsOf(statement).some((action) => action === 'ecs:RunTask' || action === 'iam:PassRole'),
+      ),
+    ).toBe(false);
+
+    const dispatcherStatements = rolePolicyStatements(
+      template,
+      'FactoryAgentCoreDispatcherRole',
+    );
+    const table = dispatcherStatements.find((statement) =>
+      actionsOf(statement).includes('dynamodb:GetItem'),
+    );
+    expect(table).toBeDefined();
+    expect(actionsOf(table!)).toEqual([
+      'dynamodb:GetItem',
+      'dynamodb:Query',
+      'dynamodb:PutItem',
+      'dynamodb:DeleteItem',
+      'dynamodb:ConditionCheckItem',
+    ]);
+    expect(actionsOf(table!)).not.toContain('dynamodb:UpdateItem');
+    expect(actionsOf(table!)).not.toContain('dynamodb:TransactWriteItems');
+    expect(table?.Condition).toEqual({
+      'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': 'nightly' },
+      Null: { 'dynamodb:LeadingKeys': 'false' },
+    });
+    const apiStatements = rolePolicyStatements(template, 'FactoryApiRole');
+    const attemptSecret = apiStatements.find(
+      (statement) =>
+        JSON.stringify(statement.Resource).includes(factoryApiSecretArn) &&
+        actionsOf(statement).includes('secretsmanager:DescribeSecret'),
+    );
+    expect(attemptSecret).toBeDefined();
+    expect(actionsOf(attemptSecret!)).toEqual([
+      'secretsmanager:GetSecretValue',
+      'secretsmanager:DescribeSecret',
+    ]);
+    expect(
+      dispatcherStatements.some((statement) =>
+        actionsOf(statement).includes('secretsmanager:GetSecretValue'),
+      ),
+    ).toBe(false);
+    const agentCore = dispatcherStatements.find((statement) =>
+      actionsOf(statement).includes('bedrock-agentcore:InvokeAgentRuntime'),
+    );
+    expect(agentCore).toBeDefined();
+    expect(actionsOf(agentCore!)).toEqual([
+      'bedrock-agentcore:InvokeAgentRuntime',
+      'bedrock-agentcore:StopRuntimeSession',
+    ]);
+    expect(agentCore?.Resource).toEqual([
+      runtimeArn,
+      `${runtimeArn}/runtime-endpoint/prod`,
+    ]);
+    const recoveryInvoke = dispatcherStatements.find((statement) =>
+      actionsOf(statement).includes('lambda:InvokeFunction'),
+    );
+    expect(recoveryInvoke).toBeDefined();
+    expect(JSON.stringify(recoveryInvoke?.Resource)).toContain('FactoryAgentCoreRecoveryFn');
+    expect(
+      dispatcherStatements.some((statement) =>
+        actionsOf(statement).some((action) => action.startsWith('s3:')),
+      ),
+    ).toBe(false);
+  });
+
+  it('bootstraps AgentCore without runtime metadata and fails closed on wildcard metadata', () => {
+    const template = agentCoreTemplate();
+    const dispatcherStatements = rolePolicyStatements(
+      template,
+      'FactoryAgentCoreDispatcherRole',
+    );
+    expect(
+      dispatcherStatements.some((statement) =>
+        actionsOf(statement).some((action) => action.startsWith('bedrock-agentcore:')),
+      ),
+    ).toBe(false);
+    expect(() => agentCoreTemplate({ runtimeArn: '*' })).toThrow(/runtime ARN must be exact/);
+    expect(() => agentCoreTemplate({ factoryApiSecretArn: '*' })).toThrow(
+      /factory API secret ARN must be exact/,
+    );
+    expect(() =>
+      agentCoreTemplate({
+        runtimeArn:
+          'arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-?',
+      }),
+    ).toThrow(/runtime ARN must be exact/);
+    expect(() =>
+      agentCoreTemplate({ factoryApiSecretArn: 'raw-token-value' }),
+    ).toThrow(/factory API secret ARN/);
+    expect(() =>
+      factoryTemplate({ apiTokenSecretArn: 'raw-token-value' }),
+    ).toThrow(/API token secret ARN/);
+    expect(() => factoryTemplate({ workspacePrefix: 'team/*' })).toThrow(
+      /workspace prefix.*wildcard/,
+    );
+    expect(() => factoryTemplate({ logPrefix: 'logs/?' })).toThrow(
+      /log prefix.*wildcard/,
+    );
   });
 });

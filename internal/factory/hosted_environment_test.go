@@ -43,6 +43,10 @@ func clearHostedEnvironment(t *testing.T) {
 		HostedLogBucketEnv, HostedLogPrefixEnv, HostedDispatchEnv, HostedWorkspaceEnv,
 		"SPINLOOP_FACTORY_WORKSPACE_STORE", HostedModelEnv, HostedBaseDirEnv,
 		HostedAPISecretARNEnv, HostedRuntimeSecretARNEnv,
+		AgentcoreDispatcherEnvVar, AgentcoreRuntimeMetadataEnv,
+		AgentcoreFactoryAPIURLEnv, AgentcoreFactoryAPISecretARNEnv,
+		AgentcoreRuntimeARNEnv, AgentcoreRuntimeQualifierEnv,
+		AgentcoreRuntimeRegionEnv, AgentcoreRuntimeTargetEnv,
 	} {
 		t.Setenv(name, "")
 	}
@@ -129,6 +133,41 @@ func TestNewHostedHandlerFromEnvironment_AllowsSupervisorOnlyEnvReferences(t *te
 	}
 	if handler == nil {
 		t.Fatal("the environment constructor returned a nil handler")
+	}
+}
+
+func TestRecoveryStateDoesNotSeedStagedBacklog(t *testing.T) {
+	clearHostedEnvironment(t)
+	dir := writeHostedEnvironmentFiles(t, DispatchFargate)
+	t.Setenv(HostedConfigDirEnv, dir)
+	t.Setenv(TokenEnvVar, "factory-secret")
+	t.Setenv(HostedTableEnv, "env-table")
+	t.Setenv(HostedNamespaceEnv, "env-namespace")
+	t.Setenv(HostedLogBucketEnv, "env-logs")
+
+	tbl := newHostedMemTable()
+	oldTable, oldObjects := newDynamoTable, newLogObjects
+	newDynamoTable = func(context.Context, string) (dynamoTable, error) {
+		return tbl, nil
+	}
+	newLogObjects = func(context.Context, string, string) (logObjectStore, error) {
+		return newMemObjects(), nil
+	}
+	t.Cleanup(func() { newDynamoTable, newLogObjects = oldTable, oldObjects })
+
+	httpHandler, err := NewHostedHandlerFromEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, ok := httpHandler.(*HostedHandler)
+	if !ok {
+		t.Fatalf("handler has type %T", httpHandler)
+	}
+	if _, err := handler.recoveryStateForRequest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := tbl.get(context.Background(), "env-namespace", dynamoRowItem+"staged"); err != nil || found {
+		t.Fatalf("recovery seeded a staged item: found=%v err=%v", found, err)
 	}
 }
 

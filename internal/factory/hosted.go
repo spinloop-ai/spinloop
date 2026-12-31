@@ -17,13 +17,13 @@ func ValidateHostedConfig(hc FactoryConfig) error {
 		return fmt.Errorf("hosted factory deployment needs state.logs-bucket so retained logs have a stable name")
 	}
 	if hc.Workspace == nil || hc.Workspace.StoreName() != "s3" {
-		return fmt.Errorf("hosted factory deployment needs workspace.store: s3 and workspace.bucket; the local workspace store is not reachable from a Fargate task")
+		return fmt.Errorf("hosted factory deployment needs workspace.store: s3 and workspace.bucket; the local workspace store is not reachable from hosted dispatch")
 	}
 	if err := hc.Workspace.Validate(); err != nil {
 		return fmt.Errorf("hosted factory workspace: %v", err)
 	}
-	if hc.Dispatch != DispatchFargate {
-		return fmt.Errorf("hosted factory deployment needs dispatch: fargate; bare, docker and agentcore do not satisfy the hosted runtime contract")
+	if hc.Dispatch != DispatchFargate && hc.Dispatch != DispatchAgentcore {
+		return fmt.Errorf("hosted factory deployment needs dispatch: fargate or agentcore; bare and docker do not satisfy the hosted runtime contract")
 	}
-	return CheckWorkspaceDispatch(hc, DispatchFargate)
+	return CheckWorkspaceDispatch(hc, hc.Dispatch)
 }

@@ -102,7 +102,10 @@ beyond the machine.
 Once the work list API is ready, the command prints the startup banner and
 then the work list itself, the way spinloop work list prints it — a table
 on a terminal, plain lines otherwise — so a restart's recovered state shows
-without a separate call to spinloop work list.`,
+without a separate call to spinloop work list.
+
+The init, bootstrap, deploy, status and destroy subcommands manage the factory-
+owned custom AgentCore Runtime V2 and hosted infrastructure lifecycle.`,
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -135,7 +138,7 @@ without a separate call to spinloop work list.`,
 	fs.StringVar(&apiToken, "api-token", "", "the work list API's bearer token")
 	fs.StringVar(&dispatchBackend, "dispatch", "bare", "how an admitted item's agent runs: bare (a host process), docker (a container), fargate (an ECS task) or agentcore (a custom AgentCore Runtime V2 agent)")
 	fs.StringVar(&dispatchImage, "dispatch-image", "", "the agent image the docker backend runs (default: ghcr.io/spinloop-ai/agent:<spinloop's version>); only meaningful with --dispatch docker")
-	fs.StringVar(&dispatchAgentcoreProject, "dispatch-agentcore-project", "", "the AgentCore project the agentcore backend invokes — the project spinloop runtime deploy deploys into; only meaningful with --dispatch agentcore")
+	fs.StringVar(&dispatchAgentcoreProject, "dispatch-agentcore-project", "", "the AgentCore project the agentcore backend invokes — the project spinloop factory deploy deploys into; only meaningful with --dispatch agentcore")
 	fs.StringVar(&dispatchAgentcoreRuntime, "dispatch-agentcore-runtime", "", "the custom AgentCore Runtime V2 agent name; only meaningful with --dispatch agentcore")
 	fs.StringVar(&factoryConfigPath, "factory-config", "", "the factory.yaml to read (default: factory.yaml beside the items file, where one exists)")
 	fs.StringVar(&workflowsPath, "workflows", "", "the workflows.yaml to read (default: workflows.yaml beside factory.yaml, where one exists)")
@@ -148,7 +151,7 @@ without a separate call to spinloop work list.`,
 	compRegister(c, "factory-config", compFiles)
 	compRegister(c, "workflows", compFiles)
 	compRegister(c, "dispatch-agentcore-project", compFiles)
-	c.AddCommand(factoryDeployCmd(), factoryStatusCmd(), factoryDestroyCmd())
+	c.AddCommand(factoryInitCmd(), factoryBootstrapCmd(), factoryDeployCmd(), factoryStatusCmd(), factoryDestroyCmd())
 	return c
 }
 
@@ -466,13 +469,13 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		// incomplete legacy record must not turn into a late, misleading error
 		// after startup has already performed side effects.
 		if deployment.Region == "" || deployment.Account == "" {
-			return fmt.Errorf("the custom runtime deployment %s records no region or account: run `spinloop runtime deploy` again", agentcoreProject)
+			return fmt.Errorf("the custom runtime deployment %s records no region or account: run `spinloop factory deploy` again", agentcoreProject)
 		}
 		if err := runtime.ValidateRuntimeARNIdentity(deployment.RuntimeArn, deployment.Region, deployment.Account, deployment.Runtime); err != nil {
 			return fmt.Errorf("the custom runtime deployment has an invalid runtime identity: %v", err)
 		}
 		if deployment.FactoryAPISecretArn == "" {
-			return fmt.Errorf("the custom runtime deployment has no factory API secret reference; run `spinloop runtime deploy` again")
+			return fmt.Errorf("the custom runtime deployment has no factory API secret reference; run `spinloop factory deploy` again")
 		}
 		if err := runtime.ValidateSecretARN(deployment.FactoryAPISecretArn, deployment.Region, deployment.Account, deployment.Runtime, "factory-api"); err != nil {
 			return fmt.Errorf("the custom runtime deployment has an invalid factory API secret identity: %v", err)
@@ -547,7 +550,7 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	// write — would otherwise surface item by item mid-run. Ask the
 	// store once, here, whether it is ready: it answers in the terms a
 	// work item lives by, and the factory creates nothing itself —
-	// standing the bucket up is 'spinloop runtime deploy', under
+	// standing the bucket up is 'spinloop factory deploy', under
 	// workspace.create-if-not-exists. Every local validation above has
 	// spoken by now, so this network probe is the run's last startup
 	// question, not the first thing that can fail it. The probe carries
@@ -577,7 +580,7 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		}
 		if deployment.FactoryAPISecretArn == "" {
 			state.Store.Close()
-			return fmt.Errorf("the custom runtime deployment has no factory API secret reference; run `spinloop runtime deploy` again")
+			return fmt.Errorf("the custom runtime deployment has no factory API secret reference; run `spinloop factory deploy` again")
 		}
 		credentials, err := factory.NewSecretsManagerAttemptCredentialProviderForDeployment(context.Background(), deployment.Region, deployment.Account, deployment.FactoryAPISecretArn)
 		if err != nil {

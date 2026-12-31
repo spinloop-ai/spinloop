@@ -50,7 +50,7 @@ baseDir: .
 # mandatory if you switch dispatch to agentcore — name the store. The
 # factory never creates a bucket: it verifies at startup it can read and
 # write <prefix>/* and refuses naming any grant it lacks. `spinloop
-# runtime deploy` stands one up, where the file says create-if-not-exists:
+# factory deploy` stands one up, where the file says create-if-not-exists:
 # workspace:
 #   store: s3
 #   bucket: my-workspaces

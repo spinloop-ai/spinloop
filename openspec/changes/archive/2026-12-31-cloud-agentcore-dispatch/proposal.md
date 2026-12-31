@@ -6,7 +6,7 @@ The hosted factory can currently dispatch work only to ECS Fargate supervisors r
 
 ## What Changes
 
-- Add `spinloop factory init` for configuration scaffolding and `spinloop factory bootstrap` for infrastructure provisioning: the hosted API, durable state, and dispatcher prerequisites. Bootstrap prints the public Function URL without requiring runtime metadata.
+- Add `spinloop factory init <project-name>` for named AgentCore project and configuration scaffolding, preserving PR #384's `--overwrite` behaviour, and `spinloop factory bootstrap` for infrastructure provisioning: the hosted API, durable state, and dispatcher prerequisites. Bootstrap prints the public Function URL without requiring runtime metadata.
 - Make `spinloop factory deploy` combine custom runtime deployment with hosted factory deployment. For `agentcore`, it uses the bootstrapped Function URL, deploys the custom runtime, and configures the dispatcher; the existing Fargate deployment path remains intact.
 - Combine runtime status into `factory status` and remove the top-level `runtime` command family without compatibility aliases.
 - Add a hosted AgentCore dispatcher driven by DynamoDB outbox changes through DynamoDB Streams and EventBridge Pipe.
