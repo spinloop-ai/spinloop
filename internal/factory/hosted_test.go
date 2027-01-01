@@ -31,7 +31,6 @@ func TestValidateHostedConfig_RefusesForegroundCombinationBeforeDeployment(t *te
 		{"local workspace", func(c *FactoryConfig) { c.Workspace = &WorkspaceConfig{} }, "workspace.store: s3"},
 		{"missing workspace bucket", func(c *FactoryConfig) { c.Workspace.Bucket = "" }, "workspace.bucket"},
 		{"docker dispatch", func(c *FactoryConfig) { c.Dispatch = "docker" }, "dispatch: fargate"},
-		{"agentcore dispatch", func(c *FactoryConfig) { c.Dispatch = "agentcore" }, "dispatch: fargate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := hostedConfig()

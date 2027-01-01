@@ -35,9 +35,16 @@ type ModelRules struct {
 // every staged item. It is used by hosted deployment and supervisor startup so
 // a model-less item cannot deploy successfully and fail only on a cold start.
 func ValidateHostedModels(items []Item, defaultModel string) error {
+	return ValidateHostedModelsWithRules(items, ModelRules{Default: defaultModel})
+}
+
+// ValidateHostedModelsWithRules applies the backend's actual model contract.
+// In particular, AgentCore ignores item-specific model names and therefore
+// needs a deployed default even when every item happens to name one.
+func ValidateHostedModelsWithRules(items []Item, rules ModelRules) error {
 	for i := range items {
 		item := items[i]
-		if _, err := (ModelRules{Default: defaultModel}).resolve(&item); err != nil {
+		if _, err := rules.resolve(&item); err != nil {
 			return err
 		}
 	}

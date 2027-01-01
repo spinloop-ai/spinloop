@@ -40,7 +40,7 @@ The ZIP SHALL contain the API binary, factory configuration, items and workflows
 
 ### Requirement: The stack provisions shared state and execution
 
-The factory stack SHALL create a missing DynamoDB table with string `ns` and `k` keys, its outbox and stream, a missing S3 log bucket, an API Lambda and Function URL, an ECS Fargate supervisor runtime, an EventBridge Pipe, scoped execution roles and bounded-retention log groups. It SHALL NOT create EC2 instances, environments or AMI bakes, or replace incompatible existing resources.
+The factory stack SHALL create the missing DynamoDB table, outbox and stream, S3 log bucket, API Lambda and Function URL, selected dispatch compute (Fargate or AgentCore), an internal AgentCore recovery Lambda, EventBridge Pipe, scoped roles and bounded-retention log groups. It SHALL NOT create EC2 instances, environments or AMI bakes, or replace incompatible existing resources.
 
 #### Scenario: Missing state resources are created
 - **WHEN** the named table and log bucket do not exist at deploy time
@@ -49,6 +49,14 @@ The factory stack SHALL create a missing DynamoDB table with string `ns` and `k`
 #### Scenario: An incompatible existing table is refused
 - **WHEN** the named table exists without the required `ns`/`k` key shape
 - **THEN** deployment fails naming the table and the required shape, without replacing it
+
+#### Scenario: AgentCore dispatch compute is provisioned
+- **WHEN** the operator deploys with `dispatch: agentcore`
+- **THEN** the stack provisions the AgentCore dispatcher, its scoped invoke/stop permissions and the internal recovery function without requiring a Fargate supervisor
+
+#### Scenario: Recovery evidence remains on the factory role
+- **WHEN** the AgentCore stack is synthesized
+- **THEN** the dispatcher receives only the exact recovery-function invoke grant and no S3 or Secrets Manager read grant, while the recovery function shares the factory API role
 
 ### Requirement: Hosted execution uses private networking and a durable dispatch DLQ
 
@@ -60,7 +68,7 @@ Fargate supervisors SHALL use private subnets with public IP assignment disabled
 
 ### Requirement: Hosted credentials use secret references
 
-The API token and supervisor environment SHALL use namespace-scoped Secrets Manager objects. CDK SHALL receive only their ARNs, with exact `secretsmanager:GetSecretValue` grants. Secret values SHALL NOT appear in the staged ZIP or synthesized template. Failures before CDK deploy is attempted SHALL roll back only newly created secret objects; once CDK deploy is attempted, secrets SHALL be retained for diagnosis and retry.
+The API token and, for Fargate, supervisor environment SHALL use namespace-scoped Secrets Manager objects; CDK SHALL receive only ARNs with exact read grants. AgentCore bootstrap SHALL NOT create an unused supervisor secret. Secret values SHALL NOT enter the staged ZIP or template. Pre-CDK failures SHALL roll back only new secrets; after CDK deploy starts, secrets SHALL be retained for diagnosis and retry.
 
 #### Scenario: A token cannot enter the template
 - **WHEN** the factory is deployed with API, gateway and provider credentials
@@ -121,15 +129,31 @@ supply the corresponding hosted-role grants.
 
 ### Requirement: Hosted configuration is restricted
 
-Hosted deployment SHALL require `state.store: dynamodb`, `workspace.store: s3`, and `dispatch: fargate`. It SHALL refuse file state, any other dispatch value, a local workspace store, or missing runtime prerequisites before making changes.
+Hosted commands SHALL require `state.store: dynamodb`, `workspace.store: s3`, and `dispatch: fargate` or `agentcore`. `factory bootstrap` SHALL provision infrastructure without runtime metadata. `factory deploy` with `agentcore` SHALL require bootstrapped infrastructure and combine runtime and hosted deployment. Unsupported configuration SHALL fail before changes.
 
 #### Scenario: A local dispatch is refused
-- **WHEN** the operator deploys with bare, docker or agentcore dispatch, or a local workspace store
-- **THEN** the command fails naming `dispatch` and the accepted hosted backend `fargate`, and creates nothing
+- **WHEN** the operator deploys with bare or docker dispatch, or a local workspace store
+- **THEN** the command fails naming `dispatch` and the accepted hosted backends `fargate` and `agentcore`, and creates nothing
+
+#### Scenario: Bootstrap does not require runtime metadata
+- **WHEN** the operator runs `factory bootstrap` with `dispatch: agentcore` and no recorded custom runtime deployment
+- **THEN** bootstrap provisions the infrastructure and prints the Function URL without requiring runtime metadata
+
+#### Scenario: Bootstrap preserves an existing runtime record
+- **WHEN** the operator reruns infrastructure-only bootstrap after an AgentCore runtime is deployed
+- **THEN** bootstrap preserves the validated runtime metadata and dispatcher identity without invoking the runtime or silently changing its factory API endpoint
+
+#### Scenario: AgentCore deploy uses the bootstrapped API
+- **WHEN** the operator runs `factory deploy` with `dispatch: agentcore` after bootstrap and with complete project, model, gateway, state, and workspace configuration
+- **THEN** deploy combines custom runtime deployment with hosted factory deployment and configures the AgentCore dispatcher
 
 #### Scenario: Missing runtime prerequisites are refused
-- **WHEN** the configured Fargate runtime has no deployable task definition or required workspace store
+- **WHEN** the configured Fargate runtime has no deployable task definition or required workspace store, or the AgentCore configuration lacks its project, model, gateway, durable attempt state, workspace, bootstrapped API, or required dispatcher prerequisites
 - **THEN** the command fails naming the missing prerequisite and the fix, and creates nothing
+
+#### Scenario: Existing runtime identity cannot change silently
+- **WHEN** an existing recorded runtime has a different target, region, account, gateway, factory API endpoint, or workspace destination
+- **THEN** deployment refuses the in-place change and names the required new runtime or migration path
 
 ### Requirement: The API uses durable state
 
@@ -169,15 +193,27 @@ The hosted API SHALL authenticate the factory bearer token and serve work-list l
 
 ### Requirement: Dispatch starts item supervisors
 
-DynamoDB outbox changes SHALL flow through DynamoDB Streams and an EventBridge Pipe to start an ECS Fargate supervisor for the item or workflow step. The pipe SHALL pass only the attempt ID and the supervisor SHALL read the full durable row from DynamoDB. Each supervisor SHALL own harness stdout/stderr, S3 workspace mirror-in/sync-back and conditional state updates. The API Lambda SHALL NOT run the foreground loop or launch local subprocesses.
+Outbox changes SHALL start the hosted dispatcher selected by `dispatch`: an ECS Fargate supervisor for `fargate` or an AgentCore dispatcher for `agentcore`. The pipe SHALL pass only the attempt ID and the dispatcher SHALL read the full durable row. The API Lambda SHALL NOT run the foreground loop or launch local subprocesses.
 
 #### Scenario: One dispatch starts one supervisor
 - **WHEN** an outbox record names an eligible item or step
 - **THEN** the pipe starts an ECS Fargate supervisor and the API does not start a loop or local agent
 
+#### Scenario: One AgentCore dispatch starts one dispatcher
+- **WHEN** an outbox record names an eligible AgentCore attempt
+- **THEN** the pipe starts one AgentCore dispatcher and the API does not start a loop or local agent
+
 #### Scenario: A second attempt is refused by fencing
 - **WHEN** another attempt holds the item's dispatch claim when a supervisor opens
 - **THEN** the supervisor fails naming the holder and works no item
+
+#### Scenario: Duplicate AgentCore delivery is fenced
+- **WHEN** two dispatcher deliveries name the same AgentCore attempt
+- **THEN** only the delivery that wins the conditional invocation claim calls `InvokeAgentRuntime`
+
+#### Scenario: AgentCore abort control is dispatched
+- **WHEN** a pending async abort-control row names an AgentCore attempt
+- **THEN** the pipe starts the dispatcher for exact-session stop and durable confirmation
 
 #### Scenario: A clean workflow step dispatches the next step
 - **WHEN** a supervisor finishes a workflow step successfully
@@ -234,7 +270,7 @@ The Function URL SHALL use no Function URL authorisation of its own and SHALL us
 
 ### Requirement: Destroying retains durable state
 
-`spinloop factory destroy` SHALL quiesce the dispatch pipe, drain active supervisors, remove hosted compute, and delete deploy-time secrets only after successful destroy or confirmed absent-stack cleanup. It SHALL retain the DynamoDB table, S3 log bucket and workspace snapshots by default, and name retained resources in its plan.
+`spinloop factory destroy` SHALL quiesce the pipe, drain Fargate supervisors or invoke the AgentCore dispatcher's durable drain path, remove hosted compute, and delete deploy-time secrets only after successful or confirmed-absent cleanup. AgentCore draining SHALL use abort/control transitions without admitting a workflow successor. It SHALL NOT delete the shared custom runtime; it SHALL retain DynamoDB, S3 logs and workspace snapshots by default and name them in the plan.
 
 #### Scenario: Destroy leaves the work behind
 - **WHEN** the operator destroys a deployed factory with a populated namespace and log bucket
@@ -243,3 +279,63 @@ The Function URL SHALL use no Function URL authorisation of its own and SHALL us
 #### Scenario: An absent stack still permits cleanup retry
 - **WHEN** a previous destroy left a pipe, tasks or deploy-time secrets behind and the stack is already absent
 - **THEN** a later destroy retries pipe quiescence, ECS draining and secret deletion without running CDK destroy again
+
+#### Scenario: AgentCore destroy drains through durable fencing
+- **WHEN** the operator destroys a live AgentCore factory with active attempts
+- **THEN** the dispatcher stops or fences those attempts through the normal abort/control path and does not admit the next workflow step before the stack is removed
+
+#### Scenario: Work admitted during drain is retried
+- **WHEN** a completion admits new AgentCore work after the drain's initial snapshot
+- **THEN** the drain refuses success and requires a clean retry instead of removing the live backend with that work unquiesced
+
+### Requirement: Factory bootstrap provisions infrastructure
+
+`spinloop factory bootstrap` SHALL provision the hosted factory API, durable state, and dispatcher infrastructure and SHALL print the API Function URL without requiring a recorded custom runtime deployment. It SHALL NOT invoke the custom runtime or mark work items complete.
+
+#### Scenario: Bootstrap precedes runtime deployment
+- **WHEN** the operator runs `spinloop factory bootstrap` with an AgentCore configuration and no recorded runtime metadata
+- **THEN** the infrastructure is provisioned and the Function URL is printed without invoking the custom runtime
+
+#### Scenario: Bootstrap does not execute work
+- **WHEN** bootstrap completes with an AgentCore configuration
+- **THEN** no runtime invocation or item completion occurs
+
+### Requirement: AgentCore admission and synchronous dispatch
+
+Hosted AgentCore admission SHALL commit the complete attempt and running async outbox row before acknowledgement. The AgentCore pipe target SHALL invoke its Lambda synchronously so dispatcher failures reach retry or the encrypted DLQ.
+
+#### Scenario: Admission precedes the pipe delivery
+- **WHEN** a hosted AgentCore item is admitted
+- **THEN** the complete attempt and running async row are durable before the write is acknowledged and the pipe delivers that row
+
+#### Scenario: Dispatcher failure is not acknowledged
+- **WHEN** the dispatcher cannot complete its invocation handoff
+- **THEN** the synchronous Lambda failure returns to the pipe for retry or DLQ
+
+### Requirement: AgentCore destroy fences new work
+
+While AgentCore drain is active, a namespace drain marker SHALL conditionally refuse new hosted attempt admission and new abort requests. Drain-owned abort transitions SHALL remain allowed. A successful AgentCore `factory deploy` SHALL clear the marker; bootstrap and failed deployments SHALL NOT clear it.
+
+#### Scenario: Admission cannot cross the drain fence
+- **WHEN** a hosted attempt or workflow admission races the drain marker
+- **THEN** its conditional transaction fails and no new attempt is committed
+
+#### Scenario: New abort request is fenced
+- **WHEN** an ordinary API abort races the drain marker
+- **THEN** it is refused while drain-owned exact-session transitions remain allowed
+
+#### Scenario: Residual abort controls are drained
+- **WHEN** a confirmed AgentCore stop leaves an abort marker or non-done control row
+- **THEN** drain finishes the matching control cleanup and requires a clean final scan
+
+### Requirement: Hosted deployment uses one resolved runtime contract
+
+AgentCore deploy SHALL apply explicit model, instruction and invocation-limit overrides, then resolve omitted workspace/log destinations and the recorded model from validated runtime metadata before validation, staging and CDK argument generation. Staged YAML, runtime metadata and dispatcher configuration SHALL agree. Hosted DynamoDB state SHALL use the factory stack region; cross-region runtime records SHALL be refused.
+
+#### Scenario: Deployment flags reach the staged API
+- **WHEN** the operator supplies model or invocation-limit flags during AgentCore deploy
+- **THEN** the runtime deployment and staged hosted configuration use those same values
+
+#### Scenario: Omitted destinations inherit a validated record
+- **WHEN** an existing runtime record supplies an omitted workspace or log destination
+- **THEN** validation, staged YAML and CDK inputs use the recorded destination instead of rejecting or substituting a different one

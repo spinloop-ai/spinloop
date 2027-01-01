@@ -43,6 +43,16 @@ type DurableStateOptions struct {
 	// promotion validation. They are empty for legacy/file-only state users.
 	WorkspaceBucket string
 	WorkspacePrefix string
+
+	// Dispatch selects the hosted admission backend. The zero value retains the
+	// existing Fargate outbox behaviour. AgentCore admission uses BeginAttempt
+	// so the authored item, complete attempt and running async intent commit
+	// together before the API acknowledges the mutation.
+	Dispatch string
+	// FactoryAPIURL and AttemptCredentialProvider are required for AgentCore
+	// admission. They are configuration references, never raw credentials.
+	FactoryAPIURL             string
+	AttemptCredentialProvider AttemptCredentialProvider
 }
 
 // DynamoDurableState is the DynamoDB/S3 implementation of DurableState. It
@@ -62,6 +72,8 @@ type DynamoDurableState struct {
 	baseDir          string
 	log              *slog.Logger
 	attempts         *DynamoAttemptStore
+	dispatch         string
+	factoryAPIURL    string
 
 	now       func() time.Time
 	attemptID func() (string, error)
@@ -78,9 +90,15 @@ func NewDynamoDurableState(tbl dynamoTable, ns string, objects logObjectStore, o
 	state := &DynamoDurableState{
 		tbl: tbl, objects: objects, ns: ns,
 		models: opts.ModelRules, workflows: opts.Workflows, workflowResolver: opts.WorkflowResolver, defaultWorkflow: opts.DefaultWorkflow, baseDir: opts.BaseDir, log: log,
+		dispatch: opts.Dispatch, factoryAPIURL: opts.FactoryAPIURL,
 		now: durableClock, attemptID: newDurableAttemptID,
 	}
 	state.attempts = NewDynamoAttemptStore(tbl, ns, objects, opts.Workflows)
+	if opts.Dispatch == DispatchAgentcore {
+		state.attempts.workflowResolver = opts.WorkflowResolver
+		state.attempts.defaultWorkflow = opts.DefaultWorkflow
+	}
+	state.attempts.WithAttemptCredentialProvider(opts.AttemptCredentialProvider)
 	if opts.WorkspaceBucket != "" {
 		state.attempts.WithWorkspaceConfig(opts.WorkspaceBucket, opts.WorkspacePrefix)
 	}
@@ -97,14 +115,14 @@ func (s *DynamoDurableState) CompleteAttempt(ctx context.Context, id, credential
 	if s.attempts == nil {
 		return AttemptRecord{}, fmt.Errorf("the durable factory state has no asynchronous attempt store")
 	}
-	return s.attempts.CompleteAttempt(ctx, id, credential, completion)
+	return s.completeHostedAttempt(ctx, id, credential, completion, "", false)
 }
 
 func (s *DynamoDurableState) CompleteAttemptWithIdempotencyKey(ctx context.Context, id, credential string, completion AttemptCompletion, key string) (AttemptRecord, error) {
 	if s.attempts == nil {
 		return AttemptRecord{}, fmt.Errorf("the durable factory state has no asynchronous attempt store")
 	}
-	return s.attempts.CompleteAttemptWithIdempotencyKey(ctx, id, credential, completion, key)
+	return s.completeHostedAttempt(ctx, id, credential, completion, key, true)
 }
 
 func (s *DynamoDurableState) ValidateAttemptCredential(ctx context.Context, id, credential string) error {
@@ -949,6 +967,22 @@ func (s *DynamoDurableState) Add(ctx context.Context, item Item) error {
 		launch = &launchItem
 		step, stepIndex = stepName, &index
 	}
+	if s.dispatch == DispatchAgentcore {
+		launchItem := work
+		if launch != nil {
+			launchItem = launch.item()
+		}
+		stepIndexValue := -1
+		if stepIndex != nil {
+			stepIndexValue = *stepIndex
+		}
+		_, err := s.attempts.BeginAttempt(ctx, AttemptRequest{
+			Item: item, Launch: launchItem, Step: step, StepIndex: stepIndexValue,
+			FactoryAPIURL: s.factoryAPIURL, Workflows: s.workflows, HostedAdmission: true,
+			CreateItem: true, ItemPosition: nextDurablePosition(snap.itemRows), ClearRemoval: removalFound,
+		})
+		return err
+	}
 	intent, err := s.newIntent(work, OutboxOperationDispatch, "", statePointer(record, recorded), launch)
 	if err != nil {
 		return err
@@ -998,6 +1032,24 @@ func (s *DynamoDurableState) Remove(ctx context.Context, id string) error {
 	state, recorded := snap.records[id]
 	if recorded && state.State == StateRunning {
 		return &errConflict{msg: fmt.Sprintf("item %q is running: abort it first, then remove it", id)}
+	}
+	if s.dispatch == DispatchAgentcore {
+		pending, err := s.attempts.PendingAttemptStops(ctx)
+		if err != nil {
+			return err
+		}
+		for _, attempt := range pending {
+			if attempt.ItemID == id {
+				return &errConflict{msg: fmt.Sprintf("item %q is waiting for attempt %s to confirm its remote stop before removal", id, attempt.AttemptID)}
+			}
+		}
+		_, markerFound, err := s.tbl.get(ctx, s.ns, dynamoRowAbort+id)
+		if err != nil {
+			return err
+		}
+		if markerFound {
+			return &errConflict{msg: fmt.Sprintf("item %q still has an abort fence; wait for the AgentCore stop confirmation before removal", id)}
+		}
 	}
 
 	// Pending work can be removed safely because Remove fences its rows. A
@@ -1083,6 +1135,49 @@ func (s *DynamoDurableState) Remove(ctx context.Context, id string) error {
 	return nil
 }
 
+// agentcoreDispatchCommitted reports whether another hosted admission has
+// already committed a dispatch for the item. It is used only to make concurrent
+// EnsureBacklog cold starts idempotent; it never turns a different error into a
+// successful seed.
+func (s *DynamoDurableState) agentcoreDispatchCommitted(ctx context.Context, authored Item) (bool, error) {
+	itemRow, found, err := s.tbl.get(ctx, s.ns, dynamoRowItem+authored.ID)
+	if err != nil || !found {
+		return false, err
+	}
+	priority := int(attrNum(itemRow, "priority"))
+	current := Item{
+		ID: attrStr(itemRow, "id"), Instructions: attrStr(itemRow, "instructions"),
+		Workflow: attrStr(itemRow, "workflow"), Dir: attrStr(itemRow, "dir"),
+		Model: attrStr(itemRow, "model"), Tags: attrList(itemRow, "tags"), Priority: priority,
+	}
+	if current.ID == "" {
+		current.ID = authored.ID
+	}
+	if current.Model != authored.Model || current.Priority != authored.Priority ||
+		!sameDispatchLaunch(dispatchItemFromItem(current), dispatchItemFromItem(authored)) {
+		return false, nil
+	}
+	rows, err := s.tbl.queryPrefix(ctx, s.ns, dynamoRowOutbox)
+	if err != nil {
+		return false, err
+	}
+	for _, row := range rows {
+		intent, err := durableIntentFromRow(row)
+		if err != nil {
+			return false, err
+		}
+		if err := validateDurableIntentNamespace(intent, s.ns); err != nil {
+			return false, err
+		}
+		if intent.ItemID == authored.ID && intent.Operation == OutboxOperationDispatch &&
+			intent.Async && intent.Dispatch && intent.Item.Priority == authored.Priority &&
+			sameDispatchLaunch(intent.Item, dispatchItemFromItem(authored)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // EnsureBacklog seeds the staged items into a newly provisioned namespace.
 // It is deliberately additive: an existing item, record or dispatch is never
 // rewritten, and an ended or actively running item is left for the normal
@@ -1101,7 +1196,7 @@ func (s *DynamoDurableState) EnsureBacklog(ctx context.Context, items []Item) er
 	if err := CheckItemsWorkflows(items, s.workflows); err != nil {
 		return fmt.Errorf("validating staged factory items: %v", err)
 	}
-	if err := ValidateHostedModels(items, s.models.Default); err != nil {
+	if err := ValidateHostedModelsWithRules(items, s.models); err != nil {
 		return err
 	}
 	snap, err := s.snapshot(ctx)
@@ -1156,6 +1251,54 @@ func (s *DynamoDurableState) EnsureBacklog(ctx context.Context, items []Item) er
 			}
 			launch = &launchItem
 			step, stepIndex = stepName, &index
+		}
+		if s.dispatch == DispatchAgentcore {
+			// Infrastructure-only bootstrap has no runtime credential reference.
+			// Leave staged items unseeded until deploy configures admission; an
+			// explicit API Add/Retry still fails closed through BeginAttempt.
+			if s.attempts.credentials == nil {
+				continue
+			}
+			launchItem := work
+			if launch != nil {
+				launchItem = launch.item()
+			}
+			stepIndexValue := -1
+			if stepIndex != nil {
+				stepIndexValue = *stepIndex
+			}
+			_, err := s.attempts.BeginAttempt(ctx, AttemptRequest{
+				Item: authored, Launch: launchItem, Step: step, StepIndex: stepIndexValue,
+				FactoryAPIURL: s.factoryAPIURL, Workflows: s.workflows, HostedAdmission: true,
+				CreateItem: !itemExists, ItemPosition: nextPos,
+			})
+			if err != nil {
+				_, conflict := err.(*errConflict)
+				if conflict || err == errHostedFargateSuperseded {
+					_, removalNow, removalErr := s.tbl.get(ctx, s.ns, dynamoRowRemoval+authored.ID)
+					if removalErr != nil {
+						return removalErr
+					}
+					if removalNow {
+						continue
+					}
+					committed, checkErr := s.agentcoreDispatchCommitted(ctx, authored)
+					if checkErr != nil {
+						return checkErr
+					}
+					if committed {
+						if !itemExists {
+							nextPos++
+						}
+						continue
+					}
+				}
+				return err
+			}
+			if !itemExists {
+				nextPos++
+			}
+			continue
 		}
 		intent, err := s.newIntent(work, OutboxOperationDispatch, "", statePointer(record, recorded), launch)
 		if err != nil {
@@ -1314,6 +1457,26 @@ func (s *DynamoDurableState) Retry(ctx context.Context, id string) error {
 			return &errConflict{msg: fmt.Sprintf("item %q has no pending step in its default workflow", id)}
 		}
 	}
+	if s.dispatch == DispatchAgentcore {
+		launchItem := work
+		if launch != nil {
+			launchItem = launch.item()
+		}
+		stepIndexValue := -1
+		if stepIndex != nil {
+			stepIndexValue = *stepIndex
+		}
+		retryState := ItemState{State: StateBacklog}
+		if hasSteps {
+			retryState = nextState
+		}
+		_, err := s.attempts.BeginAttempt(ctx, AttemptRequest{
+			Item: item, Launch: launchItem, Step: step, StepIndex: stepIndexValue,
+			FactoryAPIURL: s.factoryAPIURL, Workflows: s.workflows, HostedAdmission: true,
+			Retry: true, RetryState: &retryState,
+		})
+		return err
+	}
 	durableAttemptCondition(&stateWrite, attrStr(snap.stateRows[id], "attemptId"))
 	intent, err := s.newIntent(work, OutboxOperationDispatch, "", statePointer(nextState, hasSteps), launch)
 	if err != nil {
@@ -1365,6 +1528,22 @@ func (s *DynamoDurableState) Abort(ctx context.Context, id string) error {
 	}
 	if active.AttemptID == "" {
 		return &errConflict{msg: fmt.Sprintf("item %q has no active hosted dispatch attempt to abort", id)}
+	}
+	if s.dispatch == DispatchAgentcore {
+		if !active.Async {
+			return &errConflict{msg: fmt.Sprintf("item %q's active dispatch is not an AgentCore attempt", id)}
+		}
+		live, err := s.liveDispatchIntents(ctx, id)
+		if err != nil {
+			return err
+		}
+		if len(live) > 1 {
+			return &errConflict{msg: fmt.Sprintf("item %q has %d active dispatch attempts; abort was refused before changing state", id, len(live))}
+		}
+		// AbortAttempt writes the attempt fence, abort marker and async control
+		// intent atomically. The AgentCore pipe dispatcher performs the remote
+		// stop; no ECS TaskARN is invented for a custom runtime session.
+		return s.attempts.AbortAttempt(ctx, id, active.AttemptID, "")
 	}
 	if active.TaskARN == "" {
 		return &errConflict{msg: fmt.Sprintf("item %q's supervisor has not registered its ECS task yet: retry the abort", id)}

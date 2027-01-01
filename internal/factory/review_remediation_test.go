@@ -541,7 +541,7 @@ func TestAgentcoreDeploymentContractAndLegacyIdentity(t *testing.T) {
 			if err := os.WriteFile(path, []byte(test.body), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := readAgentcoreDeployment(project, "strands"); err == nil || !strings.Contains(err.Error(), "scaffold contract version") || !strings.Contains(err.Error(), "runtime deploy") {
+			if _, err := readAgentcoreDeployment(project, "strands"); err == nil || !strings.Contains(err.Error(), "scaffold contract version") || !strings.Contains(err.Error(), "factory deploy") {
 				t.Fatalf("old scaffold was not refused with redeploy guidance: %v", err)
 			}
 		})

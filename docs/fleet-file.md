@@ -328,7 +328,7 @@ agent starts.
 This is how a machine that holds the fleet file points a harness at the fleet:
 A launch reads the section when it is there, so a Spinloop
 beside the file needs only the model, and the address travels with the file.
-The same section is what [`spinloop runtime deploy`](commands/runtime.md)
+The same section is what [`spinloop factory deploy`](commands/factory.md)
 reads when it deploys the custom Runtime V2 agent: the agent carries the
 gateway as its model endpoint, and the token is resolved through the runtime's
 secret reference rather than written into the project.

@@ -18,13 +18,17 @@ import (
 // local Docker daemon.
 const DispatchFargate = "fargate"
 
+// DispatchAgentcore is the custom Runtime V2 backend. Hosted admission uses
+// durable attempts and the AgentCore Pipe dispatcher rather than Fargate tasks.
+const DispatchAgentcore = "agentcore"
+
 // FactoryConfig is what an operator's factory.yaml carries: environment
 // variables added to every container launch, shell
 // scripts bracketing the harness, the dispatch the run chooses, and the
 // agentcore deploy's configuration — see the agent-dispatch spec's
 // "Configuring the factory with factory.yaml" and "The startup and
 // shutdown scripts" requirements, and the runtime-deploy spec for the
-// deploy fields. One file drives both `spinloop runtime deploy` and
+// deploy fields. One file drives both `spinloop factory deploy` and
 // `spinloop factory`: an explicit flag wins over the file's field,
 // field by field.
 type FactoryConfig struct {
@@ -59,7 +63,7 @@ type FactoryConfig struct {
 	Startup  string `yaml:"startup"`
 	Shutdown string `yaml:"shutdown"`
 	// DispatchAgentcoreProject is the AgentCore project directory the
-	// agentcore backend invokes — and the project `spinloop runtime
+	// agentcore backend invokes — and the project `spinloop factory
 	// deploy` deploys into — the way dispatch-image configures the docker
 	// backend. An explicit --dispatch-agentcore-project flag wins over it.
 	DispatchAgentcoreProject string `yaml:"dispatch-agentcore-project"`
@@ -92,7 +96,7 @@ type FactoryConfig struct {
 	// file exactly as it always did — the file state.
 	State *StateConfig `yaml:"state"`
 
-	// The agentcore deploy's configuration: what `spinloop runtime
+	// The agentcore deploy's configuration: what `spinloop factory
 	// deploy` puts on the deployed harness. The factory never reads
 	// these — the deployed harness carries its own configuration — but
 	// they live in the same file, so one factory.yaml drives the deploy
@@ -196,7 +200,7 @@ type WorkspaceConfig struct {
 	// defaults stand where the file names none.
 	Excludes []string `yaml:"excludes"`
 	// CreateIfNotExists is the deploy's permission to stand the bucket
-	// up: `spinloop runtime deploy` creates a missing bucket where the
+	// up: `spinloop factory deploy` creates a missing bucket where the
 	// file says true. It is the deploy's alone — the factory never
 	// creates anything, verifying at startup that it can read and
 	// write the items' snapshots instead — and the default is false:
@@ -211,10 +215,14 @@ type WorkspaceConfig struct {
 // store kind, and an s3 store with no bucket to stand in. Each refusal
 // names the field that fixes it.
 func (w *WorkspaceConfig) Validate() error {
+	return w.validate(false)
+}
+
+func (w *WorkspaceConfig) validate(allowMissingBucket bool) error {
 	switch w.Store {
 	case "", "local":
 	case "s3":
-		if w.Bucket == "" {
+		if w.Bucket == "" && !allowMissingBucket {
 			return fmt.Errorf("the workspace store is s3 but names no bucket: set workspace.bucket")
 		}
 	default:
@@ -398,11 +406,23 @@ func CheckWorkspaceDispatch(hc FactoryConfig, backend string) error {
 
 // LoadFactoryConfig reads flagPath where it is given, else factory.yaml
 // beside itemsPath — an empty itemsPath meaning factory.yaml in the
-// working directory, which is how `spinloop runtime deploy` reads it;
+// working directory, which is how `spinloop factory deploy` reads it;
 // where neither is present, it returns a zero FactoryConfig — every
 // launch proceeds exactly as it would with no factory.yaml at all. A
 // present file that does not parse is an error.
 func LoadFactoryConfig(flagPath, itemsPath string) (FactoryConfig, error) {
+	return loadFactoryConfig(flagPath, itemsPath, false)
+}
+
+// LoadFactoryConfigForHostedDeploy permits an omitted AgentCore workspace
+// bucket only so a recorded deployment can supply the destination fallback.
+// The hosting command performs complete validation after that fallback; all
+// other callers retain LoadFactoryConfig's strict contract.
+func LoadFactoryConfigForHostedDeploy(flagPath, itemsPath string) (FactoryConfig, error) {
+	return loadFactoryConfig(flagPath, itemsPath, true)
+}
+
+func loadFactoryConfig(flagPath, itemsPath string, allowAgentcoreDestinationFallback bool) (FactoryConfig, error) {
 	path := flagPath
 	if path == "" {
 		path = filepath.Join(filepath.Dir(itemsPath), "factory.yaml")
@@ -462,7 +482,8 @@ func LoadFactoryConfig(flagPath, itemsPath string) (FactoryConfig, error) {
 		return FactoryConfig{}, fmt.Errorf("%s: %v", path, err)
 	}
 	if cfg.Workspace != nil {
-		if err := cfg.Workspace.Validate(); err != nil {
+		allowMissingBucket := allowAgentcoreDestinationFallback && cfg.Dispatch == DispatchAgentcore
+		if err := cfg.Workspace.validate(allowMissingBucket); err != nil {
 			return FactoryConfig{}, fmt.Errorf("%s: workspace: %v", path, err)
 		}
 	}

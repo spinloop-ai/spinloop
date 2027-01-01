@@ -88,7 +88,7 @@ nav:
       - spinloop fleet: commands/fleet.md
       - spinloop gateway: commands/gateway.md
       - spinloop factory: commands/factory.md
-      - spinloop runtime: commands/runtime.md
+      - Custom AgentCore Runtime V2 (migration): commands/runtime.md
       - spinloop work: commands/work.md
       - spinloop workflow: commands/workflow.md
       - spinloop completion: commands/completion.md

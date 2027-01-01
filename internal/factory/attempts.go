@@ -33,6 +33,15 @@ const (
 	AttemptInvocationInvoking = "invoking"
 	AttemptInvocationAccepted = "accepted"
 
+	// InvocationCallState tracks the hosted dispatcher's local AWS call. It is
+	// deliberately separate from InvocationState, which describes acceptance.
+	// Empty remains the legacy ambiguous representation.
+	AttemptInvocationCallNotAttempted = "not-attempted"
+	AttemptInvocationCallAttempted    = "attempted"
+	AttemptInvocationCallReturned     = "returned"
+	AttemptInvocationCallAccepted     = "accepted"
+	AttemptInvocationCallFailed       = "failed"
+
 	// ExecutionState is independent of InvocationState. AgentCore acceptance
 	// does not prove that a runtime process will execute the background task;
 	// only the runtime's atomic execution claim authorizes workspace/agent work.
@@ -188,6 +197,16 @@ type AttemptRecord struct {
 	// Recovery fails unconfirmed invocations instead of starting a duplicate;
 	// accepted attempts are reattached to their durable completion watch.
 	InvocationState string `json:"invocationState,omitempty"`
+	// InvocationCallState and its timestamps are written only by the hosted
+	// dispatcher. They let abort and expiry recovery distinguish a live AWS
+	// call from a claim which never reached InvokeAgentRuntime.
+	InvocationCallState      string `json:"invocationCallState,omitempty"`
+	InvocationCallStartedAt  string `json:"invocationCallStartedAt,omitempty"`
+	InvocationCallExpiresAt  string `json:"invocationCallExpiresAt,omitempty"`
+	InvocationCallReturnedAt string `json:"invocationCallReturnedAt,omitempty"`
+	// InvocationCallOutcome records only accepted/failed, never an AWS error
+	// string which could contain credential material.
+	InvocationCallOutcome string `json:"invocationCallOutcome,omitempty"`
 	// ExecutionState is the runtime's independent, atomic execution claim.
 	// Empty values in older records mean AttemptExecutionUnclaimed.
 	ExecutionState string `json:"executionState,omitempty"`
@@ -249,6 +268,22 @@ type AttemptRequest struct {
 	LogLocation   string
 	FactoryAPIURL string
 	Workflows     map[string][]WorkflowStep
+
+	// CreateItem is used by hosted admission when the authored backlog row and
+	// the complete asynchronous attempt must commit atomically. ItemPosition is
+	// the authored row's durable position. ClearRemoval permits the same
+	// conditional tombstone replacement as an explicit hosted Add.
+	CreateItem   bool
+	ItemPosition int
+	ClearRemoval bool
+	// Retry admits a failed item through the same attempt transaction. RetryState
+	// is the backlog/workflow state which replaces the failed state in that
+	// transaction; ordinary foreground callers leave both fields unset.
+	Retry      bool
+	RetryState *ItemState
+	// HostedAdmission preserves the effective launch model for hosted API and
+	// workflow admission without changing the foreground BeginAttempt contract.
+	HostedAdmission bool
 }
 
 // sameAttemptAdmission reports whether a durable attempt is the same logical
@@ -256,6 +291,12 @@ type AttemptRequest struct {
 // effective launch and workflow step must also match so a reused session cannot
 // substitute different work.
 func sameAttemptAdmission(record AttemptRecord, req AttemptRequest, launch Item, step string, stepIndex int) bool {
+	// Attempts written before FactoryAPIURL was persisted have no stored
+	// endpoint to compare. Once an endpoint is durable, both values must name
+	// the same canonical endpoint; a missing request endpoint is not a match.
+	if record.FactoryAPIURL != "" && !sameAgentcoreFactoryURL(record.FactoryAPIURL, req.FactoryAPIURL) {
+		return false
+	}
 	if record.Dispatch.Operation != OutboxOperationDispatch || record.ItemID != req.Item.ID || record.Step != step {
 		return false
 	}
@@ -266,10 +307,10 @@ func sameAttemptAdmission(record AttemptRecord, req AttemptRequest, launch Item,
 	} else if record.StepIndex == nil || *record.StepIndex != stepIndex {
 		return false
 	}
-	if !sameDispatchLaunch(record.Dispatch.Item, dispatchItemFromItem(req.Item)) {
+	if !sameDispatchLaunchExact(record.Dispatch.Item, dispatchItemFromItem(req.Item)) {
 		return false
 	}
-	return record.Dispatch.Launch != nil && sameDispatchLaunch(*record.Dispatch.Launch, dispatchItemFromItem(launch))
+	return record.Dispatch.Launch != nil && sameDispatchLaunchExact(*record.Dispatch.Launch, dispatchItemFromItem(launch))
 }
 
 // AttemptStore is the factory-side boundary between a launcher and durable
@@ -309,6 +350,16 @@ func validateAttemptLifecycleRecord(record AttemptRecord) error {
 	}
 	if record.InvocationState != "" && !validAttemptInvocationState(record.InvocationState) {
 		return &errConflict{msg: fmt.Sprintf("attempt %s has unknown invocation state %q", record.AttemptID, record.InvocationState)}
+	}
+	switch record.InvocationCallState {
+	case "", AttemptInvocationCallNotAttempted, AttemptInvocationCallAttempted, AttemptInvocationCallReturned:
+	default:
+		return &errConflict{msg: fmt.Sprintf("attempt %s has unknown invocation call state %q", record.AttemptID, record.InvocationCallState)}
+	}
+	switch record.InvocationCallOutcome {
+	case "", AttemptInvocationCallAccepted, AttemptInvocationCallFailed:
+	default:
+		return &errConflict{msg: fmt.Sprintf("attempt %s has unknown invocation call outcome %q", record.AttemptID, record.InvocationCallOutcome)}
 	}
 	execution := normalizedAttemptExecutionState(record)
 	if execution != AttemptExecutionUnclaimed && execution != AttemptExecutionRunning {
@@ -397,6 +448,15 @@ type AttemptInvocationStore interface {
 	MarkAttemptAccepted(context.Context, string, string) error
 }
 
+// AttemptInvocationCallStore is the hosted dispatcher's optional durable call
+// lease. Foreground launchers do not require it and retain their watch behavior.
+type AttemptInvocationCallStore interface {
+	BeginAttemptInvocationCall(context.Context, string, string) (AttemptRecord, bool, error)
+	MarkAttemptInvocationAttempted(context.Context, string, string) (AttemptRecord, bool, error)
+	ReturnAttemptInvocationCall(context.Context, string, string, string) (AttemptRecord, error)
+	RenewAttemptInvocationCall(context.Context, string, string) error
+}
+
 // AttemptStartResult is the durable decision returned to a runtime delivery.
 // Started is true only for the execution-claim winner. A false result carries
 // the latest record so the API can acknowledge a duplicate without side effects.
@@ -440,6 +500,13 @@ type AttemptStopRecoveryStore interface {
 // what allows the abort marker and admission fence to be released afterwards.
 type AttemptStopConfirmationStore interface {
 	ConfirmAttemptStop(context.Context, string, string, string) (AttemptRecord, error)
+}
+
+// AttemptRemoteStopSkipStore closes a pending stop when the hosted dispatcher
+// proves that its invocation was never attempted. It is not a substitute for
+// ConfirmAttemptStop after an ambiguous or attempted remote call.
+type AttemptRemoteStopSkipStore interface {
+	SkipAttemptRemoteStop(context.Context, string, string, string) error
 }
 
 // errUnauthorized is an attempt-scoped authentication refusal.
@@ -654,6 +721,10 @@ func normalizedAttemptExecutionState(record AttemptRecord) string {
 // was attempted; every other state needs remote-stop recovery.
 func attemptInvocationAmbiguous(record AttemptRecord) bool {
 	execution := normalizedAttemptExecutionState(record)
+	if record.InvocationCallState == AttemptInvocationCallNotAttempted &&
+		normalizedAttemptInvocationState(record) == AttemptInvocationInvoking && execution == AttemptExecutionUnclaimed {
+		return false
+	}
 	return normalizedAttemptInvocationState(record) != AttemptInvocationClaimed ||
 		execution != AttemptExecutionUnclaimed
 }
@@ -701,6 +772,35 @@ func attemptLeaseExpired(record AttemptRecord, now time.Time) bool {
 	}
 	expiry, err := time.Parse(time.RFC3339Nano, record.ClaimExpiresAt)
 	return err != nil || !now.Before(expiry)
+}
+
+// attemptInvocationCallExpired applies only to an AWS call which has been
+// attempted. The dispatcher renews this separate lease while the call is in
+// flight; a crashed caller therefore becomes recoverable without treating a
+// live paused call as returned merely because the runtime claim expired.
+func attemptInvocationCallExpired(record AttemptRecord, now time.Time) bool {
+	if record.InvocationCallState != AttemptInvocationCallAttempted {
+		return false
+	}
+	if record.InvocationCallExpiresAt == "" {
+		return attemptLeaseExpired(record, now)
+	}
+	expiry, err := time.Parse(time.RFC3339Nano, record.InvocationCallExpiresAt)
+	return err != nil || !now.Before(expiry)
+}
+
+// attemptInvocationMayHaveReachedRuntime is conservative for legacy rows and
+// explicit for hosted rows. A not-attempted hosted claim has no remote session
+// to stop; attempted and returned calls may have one.
+func attemptInvocationMayHaveReachedRuntime(record AttemptRecord) bool {
+	switch record.InvocationCallState {
+	case AttemptInvocationCallNotAttempted:
+		return false
+	case AttemptInvocationCallAttempted, AttemptInvocationCallReturned:
+		return true
+	default:
+		return attemptInvocationAmbiguous(record)
+	}
 }
 
 func validAttemptInvocationState(state string) bool {

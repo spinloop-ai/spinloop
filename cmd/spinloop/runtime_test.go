@@ -590,7 +590,7 @@ func TestRuntimeInit_CreatesCustomConfiguration(t *testing.T) {
 	isolateConfig(t)
 	calls := stubRuntimeSeams(t)
 	t.Chdir(t.TempDir())
-	out, err := rootExec(t, "runtime", "init", "myproject")
+	out, err := rootExec(t, "factory", "init", "myproject")
 	if err != nil {
 		t.Fatalf("runtime init: %v", err)
 	}
@@ -602,7 +602,7 @@ func TestRuntimeInit_CreatesCustomConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	for _, want := range []string{"dispatch: agentcore", "dispatch-agentcore-project: ./myproject", "dispatch-agentcore-runtime:", "model:", "workspace:", "store: s3"} {
+	for _, want := range []string{"dispatch: agentcore", "dispatch-agentcore-project: ./myproject", "dispatch-agentcore-runtime:", "model:", "workspace:", "store: s3", "logs-bucket: my-factory-logs", "logs-prefix: logs"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("factory.yaml missing %q:\n%s", want, text)
 		}
@@ -616,10 +616,10 @@ func TestRuntimeInit_CreatesCustomConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hc.Dispatch != "agentcore" || hc.Workspace.StoreName() != "s3" || hc.DispatchAgentcoreProject != "./myproject" {
-		t.Errorf("custom scaffold did not parse: %+v", hc)
+	if hc.Dispatch != "agentcore" || hc.Workspace.StoreName() != "s3" || hc.DispatchAgentcoreProject != "./myproject" || hc.State.LogsBucket != "my-factory-logs" || hc.State.LogPrefix() != "logs" {
+		t.Errorf("custom scaffold did not parse with hosted log destinations: %+v", hc)
 	}
-	for _, want := range []string{"Created empty AgentCore project \"myproject\"", "spinloop runtime deploy", "spinloop runtime status"} {
+	for _, want := range []string{"Created empty AgentCore project \"myproject\"", "spinloop factory deploy", "spinloop factory status"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("init output missing %q:\n%s", want, out)
 		}
@@ -637,7 +637,7 @@ func TestRuntimeInit_RefusesExistingConfiguration(t *testing.T) {
 	calls := stubRuntimeSeams(t)
 	t.Chdir(t.TempDir())
 	mustWrite(t, "factory.yaml", "harness: opencode\n")
-	if _, err := rootExec(t, "runtime", "init", "myproject"); err == nil || !strings.Contains(err.Error(), "--overwrite") {
+	if _, err := rootExec(t, "factory", "init", "myproject"); err == nil || !strings.Contains(err.Error(), "--overwrite") {
 		t.Fatalf("existing config refusal = %v", err)
 	}
 	data, err := os.ReadFile("factory.yaml")
@@ -654,7 +654,7 @@ func TestRuntimeInit_RefusesExistingProject(t *testing.T) {
 	calls := stubRuntimeSeams(t)
 	t.Chdir(t.TempDir())
 	writeInitProject(t, "myproject", `{"name":"myproject","runtimes":[]}`)
-	if _, err := rootExec(t, "runtime", "init", "myproject"); err == nil || !strings.Contains(err.Error(), "--overwrite") {
+	if _, err := rootExec(t, "factory", "init", "myproject"); err == nil || !strings.Contains(err.Error(), "--overwrite") {
 		t.Fatalf("existing project refusal = %v", err)
 	}
 	if len(*calls) != 0 {
@@ -670,7 +670,7 @@ func TestRuntimeInit_RefusesOverwriteOfNonProjectDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join("myproject", "keep.txt"), "keep\n")
-	if _, err := rootExec(t, "runtime", "init", "myproject", "--overwrite"); err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
+	if _, err := rootExec(t, "factory", "init", "myproject", "--overwrite"); err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
 		t.Fatalf("non-project overwrite error = %v", err)
 	}
 	if data, err := os.ReadFile(filepath.Join("myproject", "keep.txt")); err != nil || string(data) != "keep\n" {
@@ -688,7 +688,7 @@ func TestRuntimeInit_CreationWithoutMarkerRollsBack(t *testing.T) {
 		return os.MkdirAll("myproject", 0o755)
 	}
 	t.Chdir(t.TempDir())
-	if _, err := rootExec(t, "runtime", "init", "myproject"); err == nil || !strings.Contains(err.Error(), "validating created AgentCore project") {
+	if _, err := rootExec(t, "factory", "init", "myproject"); err == nil || !strings.Contains(err.Error(), "validating created AgentCore project") {
 		t.Fatalf("missing marker error = %v", err)
 	}
 	for _, name := range []string{factoryConfigName, workflowsConfigName, "myproject"} {
@@ -705,7 +705,7 @@ func TestRuntimeInit_OverwriteReplacesProjectAndConfiguration(t *testing.T) {
 	writeInitProject(t, "myproject", `{"name":"old","runtimes":[]}`)
 	mustWrite(t, "factory.yaml", "old factory\n")
 	mustWrite(t, "workflows.yaml", "old workflows\n")
-	if _, err := rootExec(t, "runtime", "init", "myproject", "--overwrite"); err != nil {
+	if _, err := rootExec(t, "factory", "init", "myproject", "--overwrite"); err != nil {
 		t.Fatalf("runtime init --overwrite: %v", err)
 	}
 	factoryData, err := os.ReadFile("factory.yaml")
@@ -731,7 +731,7 @@ func TestRuntimeInit_OverwriteReplacesProjectAndConfiguration(t *testing.T) {
 
 func TestRuntimeInit_Help(t *testing.T) {
 	isolateConfig(t)
-	out, err := rootExec(t, "runtime", "init", "--help")
+	out, err := rootExec(t, "factory", "init", "--help")
 	if err != nil {
 		t.Fatalf("runtime init --help: %v", err)
 	}
@@ -749,7 +749,7 @@ func TestRuntimeInit_RejectsForceFlag(t *testing.T) {
 	isolateConfig(t)
 	calls := stubRuntimeSeams(t)
 	t.Chdir(t.TempDir())
-	if _, err := rootExec(t, "runtime", "init", "myproject", "--force"); err == nil || !strings.Contains(err.Error(), "unknown flag") {
+	if _, err := rootExec(t, "factory", "init", "myproject", "--force"); err == nil || !strings.Contains(err.Error(), "unknown flag") {
 		t.Fatalf("old force flag error = %v", err)
 	}
 	if len(*calls) != 0 {
@@ -761,7 +761,7 @@ func TestRuntimeInit_RejectsInvalidProjectName(t *testing.T) {
 	isolateConfig(t)
 	calls := stubRuntimeSeams(t)
 	t.Chdir(t.TempDir())
-	if _, err := rootExec(t, "runtime", "init", "bad-name"); err == nil || !strings.Contains(err.Error(), "invalid AgentCore project name") {
+	if _, err := rootExec(t, "factory", "init", "bad-name"); err == nil || !strings.Contains(err.Error(), "invalid AgentCore project name") {
 		t.Fatalf("invalid project name error = %v", err)
 	}
 	if len(*calls) != 0 {
@@ -774,7 +774,7 @@ func TestRuntimeInit_CreationFailureLeavesNoConfiguration(t *testing.T) {
 	stubRuntimeSeams(t)
 	runRuntimeStep = func(string, []string, []byte, []string) error { return errors.New("create failed") }
 	t.Chdir(t.TempDir())
-	if _, err := rootExec(t, "runtime", "init", "myproject"); err == nil || !strings.Contains(err.Error(), "creating AgentCore project") {
+	if _, err := rootExec(t, "factory", "init", "myproject"); err == nil || !strings.Contains(err.Error(), "creating AgentCore project") {
 		t.Fatalf("creation failure error = %v", err)
 	}
 	for _, name := range []string{factoryConfigName, workflowsConfigName, "myproject"} {
@@ -787,28 +787,28 @@ func TestRuntimeInit_CreationFailureLeavesNoConfiguration(t *testing.T) {
 func TestRuntimeDeploy_MissingProjectSuggestsInit(t *testing.T) {
 	isolateConfig(t)
 	t.Chdir(t.TempDir())
-	if _, err := rootExec(t, "runtime", "deploy", "--project", "missingproject"); err == nil || !strings.Contains(err.Error(), "spinloop runtime init missingproject") {
+	if err := runRuntimeDeploy(runtimeDeployFlags{project: "missingproject"}); err == nil || !strings.Contains(err.Error(), "spinloop factory init missingproject") {
 		t.Fatalf("missing project hint = %v", err)
 	}
 	if err := os.MkdirAll("incomplete", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rootExec(t, "runtime", "deploy", "--project", "incomplete"); err == nil || !strings.Contains(err.Error(), "spinloop runtime init incomplete") {
+	if err := runRuntimeDeploy(runtimeDeployFlags{project: "incomplete"}); err == nil || !strings.Contains(err.Error(), "spinloop factory init incomplete") {
 		t.Fatalf("missing project marker hint = %v", err)
 	}
-	if _, err := rootExec(t, "runtime", "deploy"); err == nil || !strings.Contains(err.Error(), "--project is required") {
+	if err := runRuntimeDeploy(runtimeDeployFlags{}); err == nil || !strings.Contains(err.Error(), "--project is required") {
 		t.Fatalf("missing project flag error = %v", err)
 	}
 }
 
-func TestRuntimeGroupDoesNotDeploy(t *testing.T) {
+func TestRuntimeCommandIsRemoved(t *testing.T) {
 	isolateConfig(t)
 	calls := stubRuntimeSeams(t)
-	out, err := rootExec(t, "runtime")
-	if err != nil || !strings.Contains(out, "Available Commands") {
-		t.Fatalf("bare runtime help = %q, %v", out, err)
+	_, err := rootExec(t, "runtime")
+	if err == nil || !strings.Contains(err.Error(), `unknown command "runtime"`) {
+		t.Fatalf("removed runtime command error = %v", err)
 	}
 	if len(*calls) != 0 {
-		t.Errorf("bare runtime deployed something: %v", *calls)
+		t.Errorf("removed runtime command invoked deployment: %v", *calls)
 	}
 }

@@ -27,12 +27,29 @@ func TestRuntimeHarnessRef(t *testing.T) {
 	}
 }
 
-func TestRuntimeDeployHasRefFlag(t *testing.T) {
-	flag := runtimeDeployCmd().Flags().Lookup("ref")
+func TestFactoryDeployHasRefFlag(t *testing.T) {
+	flag := factoryDeployCmd().Flags().Lookup("ref")
 	if flag == nil {
-		t.Fatal("runtime deploy does not expose --ref")
+		t.Fatal("factory deploy does not expose --ref")
 	}
 	if flag.Usage == "" {
 		t.Fatal("--ref help does not explain the default")
+	}
+}
+
+func TestFactoryRuntimeDeployForwardsRef(t *testing.T) {
+	flags, err := factoryRuntimeDeployFlagsForHosting(
+		factoryDeployOptions{Ref: "feature/harness"},
+		factoryHostingInput{ConfigPath: "factory.yaml"},
+		"https://gateway.example/v1",
+		"FLEET_GATEWAY_TOKEN",
+		"token",
+		"https://factory.example",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flags.ref != "feature/harness" {
+		t.Fatalf("runtime harness ref = %q, want feature/harness", flags.ref)
 	}
 }

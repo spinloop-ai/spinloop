@@ -84,6 +84,20 @@ func TestEnsureFactorySecretsCreatesAndRotatesNamespacedValues(t *testing.T) {
 	}
 }
 
+func TestEnsureFactorySecretsCanSkipUnusedSupervisorEnvironment(t *testing.T) {
+	client := &fakeFactorySecretsClient{values: map[string]string{}}
+	arns, err := ensureFactorySecrets(WithoutFactorySupervisorEnvironment(context.Background()), client, "agentcore", "api-secret", map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if arns.APIToken == "" || arns.RuntimeEnvironment != "" || !arns.APITokenCreated || arns.RuntimeEnvironmentCreated {
+		t.Fatalf("unexpected secret references: %+v", arns)
+	}
+	if _, found := client.values[factorySecretName("agentcore", "supervisor-environment")]; found {
+		t.Fatal("AgentCore provisioning created an unused supervisor secret")
+	}
+}
+
 func TestEnsureFactorySecretsRollsBackPartialCreation(t *testing.T) {
 	runtimeName := factorySecretName("nightly", "supervisor-environment")
 	client := &fakeFactorySecretsClient{

@@ -52,7 +52,7 @@ clean end, or the reason the attempt stored nothing.
 workspace:
   store: s3          # or: local (the default)
   bucket: my-workspaces
-  create-if-not-exists: true # optional; default false — 'runtime deploy' creates the bucket
+  create-if-not-exists: true # optional; default false — 'factory deploy' creates the bucket
   prefix: workspaces       # optional
   excludes:                # optional; replaces the defaults
     - node_modules         # defaults: node_modules, .venv
@@ -92,7 +92,7 @@ own job:
 
 | Identity | Touches it | Needs |
 | --- | --- | --- |
-| `spinloop runtime deploy` | checks the bucket and workspace access; a known missing bucket is created only where `create-if-not-exists: true`; a `HeadBucket` 403 is unverifiable and requires object-level validation before runtime or secret resources | the bucket/workspace checks, plus `s3:CreateBucket` to honour the option |
+| `spinloop factory deploy` | checks the bucket and workspace access; a known missing bucket is created only where `create-if-not-exists: true`; a `HeadBucket` 403 is unverifiable and requires object-level validation before runtime or secret resources | the bucket/workspace checks, plus `s3:CreateBucket` to honour the option |
 | `spinloop factory` | reads and writes item snapshots and mirrors durable logs | `s3:GetObject` and `s3:PutObject` on the relevant prefixes |
 | the custom AgentCore runtime execution role | reads the current snapshot pointer and writes only attempt-specific staging and transcript, result and log objects; calls the factory start, heartbeat and completion APIs | prefix-scoped S3 read, staging/log `PutObject` and `ListBucket` access and factory API access — no canonical snapshot write or direct DynamoDB state-table permission |
 
@@ -206,7 +206,7 @@ good snapshot:
 | --- | --- |
 | factory cannot read the items' prefix | the run refuses at startup — `s3:GetObject`, named with its resources |
 | factory cannot write the items' prefix | the run refuses at startup — `s3:PutObject`, named likewise |
-| the bucket is missing when the factory starts | the run refuses, pointing at `runtime deploy` and `create-if-not-exists` |
+| the bucket is missing when the factory starts | the run refuses, pointing at `factory deploy` and `create-if-not-exists` |
 | mirror-in cannot read the store | the attempt fails *before the agent runs* — `workspace mirror-in failed` |
 | sync-back cannot write the store | the work is not durable, so the step did not succeed — `workspace sync-back failed` |
 | the attempt fails, aborts or is stopped | the canonical store keeps the last good snapshot and the retry mirrors clean; `agentcore` may leave an unreachable staging object |
@@ -225,6 +225,6 @@ exchange for never silently losing an item's output.
   per-backend startup semantics
 - [Working a backlog](work-items.md) — items as self-contained jobs
 - [Workflows](workflows.md) — the store as the handoff between steps
-- [`spinloop runtime`](../commands/runtime.md) — the custom Runtime V2
-  scaffold and deployment, which carry the store from the first draft of your
-  factory.yaml
+- [`spinloop factory`](../commands/factory.md) — the custom Runtime V2
+  scaffold, bootstrap and deployment, which carry the store from the first
+  draft of your factory.yaml

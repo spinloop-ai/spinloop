@@ -363,9 +363,9 @@ The foreground factory creates nothing. The table — partition key `ns`, sort k
 run's identity, are the operator's to stand up; a startup that cannot
 reach either fails naming it and the fix. The custom runtime's execution role
 receives only the S3, factory API and gateway access it needs, not direct
-DynamoDB state-table access. `spinloop factory deploy` is the exception: it
-provisions the hosted stack's shared resources before the stateless API and
-Fargate supervisors start. An interrupted local item's recovery works the same
+DynamoDB state-table access. `spinloop factory bootstrap` and `factory deploy`
+are the exceptions: bootstrap provisions the hosted stack's shared resources,
+and deploy starts the selected Fargate supervisors or AgentCore dispatcher. An interrupted local item's recovery works the same
 either way, and names the session its agent may still be working where the
 record carries one: the contract is that nothing is lost and the work resumes
 at its durable boundaries — the workflow steps — not that a dead process's
@@ -379,16 +379,52 @@ s3://...` where a bucket stands. Everything else — the work list API,
 `spinloop work`, retries, aborts, workflows — is unchanged: where the
 work stands is the run's own affair.
 
-## Hosted factory on AWS
+## Hosted factory and custom runtime lifecycle on AWS
 
-`spinloop factory deploy`, `spinloop factory status` and `spinloop factory
-destroy` manage the hosted form without changing the foreground command.
-Hosted deployment remains restricted to `dispatch: fargate`; `agentcore` is a
-foreground custom-runtime backend, not a hosted dispatch option. The hosted
-configuration is deliberately explicit:
+The foreground `spinloop factory` work loop is unchanged. Its lifecycle
+subcommands own the hosted form and the custom AgentCore Runtime V2:
+
+```sh
+spinloop factory init myproject       # create the named project and configuration
+spinloop factory bootstrap            # provision infrastructure and print the API URL
+spinloop factory deploy               # deploy the selected runtime and dispatcher
+spinloop factory status               # hosted + custom runtime diagnostics
+spinloop factory destroy              # remove hosted compute, retain durable state
+```
+
+`factory init <project-name>` creates an empty AgentCore project through the
+AgentCore CLI and writes `factory.yaml` and `workflows.yaml`. Existing projects
+and configuration files are refused unless `--overwrite` is supplied; overwrite
+replaces only the local scaffold and never deletes deployed AWS resources. The
+old `--force` flag is not accepted. If `factory deploy` names a missing or
+incomplete project, it suggests `spinloop factory init <project-name>` rather
+than creating the project itself.
+
+`factory bootstrap` provisions the hosted API, DynamoDB table/outbox/stream,
+S3 logs, networking and the dispatcher selected by `dispatch`. It prints the
+public Function URL and does **not** require `agentcore/spinloop-runtime.json`,
+a deployed custom runtime, or a `work.yaml`; an empty backlog is staged when the
+items file is absent. It never invokes the custom runtime or completes work.
+Use `--dry-run` to review the plan without AWS changes, or `--yes` to skip the
+confirmation prompt.
+
+For `dispatch: agentcore`, `factory deploy` requires that bootstrap phase. It
+reads the bootstrapped Function URL first, runs the existing custom Runtime V2
+build/deploy flow with that URL as the factory API, then stages the sanitized
+`agentcore/spinloop-runtime.json` and configures the dispatcher with non-secret
+runtime identity, region, target, qualifier, factory API URL and secret
+reference. Runtime deployment failure leaves the bootstrapped infrastructure
+and last good metadata available for diagnosis and retry. Fargate retains its
+existing supervisor deployment path. `factory status` combines hosted
+diagnostics with the custom runtime's live and local facts; if live runtime
+status is unavailable, the reason is noted and local facts are still printed.
+No command prints bearer tokens or secret values.
+
+The hosted configuration is deliberately explicit and accepts `dispatch:
+fargate` or `dispatch: agentcore`:
 
 ```yaml
-dispatch: fargate
+dispatch: agentcore # or fargate
 state:
   store: dynamodb
   table: spinloop-factory
@@ -404,13 +440,16 @@ the API binary, items, workflows and sanitized configuration without secret
 values. `state.logs-bucket` is required so retained logs keep a stable name.
 A real deploy also needs a remotely reachable `--gateway` and its token (through
 `--gateway-token` or `--token-env`); loopback gateways are refused because a
-Fargate task cannot use the factory host's loopback. The CDK account must already
-be bootstrapped. Use `--supervisor-image` to select an existing supervisor image,
-or let deploy stage the linux/arm64 image from this binary.
+hosted dispatcher cannot use the factory host's loopback. The CDK account must
+already be bootstrapped. For Fargate, use `--supervisor-image` to select an
+existing supervisor image, or let deploy stage the linux/arm64 image from this
+binary. AgentCore does not require a supervisor image, Docker, or Fargate VPC
+outputs.
 
-The stack provides a stateless API Lambda, DynamoDB table and outbox, S3 logs,
-an encrypted EventBridge Pipe DLQ and one-shot ECS Fargate supervisors in
-private subnets. Compatible retained tables and log buckets are imported after
+The stack provides a stateless API Lambda, an internal IAM-invoked attempt
+recovery Lambda, DynamoDB table and outbox, S3 logs, an encrypted EventBridge
+Pipe DLQ, and either one-shot ECS Fargate supervisors in private subnets or an
+AgentCore dispatcher Lambda, according to `dispatch`. Compatible retained tables and log buckets are imported after
 live shape/access checks; incompatible resources are refused rather than
 replaced. A fresh deploy that finds pre-existing state resources must pass
 `--adopt-existing` explicitly; fresh adoption also requires table encryption
@@ -419,11 +458,12 @@ public-access blocks and an SSL-deny policy. Customer-managed KMS keys on the
 log bucket are refused; a DynamoDB table using a customer-managed KMS key
 instead requires the operator to grant the hosted roles access to that key.
 Redeploying the same stack is checked against its live outputs. The API token
-and supervisor environment live in
-namespace-scoped Secrets Manager objects, and CDK receives only their ARNs.
+and, for Fargate only, the supervisor environment live in namespace-scoped
+Secrets Manager objects, and CDK receives only their ARNs. AgentCore bootstrap
+does not create an unused supervisor environment secret.
 Failures before CDK deploy is attempted roll back only newly created secrets;
 once CDK deploy is attempted, secrets are retained for diagnosis and retry.
-The harness child does not inherit AWS task-role credential or ECS metadata
+For Fargate, the harness child does not inherit AWS task-role credential or ECS metadata
 variables, factory secret ARN variables or supervisor entrypoint variables;
 EC2 metadata credential lookup is disabled, and the harness uses the rendered
 gateway provider configuration. A fresh deploy, including `--dry-run`, requires
@@ -438,25 +478,42 @@ committed, not that an agent has finished. A removal also commits its durable
 removal fence, so a late dispatch cannot start a harness for the removed item.
 
 DynamoDB Streams is the fast dispatch path. The pipe passes only the attempt ID;
-the supervisor reads the full outbox row from DynamoDB, avoiding ECS's container
-override size limit. Each supervisor mirrors the S3 workspace in, runs the
-harness, and syncs it back only after a clean attempt. Hosted workflow attempts
-write distinct `<item>/<step>/<attempt>.log` objects and a legacy latest-step
-view; the log endpoint assembles canonical and attempt output in step and
-attempt order, including output from a step that is pending again after an
-abort or retry. SIGTERM leaves the running record, session and workflow progress
-for the existing interrupted-item recovery instead of recording a normal
-failure. An abort completes only after ECS reports the target `STOPPED`; a
-`StopTask` response alone is not proof of termination. The outbox remains the
-durable record because stream retention is limited; [GitHub #362](https://github.com/spinloop-ai/spinloop/issues/362)
-tracks reconciliation of missing or stale dispatches. Destroy stops the
-dispatch pipe and waits for it to stop before draining active supervisors,
-removes hosted compute and deploy-time secrets, and retains the
-DynamoDB table, S3 log bucket and workspace snapshots by default. Cleanup is
-retryable when the stack is already absent or secret deletion previously failed;
-it does not skip an empty namespace. See the
-[maintainer architecture note](../maintainer/factory-cloud-architecture.md)
-for the component and recovery diagram.
+the selected dispatcher reads the full outbox row from DynamoDB. For Fargate,
+each supervisor mirrors the S3 workspace in, runs the harness, and syncs it back
+only after a clean attempt, avoiding ECS's container override size limit. For
+AgentCore, the dispatcher conditionally claims the invocation before calling
+`InvokeAgentRuntime`, using the recorded runtime identity and secret references;
+the API remains the only runtime state-transition boundary. Invoke and stop
+permissions cover both the base runtime and its exact qualified runtime-endpoint
+resource. On lease expiry, and when a terminal duplicate is missing its
+workflow child, the dispatcher calls the internal recovery Lambda with only
+attempt, claim and revision identity; that factory-side function reads the final
+S3 transcript, commits recovery or hosted workflow admission, and checks the
+result against fresh durable state before acknowledgement. The dispatcher itself
+has no S3 or Secrets Manager access. Its bounded Lambda timeout allows
+invocation-call renewal and the durable returned marker. Hosted workflow
+attempts write distinct `<item>/<step>/<attempt>.log` objects and a legacy
+latest-step view; the log endpoint assembles canonical and attempt output in
+step and attempt order, including output from a step that is pending again after
+an abort or retry. SIGTERM leaves the running record, session and workflow
+progress for the existing interrupted-item recovery instead of recording a
+normal failure. For Fargate, an abort completes only after ECS reports the target
+`STOPPED`; a `StopTask` response alone is not proof of termination. The outbox
+remains the durable record because stream retention is limited;
+[GitHub #362](https://github.com/spinloop-ai/spinloop/issues/362) tracks
+reconciliation of missing or stale dispatches. Destroy validates the live
+backend before stopping the dispatch pipe, then drains every identified Fargate
+or AgentCore backend. AgentCore draining writes a namespace fence that refuses
+new hosted admissions and abort requests, re-reads each abort, drains residual
+abort controls, and requires clean final attempt/control scans. A successful
+AgentCore deploy clears the fence; bootstrap and failed deploys leave it in
+place. Destroy removes hosted compute and deploy-time secrets only after that
+quiescence, and retains
+the DynamoDB table, S3 log bucket and workspace snapshots by default. The shared
+custom runtime is not deleted. Cleanup is retryable when the stack is already
+absent or secret deletion previously failed; it does not skip an empty namespace. See the [maintainer architecture
+note](../maintainer/factory-cloud-architecture.md) for the component and recovery
+diagram.
 
 ## The work list API
 
@@ -508,8 +565,8 @@ started or finished. Hosted removal changes DynamoDB and S3 durable state and
 does not delete machine-local files. The foreground listener keeps its existing
 `201`/`200` responses and `DELETE` behaviour. The start, heartbeat and completion
 routes are the factory-API boundary for `agentcore` dispatch, not item-abort
-routes; they do not make hosted `agentcore` dispatch available, which remains
-Fargate-only.
+routes. Hosted dispatch is selected explicitly by `dispatch: fargate` or
+`dispatch: agentcore`; these routes do not independently enable a backend.
 
 A transient completion API failure leaves the durable attempt available for the
 runtime or factory to retry. The runtime retries the same body and idempotency
@@ -664,7 +721,7 @@ whole run — not per node, not per item:
   and an S3 workspace store.
 - **`agentcore`** — a spinloop-deployed Node.js 22 TypeScript Strands agent on
   AgentCore Runtime V2, with custom agent-loop and tool code. It uses the
-  runtime ARN, region and deployment target recorded by `spinloop runtime
+  runtime ARN, region and deployment target recorded by `spinloop factory
   deploy`, not a managed harness ARN. For both `InvokeAgentRuntime` and
   `StopRuntimeSession`, the recorded default target maps to AgentCore's
   `DEFAULT` qualifier; a non-default recorded target is passed as the qualifier
@@ -679,7 +736,7 @@ whole run — not per node, not per item:
   compatibility path is retained. The project must already have a recorded
   custom runtime deployment: that record is checked before any item is admitted,
   and a missing deployment stops the command, naming the project and the
-  `runtime deploy` fix.
+  `factory deploy` fix.
 
   Admission is durable and asynchronous. Before `InvokeAgentRuntime`, the
   factory commits a unique attempt ID, its claim or lease and the dispatch
@@ -804,7 +861,7 @@ The store itself is one of two kinds:
   `HeadBucket` 403 is not proof of absence and passes only when the object-level
   probe succeeds; runtime deployment instead treats 403 as unverifiable and
   requires object-level validation before runtime or secret resources. Standing a missing
-  bucket up is [`spinloop runtime deploy`](runtime.md), and it does so only where
+  bucket up is [`spinloop factory deploy`](#hosted-factory-and-custom-runtime-lifecycle-on-aws), and it does so only where
   the file says `create-if-not-exists: true` — the default is false.
 
 For `agentcore`, deployment metadata supplies omitted workspace and log
@@ -843,7 +900,7 @@ state:
 workspace:
   store: s3
   bucket: my-fleet-workspaces
-  create-if-not-exists: true  # optional, default false — only `runtime deploy` creates, never the factory
+  create-if-not-exists: true  # optional, default false — only `factory deploy` creates, never the factory
   prefix: workspaces        # optional; legacy items use workspaces/items/<id>.tar.gz, agentcore uses workspaces/staging/...
   excludes:                 # optional; replaces the node_modules/.venv defaults
     - node_modules
@@ -888,7 +945,7 @@ shutdown: |
 - **`dispatch-agentcore-project`** — the AgentCore project the custom
   `agentcore` runtime backend uses, the way `--dispatch-agentcore-project`
   does. An explicit `--dispatch-agentcore-project` wins over it. The same field
-  names the project [`spinloop runtime`](runtime.md) deploys the custom runtime
+  names the project [`spinloop factory`](#hosted-factory-and-custom-runtime-lifecycle-on-aws) deploys the custom runtime
   into — one file drives the deploy and the dispatch.
 - **`dispatch-agentcore-runtime`** — the name of the custom AgentCore Runtime
   V2 agent the `agentcore` backend dispatches to, the way
@@ -1022,9 +1079,15 @@ lifecycle contract as Docker.
 | `--dispatch-agentcore-runtime <name>` | The custom AgentCore Runtime V2 agent name; only meaningful with `--dispatch agentcore` |
 | `--factory-config <path>` | The `factory.yaml` to read (default: one beside the items file, where it exists) |
 | `--workflows <path>` | The `workflows.yaml` to read (default: one beside `factory.yaml`, where one exists) |
-| `--supervisor-image <ref>` | Existing ECS supervisor image for `factory deploy` (default: stage one from this binary) |
+| `factory init <project-name> --overwrite` | Create the named AgentCore project and replace its local scaffold/configuration; without `--overwrite`, existing files are refused |
+| `factory bootstrap --dry-run` / `--yes` | Review or confirm infrastructure provisioning; bootstrap prints the Function URL and needs no runtime metadata |
+| `--project` / `--name` | AgentCore project and custom runtime name for `factory deploy` and `factory status`; the `dispatch-agentcore-*` spellings are equivalent |
+| `--factory-api-url <url>` | Factory completion API override; AgentCore deploy requires it to match the bootstrapped Function URL |
+| `--target`, `--model`, `--instructions`, `--max-iterations`, `--max-tokens`, `--timeout-seconds` | Custom Runtime V2 deployment settings for `factory deploy` |
+| `--gateway-token-env <variable>` | Environment variable holding the gateway token for runtime deployment; never the token itself |
+| `--supervisor-image <ref>` | Existing ECS supervisor image for Fargate `factory deploy` (default: stage one from this binary) |
 | `--adopt-existing` | Explicitly adopt compatible pre-existing state resources on a fresh `factory deploy` |
-| `--dry-run` / `--yes` | Print the deploy/destroy plan without changes / confirm non-interactively |
+| `--dry-run` / `--yes` | Print the bootstrap/deploy/destroy plan without changes / confirm non-interactively |
 | `--region <name>` | AWS region for hosted status, deploy and destroy |
 | `--package-manager <name>` | `pnpm` or `npm` for the version-matched CDK sources |
 

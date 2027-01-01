@@ -34,6 +34,21 @@ func attemptRecordRow(record AttemptRecord) (map[string]types.AttributeValue, er
 	if record.InvocationState != "" {
 		attrs["invocationState"] = sAttr(record.InvocationState)
 	}
+	if record.InvocationCallState != "" {
+		attrs["invocationCallState"] = sAttr(record.InvocationCallState)
+	}
+	if record.InvocationCallStartedAt != "" {
+		attrs["invocationCallStartedAt"] = sAttr(record.InvocationCallStartedAt)
+	}
+	if record.InvocationCallExpiresAt != "" {
+		attrs["invocationCallExpiresAt"] = sAttr(record.InvocationCallExpiresAt)
+	}
+	if record.InvocationCallReturnedAt != "" {
+		attrs["invocationCallReturnedAt"] = sAttr(record.InvocationCallReturnedAt)
+	}
+	if record.InvocationCallOutcome != "" {
+		attrs["invocationCallOutcome"] = sAttr(record.InvocationCallOutcome)
+	}
 	if record.ExecutionState != "" {
 		attrs["executionState"] = sAttr(record.ExecutionState)
 	}
@@ -176,6 +191,11 @@ func attemptRecordFromRowKey(row map[string]types.AttributeValue, requestedKey s
 		{"createdAt", record.CreatedAt},
 		{"updatedAt", record.UpdatedAt},
 		{"invocationState", record.InvocationState},
+		{"invocationCallState", record.InvocationCallState},
+		{"invocationCallStartedAt", record.InvocationCallStartedAt},
+		{"invocationCallExpiresAt", record.InvocationCallExpiresAt},
+		{"invocationCallReturnedAt", record.InvocationCallReturnedAt},
+		{"invocationCallOutcome", record.InvocationCallOutcome},
 		{"executionState", record.ExecutionState},
 		{"startKey", record.StartKey},
 		{"remoteStopState", record.RemoteStopState},
@@ -274,6 +294,9 @@ type DynamoAttemptStore struct {
 	ns        string
 	objects   logObjectStore
 	workflows map[string][]WorkflowStep
+
+	workflowResolver WorkflowResolver
+	defaultWorkflow  string
 
 	now           func() time.Time
 	attemptID     func() (string, error)
@@ -548,15 +571,30 @@ func (s *DynamoAttemptStore) checkAttemptReplayOwnership(ctx context.Context, it
 	return nil
 }
 
-// BeginAttempt writes a pending dispatch intent, then claims it and writes the
-// running item/attempt records in one transaction. No runtime invocation is
-// made until both transactions have committed.
+// BeginAttempt commits the complete attempt (including claim, session and
+// credential verifier), running item state and running async outbox intent in
+// one transaction. Hosted Add/EnsureBacklog can include the authored item row
+// and Retry can include its backlog transition in that same transaction. No
+// runtime invocation is made until the transaction has committed.
 func (s *DynamoAttemptStore) BeginAttempt(ctx context.Context, req AttemptRequest) (Attempt, error) {
 	if req.Item.ID == "" {
 		return Attempt{}, &errInvalid{msg: "an asynchronous attempt needs an item id"}
 	}
+	if req.HostedAdmission {
+		if req.FactoryAPIURL == "" {
+			return Attempt{}, &errInvalid{msg: "hosted AgentCore admission needs a factory API URL"}
+		}
+		if err := validateAgentcoreFactoryAPIURL(req.FactoryAPIURL); err != nil {
+			return Attempt{}, &errInvalid{msg: fmt.Sprintf("hosted AgentCore admission has an invalid factory API URL: %v", err)}
+		}
+	}
 	if s.workspaceConfigErr != nil {
 		return Attempt{}, &errInvalid{msg: s.workspaceConfigErr.Error()}
+	}
+	if req.HostedAdmission {
+		if err := s.checkAgentcoreDrainAdmission(ctx); err != nil {
+			return Attempt{}, err
+		}
 	}
 	if req.LogKey != "" {
 		if err := validateFactoryS3Key(req.LogKey); err != nil {
@@ -574,7 +612,9 @@ func (s *DynamoAttemptStore) BeginAttempt(ctx context.Context, req AttemptReques
 	if workflows == nil {
 		workflows = s.workflows
 	}
-	ds := NewDynamoDurableState(nil, s.ns, s.objects, DurableStateOptions{Workflows: workflows})
+	ds := NewDynamoDurableState(nil, s.ns, s.objects, DurableStateOptions{
+		Workflows: workflows, WorkflowResolver: s.workflowResolver, DefaultWorkflow: s.defaultWorkflow,
+	})
 	ds.now = s.now
 	ds.attemptID = s.attemptID
 
@@ -590,13 +630,27 @@ func (s *DynamoAttemptStore) BeginAttempt(ctx context.Context, req AttemptReques
 		}
 		current = decoded
 	}
-	if hasState && (current.State == StateDone || current.State == StateFailed) {
+	if req.Retry {
+		if !hasState || current.State != StateFailed {
+			return Attempt{}, &errConflict{msg: fmt.Sprintf("item %q is not failed and cannot be retried through attempt admission", req.Item.ID)}
+		}
+		if req.RetryState == nil {
+			return Attempt{}, &errInvalid{msg: "retrying an attempt needs its backlog state"}
+		}
+		current = cloneItemState(*req.RetryState)
+		if current.State != StateBacklog {
+			return Attempt{}, &errInvalid{msg: "retry attempt admission requires a backlog state"}
+		}
+	} else if hasState && (current.State == StateDone || current.State == StateFailed) {
 		return Attempt{}, &errConflict{msg: fmt.Sprintf("item %q is already %s and cannot be dispatched", req.Item.ID, current.State)}
 	}
 
 	launch := req.Launch
 	if launch.ID == "" {
 		launch = req.Item
+	}
+	if req.Item.Workflow == "" && launch.Workflow == "" && s.defaultWorkflow != "" {
+		launch.Workflow = s.defaultWorkflow
 	}
 	// Item remains the authored backlog snapshot. Launch may carry an
 	// inherited workflow and the effective step, so use that effective name
@@ -619,7 +673,15 @@ func (s *DynamoAttemptStore) BeginAttempt(ctx context.Context, req AttemptReques
 		if step != "" && step != canonicalStep || stepIndex != canonicalIndex && req.Step != "" {
 			return Attempt{}, &errConflict{msg: fmt.Sprintf("item %q attempt names a stale workflow step", req.Item.ID)}
 		}
-		launch = canonicalLaunch.item()
+		canonical := canonicalLaunch.item()
+		// The canonical step owns instructions, tags and workflow identity. An
+		// explicitly effective launch may still carry the factory's model
+		// override (including a default-workflow launch), which is carried
+		// separately from the authored item row.
+		if req.HostedAdmission && launch.Model != "" {
+			canonical.Model = launch.Model
+		}
+		launch = canonical
 		step = canonicalStep
 		stepIndex = canonicalIndex
 		launchDispatch := dispatchItemFromItem(launch)
@@ -734,7 +796,47 @@ func (s *DynamoAttemptStore) BeginAttempt(ctx context.Context, req AttemptReques
 		ItemID: req.Item.ID, AttemptID: intent.AttemptID, SessionID: req.SessionID,
 		AttemptRecord: &record, CreateIntent: true,
 	}
-	run, err := beginHostedFargateRun(ctx, tx, s.tbl, s.ns, intent, spec, workflows)
+	if req.Retry {
+		spec.retryState = req.RetryState
+		spec.retryFromFailed = true
+	}
+	if req.CreateItem || req.ClearRemoval {
+		if !req.CreateItem {
+			return Attempt{}, &errInvalid{msg: "clearing a removal tombstone requires creating the authored item"}
+		}
+		_, itemFound, err := s.tbl.get(ctx, s.ns, dynamoRowItem+req.Item.ID)
+		if err != nil {
+			return Attempt{}, err
+		}
+		if itemFound {
+			return Attempt{}, &errConflict{msg: fmt.Sprintf("the durable backlog already carries an item with id %q", req.Item.ID)}
+		}
+		removalRow, removalFound, err := s.tbl.get(ctx, s.ns, dynamoRowRemoval+req.Item.ID)
+		if err != nil {
+			return Attempt{}, err
+		}
+		if removalFound && !req.ClearRemoval {
+			return Attempt{}, &errConflict{msg: fmt.Sprintf("item %q has a removal tombstone; explicit re-add is required", req.Item.ID)}
+		}
+		itemWrite := durableWrite{
+			kind:  dynamoRowItem + req.Item.ID,
+			attrs: durableItemAttrs(fileItemFromItem(req.Item), req.ItemPosition, now),
+		}
+		condition, names, values := durablePutIfAbsent()
+		itemWrite.condition, itemWrite.names, itemWrite.values = condition, names, values
+		spec.additionalWrites = append(spec.additionalWrites, itemWrite)
+		var removalWrite durableWrite
+		if removalFound {
+			removalWrite = durableDeleteWrite(dynamoRowRemoval+req.Item.ID, removalRow, true)
+		} else {
+			removalWrite = durableRemovalAbsentDelete(req.Item.ID)
+		}
+		spec.removalWrite = &removalWrite
+	}
+	if req.HostedAdmission {
+		spec.additionalWrites = append(spec.additionalWrites, durableAgentcoreDrainAbsentGuard())
+	}
+	run, err := beginHostedFargateRunWithDefault(ctx, tx, s.tbl, s.ns, intent, spec, workflows, s.defaultWorkflow)
 	if err != nil {
 		return Attempt{}, err
 	}
@@ -794,7 +896,7 @@ func (s *DynamoAttemptStore) ValidateAttemptCredential(ctx context.Context, id, 
 // still matches the stored hash (and they cannot supply a version).
 func (s *DynamoAttemptStore) credentialForAttempt(ctx context.Context, attemptID, expectedHash, expectedRef, expectedVersion string) (string, string, string, error) {
 	if s.credentials == nil {
-		return "", "", "", fmt.Errorf("the asynchronous attempt credential provider is not configured; redeploy the custom runtime and restart the factory")
+		return "", "", "", fmt.Errorf("the asynchronous attempt credential provider is not configured; run `spinloop factory deploy` and restart the factory")
 	}
 	if provider, ok := s.credentials.(AttemptVersionedCredentialProvider); ok {
 		credential, secretRef, version, err := provider.CredentialForVersion(ctx, attemptID, expectedVersion)
@@ -1048,7 +1150,7 @@ func (s *DynamoAttemptStore) attemptFenced(ctx context.Context, itemID string) (
 // original decision without writing or renewing the claim.
 func (s *DynamoAttemptStore) transitionDynamoAttempt(
 	ctx context.Context, id, claimID, sessionID string,
-	eligible func(AttemptRecord) (bool, error),
+	eligible func(AttemptRecord, time.Time) (bool, error),
 	mutate func(*AttemptRecord) bool,
 ) (AttemptStartResult, error) {
 	const maxAttempts = 3
@@ -1084,7 +1186,8 @@ func (s *DynamoAttemptStore) transitionDynamoAttempt(
 		if err != nil {
 			return AttemptStartResult{}, err
 		}
-		allowed, err := eligible(record)
+		now := s.now()
+		allowed, err := eligible(record, now)
 		if err != nil {
 			return AttemptStartResult{}, err
 		}
@@ -1097,8 +1200,8 @@ func (s *DynamoAttemptStore) transitionDynamoAttempt(
 			return AttemptStartResult{Started: true, Record: record}, nil
 		}
 		next.Revision++
-		next.ClaimExpiresAt = s.now().Add(AttemptClaimLease).UTC().Format(time.RFC3339Nano)
-		next.UpdatedAt = s.timestamp()
+		next.ClaimExpiresAt = now.Add(AttemptClaimLease).UTC().Format(time.RFC3339Nano)
+		next.UpdatedAt = now.UTC().Format(time.RFC3339Nano)
 		attrs, err := attemptRecordRow(next)
 		if err != nil {
 			return AttemptStartResult{}, err
@@ -1123,6 +1226,14 @@ func (s *DynamoAttemptStore) transitionDynamoAttempt(
 		write.condition += " AND (attribute_not_exists(#revision) OR #revision = :revision)"
 		write.names["#revision"] = "revision"
 		write.values[":revision"] = nAttr(previousRevision)
+		if record.ClaimExpiresAt != "" {
+			// Eligibility and the write use one decision timestamp. Pin the
+			// observed expiry so a stale read cannot renew an already-expired
+			// claim after a heartbeat or another writer changed it.
+			write.condition += " AND #claimExpiry = :claimExpiry"
+			write.names["#claimExpiry"] = "claimExpiresAt"
+			write.values[":claimExpiry"] = sAttr(record.ClaimExpiresAt)
+		}
 		tx, err := s.transactor()
 		if err != nil {
 			return AttemptStartResult{}, err
@@ -1148,7 +1259,7 @@ func (s *DynamoAttemptStore) transitionDynamoAttempt(
 }
 
 func (s *DynamoAttemptStore) TryMarkAttemptInvoking(ctx context.Context, id, claimID string) (bool, error) {
-	result, err := s.transitionDynamoAttempt(ctx, id, claimID, "", func(record AttemptRecord) (bool, error) {
+	result, err := s.transitionDynamoAttempt(ctx, id, claimID, "", func(record AttemptRecord, now time.Time) (bool, error) {
 		execution := normalizedAttemptExecutionState(record)
 		if execution == AttemptExecutionRunning {
 			return false, nil
@@ -1156,7 +1267,7 @@ func (s *DynamoAttemptStore) TryMarkAttemptInvoking(ctx context.Context, id, cla
 		if execution != AttemptExecutionUnclaimed {
 			return false, &errConflict{msg: fmt.Sprintf("attempt %s has unknown execution state %q", id, execution)}
 		}
-		if attemptLeaseExpired(record, s.now()) {
+		if attemptLeaseExpired(record, now) {
 			return false, nil
 		}
 		invocation := normalizedAttemptInvocationState(record)
@@ -1199,10 +1310,10 @@ func (s *DynamoAttemptStore) startAttempt(ctx context.Context, id, claimID, sess
 	if sessionID == "" {
 		return AttemptStartResult{}, &errInvalid{msg: "attempt start requires a session identity"}
 	}
-	return s.transitionDynamoAttempt(ctx, id, claimID, sessionID, func(record AttemptRecord) (bool, error) {
+	return s.transitionDynamoAttempt(ctx, id, claimID, sessionID, func(record AttemptRecord, now time.Time) (bool, error) {
 		// Expiry precedes the running/start-key replay fast path. A lost
 		// response must never renew an expired lease.
-		if attemptLeaseExpired(record, s.now()) {
+		if attemptLeaseExpired(record, now) {
 			return false, nil
 		}
 		execution := normalizedAttemptExecutionState(record)
@@ -1567,6 +1678,9 @@ func (s *DynamoAttemptStore) completeWithOptions(ctx context.Context, id, creden
 		if err := s.checkCompletionFences(ctx, record.ItemID); err != nil {
 			return AttemptRecord{}, err
 		}
+		if attemptRemoteStopPending(record) {
+			return AttemptRecord{}, &errConflict{msg: fmt.Sprintf("attempt %s is waiting for exact-session stop confirmation", id)}
+		}
 		if record.Status == AttemptStatusDone || record.Status == AttemptStatusFailed {
 			if err := recordedCompletionMatches(record, normalized, key, digest); err != nil {
 				return AttemptRecord{}, err
@@ -1650,7 +1764,7 @@ func (s *DynamoAttemptStore) completeWithOptions(ctx context.Context, id, creden
 	run := &hostedFargateRun{
 		intent: record.Dispatch, claimID: record.ClaimID, state: current,
 		stateRow: stateRow, hasState: true, stepIndex: stepIndex, startedAt: startedAt,
-		workflows: s.workflows, workflow: record.Dispatch.workflowOrDefault(""), attemptRecord: &record, completion: &normalized,
+		workflows: s.workflows, workflow: record.Dispatch.workflowOrDefault(s.defaultWorkflow), attemptRecord: &record, completion: &normalized,
 		workspaceLocation: normalized.WorkspaceLocation,
 		completionKey:     key, completionHash: digest,
 		expectedAttemptRevision: opts.expectedAttemptRevision, expectedClaimExpiry: opts.expectedClaimExpiry,
@@ -1851,6 +1965,11 @@ func completionError(completion AttemptCompletion) error {
 // item transition atomically. It does not attempt to terminate a remote agent;
 // the durable fence is what prevents a late completion from reviving the item.
 func (s *DynamoAttemptStore) AbortAttempt(ctx context.Context, itemID, attemptID, claimID string) error {
+	if !agentcoreDrainContextEnabled(ctx) {
+		if err := s.checkAgentcoreDrainAdmission(ctx); err != nil {
+			return err
+		}
+	}
 	record, err := s.GetAttempt(ctx, attemptID)
 	if err != nil {
 		return err
@@ -2019,6 +2138,9 @@ func (s *DynamoAttemptStore) AbortAttempt(ctx context.Context, itemID, attemptID
 	condition, names, values = durablePutIfAbsent()
 	abortWrite := durableWrite{kind: dynamoRowOutbox + controlID, attrs: abortAttrs, condition: condition, names: names, values: values}
 	writes := []durableWrite{attemptWrite, targetWrite, markerWrite, abortWrite, durableRemovalGuard(itemID)}
+	if !agentcoreDrainContextEnabled(ctx) {
+		writes = append(writes, durableAgentcoreDrainAbsentGuard())
+	}
 	if hasState && currentAttempt == attemptID && current.State == StateRunning {
 		if record.Dispatch.workflowOrDefault("") != "" {
 			attrs, err := durableStateAttrsForAttempt(itemID, nextState, now, currentAttempt)
@@ -2261,7 +2383,13 @@ func (s *DynamoAttemptStore) RecoverAttempt(ctx context.Context, record AttemptR
 	if s.workspaceConfigErr != nil {
 		return record, false, &errInvalid{msg: s.workspaceConfigErr.Error()}
 	}
-	if IsAttemptTerminal(record.Status) || s.credentials == nil {
+	if IsAttemptTerminal(record.Status) {
+		if attemptRemoteStopPending(record) {
+			return record, false, &errConflict{msg: fmt.Sprintf("attempt %s is waiting for exact-session stop confirmation", record.AttemptID)}
+		}
+		return record, false, nil
+	}
+	if s.credentials == nil {
 		return record, false, nil
 	}
 	// Recovery evidence has the same S3-only boundary as completion. In

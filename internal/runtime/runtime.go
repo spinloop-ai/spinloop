@@ -272,7 +272,7 @@ func NormalizeDeploymentIdentity(deployment Deployment) Deployment {
 // the execution gate or the current completion/evidence contract.
 func ValidateScaffoldContractVersion(version int) error {
 	if version != ScaffoldContractVersion {
-		return fmt.Errorf("the custom runtime scaffold contract version %d is missing or unsupported (required %d); run `spinloop runtime deploy` again or use a new runtime/project", version, ScaffoldContractVersion)
+		return fmt.Errorf("the custom runtime scaffold contract version %d is missing or unsupported (required %d); run `spinloop factory deploy` again or use a new runtime/project", version, ScaffoldContractVersion)
 	}
 	return nil
 }

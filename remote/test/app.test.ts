@@ -92,4 +92,33 @@ describe('CDK app factory modes', () => {
     const resources = Object.values(factoryTemplate(result.outdir).Resources ?? {});
     expect(resources.some((resource) => resource.Type === 'AWS::Lambda::Function')).toBe(true);
   });
+
+  it('forwards AgentCore dispatch and runtime metadata without Fargate inputs', () => {
+    const runtimeArn =
+      'arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc';
+    const result = synthApp({
+      factoryAsset: tempFactoryAsset(),
+      factoryApiTokenSecretArn:
+        'arn:aws:secretsmanager:us-east-1:123456789012:secret:factory-api',
+      factoryDispatch: 'agentcore',
+      factoryGatewayUrl: 'https://gateway.test',
+      factoryWorkspaceBucket: 'factory-workspaces-test',
+      factoryRuntimeArn: runtimeArn,
+      factoryRuntimeQualifier: 'DEFAULT',
+      factoryRuntimeRegion: 'us-east-1',
+      factoryRuntimeTarget: 'default',
+      factoryApiSecretArn:
+        'arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123',
+      factoryApiUrl: 'https://factory.test',
+    });
+
+    expect(result.status).toBe(0);
+    const template = factoryTemplate(result.outdir);
+    const resources = Object.values(template.Resources ?? {});
+    expect(resources.some((resource) => resource.Type === 'AWS::ECS::Cluster')).toBe(false);
+    const pipe = resources.find((resource) => resource.Type === 'AWS::Pipes::Pipe');
+    expect(JSON.stringify(template)).toContain(runtimeArn);
+    expect(JSON.stringify(pipe)).toContain('REQUEST_RESPONSE');
+    expect(JSON.stringify(pipe)).toContain('$.dynamodb.NewImage.attemptId.S');
+  });
 });

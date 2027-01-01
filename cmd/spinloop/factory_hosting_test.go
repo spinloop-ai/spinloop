@@ -44,6 +44,8 @@ func stubFactoryHostingSeams(t *testing.T) *[]recordedStep {
 	origDeleteSecretsCreated := factoryDeleteSecretsCreatedFn
 	origDisablePipe := factoryDisablePipeFn
 	origDrainTasks := factoryDrainTasksFn
+	origDrainAgentcore := factoryDrainAgentcoreFn
+	origClearAgentcoreDrain := factoryClearAgentcoreDrainFn
 	origVersion := version
 	t.Cleanup(func() {
 		factoryRunStepFn = origRun
@@ -68,6 +70,8 @@ func stubFactoryHostingSeams(t *testing.T) *[]recordedStep {
 		factoryDeleteSecretsCreatedFn = origDeleteSecretsCreated
 		factoryDisablePipeFn = origDisablePipe
 		factoryDrainTasksFn = origDrainTasks
+		factoryDrainAgentcoreFn = origDrainAgentcore
+		factoryClearAgentcoreDrainFn = origClearAgentcoreDrain
 		version = origVersion
 	})
 	version = "1.30.0"
@@ -104,10 +108,11 @@ func stubFactoryHostingSeams(t *testing.T) *[]recordedStep {
 			return nil, nil
 		}
 		return map[string]string{
-			"FactoryUrl":       "https://factory.lambda-url.us-east-1.on.aws/",
-			"FactoryTable":     "factory-state",
-			"FactoryNamespace": "nightly",
-			"FactoryLogBucket": "factory-logs",
+			"FactoryUrl":         "https://factory.lambda-url.us-east-1.on.aws/",
+			"FactoryTable":       "factory-state",
+			"FactoryNamespace":   "nightly",
+			"FactoryLogBucket":   "factory-logs",
+			"FactoryClusterName": "factory-cluster",
 		}, nil
 	}
 	factoryStackInfoFn = func(context.Context, aws.Config, string) (cloud.StackInfo, error) {
@@ -135,6 +140,8 @@ func stubFactoryHostingSeams(t *testing.T) *[]recordedStep {
 	factoryDeleteSecretsCreatedFn = func(context.Context, aws.Config, string, cloud.FactorySecretArns) error { return nil }
 	factoryDisablePipeFn = func(context.Context, aws.Config, string) error { return nil }
 	factoryDrainTasksFn = func(context.Context, aws.Config, string) error { return nil }
+	factoryDrainAgentcoreFn = func(context.Context, aws.Config, string) error { return nil }
+	factoryClearAgentcoreDrainFn = func(context.Context, aws.Config, string, string) error { return nil }
 	factoryFunctionInfoFn = func(context.Context, aws.Config) (factoryFunctionInfo, error) {
 		return factoryFunctionInfo{
 			Name: "cloud-vm-llm-factory-api", Runtime: "provided.al2023", MemoryMB: 512,

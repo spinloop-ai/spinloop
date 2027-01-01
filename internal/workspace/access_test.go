@@ -43,7 +43,7 @@ func TestVerifyAccessMissingBucketRefusesAndNeverCreates(t *testing.T) {
 	if err == nil {
 		t.Fatal("a missing bucket should refuse the run")
 	}
-	for _, want := range []string{"does not exist", "runtime deploy", "create-if-not-exists"} {
+	for _, want := range []string{"does not exist", "factory deploy", "create-if-not-exists"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal should name %q: %v", want, err)
 		}

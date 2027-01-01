@@ -18,11 +18,10 @@ help` the usage summary.
 | [`spinloop up`](up.md) | Start the engine this directory holds: the fleet, or the `Spinloop`'s server |
 | [`spinloop fleet`](fleet.md) | Drive the engines on every machine you run: start, stop, deploy, route |
 | [`spinloop gateway`](gateway.md) | Serve the fleet under one OpenAI-compatible endpoint |
-| [`spinloop factory`](factory.md) | Work a backlog of items against the fleet, at the pace the run declares |
+| [`spinloop factory`](factory.md) | Work a backlog of items against the fleet, and manage its hosted AgentCore/Fargate lifecycle |
 | [`spinloop work`](work.md) | Drive the factory's work list from the shell: add, list, logs, abort, retry, remove, priority — or watch it live on `board` |
 | [`spinloop workflow`](workflow.md) | List, pull, show, and remove repository-backed workflows in spinloop's local cache |
 | [`spinloop cloud`](cloud.md) | Run the model on a cloud GPU that stops when you do |
-| [`spinloop runtime`](runtime.md) | Deploy a custom Node.js 22 TypeScript Strands agent on AgentCore Runtime V2, and report what is deployed |
 | [`spinloop hf`](hf.md) | Write a `Spinloop` for a Hugging Face model, from its page reference |
 | [`spinloop alias`](alias.md) | Name a `Spinloop` so the name works anywhere a path does |
 | [`spinloop unalias`](unalias.md) | Drop a registered name |

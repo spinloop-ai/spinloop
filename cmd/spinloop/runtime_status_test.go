@@ -61,10 +61,13 @@ func stubRuntimeStatusRead(t *testing.T, doc string, err error) *[]string {
 
 func execStatus(t *testing.T, args ...string) (string, string, error) {
 	t.Helper()
+	originalHosted := runFactoryHostedStatusFn
+	runFactoryHostedStatusFn = func(factoryStatusOptions) error { return nil }
+	t.Cleanup(func() { runFactoryHostedStatusFn = originalHosted })
 	var out string
 	var err error
 	stderr := captureStderr(t, func() {
-		out, err = rootExec(t, append([]string{"runtime", "status"}, args...)...)
+		out, err = rootExec(t, append([]string{"factory", "status"}, args...)...)
 	})
 	return out, stderr, err
 }
@@ -118,7 +121,7 @@ func TestRuntimeStatus_MissingNamesUseCustomFields(t *testing.T) {
 	isolateConfig(t)
 	stubRuntimeStatusRead(t, statusDocument("deployed"), nil)
 	t.Chdir(t.TempDir())
-	_, _, err := execStatus(t)
+	_, _, err := execStatus(t, "--name", "strands")
 	if err == nil || !strings.Contains(err.Error(), "dispatch-agentcore-project") {
 		t.Fatalf("missing project error = %v", err)
 	}
@@ -152,7 +155,7 @@ func TestRuntimeStatus_MissingRuntimeFailsNamingDeploy(t *testing.T) {
 	stubRuntimeStatusRead(t, `{"projectName":"p","resources":[]}`, nil)
 	project := runtimeProject(t)
 	_, _, err := execStatus(t, "--project", project, "--name", "strands")
-	if err == nil || !strings.Contains(err.Error(), "spinloop runtime deploy") {
+	if err == nil || !strings.Contains(err.Error(), "spinloop factory deploy") {
 		t.Fatalf("missing runtime error = %v", err)
 	}
 }
@@ -165,7 +168,7 @@ func TestRuntimeStatus_LocalOnlyNamesDeploy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("local-only status: %v", err)
 	}
-	if !strings.Contains(out, "state:       local-only (not deployed)") || !strings.Contains(stderr, "spinloop runtime deploy") {
+	if !strings.Contains(out, "state:       local-only (not deployed)") || !strings.Contains(stderr, "spinloop factory deploy") {
 		t.Errorf("local-only diagnostics = %q / %q", out, stderr)
 	}
 	if strings.Contains(out, "arn:") {
@@ -322,7 +325,7 @@ func TestRuntimeStatus_LiveReplyWithoutRequestedRuntimeFailsWithLocalRecord(t *t
 			project := statusProject(t)
 			stubRuntimeStatusRead(t, test.doc, nil)
 			_, _, err := execStatus(t, "--project", project, "--name", "strands")
-			if err == nil || !strings.Contains(err.Error(), "does not name requested runtime") || !strings.Contains(err.Error(), "spinloop runtime deploy") {
+			if err == nil || !strings.Contains(err.Error(), "does not name requested runtime") || !strings.Contains(err.Error(), "spinloop factory deploy") {
 				t.Fatalf("missing live runtime error = %v", err)
 			}
 		})
@@ -378,17 +381,17 @@ func TestRuntimeStatus_RejectsLiveAccountMismatch(t *testing.T) {
 func TestRuntimeStatusHelpAndCompletion(t *testing.T) {
 	isolateConfig(t)
 	stubRuntimeStatusRead(t, statusDocument("deployed"), nil)
-	out, err := rootExec(t, "runtime", "--help")
+	out, err := rootExec(t, "factory", "--help")
 	if err != nil {
-		t.Fatalf("runtime help: %v", err)
+		t.Fatalf("factory help: %v", err)
 	}
-	for _, want := range []string{"init", "deploy", "status"} {
+	for _, want := range []string{"init", "bootstrap", "deploy", "status", "destroy"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help missing %q", want)
 		}
 	}
-	candidates, _ := complete(t, "runtime", "")
-	if !hasAll(candidates, "init", "deploy", "status") {
+	candidates, _ := complete(t, "factory", "")
+	if !hasAll(candidates, "init", "bootstrap", "deploy", "status", "destroy") {
 		t.Errorf("completion = %v", candidates)
 	}
 }

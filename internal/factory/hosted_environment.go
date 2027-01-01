@@ -74,7 +74,7 @@ func NewHostedHandlerFromEnvironment() (http.Handler, error) {
 	// Validate the staged items before opening AWS clients. They are not
 	// retained as an in-memory backlog: DynamoDB remains the source of every
 	// subsequent list and mutation, including items added by other handlers.
-	items, err := LoadItemsWithWorkflowDefault(itemsPath, hc.DefaultWorkflow())
+	items, err := loadHostedItemsForEnvironment(itemsPath, hc.DefaultWorkflow())
 	if err != nil {
 		return nil, fmt.Errorf("reading staged factory items %s: %v", itemsPath, err)
 	}
@@ -102,6 +102,17 @@ func NewHostedHandlerFromEnvironment() (http.Handler, error) {
 		return nil, err
 	}
 	applyHostedEnvironment(&hc)
+	var attemptCredentialProvider AttemptCredentialProvider
+	if hc.Dispatch == DispatchAgentcore {
+		// Bootstrap may intentionally have no runtime metadata yet. When the
+		// record is present, use it for both destination fallback and attempt
+		// credential derivation; admission fails closed if it is still absent.
+		provider, _, err := configureHostedAgentcore(context.Background(), &hc, false)
+		if err != nil {
+			return nil, err
+		}
+		attemptCredentialProvider = provider
+	}
 	if err := ValidateHostedConfig(hc); err != nil {
 		return nil, err
 	}
@@ -109,20 +120,26 @@ func NewHostedHandlerFromEnvironment() (http.Handler, error) {
 	// authenticated routes open the table and seed only missing staged rows.
 	// Attempt credential checks use a separate read-only opener so an invalid
 	// credential cannot probe-write or seed the backlog.
-	openState := func(ctx context.Context, seed bool) (DurableState, error) {
+	openState := func(ctx context.Context, seed bool, evidence bool) (DurableState, error) {
 		opts := DurableStateOptions{
-			ModelRules:       ModelRules{Default: hc.Model},
-			Workflows:        workflows,
-			WorkflowResolver: workflowResolver,
-			DefaultWorkflow:  hc.DefaultWorkflow(),
-			BaseDir:          hc.BaseDir,
-			Log:              slog.Default(),
+			ModelRules: ModelRules{
+				Default:           hc.Model,
+				IgnoresItemModels: hc.Dispatch == DispatchAgentcore,
+			},
+			Workflows:                 workflows,
+			WorkflowResolver:          workflowResolver,
+			DefaultWorkflow:           hc.DefaultWorkflow(),
+			BaseDir:                   hc.BaseDir,
+			Log:                       slog.Default(),
+			Dispatch:                  hc.Dispatch,
+			FactoryAPIURL:             hc.DispatchAgentcoreFactoryAPIURL,
+			AttemptCredentialProvider: attemptCredentialProvider,
 		}
 		if hc.Workspace != nil {
 			opts.WorkspaceBucket = hc.Workspace.Bucket
 			opts.WorkspacePrefix = hc.Workspace.Prefix
 		}
-		if !seed {
+		if !seed && !evidence {
 			state, err := openDurableStateReadOnly(ctx, hc.State, opts)
 			if err != nil {
 				return nil, fmt.Errorf("opening hosted factory state read-only: %v", err)
@@ -133,16 +150,31 @@ func NewHostedHandlerFromEnvironment() (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("opening hosted factory durable state: %v", err)
 		}
-		if err := state.EnsureBacklog(ctx, items); err != nil {
-			return nil, fmt.Errorf("seeding the staged factory backlog: %v", err)
+		if seed {
+			if err := state.EnsureBacklog(ctx, items); err != nil {
+				return nil, fmt.Errorf("seeding the staged factory backlog: %v", err)
+			}
 		}
 		return state, nil
 	}
 	return newLazyHostedHandler(token, func(ctx context.Context) (DurableState, error) {
-		return openState(ctx, true)
+		return openState(ctx, true, false)
 	}, slog.Default()).withAttemptStateFactory(func(ctx context.Context) (DurableState, error) {
-		return openState(ctx, false)
+		return openState(ctx, false, false)
+	}).withRecoveryStateFactory(func(ctx context.Context) (DurableState, error) {
+		return openState(ctx, false, true)
 	}), nil
+}
+
+// loadHostedItemsForEnvironment treats an absent staged items file as an empty
+// backlog for infrastructure-only hosted construction. Malformed files still
+// fail validation; deploy-time callers retain the strict missing-file behavior.
+func loadHostedItemsForEnvironment(path, defaultWorkflow string) ([]Item, error) {
+	items, err := LoadItemsWithWorkflowDefault(path, defaultWorkflow)
+	if os.IsNotExist(err) {
+		return []Item{}, nil
+	}
+	return items, err
 }
 
 // hostedConfigPaths is the single staged-config resolver shared by the API
