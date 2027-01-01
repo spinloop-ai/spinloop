@@ -56,24 +56,29 @@ type DurableStateOptions struct {
 }
 
 // DynamoDurableState is the DynamoDB/S3 implementation of DurableState. It
-// has no lease, scratch log, child process, or cached work list. The table
-// and object store are the existing state seams, so tests can use the same
-// fakes as the foreground shared-state implementation.
+// has no lease, scratch log, child process, or cached work list. Its derived
+// workflow-definition snapshot cache is mutex-protected; the table and object
+// store remain the durable seams, so tests can use the foreground fakes.
 type DynamoDurableState struct {
 	tbl     dynamoTable
 	objects logObjectStore
 	ns      string
 
-	models           ModelRules
-	workflows        map[string][]WorkflowStep
-	workflowResolver WorkflowResolver
-	defaultWorkflow  string
-	workflowMu       sync.Mutex
-	baseDir          string
-	log              *slog.Logger
-	attempts         *DynamoAttemptStore
-	dispatch         string
-	factoryAPIURL    string
+	models                   ModelRules
+	workflows                map[string][]WorkflowStep
+	workflowResolver         WorkflowResolver
+	defaultWorkflow          string
+	workflowMu               sync.Mutex
+	workflowInputs           map[string]workflowDefinitionSnapshot
+	workflowInputGenerations map[string]dynamoWorkflowSnapshotGeneration
+	workflowInputsDirtyIDs   map[string]bool
+	workflowInputsLoaded     bool
+	workflowInputsDirty      bool
+	baseDir                  string
+	log                      *slog.Logger
+	attempts                 *DynamoAttemptStore
+	dispatch                 string
+	factoryAPIURL            string
 
 	now       func() time.Time
 	attemptID func() (string, error)
@@ -91,7 +96,10 @@ func NewDynamoDurableState(tbl dynamoTable, ns string, objects logObjectStore, o
 		tbl: tbl, objects: objects, ns: ns,
 		models: opts.ModelRules, workflows: opts.Workflows, workflowResolver: opts.WorkflowResolver, defaultWorkflow: opts.DefaultWorkflow, baseDir: opts.BaseDir, log: log,
 		dispatch: opts.Dispatch, factoryAPIURL: opts.FactoryAPIURL,
-		now: durableClock, attemptID: newDurableAttemptID,
+		workflowInputs:           map[string]workflowDefinitionSnapshot{},
+		workflowInputGenerations: map[string]dynamoWorkflowSnapshotGeneration{},
+		workflowInputsDirtyIDs:   map[string]bool{},
+		now:                      durableClock, attemptID: newDurableAttemptID,
 	}
 	state.attempts = NewDynamoAttemptStore(tbl, ns, objects, opts.Workflows)
 	if opts.Dispatch == DispatchAgentcore {
@@ -251,9 +259,34 @@ func (s *DynamoDurableState) snapshot(ctx context.Context) (*durableSnapshot, er
 	if s.tbl == nil {
 		return nil, fmt.Errorf("the durable factory state has no table")
 	}
+	s.workflowMu.Lock()
+	defer s.workflowMu.Unlock()
 	itemRows, err := s.tbl.queryPrefix(ctx, s.ns, dynamoRowItem)
 	if err != nil {
 		return nil, err
+	}
+	itemIDs := make([]string, 0, len(itemRows))
+	for _, row := range itemRows {
+		itemIDs = append(itemIDs, attrStr(row, "id"))
+	}
+	if !s.workflowInputsDirty {
+		inputs, generations, err := loadDynamoWorkflowInputState(ctx, s.tbl, s.ns, itemIDs...)
+		if err != nil {
+			return nil, err
+		}
+		s.workflowInputs = cloneWorkflowInputs(inputs)
+		s.workflowInputGenerations = generations
+		s.workflowInputsDirtyIDs = map[string]bool{}
+		s.workflowInputsLoaded = true
+	} else {
+		// A dirty cache already represents an earlier observation. Fill only
+		// ids that were not observed by that load; never replace an existing
+		// generation with a newer row read here.
+		for _, id := range itemIDs {
+			if err := s.ensureWorkflowInputGenerationLocked(ctx, id); err != nil {
+				return nil, err
+			}
+		}
 	}
 	stateRows, err := s.tbl.queryPrefix(ctx, s.ns, dynamoRowState)
 	if err != nil {
@@ -268,9 +301,12 @@ func (s *DynamoDurableState) snapshot(ctx context.Context) (*durableSnapshot, er
 		stateRows: map[string]map[string]types.AttributeValue{},
 	}
 	for _, row := range itemRows {
+		if err := rejectLegacyItemRow(row); err != nil {
+			return nil, err
+		}
 		priority := int(attrNum(row, "priority"))
 		files = append(files, fileItem{
-			ID: attrStr(row, "id"), Instructions: attrStr(row, "instructions"),
+			ID: attrStr(row, "id"), Prompt: attrStr(row, "prompt"),
 			Workflow: attrStr(row, "workflow"), Dir: attrStr(row, "dir"),
 			Model: attrStr(row, "model"), Tags: attrList(row, "tags"), Priority: &priority,
 		})
@@ -280,15 +316,50 @@ func (s *DynamoDurableState) snapshot(ctx context.Context) (*durableSnapshot, er
 	if err != nil {
 		return nil, fmt.Errorf("the backlog of namespace %q: %v", s.ns, err)
 	}
+	attachWorkflowInputsToItems(items, s.workflowInputs)
 	snap.items = items
 	for _, row := range stateRows {
 		id := attrStr(row, "id")
 		var state ItemState
+		if err := rejectLegacyJSONInstructions([]byte(attrStr(row, "doc")), fmt.Sprintf("durable record for item %q", id), true); err != nil {
+			return nil, err
+		}
 		if err := json.Unmarshal([]byte(attrStr(row, "doc")), &state); err != nil {
 			return nil, fmt.Errorf("the record for item %q in namespace %q is not a record: %v", id, s.ns, err)
 		}
 		snap.records[id] = state
 		snap.stateRows[id] = row
+	}
+	for id, state := range snap.records {
+		if state.State != StateRunning || state.AttemptID == "" || len(state.Steps) == 0 {
+			continue
+		}
+		item, found := s.item(snap, id)
+		if !found || item.Workflow == "" {
+			continue
+		}
+		defs, defined := s.workflows[item.Workflow]
+		if !defined {
+			continue
+		}
+		snapshot, hasSnapshot := s.workflowInputs[id]
+		recovered, err := s.intentWorkflowSnapshot(ctx, id, state.AttemptID)
+		if err != nil {
+			return nil, err
+		}
+		if recovered != nil {
+			if hasSnapshot && !sameWorkflowDefinitionSnapshot(snapshot, *recovered) {
+				return nil, fmt.Errorf("item %q has conflicting durable workflow definition snapshots", id)
+			}
+			snapshot = cloneWorkflowDefinitionSnapshot(*recovered)
+			hasSnapshot = true
+		}
+		if !hasSnapshot {
+			return nil, legacyWorkflowSnapshotError(id)
+		}
+		if !snapshot.matches(item.Workflow, defs) {
+			return nil, fmt.Errorf("item %q's workflow %q definition changed under its recorded step progress (step name, kind, or input)", id, item.Workflow)
+		}
 	}
 	return snap, nil
 }
@@ -500,18 +571,288 @@ func (s *DynamoDurableState) timestamp() string {
 	return s.now().UTC().Format(time.RFC3339Nano)
 }
 
+// ensureWorkflowInputGenerationLocked records the generation observed for an
+// id. The caller holds workflowMu. An existing observation is never replaced
+// by a later read: that is what makes a stale delete fail closed.
+func (s *DynamoDurableState) ensureWorkflowInputGenerationLocked(ctx context.Context, id string) error {
+	if generation, ok := s.workflowInputGenerations[id]; ok && generation.observed {
+		return nil
+	}
+	if s.tbl == nil {
+		return fmt.Errorf("the durable workflow definition state has no table")
+	}
+	row, found, err := s.tbl.get(ctx, s.ns, dynamoRowWorkflow+id)
+	if err != nil {
+		return err
+	}
+	if found {
+		return &errConflict{msg: fmt.Sprintf("workflow definition snapshot for item %q has no observed generation; reload it before rewriting", id)}
+	}
+	if s.workflowInputGenerations == nil {
+		s.workflowInputGenerations = map[string]dynamoWorkflowSnapshotGeneration{}
+	}
+	s.workflowInputGenerations[id] = dynamoWorkflowSnapshotGeneration{
+		row: cloneDynamoWorkflowRow(row), found: found, observed: true,
+	}
+	return nil
+}
+
+func durableRemovalWritePresent(writes []durableWrite, id string) bool {
+	kind := dynamoRowRemoval + id
+	for _, write := range writes {
+		if write.kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+func sortedWorkflowInputIDs(inputs map[string]workflowDefinitionSnapshot) []string {
+	ids := make([]string, 0, len(inputs))
+	for id := range inputs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func (s *DynamoDurableState) markWorkflowInputDirty(id string) {
+	if s.workflowInputsDirtyIDs == nil {
+		s.workflowInputsDirtyIDs = map[string]bool{}
+	}
+	s.workflowInputsDirtyIDs[id] = true
+	s.workflowInputsDirty = true
+}
+
+func (s *DynamoDurableState) clearWorkflowInputDirty(id string) {
+	delete(s.workflowInputsDirtyIDs, id)
+	if len(s.workflowInputsDirtyIDs) == 0 {
+		s.workflowInputsDirty = false
+	} else {
+		s.workflowInputsDirty = true
+	}
+}
+
+// commitWithWorkflowSnapshots adds the dirty snapshot puts and requested
+// deletes to the lifecycle transaction. A removal write already in writes is
+// the fence for that id; otherwise a ConditionCheck on the removal tombstone
+// is added. Thus a snapshot cannot be recreated after a removal commits, and
+// a snapshot delete cannot be separated from the removal that requested it.
+// The returned put plan is retained on error for idempotent cold-start
+// verification by EnsureBacklog.
+func (s *DynamoDurableState) commitWithWorkflowSnapshots(ctx context.Context, writes []durableWrite, excludePut string, deletes map[string]bool, putIDs ...string) (map[string]workflowDefinitionSnapshot, error) {
+	s.workflowMu.Lock()
+	defer s.workflowMu.Unlock()
+
+	// A bool-only writer from an older test or embedder starts with every
+	// cached snapshot dirty. New code marks IDs individually as it changes
+	// them, so a lifecycle transaction never grows with the whole cache.
+	if len(s.workflowInputsDirtyIDs) == 0 && s.workflowInputsDirty {
+		if s.workflowInputsDirtyIDs == nil {
+			s.workflowInputsDirtyIDs = map[string]bool{}
+		}
+		for id := range s.workflowInputs {
+			s.workflowInputsDirtyIDs[id] = true
+		}
+	}
+	selected := map[string]bool{}
+	if putIDs != nil {
+		for _, id := range putIDs {
+			selected[id] = true
+		}
+	}
+	puts := map[string]workflowDefinitionSnapshot{}
+	for id, snapshot := range s.workflowInputs {
+		if id == excludePut || !s.workflowInputsDirtyIDs[id] {
+			continue
+		}
+		if putIDs != nil && !selected[id] {
+			continue
+		}
+		puts[id] = cloneWorkflowDefinitionSnapshot(snapshot)
+	}
+	if len(writes) == 0 && len(puts) == 0 && len(deletes) == 0 {
+		if len(s.workflowInputsDirtyIDs) == 0 {
+			s.workflowInputsDirty = false
+			s.workflowInputsLoaded = true
+		}
+		return puts, nil
+	}
+
+	allWrites := append([]durableWrite(nil), writes...)
+	committed := map[string]dynamoWorkflowSnapshotGeneration{}
+	for _, id := range sortedWorkflowInputIDs(puts) {
+		if err := s.ensureWorkflowInputGenerationLocked(ctx, id); err != nil {
+			return puts, err
+		}
+		generation := s.workflowInputGenerations[id]
+		write, err := dynamoWorkflowSnapshotPutWrite(id, puts[id], generation)
+		if err != nil {
+			return puts, err
+		}
+		removalFenced := durableRemovalWritePresent(allWrites, id)
+		allWrites = append(allWrites, write)
+		if !removalFenced {
+			allWrites = append(allWrites, durableRemovalGuard(id))
+		}
+		row := cloneDynamoWorkflowRow(write.attrs)
+		if row != nil {
+			if _, present := row["id"]; !present {
+				row["id"] = sAttr(id)
+			}
+		}
+		committed[id] = dynamoWorkflowSnapshotGeneration{row: row, found: true, observed: true}
+	}
+
+	deleteIDs := make([]string, 0, len(deletes))
+	for id := range deletes {
+		if deletes[id] {
+			deleteIDs = append(deleteIDs, id)
+		}
+	}
+	sort.Strings(deleteIDs)
+	for _, id := range deleteIDs {
+		if err := s.ensureWorkflowInputGenerationLocked(ctx, id); err != nil {
+			return puts, err
+		}
+		write, err := dynamoWorkflowSnapshotDeleteWrite(id, s.workflowInputGenerations[id])
+		if err != nil {
+			return puts, err
+		}
+		removalFenced := durableRemovalWritePresent(allWrites, id)
+		allWrites = append(allWrites, write)
+		if !removalFenced {
+			allWrites = append(allWrites, durableRemovalGuard(id))
+		}
+		committed[id] = dynamoWorkflowSnapshotGeneration{observed: true}
+	}
+
+	if err := s.commit(ctx, allWrites); err != nil {
+		return puts, err
+	}
+	for id, snapshot := range puts {
+		s.workflowInputs[id] = cloneWorkflowDefinitionSnapshot(snapshot)
+		s.clearWorkflowInputDirty(id)
+	}
+	for id, remove := range deletes {
+		if remove {
+			delete(s.workflowInputs, id)
+			s.clearWorkflowInputDirty(id)
+		}
+	}
+	if s.workflowInputGenerations == nil {
+		s.workflowInputGenerations = map[string]dynamoWorkflowSnapshotGeneration{}
+	}
+	for id, generation := range committed {
+		s.workflowInputGenerations[id] = generation
+	}
+	s.workflowInputsLoaded = true
+	if len(s.workflowInputsDirtyIDs) == 0 {
+		s.workflowInputsDirty = false
+	} else {
+		s.workflowInputsDirty = true
+	}
+	return puts, nil
+}
+
+// verifyWorkflowSnapshotCommit proves that a lost conditional transaction is
+// only an idempotent cold-start race: every desired document is present and
+// no corresponding removal tombstone exists. Different or missing documents
+// remain conflicts and are never acknowledged.
+func (s *DynamoDurableState) verifyWorkflowSnapshotCommit(ctx context.Context, puts map[string]workflowDefinitionSnapshot) error {
+	for _, id := range sortedWorkflowInputIDs(puts) {
+		doc, err := json.Marshal(puts[id])
+		if err != nil {
+			return err
+		}
+		row, found, err := s.tbl.get(ctx, s.ns, dynamoRowWorkflow+id)
+		if err != nil {
+			return err
+		}
+		if !found || attrStr(row, "doc") != string(doc) {
+			return &errConflict{msg: fmt.Sprintf("workflow definition snapshot for item %q was not committed with the requested document", id)}
+		}
+		_, removed, err := s.tbl.get(ctx, s.ns, dynamoRowRemoval+id)
+		if err != nil {
+			return err
+		}
+		if removed {
+			return &errConflict{msg: fmt.Sprintf("workflow definition snapshot for item %q cannot be restored after removal", id)}
+		}
+	}
+	return nil
+}
+
+func (s *DynamoDurableState) persistWorkflowInputs(ctx context.Context) error {
+	s.workflowMu.Lock()
+	ids := make([]string, 0, len(s.workflowInputs))
+	if len(s.workflowInputsDirtyIDs) > 0 {
+		for id, dirty := range s.workflowInputsDirtyIDs {
+			if dirty {
+				if _, found := s.workflowInputs[id]; found {
+					ids = append(ids, id)
+				}
+			}
+		}
+	} else if s.workflowInputsDirty {
+		// Bool-only callers from older tests and embedders start with the
+		// whole cache dirty. New code marks IDs individually.
+		for id := range s.workflowInputs {
+			ids = append(ids, id)
+		}
+	}
+	s.workflowMu.Unlock()
+	sort.Strings(ids)
+	if len(ids) == 0 {
+		_, err := s.commitWithWorkflowSnapshots(ctx, nil, "", nil, []string{}...)
+		return err
+	}
+	for _, id := range ids {
+		puts, err := s.commitWithWorkflowSnapshots(ctx, nil, "", nil, id)
+		if err == nil {
+			continue
+		}
+		if _, conflict := err.(*errConflict); conflict && len(puts) > 0 {
+			if verifyErr := s.verifyWorkflowSnapshotCommit(ctx, puts); verifyErr == nil {
+				// The desired row is already present. Clear only this verified
+				// ID and force a fresh observation before any later delete;
+				// other dirty IDs remain for the next bounded pass.
+				s.workflowMu.Lock()
+				delete(s.workflowInputsDirtyIDs, id)
+				s.workflowInputsDirty = len(s.workflowInputsDirtyIDs) > 0
+				s.workflowInputsLoaded = false
+				s.workflowMu.Unlock()
+				return nil
+			}
+		}
+		return err
+	}
+	return nil
+}
+
 func (s *DynamoDurableState) newIntent(item Item, operation, targetAttempt string, state *ItemState, launch *DispatchItem) (DispatchIntent, error) {
 	attempt, err := s.attemptID()
 	if err != nil {
 		return DispatchIntent{}, err
 	}
-	return DispatchIntent{
+	intent := DispatchIntent{
 		Version: 1, Namespace: s.ns, ItemID: item.ID, AttemptID: attempt,
 		TargetAttemptID: targetAttempt, Operation: operation,
 		Dispatch: operation != OutboxOperationPriority,
 		Item:     dispatchItemFromItem(item), Launch: launch, State: state,
 		CreatedAt: s.timestamp(),
-	}, nil
+	}
+	// The default is the authored value for callers such as attempts and
+	// priority/abort intents. Callers that resolved a copy for launch override
+	// it with the original row value below.
+	intent = withAuthoredModel(intent, item.Model)
+	if item.Workflow != "" {
+		if defs, defined := s.workflows[item.Workflow]; defined {
+			snapshot := snapshotWorkflowDefinition(item.Workflow, defs)
+			intent.Item.DefinitionSnapshot = &snapshot
+		}
+	}
+	return intent, nil
 }
 
 func (s *DynamoDurableState) outboxWrite(intent DispatchIntent) (durableWrite, error) {
@@ -528,7 +869,7 @@ func (s *DynamoDurableState) outboxWrite(intent DispatchIntent) (durableWrite, e
 
 func durableItemAttrs(item fileItem, pos int, updatedAt string) map[string]types.AttributeValue {
 	attrs := map[string]types.AttributeValue{
-		"id": sAttr(item.ID), "instructions": sAttr(item.Instructions),
+		"id": sAttr(item.ID), "prompt": sAttr(item.Prompt),
 		"dir": sAttr(item.Dir), "pos": nAttr(int64(pos)),
 		"priority": nAttr(int64(derefInt(item.Priority))), "updatedAt": sAttr(updatedAt),
 	}
@@ -844,6 +1185,74 @@ func (s *DynamoDurableState) latestAttempt(ctx context.Context, itemID string) (
 	return latest.AttemptID, nil
 }
 
+// intentWorkflowSnapshot finds a definition snapshot already persisted in the
+// current attempt's dispatch or attempt document. Outbox and attempt rows are
+// both considered: custom attempts can outlive the row a hosted supervisor last
+// wrote. Removed rows and other attempts belong to an earlier item generation
+// and are never recovery evidence. Without a current attempt identity there is
+// no safe fallback; the caller must require a sidecar or migration instead.
+func (s *DynamoDurableState) intentWorkflowSnapshot(ctx context.Context, itemID string, currentAttempt ...string) (*workflowDefinitionSnapshot, error) {
+	if s.tbl == nil || len(currentAttempt) == 0 || currentAttempt[0] == "" {
+		return nil, nil
+	}
+	attemptID := currentAttempt[0]
+	var found *workflowDefinitionSnapshot
+	consider := func(item DispatchItem) error {
+		if item.DefinitionSnapshot == nil {
+			return nil
+		}
+		snapshot := cloneWorkflowDefinitionSnapshot(*item.DefinitionSnapshot)
+		if found != nil && !sameWorkflowDefinitionSnapshot(*found, snapshot) {
+			return &errConflict{msg: fmt.Sprintf("item %q has conflicting durable workflow definition snapshots", itemID)}
+		}
+		found = &snapshot
+		return nil
+	}
+	rows, err := s.tbl.queryPrefix(ctx, s.ns, dynamoRowOutbox)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		intent, err := durableIntentFromRow(row)
+		if err != nil {
+			return nil, err
+		}
+		if intent.ItemID != itemID || intent.Operation != OutboxOperationDispatch || intent.AttemptID != attemptID || attrStr(row, "status") == OutboxStatusRemoved {
+			continue
+		}
+		if err := consider(intent.Item); err != nil {
+			return nil, err
+		}
+		if intent.Launch != nil {
+			if err := consider(*intent.Launch); err != nil {
+				return nil, err
+			}
+		}
+	}
+	attemptRows, err := s.tbl.queryPrefix(ctx, s.ns, dynamoRowAttempt)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range attemptRows {
+		record, err := attemptRecordFromRow(row)
+		if err != nil {
+			return nil, err
+		}
+		if record.ItemID != itemID || record.Dispatch.Operation != OutboxOperationDispatch || record.AttemptID != attemptID || record.Status == AttemptStatusRemoved {
+			continue
+		}
+		if err := consider(record.Dispatch.Item); err != nil {
+			return nil, err
+		}
+		if record.Dispatch.Launch != nil {
+			if err := consider(*record.Dispatch.Launch); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return found, nil
+}
+
 // durableWorkflowLaunch resolves the next step without changing the durable
 // record. The returned launch is the exact item a supervisor should run for
 // this attempt; the original item remains in DispatchIntent.Item.
@@ -863,13 +1272,86 @@ func (s *DynamoDurableState) durableWorkflowLaunch(item Item, state *ItemState) 
 	if !ok {
 		return DispatchItem{}, "", -1, nil, &errInvalid{msg: fmt.Sprintf("item %q names the workflow %q, which workflows.yaml does not define", item.ID, item.Workflow)}
 	}
+	if s.tbl != nil && !s.workflowInputsLoaded && !s.workflowInputsDirty {
+		inputs, generations, err := loadDynamoWorkflowInputState(context.Background(), s.tbl, s.ns, item.ID)
+		if err != nil {
+			return DispatchItem{}, "", -1, nil, err
+		}
+		s.workflowInputs = cloneWorkflowInputs(inputs)
+		s.workflowInputGenerations = generations
+		s.workflowInputsDirtyIDs = map[string]bool{}
+		s.workflowInputsLoaded = true
+	}
+	if s.tbl != nil {
+		if err := s.ensureWorkflowInputGenerationLocked(context.Background(), item.ID); err != nil {
+			return DispatchItem{}, "", -1, nil, err
+		}
+	}
+	sidecarSnapshot, hasSidecarSnapshot := s.workflowInputs[item.ID]
+	snapshot := sidecarSnapshot
+	hasSnapshot := hasSidecarSnapshot
+	recordedProgress := state != nil && len(state.Steps) > 0
+	if !recordedProgress {
+		// A fresh item has no step history to preserve. Its sidecar or an
+		// attached authored snapshot may belong to an earlier item generation;
+		// take the current definition instead of applying progress fencing.
+		// Durable fresh hosted intents are handled before this function and keep
+		// their own exact launch, so this does not weaken that replay contract.
+		snapshot = snapshotWorkflowDefinition(item.Workflow, defs)
+		hasSnapshot = true
+		hasSidecarSnapshot = false
+		item.DefinitionSnapshot = nil
+	} else {
+		if !hasSidecarSnapshot && item.DefinitionSnapshot == nil {
+			attemptID := ""
+			if state != nil {
+				attemptID = state.AttemptID
+			}
+			recovered, err := s.intentWorkflowSnapshot(context.Background(), item.ID, attemptID)
+			if err != nil {
+				return DispatchItem{}, "", -1, nil, err
+			}
+			if recovered != nil {
+				snapshot = cloneWorkflowDefinitionSnapshot(*recovered)
+				hasSnapshot = true
+			}
+		}
+		if item.DefinitionSnapshot != nil {
+			if hasSidecarSnapshot && !sameWorkflowDefinitionSnapshot(sidecarSnapshot, *item.DefinitionSnapshot) {
+				return DispatchItem{}, "", -1, nil, &errConflict{msg: fmt.Sprintf("item %q has conflicting durable workflow definition snapshots", item.ID)}
+			}
+			if !item.DefinitionSnapshot.matches(item.Workflow, defs) {
+				return DispatchItem{}, "", -1, nil, &errConflict{msg: fmt.Sprintf("item %q's workflow %q definition changed under its recorded step progress (step name, kind, or input)", item.ID, item.Workflow)}
+			}
+			snapshot = cloneWorkflowDefinitionSnapshot(*item.DefinitionSnapshot)
+			hasSnapshot = true
+		}
+		if hasSnapshot && !snapshot.matches(item.Workflow, defs) {
+			return DispatchItem{}, "", -1, nil, &errConflict{msg: fmt.Sprintf("item %q's workflow %q definition changed under its recorded step progress (step name, kind, or input)", item.ID, item.Workflow)}
+		}
+	}
 	var steps []StepState
-	if state != nil && len(state.Steps) > 0 {
+	if recordedProgress {
 		steps = append([]StepState(nil), state.Steps...)
 		if !sameStepNames(recordedStepNames(steps), definitionStepNames(defs)) {
 			return DispatchItem{}, "", -1, nil, &errConflict{msg: fmt.Sprintf("item %q's workflow steps no longer match its record", item.ID)}
 		}
+		if !hasSnapshot {
+			return DispatchItem{}, "", -1, nil, &errConflict{msg: legacyWorkflowSnapshotError(item.ID).Error()}
+		}
+		if !hasSidecarSnapshot {
+			if s.workflowInputs == nil {
+				s.workflowInputs = map[string]workflowDefinitionSnapshot{}
+			}
+			s.workflowInputs[item.ID] = cloneWorkflowDefinitionSnapshot(snapshot)
+			s.markWorkflowInputDirty(item.ID)
+		}
 	} else {
+		if s.workflowInputs == nil {
+			s.workflowInputs = map[string]workflowDefinitionSnapshot{}
+		}
+		s.workflowInputs[item.ID] = cloneWorkflowDefinitionSnapshot(snapshot)
+		s.markWorkflowInputDirty(item.ID)
 		steps = initSteps(defs)
 	}
 	index := nextPendingIndex(steps)
@@ -878,10 +1360,14 @@ func (s *DynamoDurableState) durableWorkflowLaunch(item Item, state *ItemState) 
 	}
 	step := defs[index]
 	launch := item
-	launch.Instructions = step.Instructions
-	if index == 0 && item.Instructions != "" {
-		launch.Instructions = appendLead(step.Instructions, item.Instructions)
+	launch.DefinitionSnapshot = cloneWorkflowDefinitionSnapshotPtr(&snapshot)
+	prompt, err := workflowStepPrompt(item, defs, index)
+	if err != nil {
+		return DispatchItem{}, "", -1, nil, &errInvalid{msg: err.Error()}
 	}
+	launch.Prompt = prompt
+	launch.Run = step.Run
+	launch = withStepMetadata(launch, step, index, steps)
 	launch.Tags = stepTags(step, item)
 	return dispatchItemFromItem(launch), step.Name, index, steps, nil
 }
@@ -904,11 +1390,15 @@ func (s *DynamoDurableState) resolveWorkflowLocked(item Item) ([]WorkflowStep, e
 	if err != nil {
 		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
 	}
+	steps, err := factoryWorkflowSteps(def)
+	if err != nil {
+		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+	}
 	if s.workflows == nil {
 		s.workflows = map[string][]WorkflowStep{}
 	}
-	s.workflows[item.Workflow] = def.Steps
-	return def.Steps, nil
+	s.workflows[item.Workflow] = steps
+	return steps, nil
 }
 
 func statePointer(state ItemState, present bool) *ItemState {
@@ -988,8 +1478,10 @@ func (s *DynamoDurableState) Add(ctx context.Context, item Item) error {
 		return err
 	}
 	// The durable item row and this authored snapshot stay workflow-less;
-	// only the step Launch carries an inherited workflow.
-	intent.Item.Workflow = item.Workflow
+	// only the step Launch carries an inherited workflow. The authored model
+	// remains separate from the effective model used by the launch.
+	setIntentAuthoredWorkflow(&intent, item.Workflow)
+	intent = withAuthoredModel(intent, item.Model)
 	intent.Step, intent.StepIndex = step, stepIndex
 	outbox, err := s.outboxWrite(intent)
 	if err != nil {
@@ -1116,7 +1608,7 @@ func (s *DynamoDurableState) Remove(ctx context.Context, id string) error {
 		condition: condition, names: names, values: values,
 	}
 	writes = append([]durableWrite{itemWrite, stateWrite, fenceWrite}, writes...)
-	if err := s.commit(ctx, writes); err != nil {
+	if _, err := s.commitWithWorkflowSnapshots(ctx, writes, id, map[string]bool{id: true}, []string{}...); err != nil {
 		return err
 	}
 
@@ -1146,7 +1638,7 @@ func (s *DynamoDurableState) agentcoreDispatchCommitted(ctx context.Context, aut
 	}
 	priority := int(attrNum(itemRow, "priority"))
 	current := Item{
-		ID: attrStr(itemRow, "id"), Instructions: attrStr(itemRow, "instructions"),
+		ID: attrStr(itemRow, "id"), Prompt: attrStr(itemRow, "prompt"),
 		Workflow: attrStr(itemRow, "workflow"), Dir: attrStr(itemRow, "dir"),
 		Model: attrStr(itemRow, "model"), Tags: attrList(itemRow, "tags"), Priority: priority,
 	}
@@ -1304,7 +1796,8 @@ func (s *DynamoDurableState) EnsureBacklog(ctx context.Context, items []Item) er
 		if err != nil {
 			return err
 		}
-		intent.Item.Workflow = authored.Workflow
+		setIntentAuthoredWorkflow(&intent, authored.Workflow)
+		intent = withAuthoredModel(intent, authored.Model)
 		intent.Step, intent.StepIndex = step, stepIndex
 		outbox, err := s.outboxWrite(intent)
 		if err != nil {
@@ -1320,11 +1813,16 @@ func (s *DynamoDurableState) EnsureBacklog(ctx context.Context, items []Item) er
 			itemWrite.condition, itemWrite.names, itemWrite.values = condition, names, values
 			writes = append([]durableWrite{itemWrite}, writes...)
 		}
-		if err := s.commit(ctx, writes); err != nil {
+		snapshotPuts, commitErr := s.commitWithWorkflowSnapshots(ctx, writes, "", nil, authored.ID)
+		if commitErr != nil {
 			// A concurrent cold start may have won the same conditional
-			// seed. Treat that as success only when the rows it wrote are
-			// actually visible; all other failures remain startup faults.
-			if _, conflict := err.(*errConflict); conflict {
+			// seed. Treat that as success only when the lifecycle rows and
+			// every snapshot in this transaction are actually visible with
+			// the requested documents and no removal tombstone.
+			if _, conflict := commitErr.(*errConflict); conflict {
+				if err := s.verifyWorkflowSnapshotCommit(ctx, snapshotPuts); err != nil {
+					return commitErr
+				}
 				_, removalNow, removalErr := s.tbl.get(ctx, s.ns, dynamoRowRemoval+authored.ID)
 				if removalErr != nil {
 					return removalErr
@@ -1352,12 +1850,15 @@ func (s *DynamoDurableState) EnsureBacklog(ctx context.Context, items []Item) er
 					}
 				}
 			}
-			return err
+			return commitErr
 		}
 		if !itemExists {
 			nextPos++
 		}
 	}
+	// Each admitted item commits its own snapshot with its lifecycle rows.
+	// Do not flush unrelated dirty cache entries here: a large backlog must
+	// not turn one seed into a DynamoDB-sized transaction.
 	return nil
 }
 
@@ -1425,6 +1926,12 @@ func (s *DynamoDurableState) Retry(ctx context.Context, id string) error {
 	var launch *DispatchItem
 	var step string
 	var stepIndex *int
+	if !workflow && len(state.Steps) > 0 {
+		// A removed workflow must not turn retry into deletion of the record
+		// that binds the old steps to their definition snapshot. An inherited
+		// default is still an effective workflow and is handled by hasSteps.
+		return &errConflict{msg: fmt.Sprintf("item %q has recorded workflow steps but no longer names a workflow; restore the workflow or remove the item", id)}
+	}
 	if hasSteps {
 		nextState = cloneItemState(state)
 		nextState.State = StateBacklog
@@ -1482,7 +1989,8 @@ func (s *DynamoDurableState) Retry(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	intent.Item.Workflow = item.Workflow
+	setIntentAuthoredWorkflow(&intent, item.Workflow)
+	intent = withAuthoredModel(intent, item.Model)
 	intent.Step, intent.StepIndex = step, stepIndex
 	outbox, err := s.outboxWrite(intent)
 	if err != nil {
@@ -1496,7 +2004,8 @@ func (s *DynamoDurableState) Retry(ctx context.Context, id string) error {
 		}
 		stateWrite.attrs = attrs
 	}
-	return s.commit(ctx, []durableWrite{stateWrite, outbox, durableRemovalGuard(id)})
+	_, err = s.commitWithWorkflowSnapshots(ctx, []durableWrite{stateWrite, outbox, durableRemovalGuard(id)}, "", nil, id)
+	return err
 }
 
 // Abort records the backlog transition, an abort ask, and an abort intent in
@@ -1575,10 +2084,35 @@ func (s *DynamoDurableState) Abort(ctx context.Context, id string) error {
 		stateWrite = durableDeleteWrite(dynamoRowState+id, snap.stateRows[id], recorded)
 	}
 	durableAttemptCondition(&stateWrite, currentAttempt)
-	intent, err := s.newIntent(item, OutboxOperationAbort, active.AttemptID, statePointer(state, recorded), nil)
+	abortItem := item
+	switch {
+	case active.AuthoredModel != nil:
+		// New intents distinguish the authored value from the effective one;
+		// preserve the effective value exactly, including an explicitly empty
+		// one, rather than resolving a newer default. Async AgentCore launches
+		// may carry their effective override on Launch.
+		if active.Async && active.Launch != nil {
+			abortItem.Model = active.Launch.Model
+		} else {
+			if active.Launch != nil && active.Launch.Model != active.Item.Model {
+				return &errConflict{msg: fmt.Sprintf("item %q has conflicting effective models in its active dispatch; back up the state and rewrite the intent", id)}
+			}
+			abortItem.Model = active.Item.Model
+		}
+	case active.Item.Model != "":
+		abortItem.Model = active.Item.Model
+	case active.Launch != nil && active.Launch.Model != "":
+		abortItem.Model = active.Launch.Model
+	case item.Model != "":
+		abortItem.Model = item.Model
+	default:
+		return &errInvalid{msg: fmt.Sprintf("item %q has no unambiguous effective model in its active dispatch; back up the state and rewrite the intent before aborting", id)}
+	}
+	intent, err := s.newIntent(abortItem, OutboxOperationAbort, active.AttemptID, statePointer(state, recorded), nil)
 	if err != nil {
 		return err
 	}
+	intent = withAuthoredModel(intent, item.Model)
 	intent.TargetTaskARN = active.TaskARN
 	if workflow {
 		attrs, err := durableStateAttrsPreservingRow(id, nextState, intent.CreatedAt, snap.stateRows[id])

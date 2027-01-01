@@ -31,7 +31,7 @@ func hostedWaitError(t *testing.T, ch <-chan error) error {
 }
 
 func TestHostedAgentcoreAbortDuringInvocationStopsExactSessionAfterReturn(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	started := make(chan struct{})
 	release := make(chan struct{})
 	var invocations atomic.Int32
@@ -104,7 +104,7 @@ func TestHostedAgentcoreAbortDuringInvocationStopsExactSessionAfterReturn(t *tes
 }
 
 func TestHostedAgentcorePreInvokeAbortDoesNotStopUncreatedSession(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	original := f.launcher.beforeInvoke
@@ -162,7 +162,7 @@ func (s *hostedPausingAcceptanceStore) MarkAttemptAccepted(ctx context.Context, 
 }
 
 func TestHostedAgentcoreAbortDuringAcceptanceStopsExactSession(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	pauser := &hostedPausingAcceptanceStore{DynamoAttemptStore: f.store, entered: make(chan struct{}), release: make(chan struct{})}
 	f.launcher.attempts = pauser
 	var stops atomic.Int32
@@ -193,7 +193,7 @@ func TestHostedAgentcoreAbortDuringAcceptanceStopsExactSession(t *testing.T) {
 }
 
 func TestHostedAgentcoreTerminalCompletionWinsOverLostInvokeResponse(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	started := make(chan struct{})
 	release := make(chan struct{})
 	f.launcher.invoke = func(context.Context, agentcoreRuntimeInvocation) (agentcoreRuntimeAcceptance, error) {
@@ -229,7 +229,7 @@ func TestHostedAgentcoreTerminalCompletionWinsOverLostInvokeResponse(t *testing.
 }
 
 func TestHostedAgentcoreExecutionStartDoesNotBypassAbortDefer(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	started := make(chan struct{})
 	release := make(chan struct{})
 	f.launcher.invoke = func(context.Context, agentcoreRuntimeInvocation) (agentcoreRuntimeAcceptance, error) {
@@ -270,7 +270,7 @@ func TestHostedAgentcoreExecutionStartDoesNotBypassAbortDefer(t *testing.T) {
 }
 
 func TestHostedAgentcoreLiveCallDefersAbortAfterClaimExpiry(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	f.store.now = func() time.Time { return now }
 	f.dispatch.now = f.store.now

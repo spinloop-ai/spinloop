@@ -19,7 +19,7 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/factory"
 )
 
-// Card geometry: three content lines — id, instructions, meta — inside a
+// Card geometry: three content lines — id, prompt, meta — inside a
 // rounded frame, plus one gap line between cards. Column headers, the
 // title bar and the footer are the frame's fixed rows.
 const (
@@ -99,7 +99,7 @@ func (m workBoardModel) readingAge(now time.Time) string {
 // own words in the red that reports failure, on its own row under the title
 // bar, from the failing read until the API answers again. It is one clipped
 // row at every terminal width — a long failure clips inside its own row, the
-// way a card's instructions clip inside the card — so it never reshapes the
+// way a card's prompt clips inside the card — so it never reshapes the
 // frame and is never clipped away by busier chrome.
 func (m workBoardModel) failureLine(w int) string {
 	return dashClip(ansiRed+"✗ "+m.readErr+ansiReset, w)
@@ -202,7 +202,7 @@ func (m workBoardModel) selectedIndex() int {
 }
 
 // card is one item: its id (and priority, where it has one) on the bar,
-// its instructions — or, where it names a workflow, the step it is on in
+// its prompt — or, where it names a workflow, the step it is on in
 // place of them — clipped to the card, and a meta line stating its state
 // in the colour that reports it, beside what that state means — the model
 // and elapsed time of a running item, the end of an ended one.
@@ -303,20 +303,20 @@ func workBoardClock(rfc3339 string) string {
 	return t.Local().Format("15:04")
 }
 
-// workBoardWrapOne is one instructions line clipped to width; the card
+// workBoardWrapOne is one prompt line clipped to width; the card
 // shows the beginning and the detail pane holds the rest.
 func workBoardWrapOne(s string, w int) string {
 	return dashClip(strings.ReplaceAll(s, "\n", " "), w)
 }
 
 // workBoardCardBody is the text a card's body shows: the item's
-// instructions, or — where the item names a workflow — the step it is on
-// in place of them: the step's name and its position among the item's
+// prompt, or — where the item names a workflow — the step it is on
+// in place of it: the step's name and its position among the item's
 // steps, as implementation (2/3). Where the record has not started the
 // steps yet, the card names the workflow the item will run.
 func workBoardCardBody(v factory.ItemView) string {
 	if v.Workflow == "" {
-		return v.Instructions
+		return v.Prompt
 	}
 	if v.Step == "" {
 		return v.Workflow
@@ -336,7 +336,7 @@ func workBoardCardBody(v factory.ItemView) string {
 
 // workBoardWrap breaks text into lines of at most w columns, on spaces,
 // hard-cutting any single word longer than the line. It is the detail
-// pane's wrap: full instructions, kept to the frame's width.
+// pane's wrap: full prompt, kept to the frame's width.
 func workBoardWrap(s string, w int) []string {
 	if w < 1 {
 		w = 1
@@ -373,7 +373,7 @@ func workBoardWrap(s string, w int) []string {
 // ansiCutRest drops the first w display columns of a plain string, the
 // remainder of a word that overflowed.
 func ansiCutRest(s string, w int) string {
-	// Plain text only (instructions arrive plain from the API), so
+	// Plain text only (the prompt arrives plain from the API), so
 	// counting runes is counting columns.
 	runes := []rune(s)
 	if w >= len(runes) {
@@ -484,7 +484,7 @@ func (m workBoardModel) boardKeys() string {
 }
 
 // detailView is the full-screen item: the fields the reading carries, the
-// instructions whole, and the kept log tailed into what remains.
+// the whole prompt, and the kept log tailed into what remains.
 // detailLayout is the detail's one arithmetic: the fields that fit the
 // frame, and the log rows the rest of the frame can show. The view and
 // the tail both ask here, so the buffer never holds lines the pane
@@ -534,7 +534,7 @@ func (m workBoardModel) detailView() string {
 }
 
 // detailFields is the detail's whole item: every field the record
-// carries, then the instructions unwrapped to the frame's width — or,
+// carries, then the prompt unwrapped to the frame's width — or,
 // where the item names a workflow, its steps instead, each one's name,
 // state and times. The labels are the dim ink, the values the
 // terminal's own.
@@ -573,7 +573,7 @@ func (m workBoardModel) detailFields() []string {
 	}
 	if v.Workflow != "" && len(v.Steps) > 0 {
 		// A workflow item's detail shows its steps instead of a single set
-		// of instructions: each step's name, state and times, in the
+		// of prompt text: each step's name, state and times, in the
 		// workflow's order.
 		out = append(out, label("steps"))
 		for _, s := range v.Steps {
@@ -584,8 +584,8 @@ func (m workBoardModel) detailFields() []string {
 		// workflow the item will run.
 		add("workflow", v.Workflow)
 	} else {
-		out = append(out, label("instructions"))
-		out = append(out, workBoardWrap(v.Instructions, m.effWidth())...)
+		out = append(out, label("prompt"))
+		out = append(out, workBoardWrap(v.Prompt, m.effWidth())...)
 	}
 	return out
 }

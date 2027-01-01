@@ -14,6 +14,27 @@ type WorkflowResolver interface {
 	Resolve(workflowrepo.Reference) (workflow.Definition, error)
 }
 
+// factoryWorkflowSteps converts the repository's shared step shape to the
+// factory's durable shape. Validation is repeated at this boundary so fake or
+// alternate resolvers cannot bypass the strict prompt/run grammar.
+func factoryWorkflowSteps(def workflow.Definition) ([]WorkflowStep, error) {
+	if err := workflow.ValidateDefinition(def); err != nil {
+		return nil, err
+	}
+	steps := make([]WorkflowStep, len(def.Steps))
+	for i, step := range def.Steps {
+		steps[i] = WorkflowStep{
+			Name:   step.Name,
+			Prompt: step.Prompt,
+			Run:    step.Run,
+			Tags:   append([]string(nil), step.Tags...),
+		}
+		steps[i].promptSet = step.HasPrompt()
+		steps[i].runSet = step.HasRun()
+	}
+	return steps, nil
+}
+
 // ResolveWorkflowReferences resolves every qualified workflow ID in items and
 // adds its steps to the run's definition map. Local names are left untouched.
 // The returned resolver is retained for items admitted later in the same run.
@@ -42,10 +63,14 @@ func resolveWorkflowReferences(items []Item, workflows map[string][]WorkflowStep
 		if err != nil {
 			return nil, nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
 		}
+		steps, err := factoryWorkflowSteps(def)
+		if err != nil {
+			return nil, nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+		}
 		if resolved == nil {
 			resolved = cloneWorkflowDefinitions(workflows)
 		}
-		resolved[item.Workflow] = def.Steps
+		resolved[item.Workflow] = steps
 	}
 	if resolved == nil {
 		return workflows, resolver, nil

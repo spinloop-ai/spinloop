@@ -8,7 +8,7 @@ import (
 )
 
 func TestDynamoAttemptLogURIAndExactStagingEvidence(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	_, store := newAttemptTestStore(t, item, nil)
 	store.WithWorkspaceConfig("workspace-bucket", "workspaces")
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_evidence"})

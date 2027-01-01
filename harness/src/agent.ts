@@ -8,6 +8,8 @@ import { createWorkspaceTools } from './workspace.js';
 import { configNumber, systemPrompt } from './config.js';
 
 export async function runAgent(input: AttemptInput, workspaceDir?: string, parentSignal?: AbortSignal): Promise<{ result: string; transcript: string }> {
+  const prompt = input.prompt;
+  if (prompt === undefined || input.run !== undefined) throw new Error('exactly one of prompt or run is required');
   const model = await withinSignal(loadModel(parentSignal), parentSignal);
   const tools = createWorkspaceTools(workspaceDir || '', parentSignal);
   const agent = new Agent({
@@ -24,7 +26,7 @@ export async function runAgent(input: AttemptInput, workspaceDir?: string, paren
   const timeoutSignal = timeoutSeconds === undefined ? undefined : AbortSignal.timeout(timeoutSeconds * 1000);
   const cancelSignal = timeoutSignal ?
     (parentSignal ? AbortSignal.any([parentSignal, timeoutSignal]) : timeoutSignal) : parentSignal;
-  const invocation = agent.invoke(input.prompt, {
+  const invocation = agent.invoke(prompt, {
     limits: {
       ...(maxIterations ? { turns: maxIterations } : {}),
       ...(maxTokens ? { outputTokens: maxTokens } : {}),

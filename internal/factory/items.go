@@ -5,6 +5,7 @@
 package factory
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -19,15 +20,25 @@ type Item struct {
 	// ID is the item's name within the file: unique, and the key of its
 	// record in the state beside the file.
 	ID string
-	// Instructions is what the item's agent is told to do. An item that
-	// names a workflow too is not refused: its instructions lead the
-	// workflow, appended to what the FIRST step is told on top of the
-	// step's own — the item's brief opening the sequence — and steps
-	// after the first are the workflow's alone.
-	Instructions string
+	// Prompt is what the item's agent is told to do. An item that
+	// names a workflow too is not refused: its prompt is appended to
+	// the first subsequent agent step's own prompt — the item's brief
+	// opening that step — and later agent steps carry the workflow's alone.
+	Prompt string
+	// Run is the launch-only shell command for a workflow step. It is not an
+	// items-file or public API field.
+	Run string
+	// Step, StepIndex and StepCount are launch-only workflow metadata.
+	Step      string
+	StepIndex int
+	StepCount int
+	// DefinitionSnapshot is launch/recovery-only metadata. It is never written
+	// to the items file or public API; durable dispatch records carry a deep
+	// copy so a restart can prove which definition produced the progress.
+	DefinitionSnapshot *workflowDefinitionSnapshot
 	// Workflow is the name of the workflow whose steps the factory runs
-	// in the item's place. An item carries instructions, a workflow, or
-	// both: with both, the instructions lead the first step.
+	// in the item's place. An item carries prompt, a workflow, or
+	// both: with both, the prompt leads the first subsequent agent step.
 	Workflow string
 	// Dir is the item's own directory: the storage location for everything
 	// the factory keeps about that item's launch — the harness's own
@@ -52,15 +63,53 @@ type Item struct {
 
 // fileItem is one item as written in the file.
 type fileItem struct {
-	ID           string   `yaml:"id"`
-	Instructions string   `yaml:"instructions"`
-	Workflow     string   `yaml:"workflow"`
-	Dir          string   `yaml:"dir"`
-	Model        string   `yaml:"model,omitempty"`
-	Tags         []string `yaml:"tags"`
+	ID       string   `yaml:"id" json:"id"`
+	Prompt   string   `yaml:"prompt" json:"prompt,omitempty"`
+	Workflow string   `yaml:"workflow" json:"workflow,omitempty"`
+	Dir      string   `yaml:"dir" json:"dir"`
+	Model    string   `yaml:"model,omitempty" json:"model,omitempty"`
+	Tags     []string `yaml:"tags" json:"tags,omitempty"`
 	// Priority is a pointer, so a stated zero — the lowest rank — is told
 	// apart from one the file never stated.
-	Priority *int `yaml:"priority"`
+	Priority *int `yaml:"priority" json:"priority,omitempty"`
+}
+
+// UnmarshalYAML rejects the old instructions key before ordinary decoding,
+// rather than silently ignoring it when the item is decoded into the
+// prompt-based shape. Merged and aliased mappings are inspected as well.
+func (f *fileItem) UnmarshalYAML(node *yaml.Node) error {
+	mapping, err := resolveYAMLMapping(node)
+	if err != nil {
+		return err
+	}
+	keys, err := yamlEffectiveMappingKeys(mapping, map[*yaml.Node]bool{})
+	if err != nil {
+		return err
+	}
+	type plain fileItem
+	var decoded plain
+	if err := mapping.Decode(&decoded); err != nil {
+		return err
+	}
+	if keys["instructions"] {
+		return legacyInstructionsError(fmt.Sprintf("item %q", decoded.ID), false)
+	}
+	*f = fileItem(decoded)
+	return nil
+}
+
+// UnmarshalJSON applies the same no-alias rule to durable item documents.
+func (f *fileItem) UnmarshalJSON(data []byte) error {
+	if err := rejectLegacyJSONInstructions(data, "item", true); err != nil {
+		return err
+	}
+	type plain fileItem
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*f = fileItem(decoded)
+	return nil
 }
 
 // LoadItems reads and validates the work items file at path without a
@@ -70,7 +119,7 @@ func LoadItems(path string) ([]Item, error) {
 }
 
 // LoadItemsWithWorkflowDefault reads and validates the work items file at
-// path, allowing an item with neither instructions nor a workflow only when
+// path, allowing an item with neither a prompt nor a workflow only when
 // defaultWorkflow names one that dispatch can inherit.
 func LoadItemsWithWorkflowDefault(path, defaultWorkflow string) ([]Item, error) {
 	data, err := os.ReadFile(path)
@@ -85,8 +134,8 @@ func LoadItemsWithWorkflowDefault(path, defaultWorkflow string) ([]Item, error) 
 }
 
 // ParseItems parses and validates the file's contents: a list of items, each
-// with a unique id, instructions or a workflow (or both, the instructions
-// then leading the first step), a working directory, and optionally a
+// with a unique id, prompt or a workflow (or both, the prompt
+// then leading the first subsequent agent step), a working directory, and optionally a
 // model — the run resolves the default where the item names none. A file
 // the factory cannot parse is an error naming the fault, so the command
 // stops before it works an item.
@@ -121,32 +170,32 @@ func parseItems(data []byte, defaultWorkflow string) ([]Item, error) {
 			priority = *f.Priority
 		}
 		items = append(items, Item{
-			ID:           f.ID,
-			Instructions: f.Instructions,
-			Workflow:     f.Workflow,
-			Dir:          f.Dir,
-			Model:        f.Model,
-			Tags:         f.Tags,
-			Priority:     priority,
+			ID:       f.ID,
+			Prompt:   f.Prompt,
+			Workflow: f.Workflow,
+			Dir:      f.Dir,
+			Model:    f.Model,
+			Tags:     f.Tags,
+			Priority: priority,
 		})
 	}
 	return items, nil
 }
 
 // checkItem is the validation one item's fields pass as written in the file:
-// a present id, instructions or a workflow (or both — a workflow item's
-// own instructions then lead its first step), a working directory
+// a present id, prompt or a workflow (or both — a workflow item's
+// own prompt then leads its first subsequent agent step), a working directory
 // and model, and tags that are well-formed key=value pairs, no key named
-// twice. The file's parse applies it. An item's instructions — or the
-// workflow whose steps stand in for them — are what the item is worked on,
+// twice. The file's parse applies it. An item's prompt — or the
+// workflow whose steps stand in for it — is what the item is worked on,
 // so an item carrying neither is refused.
 func checkItem(f fileItem) error {
 	return checkItemWithWorkflowDefault(f, "")
 }
 
 func checkItemWithWorkflowDefault(f fileItem, defaultWorkflow string) error {
-	if f.Instructions == "" && f.Workflow == "" && defaultWorkflow == "" {
-		return fmt.Errorf("item %q has neither instructions nor a workflow", f.ID)
+	if f.Prompt == "" && f.Workflow == "" && defaultWorkflow == "" {
+		return fmt.Errorf("item %q has neither prompt nor a workflow", f.ID)
 	}
 	return validateItemFields(f.ID, f.Dir, f.Tags)
 }
@@ -154,7 +203,7 @@ func checkItemWithWorkflowDefault(f fileItem, defaultWorkflow string) error {
 // validateItemFields is the fields' validation the file's own parse and the
 // work list API's add path share: the working directory present, and the
 // tags that are well-formed key=value pairs, no key named twice. What the
-// item is worked on — its instructions, or the workflow's steps — is the
+// item is worked on — its prompt, or the workflow's steps — is the
 // caller's to check, and so is the model: an item may leave the model to
 // the run's default (see ModelRules), which the work list resolves at
 // intake and refuses where neither source names one.
@@ -182,7 +231,7 @@ func validateItemFields(id, dir string, tags []string) error {
 // fileItemFromItem is the item's file form: the priority rendered where it
 // is not the default (absent in the file), absent where it is the default.
 func fileItemFromItem(it Item) fileItem {
-	f := fileItem{ID: it.ID, Instructions: it.Instructions, Workflow: it.Workflow, Dir: it.Dir, Model: it.Model, Tags: it.Tags}
+	f := fileItem{ID: it.ID, Prompt: it.Prompt, Workflow: it.Workflow, Dir: it.Dir, Model: it.Model, Tags: it.Tags}
 	if it.Priority != 0 {
 		p := it.Priority
 		f.Priority = &p

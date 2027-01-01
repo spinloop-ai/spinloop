@@ -743,15 +743,15 @@ STUB
 
   cat > "${sandbox}/work.yaml" <<EOF
 - id: a
-  instructions: do a
+  prompt: do a
   dir: ${sandbox}/work/a
   model: fake-model
 - id: b
-  instructions: do b
+  prompt: do b
   dir: ${sandbox}/work/b
   model: fake-model
 - id: c
-  instructions: do c
+  prompt: do c
   dir: ${sandbox}/work/c
   model: fake-model
 EOF
@@ -827,7 +827,7 @@ test_factory_work_list_api() {
 
   # The agent: it records each launch in the item's own directory — outside
   # the workspace scratch, which is disposable by contract and wiped at
-  # every attempt — then holds where its instructions say hold, takes its
+  # every attempt — then holds where its prompt says hold, takes its
   # time otherwise.
   cat > "${sandbox}/bin/opencode" <<'STUB'
 #!/usr/bin/env bash
@@ -841,7 +841,7 @@ STUB
 
   cat > "${sandbox}/work.yaml" <<EOF
 - id: a
-  instructions: do a
+  prompt: do a
   dir: ${sandbox}/work/a
   model: fake-model
 EOF
@@ -896,7 +896,7 @@ EOF
   # item the run reads from the file.
   local add
   add="$(curl -fsS -X POST -H 'Content-Type: application/json' \
-    -d "{\"id\":\"b\",\"instructions\":\"do b\",\"dir\":\"${sandbox}/work/b\",\"model\":\"fake-model\"}" \
+    -d "{\"id\":\"b\",\"prompt\":\"do b\",\"dir\":\"${sandbox}/work/b\",\"model\":\"fake-model\"}" \
     "${base}/v1/items")"
   assert_contains "the add is answered with the item it created" "${add}" '"id":"b"'
   deadline=$((SECONDS + 60))
@@ -915,7 +915,7 @@ EOF
 
   # An item the agent holds: it goes running, and stays there.
   add="$(curl -fsS -X POST -H 'Content-Type: application/json' \
-    -d "{\"id\":\"c\",\"instructions\":\"hold the line\",\"dir\":\"${sandbox}/work/c\",\"model\":\"fake-model\"}" \
+    -d "{\"id\":\"c\",\"prompt\":\"hold the line\",\"dir\":\"${sandbox}/work/c\",\"model\":\"fake-model\"}" \
     "${base}/v1/items")"
   assert_contains "the add is answered with the item it created" "${add}" '"id":"c"'
   deadline=$((SECONDS + 60))

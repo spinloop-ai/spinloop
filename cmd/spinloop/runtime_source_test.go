@@ -68,7 +68,7 @@ func TestRuntimeDeployInvalidHarnessSourcePrecedesProvisioning(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				body := strings.Replace(string(data), `"scaffoldContractVersion": 1`, fmt.Sprintf(`"scaffoldContractVersion": %d`, runtime.ScaffoldContractVersion+1), 1)
+				body := strings.Replace(string(data), fmt.Sprintf(`"scaffoldContractVersion": %d`, runtime.ScaffoldContractVersion), fmt.Sprintf(`"scaffoldContractVersion": %d`, runtime.ScaffoldContractVersion+1), 1)
 				if body == string(data) {
 					t.Fatal("could not construct incompatible manifest fixture")
 				}

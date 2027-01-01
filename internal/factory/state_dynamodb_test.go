@@ -70,6 +70,41 @@ func (m *memTable) del(_ context.Context, ns, kind string) error {
 	return nil
 }
 
+// The in-memory table implements the same conditional primitives as the AWS
+// table so snapshot tests exercise the production fencing path rather than an
+// unconditional fallback.
+func (m *memTable) putIfAbsent(_ context.Context, ns string, write durableWrite) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := tkey(ns, write.kind)
+	row, exists := m.rows[key]
+	met, err := hostedConditionMet(row, exists, write.condition, write.names, write.values)
+	if err != nil {
+		return err
+	}
+	if !met {
+		return &errConflict{msg: "the durable workflow snapshot changed concurrently"}
+	}
+	m.rows[key] = cloneTestAttrs(write.attrs)
+	return nil
+}
+
+func (m *memTable) deleteIfMatches(_ context.Context, ns string, write durableWrite) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := tkey(ns, write.kind)
+	row, exists := m.rows[key]
+	met, err := hostedConditionMet(row, exists, write.condition, write.names, write.values)
+	if err != nil {
+		return err
+	}
+	if !met {
+		return &errConflict{msg: "the durable workflow snapshot changed concurrently"}
+	}
+	delete(m.rows, key)
+	return nil
+}
+
 func (m *memTable) queryPrefix(_ context.Context, ns, prefix string) ([]map[string]types.AttributeValue, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -220,7 +255,7 @@ func openTestState(t *testing.T, ns string) (*OpenedState, *memTable, *memObject
 func dynamoItems() []fileItem {
 	p := 3
 	return []fileItem{
-		{ID: "alpha", Instructions: "first", Dir: "./a", Model: "org/a", Tags: []string{"team=x"}},
+		{ID: "alpha", Prompt: "first", Dir: "./a", Model: "org/a", Tags: []string{"team=x"}},
 		{ID: "beta", Workflow: "design-build", Dir: "./b", Priority: &p},
 	}
 }
@@ -364,7 +399,7 @@ func TestState_DynamoBacklogRoundTripsInOrderThroughRows(t *testing.T) {
 		t.Errorf("an unchanged backlog reads as changed (changed=%v err=%v)", changed, err)
 	}
 	// A rewrite — the way an add rewrites the whole view — is a change.
-	rewritten := append(dynamoItems(), fileItem{ID: "gamma", Instructions: "third", Dir: "./c"})
+	rewritten := append(dynamoItems(), fileItem{ID: "gamma", Prompt: "third", Dir: "./c"})
 	if err := w.Backlog.PutAll(rewritten); err != nil {
 		t.Fatal(err)
 	}
@@ -708,7 +743,7 @@ func TestState_DynamoScratchDefaultsAndStepLogsAcrossHosts(t *testing.T) {
 func TestState_FileBacklogChangedAndAbortsRideTheItemsFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "work.yaml")
-	if err := os.WriteFile(path, []byte("- id: a\n  instructions: do\n  dir: .\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("- id: a\n  prompt: do\n  dir: .\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	b := &fileBacklog{path: path}
@@ -719,7 +754,7 @@ func TestState_FileBacklogChangedAndAbortsRideTheItemsFile(t *testing.T) {
 		t.Errorf("an unchanged file reads as changed (changed=%v err=%v)", changed, err)
 	}
 	time.Sleep(10 * time.Millisecond)
-	if err := os.WriteFile(path, []byte("- id: a\n  instructions: do\n  dir: .\n- id: b\n  instructions: more\n  dir: .\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("- id: a\n  prompt: do\n  dir: .\n- id: b\n  prompt: more\n  dir: .\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if changed, err := b.Changed(); err != nil || !changed {

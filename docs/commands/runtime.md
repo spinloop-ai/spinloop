@@ -86,6 +86,95 @@ with environment and then file defaults. Credential values are never written to
 the configuration, and a hand-written or locally modified generated configuration
 is refused rather than overwritten.
 
+## Prompt and shell configuration
+
+The custom runtime's top-level `factory.yaml` field is `prompt`, and the
+override is `spinloop factory deploy --prompt`. The old `instructions` field
+and `--instructions` flag are refused, not accepted as aliases; back up and
+rewrite affected configuration before deploying the new binary.
+
+`spinloop factory init` also writes a commented `workflows.yaml` example. A
+step declares exactly one of `prompt` or a multiline `run`:
+
+```yaml
+design-build:
+  - name: prepare
+    run: |
+      set -eu
+      printf 'step=%s/%s dispatch=%s\n' \
+        "$SPINLOOP_STEP_INDEX" "$SPINLOOP_STEP_COUNT" "$SPINLOOP_DISPATCH"
+      printf 'ready\n' > SETUP.txt
+  - name: design
+    prompt: Use SETUP.txt and write DESIGN.md.
+```
+
+The custom agent's system prompt remains a `factory.yaml` `prompt` value;
+workflow steps independently choose exactly one of `prompt` or `run`.
+
+## Factory invocation contract
+
+The factory supplies `attemptId`, `claim`, `sessionId`, the resolved input and
+only the deployment's factory API secret reference. It never supplies the
+secret or a derived credential. A prompt invocation has this shape:
+
+```json
+{
+  "attemptId": "attempt-123",
+  "claim": "claim-456",
+  "sessionId": "session-789",
+  "prompt": "Implement the requested change",
+  "factoryApiUrl": "https://factory.example",
+  "factoryApiSecretArn": "<factory-api-secret-arn>",
+  "itemId": "item-789"
+}
+```
+
+A workflow invocation carries exactly one of `prompt` or `run`. For a shell
+step, `run` contains the complete multiline command and the workflow/step
+identity travels with it:
+
+```json
+{
+  "attemptId": "attempt-124",
+  "claim": "claim-457",
+  "sessionId": "session-790",
+  "run": "set -eu\nprintf 'ready\\n' > SETUP.txt",
+  "workflow": "release",
+  "step": "prepare",
+  "stepIndex": 1,
+  "stepCount": 3,
+  "itemId": "item-789",
+  "factoryApiUrl": "https://factory.example",
+  "factoryApiSecretArn": "<factory-api-secret-arn>"
+}
+```
+
+Before execution, the runtime calls `POST /v1/attempts/{attemptID}/start` and
+uses only a `started: true` decision. Completion is durable factory state, not
+the `/invocations` response or `/ping` health state. A successful final S3
+transcript includes its exact `logLocation`; a staged or uncommitted transcript
+is not successful recovery evidence.
+
+## Shell steps
+
+A `run` step executes with POSIX `/bin/sh -c` after the durable execution claim,
+in the runtime's staged workspace. Output is staged and streamed to the attempt
+log; only a clean exit syncs the workspace, while a failed or stopped step does
+not promote partial work.
+
+The command receives only the fixed non-secret metadata variables
+`SPINLOOP_WORKFLOW`, `SPINLOOP_STEP`, `SPINLOOP_ITEM_ID`, `SPINLOOP_WORKSPACE`,
+`SPINLOOP_STEP_INDEX` (1-based), `SPINLOOP_STEP_COUNT` and `SPINLOOP_DISPATCH`.
+Credentials and the factory environment are not forwarded. Shell execution
+requires a root runtime (which drops to `nobody`) or Linux user namespaces with
+`unshare` and a verified `setpriv` capability drop; a runtime without a working
+isolation probe refuses the step with isolation/redeploy guidance. For root
+execution, the private staging parent is root-owned and traverse-only, and the
+snapshot archive is not writable by the shell; a replaced workspace root is
+refused before sync. Old AgentCore scaffolds must be redeployed with
+`spinloop factory deploy` before using `run`; they refuse shell steps rather
+than treating the command as an agent prompt.
+
 ## Status and metadata
 
 `spinloop factory status` combines hosted factory diagnostics with the custom

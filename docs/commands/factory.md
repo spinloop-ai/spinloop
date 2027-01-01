@@ -3,13 +3,15 @@
 Work a backlog of items against a [fleet](fleet.md) at a pace the run
 declares. The factory holds the backlog, admits an item while its
 [concurrency](#factoryyaml-environment-and-lifecycle-scripts) limits allow,
-and dispatches each admitted item through one backend. Bare, Docker and
-Fargate run a one-shot agent of the [active
-harness](harness.md) in the item's own workspace directory — the agent's
-inference going through the fleet's [gateway](gateway.md), which routes each
-request by the model the item names. Under `agentcore`, the spinloop-deployed
-custom AgentCore Runtime V2 agent runs instead, with its own agent loop and
-tools. The run knows no node: the gateway is its whole view of the fleet.
+and dispatches each admitted item through one backend. Agent steps run a
+one-shot agent of the [active harness](harness.md) in the item's own
+workspace directory — the agent's inference going through the fleet's
+[gateway](gateway.md), which routes each request by the model the item names.
+A workflow step with `run` instead executes a multiline POSIX `/bin/sh -c`
+command in that same workspace, without launching a harness or making an
+inference request. Under `agentcore`, the spinloop-deployed custom AgentCore
+Runtime V2 runs either kind of step. The run knows no node: the gateway is its
+whole view of the fleet.
 
 ```sh
 spinloop factory
@@ -55,17 +57,17 @@ access, and no credential is written into the project or deployment package.
 
 ## The items file
 
-A list of items, each with an id, the instructions its agent is given, its
+A list of items, each with an id, the prompt its agent is given, its
 own directory, and the model it runs against:
 
 ```yaml
 - id: fix-the-parser
-  instructions: fix the failing tests
+  prompt: fix the failing tests
   dir: ./parser
   model: qwen3-27b
 
 - id: bump-the-deps
-  instructions: run the dependency upgrade and resolve the breakages
+  prompt: run the dependency upgrade and resolve the breakages
   dir: ./
   model: qwen3-27b
   priority: 10          # optional; higher first
@@ -76,16 +78,19 @@ own directory, and the model it runs against:
 - **`id`** — unique in the file; the state and the per-item log are keyed by it.
   It must be a non-empty name without path separators or dot segments, so log
   and workspace keys cannot escape their directories.
-- **`instructions`** — the task the agent is given, whole. Beside a
-  `workflow`, the item's brief instead rides appended to the first step.
+- **`prompt`** — the task the agent is given, whole. Beside a
+  `workflow`, the item's brief is appended to the first subsequent agent
+  step; shell steps do not consume it.
 - **`workflow`** — a local [workflow](#workflows-an-items-steps-in-order) name
   from workflows.yaml, or a qualified repository/path ID from the
-  [workflow catalogue](workflow.md): a named sequence of steps, each its own agent
-  invocation in the item's workspace. An item carries `instructions`, a
-  `workflow`, or both — with both, the item's instructions are appended
-  to the first step's own, and later steps carry their definitions alone.
-  An item with neither is a fault naming the item unless `factory.yaml`
-  sets [`workflow.default`](#factoryyaml-environment-and-lifecycle-scripts).
+  [workflow catalogue](workflow.md): a named sequence of agent or shell steps
+  in the item's workspace. An item carries `prompt`, a `workflow`, or both —
+  with both, the item's prompt is appended to the first subsequent agent
+  step's own prompt; later agent steps carry their definitions alone, and
+  shell steps run unchanged. An item with neither is a fault naming the item
+  unless `factory.yaml` sets
+  [`workflow.default`](#factoryyaml-environment-and-lifecycle-scripts). An item
+  brief with no subsequent agent step is refused.
 - **`dir`** — the item's own directory: everything the factory keeps
   about that item's launch lives under it (see [What it
   keeps](#what-it-keeps)). A missing directory fails that item and only that
@@ -105,40 +110,56 @@ own directory, and the model it runs against:
   them. An item with no tags counts only against the total.
 
 The file is re-read while the factory runs: a new item enters the
-backlog, and an item dropped from the file keeps its recorded end.
+backlog, and an item dropped from the file keeps its recorded end. The old
+item-level `instructions` field is refused rather than accepted as an alias
+for `prompt`; back up and rewrite affected item and durable-state rows before
+starting the new binary.
 
 ## Workflows: an item's steps in order
 
-An item can be a named sequence of steps rather than one set of
-instructions — design, then implementation, then review. [The workflows
-guide](../guides/workflows.md) carries the per-step tags, the failure and
-resume semantics, and what a workflow item keeps and shows; this section is
-the file's own format.
+An item can be a named sequence of steps rather than one prompt — design,
+then implementation, then review. [The workflows guide](../guides/workflows.md)
+carries the per-step tags, the failure and resume semantics, and what a
+workflow item keeps and shows; this section is the file's own format.
 
 The definitions live in `workflows.yaml` — found beside the factory.yaml
 the run read (or the items file, where there is no factory.yaml), or named
 with `--workflows <path>` — and the file is that map itself: a workflow
-name to an ordered list of steps:
+name to an ordered list of steps. Every step carries exactly one of `prompt`
+or `run`:
 
 ```yaml
 design-build:
+  - name: prepare
+    run: |
+      set -eu
+      printf 'starting step %s of %s\n' \
+        "$SPINLOOP_STEP_INDEX" "$SPINLOOP_STEP_COUNT"
+      printf 'ready\n' > SETUP.txt
   - name: design
-    instructions: Design the thing; write the design to DESIGN.md.
+    prompt: Use SETUP.txt and design the thing; write the design to DESIGN.md.
   - name: implement
-    instructions: Implement the design in DESIGN.md.
+    prompt: Implement the design in DESIGN.md.
     tags: [gpu=a100]
   - name: review
-    instructions: Review the implementation against the design.
+    prompt: Review the implementation against the design.
 ```
 
 - **`name`** — the step's name: unique within the workflow, and safe as a
   file name, since the step's output is kept under it.
-- **`instructions`** — the task that step's agent is given, whole.
+- **`prompt`** — the task that step's agent is given, whole.
+- **`run`** — a multiline command executed with POSIX `/bin/sh -c` in the
+  step workspace instead of an agent prompt. It does not launch a harness or
+  make an inference request.
 - **`tags`** — optional `key=value` pairs, the way an item's are: a step
   that declares them is paced, for its own run, under the limits carrying
   them; a step that declares none is paced on the item's own `tags`.
 
-An item references a workflow by name, in place of its own instructions:
+A step with neither input, both inputs, or the old `instructions` field is
+refused before work. The old field is not an alias: rename it to `prompt`, or
+use `run` for a shell step.
+
+An item references a workflow by name, in place of its own prompt:
 
 ```yaml
 - id: add-retry
@@ -153,15 +174,17 @@ it through the same cache as [`spinloop workflow`](workflow.md), fetching a
 missing workflow when needed. The [workflows guide](../guides/workflows.md#repository-backed-workflow-ids)
 has both forms.
 
-Each step runs as its own agent invocation — its own launch, its own
+Each agent step runs as its own one-shot invocation — its own launch, its own
 session, its own kept log — in the item's own workspace, in the workflow's
-order. The item's [workspace store](#the-workspace-store) is the handoff
-between steps: each step's agent begins from exactly the files the steps
-before it ended cleanly with — a failed or aborted attempt contributes
-nothing to what comes after — and no conversation is carried between
-them. The item counts against the run's concurrency limits only while a
-step is in flight, and is paced on the step's effective tags — its
-own where it declares them, the item's otherwise.
+order. A `run` step executes its commands in that same workspace and keeps its
+own log without a harness or inference. The item's
+[workspace store](#the-workspace-store) is the handoff between steps: each
+step begins from exactly the files the steps before it ended cleanly with — a
+failed or aborted attempt contributes nothing to what comes after — and no
+conversation or command output is carried into the next prompt. The item
+counts against the run's concurrency limits only while a step is in flight,
+and is paced on the step's effective tags — its own where it declares them,
+the item's otherwise.
 
 A failed step fails the item, naming the step and the reason; the steps
 after it never run, and the failure is noted in the item's log.
@@ -196,7 +219,7 @@ Beside the items file:
 work.yaml            the items
 work.yaml.state.json the record: one entry per item that is running or has ended
 work.yaml.lock       what keeps a second factory off the file
-work.yaml.logs/      one log per item: its agent's output, and the run's own
+work.yaml.logs/      one log per item: its launch's output, and the run's own
                      notes about the item; a workflow item's steps stand under
                      work.yaml.logs/<id>/, one log per step
 work.yaml.aborts/    the abort markers left beside the file, while they stand
@@ -204,7 +227,7 @@ work.yaml.aborts/    the abort markers left beside the file, while they stand
 
 The run notes every state change it makes to an item in its log, as a line
 prefixed `spinloop: `, stamped with a timestamp, and naming the item, so it
-interleaves with the agent's own output, is never mistaken for it, and reads
+interleaves with the launch's own output, is never mistaken for it, and reads
 as the item's own even where only a copy of the log survives: `running
 against <model>` (where a launch that runs under a session also carries the
 session ID it ran under — see [How an item runs](#how-an-item-runs)),
@@ -227,22 +250,22 @@ And inside each item's own directory (`dir` in the items file):
 <dir>/workspace-store/  under the local workspace store: the durable half, while it stands
 <dir>/relocated-<stamp>/ where a clean start's pre-existing files were moved aside
 <dir>/config/           under --dispatch docker/fargate: one item's scoped config, while it runs
-<dir>/log               a second copy of the item's kept output, written once the agent ends
+<dir>/log               a second copy of the item's kept output, written once the step ends
 ```
 
 `workspace/` is the attempt's scratch, and it is disposable: every attempt
 begins by wiping it and mirroring the item's durable
 [workspace store](#the-workspace-store) into it exactly — what earlier steps
-left comes back into it, what a failed attempt littered does not. The agent
+left comes back into it, what a failed attempt littered does not. The step
 (and the docker container, which mounts it) works that scratch; only an
 attempt that ends cleanly syncs it back. Under `--dispatch agentcore` the
-agent works the custom runtime's own workspace, not this directory, but the
+step works the custom runtime's own workspace, not this directory, but the
 local scratch is created too so the item's directory always holds the same
 shape; the operator's own files elsewhere in `dir` are left alone.
 `config/` only appears under the docker and fargate backends, and only while
 the item runs. For bare, Docker and Fargate, `log` is a static copy, not a live
 one: `work logs`/the work list API read the canonical copy beside the items
-file, which streams while the agent runs; `<dir>/log` is written once the agent
+file, which streams while the step runs; `<dir>/log` is written once the step
 ends, so the item's own directory carries everything about its launch on its
 own. For `agentcore`, the canonical transcript and result, and any exact log
 location, are in S3; a failed attempt may have no object when its write failed.
@@ -474,7 +497,7 @@ fragment. The API reads durable state on each request and idempotently seeds onl
 staged backlog/outbox rows after bearer authentication; it does not wrap the
 foreground in-memory `WorkList`, take the foreground lease or start a local run
 loop. Accepted mutations return `202 Accepted`, meaning the durable change was
-committed, not that an agent has finished. A removal also commits its durable
+committed, not that a step has finished. A removal also commits its durable
 removal fence, so a late dispatch cannot start a harness for the removed item.
 
 DynamoDB Streams is the fast dispatch path. The pipe passes only the attempt ID;
@@ -546,7 +569,7 @@ shows in that state, not `backlog`.
 | ---- | ------- |
 | `GET /health` | That the factory is up, and whether the gateway is answering: `{"ok":true,"gateway":"ok"}` when it is, or `{"ok":true,"gateway":"down","gatewayDownSince":"<RFC3339>"}` while the run waits out an outage. It touches no file and no work on purpose — it is how you tell the factory down from the fleet down, or merely degraded. The gateway fields are the foreground listener's; the hosted Function URL answers `{"ok":true}` only. |
 | `GET /v1/items` | The work list: every item the file carries, in the file's order, each with its record — the item's fields, its `backlog`/`running`/`done`/`failed` state, the model it runs against, when it started and ended, and the reason a failed one failed. A workflow item's view also carries its `workflow`, the `step` it is on, and its `steps` — each one's name, state and times. An item with no record is `backlog`. |
-| `GET /v1/items/{id}/log` | The item's kept output, as it was kept — the agent's own, plus the run's `spinloop: `-prefixed state notes. An item that wrote none is answered as having none (`"log": null`), not as a fault. For `agentcore`, this includes the custom runtime's durable S3 transcript and result. |
+| `GET /v1/items/{id}/log` | The item's kept output, as it was kept — the launch's own, plus the run's `spinloop: `-prefixed state notes. An item that wrote none is answered as having none (`"log": null`), not as a fault. For `agentcore`, this includes the custom runtime's durable S3 transcript and result. |
 | `POST /v1/attempts/{attemptID}/start` | Authenticated atomic execution claim using the attempt ID, claim, session ID and `Idempotency-Key`. The first eligible claim returns `202` with `started: true`; a retry with the same key while the original attempt remains active returns the original decision without another execution or lease/revision renewal. A different delivery, or a terminal, aborted, removed, expired or fenced attempt, returns `started: false` without workspace, agent, log or completion side effects or lease renewal; a terminal or fenced replay never authorizes another execution. Unknown attempts return `404`; invalid credentials `401`/`403`; mismatched identity `409`. |
 | `POST /v1/attempts/{attemptID}/heartbeat` | Authenticated current-claim lease renewal. A valid heartbeat returns `202 Accepted`; a stale claim returns `409`, and an unknown attempt returns `404`. It does not complete the attempt or change its invocation state. |
 | `POST /v1/attempts/{attemptID}/completion` | The custom runtime's terminal attempt status and result, with durable evidence. A new transition requires an active attempt and current claim and returns `202 Accepted`; a stale or replaced attempt returns `409` without changing state, and an unknown attempt returns `404`. An identical retry of an already recorded completion returns the recorded success only while no abort, removal or replacement fence has since committed and no newer dispatch attempt owns the item; otherwise it is refused. A new completion after abort or removal is refused. Successful completion evidence includes the exact final log and immutable staged workspace locations; a failed completion may omit those objects when their writes failed. |
@@ -556,6 +579,16 @@ shows in that state, not `backlog`.
 | `POST /v1/items/{id}/retry` | Put a failed item back in the backlog: its record is removed, so the run admits it again on a later pass. A workflow item's record stands instead, its failed step pending again and the steps before it standing done — the retry resumes at the failed step. The items file is unchanged and the failed attempt's output stays until the new attempt writes over it. |
 | `POST /v1/items/{id}/priority` | Set the item's priority: the number the request carries, re-written into the items file with the run's view of every other item unchanged, and carried by the view too, so the loop's next admission pass reads the item at the rank the request set. |
 | Any other path or method | A `404` naming the paths the API serves. |
+
+A plain-item add uses the items file's grammar in JSON, including `prompt`:
+
+```json
+{"id":"fix-parser","prompt":"fix the failing tests","dir":"./parser","model":"qwen3-27b"}
+```
+
+The old `instructions` JSON field is refused rather than aliased to `prompt`.
+Workflow definitions use `prompt` or `run` in `workflows.yaml`; the add path
+does not accept a workflow item.
 
 The hosted Function URL serves the item operations above, including
 `DELETE /v1/items/{id}`. Its accepted add, remove, abort, retry and priority
@@ -660,16 +693,18 @@ reference and the variable in the agent's environment. A harness with no
 single-task form — lucinate — is refused at startup for these backends, naming
 it.
 
-Under `--dispatch agentcore` the item is not launched as a local harness at all:
-it is dispatched to the deployed custom AgentCore Runtime V2, whose own agent
-loop and tools use the configured model and gateway endpoint (see [Where an
-item's agent runs](#where-an-items-agent-runs-dispatch)).
+Under `--dispatch agentcore` the item is not launched as a local harness at
+all: it is dispatched to the deployed custom AgentCore Runtime V2, which
+executes agent or shell steps (see [Where an item's step
+runs](#where-an-items-step-runs-dispatch)). Agent steps use the configured
+model and gateway endpoint; shell steps make no inference request.
 
 opencode's launch carries `--auto`: with no terminal for a permission prompt
 to reach, one otherwise blocks the item forever, or is auto-rejected off a
 terminal, silently stopping the agent from doing the item's own work. Every
-one-shot launch trusts every tool the item's instructions call for — there is
-no way, at dispatch time, to know which ones it will need.
+one-shot agent launch trusts every tool the item's prompt calls for — there is
+no way, at dispatch time, to know which ones it will need. Shell steps do not
+launch an agent or request those tools.
 
 A local launch that runs under a session carries the session ID the run mints
 for it, and the item's log notes the ID beside the model the item runs against,
@@ -690,10 +725,41 @@ no node token, and routes nothing itself. A stopped node is the gateway's
 problem to solve — the [wake](../fleet-file.md#waking) the fleet file declares
 is what a request against a stopped node does, the same as any other request.
 
-### Where an item's agent runs: `--dispatch`
+### Shell steps
 
-`--dispatch` chooses how an admitted item's agent actually runs, for the
-whole run — not per node, not per item:
+A workflow step with `run` executes its complete multiline command with
+`/bin/sh -c` in the item's workspace through the selected dispatch backend.
+The command does not launch a harness, create an agent session, or make an
+inference request. Shell-only workflows retain the item model and gateway
+prerequisites, but a shell step itself makes no model request. A non-zero
+exit fails the step and stops later steps; only a clean exit syncs the
+workspace back.
+
+The step receives these fixed, non-secret metadata variables:
+
+| Variable | Value |
+| --- | --- |
+| `SPINLOOP_WORKFLOW` | The workflow's name. |
+| `SPINLOOP_STEP` | The current step's name. |
+| `SPINLOOP_ITEM_ID` | The work item's id. |
+| `SPINLOOP_WORKSPACE` | The workspace directory visible to the command. |
+| `SPINLOOP_STEP_INDEX` | The current step's 1-based position. |
+| `SPINLOOP_STEP_COUNT` | The workflow's total number of steps. |
+| `SPINLOOP_DISPATCH` | The selected backend: `bare`, `docker`, `fargate` or `agentcore`. |
+
+The factory and backend environments are not forwarded to shell commands.
+Credentials, tokens, AWS or factory secrets, provider and gateway configuration,
+and harness configuration are not available to them; the command receives no
+unfiltered copy of the factory or process environment. Required tools such as
+`gh` must already exist in the selected host, container or runtime image.
+AgentCore shell steps also require redeploying the generated runtime with
+`spinloop factory deploy`; an older deployed runtime refuses `run` rather than
+treating it as an agent prompt. See the [custom runtime guide](runtime.md).
+
+### Where an item's step runs: `--dispatch`
+
+`--dispatch` chooses how an admitted item's agent or shell step actually runs,
+for the whole run — not per node, not per item:
 
 - **`bare`** (the default) — a process on the factory's own host, in
   its own process group, the harness's config the host's own — exactly
@@ -741,7 +807,7 @@ whole run — not per node, not per item:
   Admission is durable and asynchronous. Before `InvokeAgentRuntime`, the
   factory commits a unique attempt ID, its claim or lease and the dispatch
   intent. The runtime's `/invocations` handler returns an acceptance response
-  immediately and starts a background task; before workspace or agent work that
+  immediately and starts a background task; before workspace or step work that
   task calls `POST /v1/attempts/{attemptID}/start` with the attempt, claim,
   session and idempotency key, and executes only after `started: true`. A
   different duplicate, or a terminal, aborted, removed, expired or fenced
@@ -749,7 +815,7 @@ whole run — not per node, not per item:
   not renew the lease; a same-key retry while the original attempt remains active
   returns the original decision without another execution or lease/revision
   renewal. A terminal or fenced replay never authorizes another execution. While
-  the agent runs it renews the claim through
+  the step runs it renews the claim through
   `/heartbeat`. The runtime writes its transcript and result to S3, records an
   exact log location where one was written, and calls
   `POST /v1/attempts/{attemptID}/completion` with the attempt-scoped credential
@@ -758,9 +824,9 @@ whole run — not per node, not per item:
   commits completion to DynamoDB in a conditional transaction. The runtime
   never writes DynamoDB state directly. Async-task health tracking only drives
   the runtime's health protocol; it is not a completion signal, and
-  `after_invocation` does not mean the background agent has finished.
+  `after_invocation` does not mean the background step has finished.
 
-  The custom runtime's model, gateway endpoint, instructions, workspace and
+  The custom runtime's model, gateway endpoint, prompt, workspace and
   per-invocation limits are configured explicitly through the custom runtime
   configuration. There is no managed harness whose deployed model silently
   overrides the item's configuration. The lifecycle wrapper and
@@ -778,7 +844,7 @@ whole run — not per node, not per item:
   for the recorded session and retains the abort marker and admission fence
   until a successful stop response and conditional durable confirmation commit.
   Recovery reattaches a pending stop without another invocation; any late
-  completion is fenced. It does not assume that the remote agent has terminated.
+  completion is fenced. It does not assume that the remote step has terminated.
 
 [`factory.yaml`](#factoryyaml-environment-and-lifecycle-scripts) can also
 name the backend, with `dispatch:` — useful for keeping the choice with
@@ -801,8 +867,8 @@ for what the official image carries.
 ## The workspace store
 
 Two axes shape where an item's work happens, chosen independently of each
-other: **where the agent runs** — `bare`, `docker`, `fargate`, `agentcore`, per
-[`--dispatch`](#where-an-items-agent-runs-dispatch) — and **where its
+other: **where the step runs** — `bare`, `docker`, `fargate`, `agentcore`, per
+[`--dispatch`](#where-an-items-step-runs-dispatch) — and **where its
 files live between attempts** — the `workspace` section of
 [`factory.yaml`](#factoryyaml-environment-and-lifecycle-scripts), the
 item's durable *workspace store*. Every attempt works a **scratch**
@@ -818,8 +884,9 @@ command's own contract.
   time — an old pre-seeded checkout, a manual run's remains — they are
   moved to `<dir>/relocated-<stamp>/` intact, never deleted, and the move
   is noted in the item's log. An item that needs a repository clones it:
-  its instructions say so, and the clone lands in the scratch and is
-  stored by the attempt that made it. (See
+  its prompt says so, and the clone lands in the scratch and is
+  stored by the attempt that made it. A shell step can create the same files
+  with its `run` commands. (See
   [the work-items guide](../guides/work-items.md).)
 - **The scratch is disposable; the store is the contract.** Every
   attempt wipes the scratch and mirrors the store into it exactly, so a
@@ -834,7 +901,7 @@ command's own contract.
   the step's contract: work that could not be stored did not succeed.
   The failure names `workspace sync-back failed`, and the retry starts
   from the last good snapshot. The same holds the mirror over: if the
-  store cannot be read at all, the attempt fails before the agent runs.
+  store cannot be read at all, the attempt fails before the step runs.
 
 The store itself is one of two kinds:
 
@@ -870,10 +937,10 @@ compared with that record: an omitted prefix inherits the recorded canonical
 prefix, and a conflicting authored destination is refused before resource
 access rather than silently overriding either side.
 
-Under `--dispatch agentcore` the agent runs in the custom Runtime V2
+Under `--dispatch agentcore` the step runs in the custom Runtime V2
 environment, and the only store it can reach is `s3`. Its execution role has
 scoped access to the current snapshot pointer, attempt staging objects and log
-objects; the custom agent owns the workspace contract. The runtime uploads only
+objects; the custom runtime owns the workspace contract. The runtime uploads only
 to the immutable staging key, and the factory validates the final transcript
 before conditionally promoting the pointer and committing the outcome. Successful
 completion requires the final transcript, exact log and staged workspace
@@ -881,7 +948,7 @@ locations and that durable pointer commit. A failed completion may have no
 workspace or log object when the corresponding write failed, and is not
 successful recovery evidence. A `local` store with that backend is refused at
 startup, naming `workspace.store` and the fix. Mirror failure fails the attempt
-before the agent runs; sync-back failure fails the step. Failed, aborted or
+before the step runs; sync-back failure fails the step. Failed, aborted or
 replaced attempts do not change the last good pointer, although an unreachable
 staging object may remain. Ambiguous staging or completion remains fenced for
 recovery.
@@ -910,7 +977,7 @@ workspace:
 ## `factory.yaml`: environment and lifecycle scripts
 
 Beyond the fleet file and the flags, an operator can shape the environment
-an item's agent runs in without building a new image: `factory.yaml`,
+an item's step runs in without building a new image: `factory.yaml`,
 found beside the items file by default, or named with
 `--factory-config <path>`. Where neither is present, nothing changes. The
 [workflow](#workflows-an-items-steps-in-order) definitions are not in this
@@ -964,7 +1031,7 @@ shutdown: |
   qualified repository/path ID, resolved through the same cache as an explicit
   reference. An item's own workflow always wins; no default means no assignment.
   The authored backlog and API views do not acquire the default. With a default
-  configured, an item carrying neither instructions nor a workflow may use it;
+  configured, an item carrying neither a prompt nor a workflow may use it;
   without one, that item remains a fault. See the
   [workflows guide](../guides/workflows.md#a-default-workflow-at-dispatch).
 - **`workspace`** — the durable [workspace store](#the-workspace-store)
@@ -1009,26 +1076,29 @@ shutdown: |
   item's `dir` that is already absolute is unaffected. A relative
   `baseDir` resolves against `factory.yaml`'s own directory, so the file
   stays portable together with the items it describes.
-- **`env`** — a map added to every launch's environment, under the bare and
-  docker backends. An entry naming the same variable the gateway's token is
-  presented under is refused, naming it, before the command works an item.
-  The agentcore backend carries no local launch, so this does not apply
-  there.
-- **`startup`** — a shell script run before the harness, in the item's
-  workspace directory, under the launch's full environment, under the bare
-  and docker backends. A startup script that exits non-zero fails the item,
-  naming the script, before the harness ever runs. Under the agentcore
-  backend this does not apply — there is no local process to wrap.
-- **`shutdown`** — a shell script run once the harness has ended —
-  cleanly, failed, or aborted alike — provided a startup script ran at
-  all, under the bare, docker and fargate backends. An abort's own answer waits for
-  it, bound by the same grace the harness's own stop already has. Under the
-  agentcore backend this does not apply.
+- **`env`** — a map added to agent launches' environments under the bare,
+  docker and fargate backends. An entry naming the same variable the gateway's
+  token is presented under is refused, naming it, before the command works an
+  item. It is not forwarded to a `run` shell step or to the agentcore backend.
+- **`startup`** — a shell script run before the agent or shell command, in the
+  item's workspace directory, where the selected backend's lifecycle wrapper
+  applies it (bare, docker and fargate). Agent launches use the launch's full
+  environment; shell steps use their metadata environment and the lifecycle
+  wrapper's own values, not the factory environment. A startup script that
+  exits non-zero fails
+  the step, naming the script, before the command runs. Under the agentcore
+  backend this local wrapper does not apply.
+- **`shutdown`** — a shell script run once the agent or shell command has ended
+  — cleanly, failed, or aborted alike — provided a startup script ran at all,
+  where the selected backend's lifecycle wrapper applies it (bare, docker and
+  fargate). An abort's own answer waits for it, bound by the same grace the
+  command's own stop already has. Under the agentcore backend this local
+  wrapper does not apply.
 
-Both scripts' output joins the harness's own in the item's kept log, in
-the order they ran: startup's, then the harness's, then shutdown's —
-neither applies under the agentcore backend; Fargate uses the same container
-lifecycle contract as Docker.
+Both scripts' output joins the step's own output in the item's kept log, in
+the order they ran: startup's, then the agent or shell command's, then
+shutdown's — neither applies under the agentcore backend; Fargate uses the
+same container lifecycle contract as Docker.
 
 ## What it does not do
 
@@ -1038,14 +1108,14 @@ lifecycle contract as Docker.
 - The run holds no fleet file and no node credential: the file, where read,
   gives the gateway's address and nothing else. A gateway that does not
   answer — at startup or mid-run — degrades the run with a warning rather
-  than ending it: admission pauses, the agents already running are left
+  than ending it: admission pauses, the steps already running are left
   alone, and admission resumes by itself when the gateway answers.
   `--gateway-patience` (or factory.yaml's `gateway-patience`) bounds that
   wait; by default the run waits indefinitely, and an outage that outlasts
-  a declared patience ends the run the clean way — agents stopped, items
+  a declared patience ends the run the clean way — steps stopped, items
   back in the backlog — naming the gateway and its silence. An item whose
   agent dies while the gateway is down returns to the backlog rather than
-  standing `failed`.
+  standing `failed`; a shell step's non-zero exit fails the item instead.
 - It never re-runs an ended item. `done` stands, and a `failed` one —
   including the ones a crash left in flight — stands, except a workflow
   item a crash left `running`, which a restart resumes at its first step
@@ -1060,7 +1130,7 @@ lifecycle contract as Docker.
 
 | Flag | Meaning |
 | ---- | ------- |
-| `--gateway <address>` | The fleet's gateway; where not given, the fleet file's gateway section supplies it. The agents' inference goes through it, and it is the run's whole view of the fleet |
+| `--gateway <address>` | The fleet's gateway; where not given, the fleet file's gateway section supplies it. Agent inference goes through it, and it is the run's whole view of the fleet; shell steps make no inference request |
 | `-f`, `--fleet <path>` | The fleet file to find the gateway in, where `--gateway` is not given (default `SPINLOOP_FLEET`, then `./fleet.yaml`) |
 | `--items <path>` | The work items file (default `./work.yaml`) |
 | `--create-item-dirs` | Create an item's working directory if it does not exist (default off) |
@@ -1071,9 +1141,9 @@ lifecycle contract as Docker.
 | `-l`, `--loopback` | Serve the work list API on loopback on the default port (`127.0.0.1:4010`); needs no token |
 | `--api-token-file <path>` | Read the work list API's bearer token from this file |
 | `--api-token <value>` | The work list API's bearer token |
-| `-H`, `--harness <name>` | Which harness to run the agents with for bare, Docker and Fargate (default the resolved one) |
+| `-H`, `--harness <name>` | Which harness to run agent steps with for bare, Docker and Fargate (default the resolved one) |
 | `--log-level` | `debug`, `info`, `warn`, or `error` — overrides `SPINLOOP_LOG_LEVEL` (default `info`) |
-| `--dispatch <backend>` | How an admitted item's agent runs: `bare` (default), `docker`, `fargate` or `agentcore` |
+| `--dispatch <backend>` | How an admitted item's agent or shell step runs: `bare` (default), `docker`, `fargate` or `agentcore` |
 | `--dispatch-image <ref>` | The agent image the docker backend runs (default `ghcr.io/spinloop-ai/agent:<spinloop's version>`); only meaningful with `--dispatch docker` |
 | `--dispatch-agentcore-project <dir>` | The AgentCore project containing the custom runtime the `agentcore` backend dispatches to; only meaningful with `--dispatch agentcore` |
 | `--dispatch-agentcore-runtime <name>` | The custom AgentCore Runtime V2 agent name; only meaningful with `--dispatch agentcore` |
@@ -1083,7 +1153,7 @@ lifecycle contract as Docker.
 | `factory bootstrap --dry-run` / `--yes` | Review or confirm infrastructure provisioning; bootstrap prints the Function URL and needs no runtime metadata |
 | `--project` / `--name` | AgentCore project and custom runtime name for `factory deploy` and `factory status`; the `dispatch-agentcore-*` spellings are equivalent |
 | `--factory-api-url <url>` | Factory completion API override; AgentCore deploy requires it to match the bootstrapped Function URL |
-| `--target`, `--model`, `--instructions`, `--max-iterations`, `--max-tokens`, `--timeout-seconds` | Custom Runtime V2 deployment settings for `factory deploy` |
+| `--target`, `--model`, `--prompt`, `--max-iterations`, `--max-tokens`, `--timeout-seconds` | Custom Runtime V2 deployment settings for `factory deploy` |
 | `--gateway-token-env <variable>` | Environment variable holding the gateway token for runtime deployment; never the token itself |
 | `--supervisor-image <ref>` | Existing ECS supervisor image for Fargate `factory deploy` (default: stage one from this binary) |
 | `--adopt-existing` | Explicitly adopt compatible pre-existing state resources on a fresh `factory deploy` |

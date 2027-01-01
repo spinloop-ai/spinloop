@@ -166,6 +166,9 @@ func (l *dockerLauncher) WithBaseDir(dir string) *dockerLauncher {
 // than retrying it. The second answer is the session ID the launch ran
 // under, empty where the harness's form takes no session.
 func (l *dockerLauncher) Launch(item Item, logPath string) (Child, string, error) {
+	if item.Run != "" {
+		return l.launchShell(item, logPath)
+	}
 	// resolvePlan is shared with the bare backend, which needs the
 	// factory host's own gateway address unchanged — so the
 	// substitution happens on a local copy of the config, not on
@@ -259,6 +262,42 @@ func (l *dockerLauncher) Launch(item Item, logPath string) (Child, string, error
 		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
 	}
 	return withItemLogCopy(wrapChild(child, l.factoryConfig), logPath, ItemLogFile(plan.dir)), plan.sessionID, nil
+}
+
+// launchShell runs a workflow step's command in the official image with only
+// the item's workspace mounted. It deliberately stays ahead of provider plan
+// resolution, config rendering and harness redirects: a shell step needs none
+// of them and receives no provider or factory credentials.
+func (l *dockerLauncher) launchShell(item Item, logPath string) (Child, string, error) {
+	dir, err := resolveItemDir(l.dispatchConfig, item)
+	if err != nil {
+		return nil, "", err
+	}
+	workspace, err := filepath.Abs(ItemWorkspaceDir(dir))
+	if err != nil {
+		return nil, "", fmt.Errorf("resolving item %q's workspace directory: %v", item.ID, err)
+	}
+	bin, runArgs, wrapEnv := wrapCommand("/bin/sh", []string{"-c", item.Run}, l.factoryConfig)
+	overrides := append(shellMetadataEnvironment(item, dockerWorkspaceRoot, "docker"), wrapEnv...)
+	env := shellEnvironmentWithOverrides(overrides)
+
+	name := dockerContainerName(item.ID)
+	args := []string{
+		"run", "--rm", "--name", name,
+		"-v", workspace + ":" + dockerWorkspaceRoot,
+		"-w", dockerWorkspaceRoot,
+	}
+	for _, e := range env {
+		args = append(args, "-e", e)
+	}
+	args = append(args, l.image, bin)
+	args = append(args, runArgs...)
+
+	child, err := l.run(args, name, logPath)
+	if err != nil {
+		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
+	}
+	return withItemLogCopy(wrapChild(child, l.factoryConfig), logPath, ItemLogFile(dir)), "", nil
 }
 
 // dockerContainerName is the container name a launch runs under: unique

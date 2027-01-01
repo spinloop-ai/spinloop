@@ -33,7 +33,7 @@ spinloop work list --url http://127.0.0.1:4010
 `workspace/`, the attempt's scratch: wiped at every attempt and mirrored
 from the item's [workspace store](../../docs/guides/workspace-store.md)
 (empty here, since the item has never stored anything), hence `work.yaml`'s
-instructions reading `../README.md` rather than one already in its cwd.
+prompt to read `../README.md` rather than a file already in its cwd.
 `factory.yaml`'s `startup` sets a throwaway git identity before the agent
 starts, and its `shutdown` line lands in the kept log after the agent's own
 output:

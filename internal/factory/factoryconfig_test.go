@@ -204,7 +204,7 @@ func TestLoadFactoryConfig_AgentcoreDeployFields(t *testing.T) {
 	dir := t.TempDir()
 	itemsPath := filepath.Join(dir, "work.yaml")
 	body := "dispatch-agentcore-project: ./proj\ndispatch-agentcore-runtime: strands\ndispatch-agentcore-factory-api-url: https://factory.example\n" +
-		"model: qwen3.6-27b\ninstructions: be kind\n" +
+		"model: qwen3.6-27b\nprompt: be kind\n" +
 		"max-iterations: 15\nmax-tokens: 20000\ntimeout-seconds: 300\n"
 	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -216,7 +216,7 @@ func TestLoadFactoryConfig_AgentcoreDeployFields(t *testing.T) {
 	if hc.DispatchAgentcoreProject != "./proj" || hc.DispatchAgentcoreRuntime != "strands" || hc.DispatchAgentcoreFactoryAPIURL != "https://factory.example" {
 		t.Errorf("the agentcore dispatch fields should be read, got %+v", hc)
 	}
-	if hc.Model != "qwen3.6-27b" || hc.Instructions != "be kind" {
+	if hc.Model != "qwen3.6-27b" || hc.Prompt != "be kind" {
 		t.Errorf("the agentcore deploy fields should be read, got %+v", hc)
 	}
 	if hc.MaxIterations != 15 || hc.MaxTokens != 20000 || hc.TimeoutSeconds != 300 {
@@ -257,7 +257,7 @@ func TestResolveItemDir(t *testing.T) {
 func TestLoadFactoryConfig_TheWorkspaceSectionParses(t *testing.T) {
 	dir := t.TempDir()
 	itemsPath := filepath.Join(dir, "work.yaml")
-	if err := os.WriteFile(itemsPath, []byte("- id: a\n  instructions: do\n"), 0o644); err != nil {
+	if err := os.WriteFile(itemsPath, []byte("- id: a\n  prompt: do\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(dir, "factory.yaml")
@@ -288,7 +288,7 @@ func TestLoadFactoryConfig_TheWorkspaceSectionParses(t *testing.T) {
 func TestLoadFactoryConfig_CreateBucketDefaultsToFalse(t *testing.T) {
 	dir := t.TempDir()
 	itemsPath := filepath.Join(dir, "work.yaml")
-	if err := os.WriteFile(itemsPath, []byte("- id: a\n  instructions: do\n"), 0o644); err != nil {
+	if err := os.WriteFile(itemsPath, []byte("- id: a\n  prompt: do\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(dir, "factory.yaml")
@@ -307,7 +307,7 @@ func TestLoadFactoryConfig_CreateBucketDefaultsToFalse(t *testing.T) {
 func TestLoadFactoryConfig_NoWorkspaceSectionMeansTheLocalStore(t *testing.T) {
 	dir := t.TempDir()
 	itemsPath := filepath.Join(dir, "work.yaml")
-	if err := os.WriteFile(itemsPath, []byte("- id: a\n  instructions: do\n"), 0o644); err != nil {
+	if err := os.WriteFile(itemsPath, []byte("- id: a\n  prompt: do\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	hc, err := LoadFactoryConfig("", itemsPath)
@@ -327,7 +327,7 @@ func TestLoadFactoryConfig_ARefusedWorkspaceNamesTheFix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			itemsPath := filepath.Join(dir, "work.yaml")
-			if err := os.WriteFile(itemsPath, []byte("- id: a\n  instructions: do\n"), 0o644); err != nil {
+			if err := os.WriteFile(itemsPath, []byte("- id: a\n  prompt: do\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			cfgPath := filepath.Join(dir, "factory.yaml")

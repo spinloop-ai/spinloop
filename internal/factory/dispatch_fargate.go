@@ -181,16 +181,23 @@ func (c FargateConfig) validate() error {
 // values travel as ECS environment overrides, while this document contains
 // only item, attempt, workspace, log and state metadata plus the harness
 // command and its rendered, credential-free provider config.
+const (
+	fargateLaunchKindAgent = "agent"
+	fargateLaunchKindShell = "shell"
+)
+
 type fargateLaunchSpec struct {
-	Version      int    `json:"version"`
-	ItemID       string `json:"itemId"`
-	AttemptID    string `json:"attemptId"`
-	SessionID    string `json:"sessionId,omitempty"`
-	Harness      string `json:"harness"`
-	Model        string `json:"model"`
-	Instructions string `json:"instructions"`
-	Gateway      string `json:"gateway"`
-	BaseURL      string `json:"baseUrl"`
+	Version   int    `json:"version"`
+	Kind      string `json:"kind,omitempty"`
+	ItemID    string `json:"itemId"`
+	AttemptID string `json:"attemptId"`
+	SessionID string `json:"sessionId,omitempty"`
+	Harness   string `json:"harness"`
+	Model     string `json:"model"`
+	Prompt    string `json:"prompt"`
+	Run       string `json:"run,omitempty"`
+	Gateway   string `json:"gateway"`
+	BaseURL   string `json:"baseUrl"`
 
 	// ItemDir is the resolved host item directory, retained for the local
 	// log-copy/recovery contract. WorkspaceDir and ConfigFile are container
@@ -277,6 +284,9 @@ func (l *fargateLauncher) launch(item Item, logPath, attemptID string) (Child, s
 	if err := CheckFactoryEnvCollision(l.factoryConfig.Env); err != nil {
 		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
 	}
+	if item.Run != "" {
+		return l.launchShell(item, logPath, attemptID)
+	}
 	gateway, err := fargateGateway(l.config.Gateway, l.gateway)
 	if err != nil {
 		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
@@ -339,12 +349,14 @@ func (l *fargateLauncher) launch(item Item, logPath, attemptID string) (Child, s
 	startNote := noteLine(item.ID, fmt.Sprintf("fargate supervisor started (attempt %s", attemptID)+fargateSessionNote(plan.sessionID)+")")
 	spec := fargateLaunchSpec{
 		Version:          1,
+		Kind:             fargateLaunchKindAgent,
 		ItemID:           item.ID,
 		AttemptID:        attemptID,
 		SessionID:        plan.sessionID,
 		Harness:          l.h.Name(),
 		Model:            item.Model,
-		Instructions:     item.Instructions,
+		Prompt:           item.Prompt,
+		Run:              item.Run,
 		Gateway:          gateway,
 		BaseURL:          plan.sel.BaseURL,
 		ItemDir:          itemDir,

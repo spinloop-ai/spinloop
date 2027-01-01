@@ -45,37 +45,37 @@ type oneShotForm struct {
 	// opts in here, and one that cannot take a session takes none.
 	session bool
 	// args builds the form's arguments, given the provider key, the model,
-	// the instructions, and — where the form runs under a session — the
+	// the prompt, and — where the form runs under a session — the
 	// session ID the run minted for the launch.
-	args func(providerKey, model, instructions, sessionID string) ([]string, error)
+	args func(providerKey, model, prompt, sessionID string) ([]string, error)
 }
 
 // oneShot is the harness's non-interactive single-task form, given the
-// provider key, the model, and the instructions. A harness not in the table
+// provider key, the model, and the prompt. A harness not in the table
 // has no single-task form the factory knows, and a launch for it fails
 // naming it.
 var oneShot = map[string]oneShotForm{
 	"opencode": {
 		session: true,
-		args: func(key, model, instructions, sessionID string) ([]string, error) {
+		args: func(key, model, prompt, sessionID string) ([]string, error) {
 			// --auto: with no terminal to answer one, a permission prompt
 			// opencode raises otherwise blocks forever, or — off a terminal —
 			// is auto-rejected, which silently stops the agent from doing the
 			// item's own work rather than failing loudly. There is no
-			// dispatch-time way to know which tools an item's instructions
+			// dispatch-time way to know which tools an item's prompt
 			// will need, so every one-shot launch trusts them all.
 			//
 			// --session: the session ID the run minted, which opencode
 			// creates if it does not exist — the item's agent runs as that
 			// session, and the item's log carries its ID.
-			return []string{"run", "-m", key + "/" + model, "--session", sessionID, "--auto", instructions}, nil
+			return []string{"run", "-m", key + "/" + model, "--session", sessionID, "--auto", prompt}, nil
 		},
 	},
 	"pi": {
 		// Pi's form takes no session: it has no way to take one, so a
 		// launch for it carries none and notes none.
-		args: func(key, model, instructions, sessionID string) ([]string, error) {
-			return []string{"--print", "--model", key + "/" + model, instructions}, nil
+		args: func(key, model, prompt, sessionID string) ([]string, error) {
+			return []string{"--print", "--model", key + "/" + model, prompt}, nil
 		},
 	},
 	// strands launches the generated wrapper in print mode; the wrapper's
@@ -84,12 +84,12 @@ var oneShot = map[string]oneShotForm{
 	// persisted under it the way every strands run is.
 	"strands": {
 		session: true,
-		args: func(key, model, instructions, sessionID string) ([]string, error) {
+		args: func(key, model, prompt, sessionID string) ([]string, error) {
 			path, err := strands.WrapperPath(key)
 			if err != nil {
 				return nil, fmt.Errorf("resolving the strands wrapper path: %v", err)
 			}
-			return strands.AgentArgs(path, sessionID, instructions), nil
+			return strands.AgentArgs(path, sessionID, prompt), nil
 		},
 	},
 	// lucinate's one-shot form (send) takes the agent its saved state names,
@@ -275,7 +275,7 @@ func (cfg dispatchConfig) resolvePlan(item Item) (launchPlan, error) {
 		BaseURL:     fleet.EndpointBaseURL(cfg.gateway),
 		DisplayName: catalog.CloudProviderLabel("Gateway", cfg.gatewayLabel),
 	}
-	args, err := form.args(key, model, item.Instructions, sessionID)
+	args, err := form.args(key, model, item.Prompt, sessionID)
 	if err != nil {
 		return launchPlan{}, err
 	}
@@ -362,6 +362,9 @@ func (d *Dispatcher) WithBaseDir(dir string) *Dispatcher {
 // it. The second answer is the session ID the launch ran under, empty where
 // the harness's form takes no session.
 func (d *Dispatcher) Launch(item Item, logPath string) (Child, string, error) {
+	if item.Run != "" {
+		return d.launchShell(item, logPath)
+	}
 	plan, err := d.resolvePlan(item)
 	if err != nil {
 		return nil, "", err
@@ -415,6 +418,27 @@ func (d *Dispatcher) Launch(item Item, logPath string) (Child, string, error) {
 		return nil, "", err
 	}
 	return withItemLogCopy(wrapChild(child, d.factoryConfig), logPath, ItemLogFile(plan.dir)), plan.sessionID, nil
+}
+
+// launchShell runs a workflow step's command directly, without resolving a
+// harness provider or minting an agent session. The command is one argument so
+// its newlines and shell syntax reach /bin/sh unchanged.
+func (d *Dispatcher) launchShell(item Item, logPath string) (Child, string, error) {
+	dir, err := resolveItemDir(d.dispatchConfig, item)
+	if err != nil {
+		return nil, "", err
+	}
+	workspace, err := filepath.Abs(ItemWorkspaceDir(dir))
+	if err != nil {
+		return nil, "", fmt.Errorf("resolving item %q's workspace directory: %v", item.ID, err)
+	}
+	bin, args, wrapEnv := wrapCommand("/bin/sh", []string{"-c", item.Run}, d.factoryConfig)
+	env := append(shellEnvironment(item, workspace, "bare"), wrapEnv...)
+	child, err := d.start(bin, args, workspace, logPath, env)
+	if err != nil {
+		return nil, "", err
+	}
+	return withItemLogCopy(wrapChild(child, d.factoryConfig), logPath, ItemLogFile(dir)), "", nil
 }
 
 // startChild begins the agent as this process's child: its own process

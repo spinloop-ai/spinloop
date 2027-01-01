@@ -12,7 +12,7 @@ const harnessDir = fileURLToPath(new URL('../../../', import.meta.url));
 const productionFiles = [
   'main.ts', 'package.json', 'tsconfig.json', 'gitignore', 'README.md',
   'src/types.ts', 'src/config.ts', 'src/invocation.ts', 'src/keys.ts',
-  'src/signal.ts', 'src/workspace.ts', 'src/agent.ts', 'src/completion.ts',
+  'src/signal.ts', 'src/workspace.ts', 'src/agent.ts', 'src/shell.ts', 'src/completion.ts',
   'src/main.ts', 'src/model/load.ts',
 ];
 const defaultTests = [

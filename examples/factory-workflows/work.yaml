@@ -1,8 +1,9 @@
 # A backlog that runs a workflow, not a single prompt. One item names the
-# design-build workflow in ./workflows.yaml — three steps, each its own
-# agent invocation in the item's workspace, the steps' files the handoff
-# between them — and a plain item stands beside it, for contrast. No item
-# names a model: they all run the `model:` factory.yaml sets for the run.
+# design-build workflow in ./workflows.yaml — four steps: a POSIX shell
+# prepare step followed by three agent invocations in the item's workspace,
+# the steps' files the handoff between them — and a plain item stands beside
+# it, for contrast. No item names a model: they all run the `model:`
+# factory.yaml sets for the run. Shell steps make no inference request.
 #
 #   spinloop factory --fleet ../gateway-docker/fleet.yaml -l
 #
@@ -10,8 +11,8 @@
 #
 #   spinloop work list --url http://127.0.0.1:4010
 #
-# The workflow item's STEP column moves design → implement → review as the
-# run works it, and `spinloop work logs --url http://127.0.0.1:4010 \
+# The workflow item's STEP column moves prepare → design → implement → review
+# as the run works it, and `spinloop work logs --url http://127.0.0.1:4010 \
 # add-release-notes` reads the steps' output in order, the run's notes
 # between them.
 
@@ -20,5 +21,5 @@
   dir: ./release-notes
 
 - id: describe-repo
-  instructions: read ../README.md and summarise what this project does
+  prompt: read ../README.md and summarise what this project does
   dir: .

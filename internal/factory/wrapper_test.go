@@ -55,7 +55,7 @@ func TestDispatch_WrapperRunsStartupThenHarnessThenShutdown(t *testing.T) {
 
 	logPath := filepath.Join(work, "a.log")
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "fix the parser", Dir: work, Model: "org/model"},
+		Item{ID: "a", Prompt: "fix the parser", Dir: work, Model: "org/model"},
 		logPath,
 	)
 	if err != nil {
@@ -94,7 +94,7 @@ func TestDispatch_AFailingStartupScriptFailsBeforeTheHarnessRuns(t *testing.T) {
 
 	logPath := filepath.Join(work, "a.log")
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "fix the parser", Dir: work, Model: "org/model"},
+		Item{ID: "a", Prompt: "fix the parser", Dir: work, Model: "org/model"},
 		logPath,
 	)
 	if err != nil {
@@ -112,6 +112,107 @@ func TestDispatch_AFailingStartupScriptFailsBeforeTheHarnessRuns(t *testing.T) {
 	}
 	if !strings.Contains(string(log), "from-shutdown") {
 		t.Errorf("shutdown should still run even though startup failed, got:\n%s", log)
+	}
+}
+
+func TestDispatch_ShellRunsMultilineCommandWithMetadataAndNoSecrets(t *testing.T) {
+	work := t.TempDir()
+	configHome := filepath.Join(work, "config-home")
+	t.Setenv("SPINLOOP_CONFIG_DIR", configHome)
+	t.Setenv("OPENAI_API_KEY", "host-provider-secret")
+	t.Setenv("FACTORY_ENV", "host-factory-secret")
+	t.Setenv("HOST_ONLY", "host-only-secret")
+
+	h := &fakeHarness{name: "opencode", bin: "unused"}
+	d := NewDispatcher(h, "http://gateway:4000", "gw", "provider-token", false).
+		WithFactoryConfig(FactoryConfig{
+			Env: map[string]string{
+				"FACTORY_ENV":   "factory-secret",
+				"OTHER_FACTORY": "other-factory-secret",
+			},
+			Startup:  "printf 'startup\\n'",
+			Shutdown: "printf 'shutdown\\n'",
+		})
+
+	workspace := ItemWorkspaceDir(work)
+	script := `printf 'first line\n'
+{
+  printf 'workflow=%s\n' "$SPINLOOP_WORKFLOW"
+  printf 'step=%s\n' "$SPINLOOP_STEP"
+  printf 'item=%s\n' "$SPINLOOP_ITEM_ID"
+  printf 'workspace=%s\n' "$SPINLOOP_WORKSPACE"
+  printf 'step.index=%s\n' "$SPINLOOP_STEP_INDEX"
+  printf 'step.count=%s\n' "$SPINLOOP_STEP_COUNT"
+  printf 'dispatch=%s\n' "$SPINLOOP_DISPATCH"
+  printf 'provider=%s\n' "${OPENAI_API_KEY-}"
+  printf 'factory=%s\n' "${FACTORY_ENV-}"
+  printf 'factory.other=%s\n' "${OTHER_FACTORY-}"
+  printf 'host=%s\n' "${HOST_ONLY-}"
+} > result.txt
+printf 'second line\n'
+`
+	item := Item{
+		ID: "step-item", Run: script, Dir: work,
+		Workflow: "release", Step: "build", StepIndex: 2, StepCount: 3,
+	}
+	logPath := filepath.Join(work, "step.log")
+	child, sessionID, err := d.Launch(item, logPath)
+	if err != nil {
+		t.Fatalf("the shell launch should succeed without a model or provider plan: %v", err)
+	}
+	if sessionID != "" {
+		t.Errorf("a shell launch should not mint a session, got %q", sessionID)
+	}
+	if got := h.applyCount(); got != 0 {
+		t.Errorf("a shell launch should not apply provider config, got %d applies", got)
+	}
+	if err := child.Wait(); err != nil {
+		t.Fatalf("the shell should end cleanly: %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(workspace, "result.txt"))
+	if err != nil {
+		t.Fatalf("the multiline script should run in the workspace: %v", err)
+	}
+	want := "workflow=release\n" +
+		"step=build\n" +
+		"item=step-item\n" +
+		"workspace=" + workspace + "\n" +
+		"step.index=2\n" +
+		"step.count=3\n" +
+		"dispatch=bare\n" +
+		"provider=\n" +
+		"factory=\n" +
+		"factory.other=\n" +
+		"host=\n"
+	if string(data) != want {
+		t.Errorf("shell metadata and environment =\n%s\nwant:\n%s", data, want)
+	}
+
+	log, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(log)
+	startup := strings.Index(out, "startup")
+	first := strings.Index(out, "first line")
+	second := strings.Index(out, "second line")
+	shutdown := strings.Index(out, "shutdown")
+	if startup == -1 || first == -1 || second == -1 || shutdown == -1 {
+		t.Fatalf("the lifecycle and both multiline commands should be logged, got:\n%s", out)
+	}
+	if !(startup < first && first < second && second < shutdown) {
+		t.Errorf("the lifecycle and multiline output should be ordered, got:\n%s", out)
+	}
+	copied, err := os.ReadFile(ItemLogFile(work))
+	if err != nil {
+		t.Fatalf("the shell log should still be copied to the item directory: %v", err)
+	}
+	if string(copied) != out {
+		t.Errorf("the copied shell log should match the canonical log")
+	}
+	if _, err := os.Stat(configHome); !os.IsNotExist(err) {
+		t.Errorf("a shell launch should not write provider token config, got %v", err)
 	}
 }
 
@@ -136,7 +237,7 @@ func TestDispatch_AbortRunsShutdownAfterStoppingTheHarness(t *testing.T) {
 
 	logPath := filepath.Join(work, "a.log")
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "do", Dir: work, Model: "org/model"},
+		Item{ID: "a", Prompt: "do", Dir: work, Model: "org/model"},
 		logPath,
 	)
 	if err != nil {

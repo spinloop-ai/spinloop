@@ -18,8 +18,8 @@ import (
 func twoStepWorkflows() map[string][]WorkflowStep {
 	return map[string][]WorkflowStep{
 		"design-build": {
-			{Name: "design", Instructions: "design the thing"},
-			{Name: "implement", Instructions: "implement the design"},
+			{Name: "design", Prompt: "design the thing"},
+			{Name: "implement", Prompt: "implement the design"},
 		},
 	}
 }
@@ -138,10 +138,10 @@ var errFailedStep = errors.New("the agent ended in error")
 // --- per-step admission ------------------------------------------------------------
 
 // TestPass_AWorkflowItemRunsItsStepsInOrder is the workflow's whole shape at
-// the pass: the first step's agent launches with the step's instructions at
+// the pass: the first step's agent launches with the step's prompt at
 // the step's log path, the record tracks the steps, and where the step ends
 // the next is admitted in the same item's workspace — each step its own
-// launch, its own instructions, and the last step ends the item done.
+// launch, its own prompt, and the last step ends the item done.
 func TestPass_AWorkflowItemRunsItsStepsInOrder(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
@@ -154,7 +154,7 @@ func TestPass_AWorkflowItemRunsItsStepsInOrder(t *testing.T) {
 		t.Fatalf("the first step is in flight: %d launches", rec.launchCount())
 	}
 	if got := rec.at(0).prompt(); got != "design the thing" {
-		t.Errorf("the first step's agent is given the step's instructions, got %q", got)
+		t.Errorf("the first step's agent is given the step's prompt, got %q", got)
 	}
 	if want := wl.store.StepLogPath("a", "design"); rec.at(0).logPath != want {
 		t.Errorf("the step's output streams to the step's own log, want %q got %q", want, rec.at(0).logPath)
@@ -181,13 +181,13 @@ func TestPass_AWorkflowItemRunsItsStepsInOrder(t *testing.T) {
 	}
 
 	// The next pass admits the second step: its own launch, its own
-	// instructions, the same item's workspace.
+	// prompt, the same item's workspace.
 	wl.pass(nil)
 	if rec.launchCount() != 2 {
 		t.Fatalf("the second step is admitted on a later pass: %d launches", rec.launchCount())
 	}
 	if got := rec.at(1).prompt(); got != "implement the design" {
-		t.Errorf("the second step's agent is given its own instructions, got %q", got)
+		t.Errorf("the second step's agent is given its own prompt, got %q", got)
 	}
 	if want := wl.store.StepLogPath("a", "implement"); rec.at(1).logPath != want {
 		t.Errorf("the second step streams to its own log, want %q got %q", want, rec.at(1).logPath)
@@ -209,7 +209,7 @@ func TestPass_AWorkflowItemRunsItsStepsInOrder(t *testing.T) {
 // TestPass_AStepPacesUnderItsOwnTags: a step declares its own tags — the
 // item is paced, for that step, under those tags' limits, holding a
 // same-tagged item out — and the step no longer names them once it ends.
-// An item naming a workflow may carry its own instructions too: they are
+// An item naming a workflow may carry its own prompt too: they are
 // appended to the FIRST step — the step's own words lead, the item's
 // brief follows — and steps after the first never see them.
 func TestPass_AnItemsBriefIsAppendedToTheFirstStep(t *testing.T) {
@@ -218,12 +218,12 @@ func TestPass_AnItemsBriefIsAppendedToTheFirstStep(t *testing.T) {
 	dir := t.TempDir()
 	wl, _ := workflowWorkList(t, h, &launchRecorder{factory: rec.start},
 		itemsFile(itemSpec{id: "a", dir: dir, workflow: "design-build",
-			extra: []string{"  instructions: the parser drops unicode identifiers"}}), twoStepWorkflows())
+			extra: []string{"  prompt: the parser drops unicode identifiers"}}), twoStepWorkflows())
 
 	wl.pass(nil)
 	p1 := rec.at(0).prompt()
 	if !strings.HasPrefix(p1, "design the thing") {
-		t.Errorf("the first step's own instructions lead, got %q", p1)
+		t.Errorf("the first step's own prompt lead, got %q", p1)
 	}
 	if !strings.Contains(p1, "\n\nthe parser drops unicode identifiers") {
 		t.Errorf("the item's brief is appended as its own paragraph, got %q", p1)
@@ -233,7 +233,7 @@ func TestPass_AnItemsBriefIsAppendedToTheFirstStep(t *testing.T) {
 	awaitRecord(t, wl, "a", func(st ItemState) bool { return st.Step == "implement" })
 	wl.pass(nil)
 	if got := rec.at(1).prompt(); got != "implement the design" {
-		t.Errorf("the second step carries its own instructions alone, got %q", got)
+		t.Errorf("the second step carries its own prompt alone, got %q", got)
 	}
 	rec.end(1)
 	awaitRecord(t, wl, "a", func(st ItemState) bool { return st.State == StateDone })
@@ -249,8 +249,8 @@ func TestPass_AStepPacesUnderItsOwnTags(t *testing.T) {
 		),
 		map[string][]WorkflowStep{
 			"tagged": {
-				{Name: "gpu-step", Instructions: "do", Tags: []string{"gpu=a100"}},
-				{Name: "anywhere", Instructions: "do more"},
+				{Name: "gpu-step", Prompt: "do", Tags: []string{"gpu=a100"}},
+				{Name: "anywhere", Prompt: "do more"},
 			},
 		})
 	wl.limits = &Concurrency{Tags: map[string]int{"gpu=a100": 1}}
@@ -291,8 +291,8 @@ func TestPass_AStepWithoutItsOwnTagsPacesOnTheItems(t *testing.T) {
 		),
 		map[string][]WorkflowStep{
 			"plain-steps": {
-				{Name: "first", Instructions: "do"},
-				{Name: "second", Instructions: "do more"},
+				{Name: "first", Prompt: "do"},
+				{Name: "second", Prompt: "do more"},
 			},
 		})
 	wl.limits = &Concurrency{Tags: map[string]int{"gpu=a100": 1}}
@@ -355,7 +355,7 @@ func TestPass_AWorkflowChangeUnderARecordFailsTheItem(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: "unused"}
 	rec := &stepRecorder{}
 	workflows := twoStepWorkflows()
-	workflows["other-build"] = []WorkflowStep{{Name: "other", Instructions: "do other"}}
+	workflows["other-build"] = []WorkflowStep{{Name: "other", Prompt: "do other"}}
 	wl, path := workflowWorkList(t, h, &launchRecorder{factory: rec.start},
 		itemsFile(itemSpec{id: "a", dir: t.TempDir(), workflow: "design-build"}), workflows)
 
@@ -430,8 +430,8 @@ func TestAdmits_AnInFlightStepCountsAgainstItsTagsOnly(t *testing.T) {
 		),
 		map[string][]WorkflowStep{
 			"tagged-step": {
-				{Name: "gpu-step", Instructions: "do", Tags: []string{"gpu=a100"}},
-				{Name: "cpu-step", Instructions: "do more"},
+				{Name: "gpu-step", Prompt: "do", Tags: []string{"gpu=a100"}},
+				{Name: "cpu-step", Prompt: "do more"},
 			},
 		})
 	wl.limits = &Concurrency{Tags: map[string]int{"gpu=a100": 1}}

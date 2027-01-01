@@ -21,7 +21,8 @@ func TestExecuteFargateSpec_RunsCommandAndKeepsLog(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "item.log")
 	spec := fargateLaunchSpec{
-		ItemID: "a", AttemptID: "att_test", Command: []string{"/bin/sh", "-c", "printf 'hello from fargate'"},
+		ItemID: "a", AttemptID: "att_test", Kind: fargateLaunchKindAgent, Harness: "test",
+		Command:      []string{"/bin/echo", "hello from fargate"},
 		WorkspaceDir: filepath.Join(dir, "workspace"), ConfigFile: filepath.Join(dir, "config", "opencode.json"),
 		Config: `{"provider":"test"}`, LogPath: logPath, LogKey: "a.log",
 	}
@@ -64,7 +65,7 @@ func TestHostedFargateRun_ClaimsAndFinishesDurably(t *testing.T) {
 	intent := DispatchIntent{
 		Version: 1, Namespace: "ns", ItemID: "a", AttemptID: "att_test",
 		Operation: OutboxOperationDispatch, Dispatch: true,
-		Item: DispatchItem{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"},
+		Item: DispatchItem{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"},
 	}
 	attrs, err := durableIntentRow(intent, OutboxStatusPending)
 	if err != nil {
@@ -106,7 +107,7 @@ func TestHostedFargateAbort_StopsTargetAndFencesOriginal(t *testing.T) {
 	old := DispatchIntent{
 		Version: 1, Namespace: "ns", ItemID: "a", AttemptID: "att_old", TaskARN: fargateTestTaskARN,
 		Operation: OutboxOperationDispatch, Dispatch: true,
-		Item: DispatchItem{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"},
+		Item: DispatchItem{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"},
 	}
 	oldAttrs, _ := durableIntentRow(old, "running")
 	if err := tbl.put(context.Background(), "ns", dynamoRowOutbox+old.AttemptID, oldAttrs); err != nil {
@@ -256,7 +257,8 @@ func TestExecuteFargateSpec_MirrorsAndSyncsRemoteWorkspace(t *testing.T) {
 	newFargateWorkspace = func(fargateLaunchSpec) (workspace.Store, error) { return fake, nil }
 	t.Cleanup(func() { newFargateWorkspace = oldWorkspace })
 	spec := fargateLaunchSpec{
-		ItemID: "a", AttemptID: "att_workspace", Command: []string{"/bin/sh", "-c", "cat from-store.txt; printf synced > result.txt"},
+		ItemID: "a", AttemptID: "att_workspace", Kind: fargateLaunchKindShell, Harness: fargateLaunchKindShell,
+		Run: "cat from-store.txt; printf synced > result.txt", Command: []string{"/bin/sh", "-c", "cat from-store.txt; printf synced > result.txt"},
 		WorkspaceDir: filepath.Join(dir, "workspace"), ItemDir: dir, LogPath: filepath.Join(dir, "item.log"),
 		WorkspaceStore: "s3", WorkspaceBucket: "workspace-bucket",
 	}
@@ -283,7 +285,8 @@ func TestExecuteFargateSpecCancellationAfterWorkspaceCommitIsReturned(t *testing
 	newFargateWorkspace = func(fargateLaunchSpec) (workspace.Store, error) { return fake, nil }
 	t.Cleanup(func() { newFargateWorkspace = oldWorkspace })
 	spec := fargateLaunchSpec{
-		ItemID: "a", AttemptID: "att_cancel_commit", Command: []string{"/bin/sh", "-c", "printf synced > result.txt"},
+		ItemID: "a", AttemptID: "att_cancel_commit", Kind: fargateLaunchKindShell, Harness: fargateLaunchKindShell,
+		Run: "printf synced > result.txt", Command: []string{"/bin/sh", "-c", "printf synced > result.txt"},
 		WorkspaceDir: filepath.Join(dir, "workspace"), ItemDir: dir, LogPath: filepath.Join(dir, "item.log"),
 		WorkspaceStore: "s3", WorkspaceBucket: "workspace-bucket",
 	}
@@ -302,7 +305,8 @@ func TestExecuteFargateSpec_FailedAttemptDoesNotSyncWorkspace(t *testing.T) {
 	newFargateWorkspace = func(fargateLaunchSpec) (workspace.Store, error) { return fake, nil }
 	t.Cleanup(func() { newFargateWorkspace = oldWorkspace })
 	spec := fargateLaunchSpec{
-		ItemID: "a", AttemptID: "att_failed", Command: []string{"/bin/sh", "-c", "exit 7"},
+		ItemID: "a", AttemptID: "att_failed", Kind: fargateLaunchKindShell, Harness: fargateLaunchKindShell,
+		Run: "exit 7", Command: []string{"/bin/sh", "-c", "exit 7"},
 		WorkspaceDir: filepath.Join(dir, "workspace"), ItemDir: dir, LogPath: filepath.Join(dir, "item.log"),
 		WorkspaceStore: "s3", WorkspaceBucket: "workspace-bucket",
 	}
@@ -352,7 +356,7 @@ func TestHostedFargateRun_ChainsTheNextWorkflowStep(t *testing.T) {
 	index := 0
 	intent := DispatchIntent{
 		Version: 1, Namespace: "ns", ItemID: "wf", AttemptID: "att_first", Operation: OutboxOperationDispatch, Dispatch: true,
-		Item: DispatchItem{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: "./wf", Model: "org/m"},
+		Item: DispatchItem{ID: "wf", Workflow: "design-build", Prompt: "brief", Dir: "./wf", Model: "org/m"},
 		Step: "design", StepIndex: &index,
 	}
 	attrs, err := durableIntentRow(intent, OutboxStatusPending)
@@ -362,7 +366,8 @@ func TestHostedFargateRun_ChainsTheNextWorkflowStep(t *testing.T) {
 	if err := tbl.put(context.Background(), "ns", dynamoRowOutbox+intent.AttemptID, attrs); err != nil {
 		t.Fatal(err)
 	}
-	workflows := map[string][]WorkflowStep{"design-build": {{Name: "design", Instructions: "design it"}, {Name: "build", Instructions: "build it"}}}
+	workflows := map[string][]WorkflowStep{"design-build": {{Name: "design", Prompt: "design it"}, {Name: "build", Prompt: "build it"}}}
+	seedWorkflowDefinitionSnapshot(t, tbl, "ns", "wf", "design-build", workflows["design-build"])
 	run, err := beginHostedFargateRun(context.Background(), tbl, tbl, "ns", intent, fargateLaunchSpec{SessionID: "ses_first"}, workflows)
 	if err != nil {
 		t.Fatal(err)
@@ -378,7 +383,7 @@ func TestHostedFargateRun_ChainsTheNextWorkflowStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.Step != "build" || next.Launch == nil || next.Launch.Instructions != "build it" || attrStr(nextRow, "status") != OutboxStatusPending {
+	if next.Step != "build" || next.Launch == nil || next.Launch.Prompt != "build it" || attrStr(nextRow, "status") != OutboxStatusPending {
 		t.Fatalf("next workflow intent = %+v, status %q", next, attrStr(nextRow, "status"))
 	}
 	// The next one-shot supervisor must be able to claim the handoff, not just
@@ -397,7 +402,7 @@ func TestHostedFargateInterruptionPreservesSessionForRecovery(t *testing.T) {
 	tbl := newHostedMemTable()
 	intent := DispatchIntent{
 		Version: 1, Namespace: "ns", ItemID: "a", AttemptID: "att_interrupted", Operation: OutboxOperationDispatch, Dispatch: true,
-		Item: DispatchItem{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"},
+		Item: DispatchItem{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"},
 	}
 	attrs, err := durableIntentRow(intent, OutboxStatusPending)
 	if err != nil {
@@ -438,7 +443,7 @@ func TestHostedFargateInterruptionPreservesSessionForRecovery(t *testing.T) {
 	if err := workflowTbl.put(context.Background(), "ns", dynamoRowOutbox+workflowIntent.AttemptID, workflowAttrs); err != nil {
 		t.Fatal(err)
 	}
-	workflows := map[string][]WorkflowStep{"design-build": {{Name: "design", Instructions: "design"}, {Name: "build", Instructions: "build"}}}
+	workflows := map[string][]WorkflowStep{"design-build": {{Name: "design", Prompt: "design"}, {Name: "build", Prompt: "build"}}}
 	if _, err := beginHostedFargateRun(context.Background(), workflowTbl, workflowTbl, "ns", workflowIntent, fargateLaunchSpec{SessionID: "ses_wf"}, workflows); err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +464,7 @@ func TestHostedFargateAbort_RequeuesOnceAndConsumesMarker(t *testing.T) {
 	oldAttempt := hostedFargateAttemptID
 	hostedFargateAttemptID = func() (string, error) { return "att_requeue", nil }
 	t.Cleanup(func() { hostedFargateAttemptID = oldAttempt })
-	old := DispatchIntent{Version: 1, Namespace: "ns", ItemID: "a", AttemptID: "att_old", TaskARN: fargateTestTaskARN, Operation: OutboxOperationDispatch, Dispatch: true, Item: DispatchItem{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}}
+	old := DispatchIntent{Version: 1, Namespace: "ns", ItemID: "a", AttemptID: "att_old", TaskARN: fargateTestTaskARN, Operation: OutboxOperationDispatch, Dispatch: true, Item: DispatchItem{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}}
 	oldAttrs, _ := durableIntentRow(old, "running")
 	if err := tbl.put(context.Background(), "ns", dynamoRowOutbox+old.AttemptID, oldAttrs); err != nil {
 		t.Fatal(err)

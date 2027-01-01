@@ -16,7 +16,7 @@ func testRuntimeOptions(project string) DeployOptions {
 		GatewaySecretArn:    "arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/gateway-abc123",
 		FactoryAPISecretArn: "arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123",
 		FactoryAPIURL:       "https://factory.example", Region: "us-east-1",
-		Instructions: "Be concise.",
+		Prompt: "Be concise.",
 		Workspace: WorkspaceConfig{
 			Bucket: "workspaces", Prefix: "workspaces",
 			LogsBucket: "logs", LogsPrefix: "logs",
@@ -348,7 +348,7 @@ func TestWriteScaffold_MigratesCompleteLegacyFlatLayout(t *testing.T) {
 	project := t.TempDir()
 	opts := testRuntimeOptions(project)
 	dir := writeLegacyFlatScaffold(t, project, opts)
-	opts.Instructions = "Updated deployment prompt."
+	opts.Prompt = "Updated deployment prompt."
 	if err := WriteScaffold(project, opts); err != nil {
 		t.Fatalf("migrating a pristine legacy scaffold: %v", err)
 	}
@@ -433,7 +433,7 @@ func TestWriteScaffold_UpdatesDeploymentPrompt(t *testing.T) {
 	if err := WriteScaffold(project, opts); err != nil {
 		t.Fatal(err)
 	}
-	opts.Instructions = "Updated deployment prompt."
+	opts.Prompt = "Updated deployment prompt."
 	if err := WriteScaffold(project, opts); err != nil {
 		t.Fatalf("updating the deployment-owned prompt: %v", err)
 	}
@@ -644,7 +644,7 @@ func TestWriteScaffold_PreservesAgentCoreReadme(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "README.md")
-	cliDoc := "# AgentCore runtime instructions\n"
+	cliDoc := "# AgentCore runtime prompt\n"
 	if err := os.WriteFile(path, []byte(cliDoc), 0o600); err != nil {
 		t.Fatal(err)
 	}

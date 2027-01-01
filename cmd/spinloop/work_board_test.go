@@ -92,7 +92,7 @@ func (a *wbAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		a.items = append(a.items, factory.ItemView{
-			ID: body.ID, Instructions: body.Instructions, Dir: body.Dir,
+			ID: body.ID, Prompt: body.Prompt, Dir: body.Dir,
 			Model: body.Model,
 			Tags:  body.Tags, Priority: body.Priority, State: factory.StateBacklog,
 		})
@@ -322,7 +322,7 @@ var wbANSI = regexp.MustCompile("\x1b\\[[0-9;]*m")
 func wbPlain(s string) string { return wbANSI.ReplaceAllString(s, "") }
 
 func wbItem(id, state string) factory.ItemView {
-	v := factory.ItemView{ID: id, Instructions: "do the " + id, Dir: "./" + id, State: state, Model: "org/" + id}
+	v := factory.ItemView{ID: id, Prompt: "do the " + id, Dir: "./" + id, State: state, Model: "org/" + id}
 	switch state {
 	case factory.StateRunning:
 		v.StartedAt = time.Unix(1700000000, 0).Add(-125 * time.Second).UTC().Format(time.RFC3339)
@@ -490,7 +490,7 @@ func TestWorkBoard_NarrowTerminalDrawsTheCursorColumnAlone(t *testing.T) {
 	// The form still fits: labels survive the floor width.
 	wbKeys(t, m, "n")
 	view = wbPlain(m.View())
-	for _, want := range []string{"new work item", "instructions*", "priority"} {
+	for _, want := range []string{"new work item", "prompt*", "priority"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("the narrow form lost %q:\n%s", want, view)
 		}
@@ -727,16 +727,16 @@ func TestWorkBoard_StateColoursMatchTheWorkList(t *testing.T) {
 	}
 }
 
-func TestWorkBoard_LongInstructionsClipNotWrap(t *testing.T) {
+func TestWorkBoard_LongPromptClipNotWrap(t *testing.T) {
 	long := wbItem("long", factory.StateBacklog)
-	long.Instructions = strings.Repeat("word ", 80) + "ENDWORD"
+	long.Prompt = strings.Repeat("word ", 80) + "ENDWORD"
 	a := newWBAPI(t, []factory.ItemView{long}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
 	view := m.View()
 	plain := wbPlain(view)
 	if strings.Contains(plain, "ENDWORD") {
-		t.Error("the clipped tail of the instructions leaked into the card")
+		t.Error("the clipped tail of the prompt leaked into the card")
 	}
 	// The card keeps its shape: the frame's line count is the fixed one.
 	if n, want := len(strings.Split(view, "\n")), 3+m.visibleCards()*workBoardCardStep; n != want {
@@ -744,12 +744,12 @@ func TestWorkBoard_LongInstructionsClipNotWrap(t *testing.T) {
 	}
 }
 
-func TestWorkBoard_AWorkflowCardShowsTheStepInPlaceOfInstructions(t *testing.T) {
+func TestWorkBoard_AWorkflowCardShowsTheStepInPlaceOfPrompt(t *testing.T) {
 	// A workflow item back in the backlog at its second step — the shape an
 	// interrupt leaves — shows the step it is on and its position among the
-	// item's steps, in place of its instructions.
+	// item's steps, in place of its prompt.
 	wf := wbItem("wf", factory.StateBacklog)
-	wf.Instructions = ""
+	wf.Prompt = ""
 	wf.Workflow = "design-build"
 	wf.Step = "implementation"
 	wf.Steps = []factory.StepState{
@@ -765,7 +765,7 @@ func TestWorkBoard_AWorkflowCardShowsTheStepInPlaceOfInstructions(t *testing.T) 
 		t.Errorf("the card shows the step it is on and its position:\n%s", plain)
 	}
 	if strings.Contains(plain, "do the wf") {
-		t.Errorf("the card shows the step in place of the instructions:\n%s", plain)
+		t.Errorf("the card shows the step in place of the prompt:\n%s", plain)
 	}
 }
 
@@ -773,7 +773,7 @@ func TestWorkBoard_AWorkflowCardBetweenStepsShowsTheNextPendingStep(t *testing.T
 	// Between steps the record is running at the next step pending: the
 	// card shows that step, not the one just done.
 	wf := wbItem("wf", factory.StateRunning)
-	wf.Instructions = ""
+	wf.Prompt = ""
 	wf.Workflow = "design-build"
 	wf.Step = "review"
 	wf.Steps = []factory.StepState{
@@ -798,7 +798,7 @@ func TestWorkBoard_AWorkflowCardBeforeItsFirstStepNamesTheWorkflow(t *testing.T)
 	// Where the record has not started the steps yet, the card names the
 	// workflow the item will run.
 	wf := wbItem("wf", factory.StateBacklog)
-	wf.Instructions = ""
+	wf.Prompt = ""
 	wf.Workflow = "design-build"
 	a := newWBAPI(t, []factory.ItemView{wf}, nil)
 	m := newWBTestModel(t, a)
@@ -809,10 +809,10 @@ func TestWorkBoard_AWorkflowCardBeforeItsFirstStepNamesTheWorkflow(t *testing.T)
 	}
 }
 
-func TestWorkBoardCardBody_IsTheStepOrTheInstructions(t *testing.T) {
-	// A plain item's card body is its instructions.
-	if got := workBoardCardBody(factory.ItemView{Instructions: "do the thing"}); got != "do the thing" {
-		t.Errorf("a plain item's body is its instructions, got %q", got)
+func TestWorkBoardCardBody_IsTheStepOrThePrompt(t *testing.T) {
+	// A plain item's card body is its prompt.
+	if got := workBoardCardBody(factory.ItemView{Prompt: "do the thing"}); got != "do the thing" {
+		t.Errorf("a plain item's body is its prompt, got %q", got)
 	}
 	// Where the record has not started the steps, the body is the workflow.
 	if got := workBoardCardBody(factory.ItemView{Workflow: "design-build"}); got != "design-build" {
@@ -844,7 +844,7 @@ func TestWorkBoardCardBody_IsTheStepOrTheInstructions(t *testing.T) {
 
 func TestWorkBoard_AWorkflowDetailBeforeItsStepsNamesTheWorkflow(t *testing.T) {
 	wf := wbItem("wf", factory.StateBacklog)
-	wf.Instructions = ""
+	wf.Prompt = ""
 	wf.Workflow = "design-build"
 	a := newWBAPI(t, []factory.ItemView{wf}, nil)
 	m := newWBTestModel(t, a)
@@ -857,17 +857,17 @@ func TestWorkBoard_AWorkflowDetailBeforeItsStepsNamesTheWorkflow(t *testing.T) {
 	if !strings.Contains(view, "workflow") || !strings.Contains(view, "design-build") {
 		t.Errorf("a workflow item's detail before its steps names the workflow:\n%s", view)
 	}
-	if strings.Contains(view, "instructions") {
-		t.Errorf("a workflow item's detail shows no instructions, plain or not:\n%s", view)
+	if strings.Contains(view, "prompt") {
+		t.Errorf("a workflow item's detail shows no prompt, plain or not:\n%s", view)
 	}
 }
 
 func TestWorkBoard_AWorkflowDetailShowsTheSteps(t *testing.T) {
 	// A failed workflow item's detail shows its steps in the workflow's
 	// order — each one's name, state and times — in place of a set of
-	// instructions, the failed step's reason beside it.
+	// prompt, the failed step's reason beside it.
 	wf := wbItem("wf", factory.StateFailed)
-	wf.Instructions = ""
+	wf.Prompt = ""
 	wf.Workflow = "design-build"
 	wf.Step = "implement"
 	wf.Steps = []factory.StepState{
@@ -889,8 +889,8 @@ func TestWorkBoard_AWorkflowDetailShowsTheSteps(t *testing.T) {
 			t.Errorf("detail missing %q:\n%s", want, view)
 		}
 	}
-	if strings.Contains(view, "instructions") {
-		t.Errorf("a workflow item's detail shows its steps, not instructions:\n%s", view)
+	if strings.Contains(view, "prompt") {
+		t.Errorf("a workflow item's detail shows its steps, not prompt:\n%s", view)
 	}
 }
 
@@ -1073,7 +1073,7 @@ func TestWorkBoard_QuitKeysEndTheProgram(t *testing.T) {
 
 func TestWorkBoard_DetailShowsTheWholeFailedItem(t *testing.T) {
 	failed := wbItem("bust", factory.StateFailed)
-	failed.Instructions = strings.Repeat("detail ", 40) + "FULLSTOP"
+	failed.Prompt = strings.Repeat("detail ", 40) + "FULLSTOP"
 	failed.Tags = []string{"kind=fix", "area=api"}
 	a := newWBAPI(t, []factory.ItemView{failed}, nil)
 	m := newWBTestModel(t, a)
@@ -1096,9 +1096,9 @@ func TestWorkBoard_DetailShowsTheWholeFailedItem(t *testing.T) {
 	}
 }
 
-func TestWorkBoard_DetailKeepsTallInstructionsInsideTheFrame(t *testing.T) {
+func TestWorkBoard_DetailKeepsTallPromptInsideTheFrame(t *testing.T) {
 	big := wbItem("bust", factory.StateFailed)
-	big.Instructions = strings.Repeat("sentence that keeps going and going. ", 120) + "ENDSTOP"
+	big.Prompt = strings.Repeat("sentence that keeps going and going. ", 120) + "ENDSTOP"
 	a := newWBAPI(t, []factory.ItemView{big}, nil)
 	m := newWBTestModel(t, a)
 	wbRound(t, m)
@@ -1116,7 +1116,7 @@ func TestWorkBoard_DetailKeepsTallInstructionsInsideTheFrame(t *testing.T) {
 		}
 	}
 	// What does not fit is counted, not silently shown in part: the
-	// tail of the instructions yields to the note.
+	// tail of the prompt yields to the note.
 	if strings.Contains(view, "ENDSTOP") {
 		t.Error("the overflow past the note still showed its tail")
 	}
@@ -1512,7 +1512,7 @@ func TestWorkBoard_FormOpensSizedAndStill(t *testing.T) {
 		}
 	}
 	view := wbPlain(m.View())
-	for _, want := range []string{"new work item", "id*", "instructions*", "dir*", "model", "tags", "priority", "❯"} {
+	for _, want := range []string{"new work item", "id*", "prompt*", "dir*", "model", "tags", "priority", "❯"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("form missing %q:\n%s", want, view)
 		}
@@ -1556,7 +1556,7 @@ func TestWorkBoard_FormAddsEndToEnd(t *testing.T) {
 		t.Fatal("the send reached no POST")
 	}
 	body := a.lastBody()
-	if body.ID != "karma" || body.Instructions != "make it so" || body.Dir != "./repo" || body.Model != "org/model" || body.Priority != 7 {
+	if body.ID != "karma" || body.Prompt != "make it so" || body.Dir != "./repo" || body.Model != "org/model" || body.Priority != 7 {
 		t.Errorf("the API was sent %+v", body)
 	}
 	if m.formOpen {

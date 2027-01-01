@@ -29,8 +29,8 @@ func (l *regressionMarkerLauncher) Launch(item Item, _ string) (Child, string, e
 
 func TestRegressionMarkerDuringOrdinaryLaunchDoesNotFailItem(t *testing.T) {
 	dir := t.TempDir()
-	item := Item{ID: "a", Instructions: "do", Dir: dir}
-	path := writeItems(t, itemsFile(itemSpec{id: item.ID, instr: item.Instructions, dir: dir}))
+	item := Item{ID: "a", Prompt: "do", Dir: dir}
+	path := writeItems(t, itemsFile(itemSpec{id: item.ID, instr: item.Prompt, dir: dir}))
 	backlog := &fileBacklog{path: path}
 	launcher := &regressionMarkerLauncher{backlog: backlog, err: errors.New("launch failed")}
 	wl := &WorkList{
@@ -69,8 +69,8 @@ func (l *regressionMarkerAttemptLauncher) LaunchAttempt(item Item, logPath strin
 
 func TestRegressionMarkerDuringAttemptLaunchRetainsDurableFence(t *testing.T) {
 	dir := t.TempDir()
-	item := Item{ID: "a", Instructions: "do", Dir: dir}
-	path := writeItems(t, itemsFile(itemSpec{id: item.ID, instr: item.Instructions, dir: dir}))
+	item := Item{ID: "a", Prompt: "do", Dir: dir}
+	path := writeItems(t, itemsFile(itemSpec{id: item.ID, instr: item.Prompt, dir: dir}))
 	backlog := &fileBacklog{path: path}
 	attempts := NewMemoryAttemptStore()
 	launcher := &regressionMarkerAttemptLauncher{fakeAttemptLauncher: &fakeAttemptLauncher{store: attempts}, backlog: backlog}
@@ -93,7 +93,7 @@ func TestRegressionMarkerDuringAttemptLaunchRetainsDurableFence(t *testing.T) {
 }
 
 func TestRegressionLegacyMarkerAdoptedThroughWorkList(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, attempts := newAttemptTestStore(t, item, nil)
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -128,7 +128,7 @@ func TestRegressionLegacyMarkerAdoptedThroughWorkList(t *testing.T) {
 
 func TestRegressionMemoryPendingStopViewsAreDisjoint(t *testing.T) {
 	attempts := NewMemoryAttemptStore()
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
 		t.Fatal(err)
@@ -160,7 +160,7 @@ func (w *regressionUnsupportedWatcher) WatchAttempt(Item, string, AttemptRecord)
 
 func TestRegressionRecoveredRecordAndUnsupportedWatcher(t *testing.T) {
 	attempts := NewMemoryAttemptStore()
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_recovered"})
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +212,7 @@ func (s *regressionGetErrorStore) GetAttempt(context.Context, string) (AttemptRe
 
 func TestRegressionFinishReadFailureDoesNotWriteTerminalState(t *testing.T) {
 	base := NewMemoryAttemptStore()
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := base.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
 		t.Fatal(err)
@@ -263,8 +263,8 @@ func TestRegressionShutdownDrainsSafeFlightAfterRemoteError(t *testing.T) {
 	stopGrace = 20 * time.Millisecond
 	defer func() { stopGrace = oldGrace }()
 	attempts := NewMemoryAttemptStore()
-	remoteItem := Item{ID: "remote", Instructions: "do", Dir: "./remote"}
-	ordinaryItem := Item{ID: "ordinary", Instructions: "do", Dir: "./ordinary"}
+	remoteItem := Item{ID: "remote", Prompt: "do", Dir: "./remote"}
+	ordinaryItem := Item{ID: "ordinary", Prompt: "do", Dir: "./ordinary"}
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: remoteItem, Launch: remoteItem})
 	if err != nil {
 		t.Fatal(err)
@@ -308,7 +308,7 @@ func TestRegressionShutdownDrainsSafeFlightAfterRemoteError(t *testing.T) {
 }
 
 func TestRegressionShutdownDrainsOrdinaryConfirmingChild(t *testing.T) {
-	item := Item{ID: "ordinary", Instructions: "do", Dir: "./ordinary"}
+	item := Item{ID: "ordinary", Prompt: "do", Dir: "./ordinary"}
 	child := &regressionStopChild{done: make(chan struct{})}
 	fl := &flight{item: item, child: child}
 	wl := &WorkList{
@@ -329,7 +329,7 @@ func TestRegressionShutdownDrainsOrdinaryConfirmingChild(t *testing.T) {
 
 func TestRegressionPendingIntentOnRemovedRowIsConfirmed(t *testing.T) {
 	attempts := NewMemoryAttemptStore()
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_removed"})
 	if err != nil {
 		t.Fatal(err)

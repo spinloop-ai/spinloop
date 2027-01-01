@@ -7,7 +7,7 @@ output, stop a running item, re-queue a failed one, remove an item, set an
 item's priority — or watch the whole run on a live board.
 
 ```sh
-spinloop work add --url http://127.0.0.1:4010 --id fix-parser --instructions "fix the failing tests" --dir ./parser --model qwen3-27b
+spinloop work add --url http://127.0.0.1:4010 --id fix-parser --prompt "fix the failing tests" --dir ./parser --model qwen3-27b
 spinloop work list --url http://127.0.0.1:4010
 spinloop work logs --url http://127.0.0.1:4010 fix-parser -f
 spinloop work abort --url http://127.0.0.1:4010 fix-parser
@@ -37,12 +37,25 @@ address — the cue to start the run, or to fix the reach.
 
 ```sh
 spinloop work add --url http://127.0.0.1:4010 --id fix-parser \
-  --instructions "fix the failing tests" --dir ./parser --model qwen3-27b \
+  --prompt "fix the failing tests" --dir ./parser --model qwen3-27b \
   --tag gpu=a100 --priority 10
 ```
 
+The API add path uses the same item grammar as the items file, with `prompt`
+as its JSON field:
+
+```sh
+curl -fsS -X POST -H 'Content-Type: application/json' \
+  -d '{"id":"fix-parser","prompt":"fix the failing tests","dir":"./parser","model":"qwen3-27b"}' \
+  http://127.0.0.1:4010/v1/items
+```
+
+The old `--instructions` flag and `instructions` JSON field are refused, not
+accepted as aliases; use `--prompt` and `prompt`. Workflow steps use `prompt`
+or `run` in `workflows.yaml`, but the add path carries plain items only.
+
 The item's fields come from the flags and go to the API's add path, where the
-API applies the items file's validation on them — the instructions, working
+API applies the items file's validation on them — the prompt, working
 directory and model present, the tags well-formed `key=value` pairs, no key
 named twice —
 and the file stays a valid items file after the write. An add naming a
@@ -96,7 +109,7 @@ same list.
 spinloop work logs --url http://127.0.0.1:4010 fix-parser
 ```
 
-Prints an item's kept output — its agent's, and the factory's
+Prints an item's kept output — its step's, and the factory's
 `spinloop: `-prefixed state notes — through the API's log path. An item with
 nothing in its log yet — still `backlog`, with no launch noted — prints as
 empty, not a fault. An id the run does not carry is refused, naming it.
@@ -118,9 +131,9 @@ interrupt.
 spinloop work abort --url http://127.0.0.1:4010 fix-parser
 ```
 
-Stops a running item through the API's abort path: the item's agent stopped the
-way a clean interrupt stops it — the polite signal, the grace, then the hard
-end — and its record removed. The item is back in the backlog, and the run's
+Stops a running item through the API's abort path: the item's agent or shell
+step is stopped the way a clean interrupt stops it — the polite signal, the
+grace, then the hard end — and its record removed. The item is back in the backlog, and the run's
 next pass admits it again.
 
 Only a running item can be aborted: an id the file does not carry is refused,
@@ -160,8 +173,8 @@ beside it, and its kept output from the logs beside it — the file a valid item
 file after the removal. The hosted API instead removes the durable item and
 record and its S3 output, and commits a removal fence so a late dispatch cannot
 start a harness; it does not delete machine-local files. Its accepted removal
-returns `202 Accepted`, meaning the durable change was committed, not that an
-agent has finished.
+returns `202 Accepted`, meaning the durable change was committed, not that a
+step has finished.
 
 A running item cannot be removed: the refusal names it and the abort that goes
 first. An id the items file or durable backlog does not carry is refused,
@@ -177,7 +190,7 @@ spinloop work priority --url http://127.0.0.1:4010 fix-parser 10
 Sets an item's priority through the API's priority path: the item's new rank,
 higher first, re-written into the items file — the run's view of the item
 carries it too, so the loop's next admission pass reads the item at that
-rank. The item's id, instructions, working directory and tags stand unchanged,
+rank. The item's id, prompt, working directory and tags stand unchanged,
 as do its record, its kept output and its position in the file. A negative
 priority is as valid as a positive one, and an id the file does not carry is
 refused, naming it. The API answers once the file carries the new priority,
@@ -196,11 +209,11 @@ client of the API like every other command here: it reads no file and
 writes no file, and every action it offers goes through the same paths
 the one-shot commands call.
 
-Each card carries the item's id, its instructions clipped to the card's
+Each card carries the item's id, its prompt clipped to the card's
 width, and its priority where it has one; a running card adds the model
 it runs against and how long it has been up, counting up as you watch. A
 [workflow item](../guides/workflows.md)'s card shows
-the step it is on in place of the instructions — the step's name and its
+the step it is on in place of the prompt — the step's name and its
 position among the item's steps, as `implementation (2/3)` — and its detail
 shows the steps in the workflow's order, each one's name, state and
 times, the failed step's reason beside it. States
@@ -211,9 +224,9 @@ what the cursor stands on:
 
 - `↑`/`↓`/`←`/`→` move the selection — sideways to the next column
   holding a card.
-- `enter` opens the item's detail: its full instructions — or, where the
+- `enter` opens the item's detail: its full prompt — or, where the
   item names a [workflow](../guides/workflows.md),
-  its steps in place of them — dir, tags, model,
+  its steps in place of the prompt — dir, tags, model,
   timings and failure reason, with its kept output tailed beneath as
   `work logs -f` tails it, ending when the item ends or drops out.
   `esc` returns; the board cannot be quit from inside the detail.
@@ -223,7 +236,7 @@ what the cursor stands on:
   reads on the status line the way the API states it.
 - `n` opens the add form — the same add `work add` sends, through the
   API's add path. Its six fields stand before you at once (id,
-  instructions, dir and model marked required); `up`/`down` step the field
+  prompt, dir and model marked required); `up`/`down` step the field
   cursor, `enter` advances, and on the last field sends. The form
   keeps the API's refusal visible for a corrected send; `esc` closes
   an empty form and, with anything typed, asks before discarding.
@@ -248,8 +261,9 @@ work into a pipe.
 - It reads no file and writes no file: the commands never touch the items file,
   the state, or the logs directly, and every mutation goes through the API the
   run owns.
-- It never runs an agent, and never starts or stops one: an abort asks the run
-  to stop its agent, and the run's own grace bounds the stop.
+- It never runs an agent or shell command, and never starts or stops one: an
+  abort asks the run to stop its agent or shell step, and the run's own grace
+  bounds the stop.
 - It does not re-run a `done` item, and a `failed` one only when asked with
   `work retry`. A `done` or `failed` record stands against the id's re-add,
   the way the factory's does.
@@ -264,8 +278,8 @@ work into a pipe.
 | `--api-token <value>` | The work list API's bearer token — every subcommand |
 | `--api-token-file <path>` | The file the work list API's bearer token stands in — every subcommand |
 | `--id <id>` | The item's id — `add` |
-| `--instructions <text>` | The instructions the item's agent is given — `add` |
-| `--dir <path>` | The directory the agent works in — `add` |
+| `--prompt <text>` | The prompt the item's agent is given — `add` |
+| `--dir <path>` | The directory the step works in — `add` |
 | `--tag <key=value>` | A tag the item carries; repeatable — `add` |
 | `--priority <n>` | The item's priority, higher first — `add` |
 | `-f`, `--follow` | Keep printing new output as it arrives — `logs` |

@@ -13,7 +13,7 @@ import (
 
 func TestAttemptAcceptanceRequiresInvokingState(t *testing.T) {
 	store := NewMemoryAttemptStore()
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func TestAttemptAcceptanceRequiresInvokingState(t *testing.T) {
 
 func TestMemoryAttemptInvocationAndExecutionClaimsAreSingleWinner(t *testing.T) {
 	store := NewMemoryAttemptStore()
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_claim"})
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestMemoryAttemptInvocationAndExecutionClaimsAreSingleWinner(t *testing.T) 
 }
 
 func TestDynamoAttemptExpiryFenceSupportsLegacyDocumentLease(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -125,7 +125,7 @@ func TestDynamoAttemptHeartbeatAndAcceptanceHonorFences(t *testing.T) {
 	for _, fence := range []string{"abort", "ownership"} {
 		for _, action := range []string{"heartbeat", "accept"} {
 			t.Run(fence+"/"+action, func(t *testing.T) {
-				item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+				item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 				tbl, store := newAttemptTestStore(t, item, nil)
 				attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_fenced_heartbeat"})
 				if err != nil {
@@ -191,7 +191,7 @@ type attemptStartReplayStore interface {
 
 func checkAttemptStartReplayDoesNotRenew(t *testing.T, store attemptStartReplayStore, now *time.Time) {
 	t.Helper()
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_replay"})
 	if err != nil {
 		t.Fatal(err)
@@ -240,7 +240,7 @@ func TestAttemptStartSameKeyReplayDoesNotRenew(t *testing.T) {
 		checkAttemptStartReplayDoesNotRenew(t, store, &now)
 	})
 	t.Run("dynamo", func(t *testing.T) {
-		_, store := newAttemptTestStore(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+		_, store := newAttemptTestStore(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 		now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		store.now = func() time.Time { return now }
 		checkAttemptStartReplayDoesNotRenew(t, store, &now)
@@ -248,8 +248,8 @@ func TestAttemptStartSameKeyReplayDoesNotRenew(t *testing.T) {
 }
 
 func TestDynamoAttemptStartIdempotencyAndDeliveryFencing(t *testing.T) {
-	_, store := newAttemptTestStore(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
-	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: Item{ID: "a", Instructions: "do", Dir: "./a"}, Launch: Item{ID: "a", Instructions: "do", Dir: "./a"}, SessionID: "ses_idempotent"})
+	_, store := newAttemptTestStore(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
+	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: Item{ID: "a", Prompt: "do", Dir: "./a"}, Launch: Item{ID: "a", Prompt: "do", Dir: "./a"}, SessionID: "ses_idempotent"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,8 +278,8 @@ func TestDynamoAttemptStartIdempotencyAndDeliveryFencing(t *testing.T) {
 }
 
 func TestDynamoAttemptStartDifferentDeliveriesHaveOneWinner(t *testing.T) {
-	_, store := newAttemptTestStore(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	_, store := newAttemptTestStore(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_concurrent_start"})
 	if err != nil {
 		t.Fatal(err)
@@ -317,8 +317,8 @@ func TestDynamoAttemptStartDifferentDeliveriesHaveOneWinner(t *testing.T) {
 }
 
 func TestDynamoAttemptInvocationAndExecutionClaimsAreSingleWinner(t *testing.T) {
-	_, store := newAttemptTestStore(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
-	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: Item{ID: "a", Instructions: "do", Dir: "./a"}, Launch: Item{ID: "a", Instructions: "do", Dir: "./a"}, SessionID: "ses_claim"})
+	_, store := newAttemptTestStore(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
+	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: Item{ID: "a", Prompt: "do", Dir: "./a"}, Launch: Item{ID: "a", Prompt: "do", Dir: "./a"}, SessionID: "ses_claim"})
 	if err != nil {
 		t.Fatal(err)
 	}

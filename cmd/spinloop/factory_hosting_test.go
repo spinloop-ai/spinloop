@@ -180,7 +180,7 @@ env:
 `)
 	mustWrite(t, workflowsPath, `design:
   - name: implement
-    instructions: implement the parser fix
+    prompt: implement the parser fix
 `)
 	// These files sit beside the configuration but are not explicit staging
 	// inputs. They must not be walked into the ZIP.
@@ -480,8 +480,15 @@ func TestFactoryStageZipLayoutAndSecretSanitization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(dockerfile), "mkdir -p /item/workspace /item/config") || !strings.Contains(string(dockerfile), "chown -R agent:agent /item") {
-		t.Errorf("supervisor image does not provide a writable item root:\n%s", dockerfile)
+	for _, want := range []string{
+		"mkdir -p /item/workspace /item/config",
+		"chown -R agent:agent /item/workspace /item/config /var/task/config",
+		"chown root:root /item",
+		"chmod 0755 /item",
+	} {
+		if !strings.Contains(string(dockerfile), want) {
+			t.Errorf("supervisor image missing %q:\n%s", want, dockerfile)
+		}
 	}
 }
 

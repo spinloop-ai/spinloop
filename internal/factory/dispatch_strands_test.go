@@ -10,7 +10,7 @@ import (
 )
 
 // TestOneShot_Strands: the one-shot form for strands is print mode, the
-// wrapper as the agent, the session the run minted, the instructions as the
+// wrapper as the agent, the session the run minted, the prompt as the
 // prompt.
 func TestOneShot_Strands(t *testing.T) {
 	t.Setenv("SPINLOOP_CONFIG_DIR", t.TempDir())
@@ -26,7 +26,7 @@ func TestOneShot_Strands(t *testing.T) {
 		t.Fatalf("form: %v", err)
 	}
 	if args[0] != "--print" || args[1] != "--agent" {
-		t.Errorf("args = %v, want --print --agent <path> --session-id <id> <instructions>", args)
+		t.Errorf("args = %v, want --print --agent <path> --session-id <id> <prompt>", args)
 	}
 	if !strings.HasSuffix(args[2], "spinloop-factory-n.agent.ts") {
 		t.Errorf("--agent path = %q, want the provider's own wrapper", args[2])
@@ -35,7 +35,7 @@ func TestOneShot_Strands(t *testing.T) {
 		t.Errorf("--session-id = %q, want the session the run minted", args[3:])
 	}
 	if args[5] != "do the thing" {
-		t.Errorf("instructions = %q", args[5])
+		t.Errorf("prompt = %q", args[5])
 	}
 }
 
@@ -57,7 +57,7 @@ func TestDockerLaunch_Strands(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	item := Item{ID: "item-1", Instructions: "do the thing", Dir: dir, Model: "org/model"}
+	item := Item{ID: "item-1", Prompt: "do the thing", Dir: dir, Model: "org/model"}
 
 	if _, _, err := l.Launch(item, filepath.Join(work, "item-1.log")); err != nil {
 		t.Fatalf("Launch: %v", err)

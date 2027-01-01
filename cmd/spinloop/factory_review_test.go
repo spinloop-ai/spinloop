@@ -19,7 +19,7 @@ func writeReviewFactoryProject(t *testing.T, metadata string) {
 	t.Setenv("OPENAI_API_KEY", "gateway-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	if err := os.MkdirAll("agentcore", 0o755); err != nil {
 		t.Fatal(err)
 	}

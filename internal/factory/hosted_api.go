@@ -325,7 +325,7 @@ func (h *HostedHandler) handleAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item := Item{
-		ID: body.ID, Instructions: body.Instructions, Dir: body.Dir,
+		ID: body.ID, Prompt: body.Prompt, Dir: body.Dir,
 		Model: body.Model, Tags: body.Tags, Priority: body.Priority,
 	}
 	if err := h.state.Add(r.Context(), item); err != nil {

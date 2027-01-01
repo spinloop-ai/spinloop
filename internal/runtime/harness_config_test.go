@@ -80,7 +80,7 @@ func TestWriteScaffoldConfigIntegrity(t *testing.T) {
 	if err := WriteScaffold(project, opts); err != nil {
 		t.Fatal(err)
 	}
-	opts.Instructions = "Updated deployment prompt."
+	opts.Prompt = "Updated deployment prompt."
 	if err := WriteScaffold(project, opts); err != nil {
 		t.Fatalf("refreshing pristine config: %v", err)
 	}

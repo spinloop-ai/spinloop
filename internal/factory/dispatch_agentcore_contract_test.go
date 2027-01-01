@@ -99,7 +99,7 @@ func TestAgentcorePayloadBindsRecordedDeploymentAndRejectsStaleAttempt(t *testin
 		FactoryAPIURL: deployment.FactoryAPIURL, CredentialRef: deployment.FactoryAPISecretArn,
 		CredentialHash: "stored-hash", CredentialVersion: "version-1",
 	}}
-	data, err := launcher.runtimePayload(Item{ID: "a", Instructions: "do"}, attempt)
+	data, err := launcher.runtimePayload(Item{ID: "a", Prompt: "do"}, attempt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +145,43 @@ func TestAgentcorePayloadRefusesUnversionedDurableSecretAttempt(t *testing.T) {
 	}}
 	if _, err := launcher.runtimePayload(Item{ID: "a"}, attempt); err == nil || !strings.Contains(err.Error(), "pinned factory API secret version") {
 		t.Fatalf("unversioned durable secret attempt was accepted: %v", err)
+	}
+}
+
+func TestAgentcorePayloadCarriesShellStepAndRequiresCurrentScaffold(t *testing.T) {
+	launcher, _ := testCustomAgentcoreLauncher(t)
+	deployment := testRecordedAgentcoreDeployment()
+	deployment.ScaffoldContractVersion = 2
+	launcher.deployment = &deployment
+	launcher.factoryAPIURL = deployment.FactoryAPIURL
+	attempt := Attempt{AttemptRecord: AttemptRecord{
+		AttemptID: "att_shell", ClaimID: "claim_shell", SessionID: "ses_shell",
+		FactoryAPIURL: deployment.FactoryAPIURL, CredentialRef: deployment.FactoryAPISecretArn,
+		CredentialHash: "stored-hash", CredentialVersion: "version-1",
+	}, Credential: "raw-attempt-secret"}
+	item := Item{
+		ID: "wf", Workflow: "release", Run: "printf 'one\\ntwo\\n'",
+		Step: "prepare", StepIndex: 2, StepCount: 3, Dir: t.TempDir(),
+	}
+	data, err := launcher.runtimePayload(item, attempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input agentcoreRuntimeInput
+	if err := json.Unmarshal(data, &input); err != nil {
+		t.Fatal(err)
+	}
+	if input.Run != item.Run || input.Prompt != "" || input.Workflow != item.Workflow || input.Step != item.Step || input.StepIndex != 2 || input.StepCount != 3 {
+		t.Fatalf("shell payload = %+v", input)
+	}
+	if strings.Contains(string(data), attempt.Credential) {
+		t.Fatal("raw attempt credential appeared in the shell payload")
+	}
+
+	deployment.ScaffoldContractVersion = 1
+	launcher.deployment = &deployment
+	if _, err := launcher.runtimePayload(item, attempt); err == nil || !strings.Contains(err.Error(), "redeploy") {
+		t.Fatalf("an old runtime accepted a shell step: %v", err)
 	}
 }
 

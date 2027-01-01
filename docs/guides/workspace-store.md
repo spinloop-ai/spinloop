@@ -133,11 +133,11 @@ A minimum policy for a factory identity, no more than items need:
 ## An item brings what it works on
 
 Because an item starts from an empty store, it brings its inputs in its
-instructions:
+prompt:
 
 ```yaml
 - id: fix-parser
-  instructions: |
+  prompt: |
     Clone https://github.com/acme/parser into ./repo and work there.
     The parser rejects a trailing newline; fix it and add a test.
   dir: ./parser

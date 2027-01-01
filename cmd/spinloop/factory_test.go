@@ -73,7 +73,7 @@ func TestCmdFactory_NeitherFlagNorFileNamesBothWays(t *testing.T) {
 	isolateConfig(t)
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory(nil)
 	if err == nil {
 		t.Fatal("a run with no gateway should fail")
@@ -92,7 +92,7 @@ func TestCmdFactory_AFleetFileWithoutAGatewaySectionNamesIt(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	fleetFileIn(t, dir, "nodes:\n"+node.entry("gpu-box"))
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory(nil)
 	if err == nil || !strings.Contains(err.Error(), "fleet.yaml") || !strings.Contains(err.Error(), "--gateway") {
 		t.Errorf("a file without a gateway section should fail naming the file and the flag, got %v", err)
@@ -107,7 +107,7 @@ func TestCmdFactory_TheSectionsTokenVariableIsHonoured(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	fleetFileIn(t, dir, "gateway:\n  name: the-fleet\n  url: http://gw:4000\n  tokenEnv: ORCH_FILE_TOKEN\nnodes:\n"+node.entry("gpu-box"))
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	t.Setenv("ORCH_FILE_TOKEN", "")
 	t.Setenv("GW_ORCH_TOKEN", "")
 	t.Setenv("OPENAI_API_KEY", "")
@@ -136,7 +136,7 @@ func TestCmdFactory_AFleetFileNamesTheGateway(t *testing.T) {
 	t.Chdir(dir)
 	fleetFileIn(t, dir, "nodes:\n"+node.entry("gpu-box"))
 	mustWrite(t, filepath.Join(dir, ".env"), "ORCH_FILE_TOKEN=the-token\n")
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: ./nowhere\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: ./nowhere\n  model: org/m\n")
 
 	srv, ln, err := newGatewayServer("", "127.0.0.1:0", "", "", 0)
 	if err != nil {
@@ -194,7 +194,7 @@ func TestCmdFactory_AnUnsetTokenVariableNamesTheGatewayAndTheVariable(t *testing
 	t.Setenv("GW_ORCH_TOKEN", "")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "--token-env", "GW_ORCH_TOKEN"})
 	if err == nil {
 		t.Fatal("an unset token variable should fail the run")
@@ -213,7 +213,7 @@ func TestCmdFactory_AHarnessWithoutASingleTaskFormNamesIt(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "--harness", "lucinate"})
 	if err == nil || !strings.Contains(err.Error(), "lucinate") {
 		t.Errorf("a harness without a single-task form should fail naming it, got %v", err)
@@ -242,7 +242,7 @@ func TestCmdFactory_AnItemsFileNamingAnUndefinedWorkflowEndsTheRun(t *testing.T)
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "workflows.yaml", "design-build:\n  - name: design\n    instructions: design the thing\n")
+	mustWrite(t, "workflows.yaml", "design-build:\n  - name: design\n    prompt: design the thing\n")
 	mustWrite(t, "work.yaml", "- id: a\n  workflow: missing-workflow\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "--api-token", "tok"})
 	if err == nil {
@@ -264,7 +264,7 @@ func TestCmdFactory_AWorkflowFaultNamesIt(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	mustWrite(t, "workflows.yaml", "design-build:\n  - name: design\n")
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1"})
 	if err == nil {
 		t.Fatal("a workflow with a fault should end the run")
@@ -282,7 +282,7 @@ func TestCmdFactory_AnItemsFileNamingADefinedWorkflowStartsPastTheChecks(t *test
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "workflows.yaml", "design-build:\n  - name: design\n    instructions: design the thing\n")
+	mustWrite(t, "workflows.yaml", "design-build:\n  - name: design\n    prompt: design the thing\n")
 	mustWrite(t, "work.yaml", "- id: a\n  workflow: design-build\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--gateway-patience", "100ms"})
 	if err == nil {
@@ -303,8 +303,8 @@ func TestCmdFactory_AStaleWorkflowsSectionInFactoryConfigIsRefused(t *testing.T)
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "factory.yaml", "workflows:\n  design-build:\n    - name: design\n      instructions: design the thing\n")
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "factory.yaml", "workflows:\n  design-build:\n    - name: design\n      prompt: design the thing\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1"})
 	if err == nil {
 		t.Fatal("a stale workflows section should end the run")
@@ -324,7 +324,7 @@ func TestCmdFactory_WorkflowsFlagNamesTheDefinitionsFile(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "flows.yml", "design-build:\n  - name: design\n    instructions: design the thing\n")
+	mustWrite(t, "flows.yml", "design-build:\n  - name: design\n    prompt: design the thing\n")
 	mustWrite(t, "work.yaml", "- id: a\n  workflow: design-build\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--gateway-patience", "100ms", "--workflows", "flows.yml"})
 	if err == nil {
@@ -356,8 +356,8 @@ func TestCmdFactory_DefaultWorkflowsFollowTheFactoryConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustWrite(t, "cfg/factory.yaml", "# the run's plumbing; its definitions stand beside it\n")
-	mustWrite(t, "cfg/workflows.yaml", "design-build:\n  - name: design\n    instructions: design the thing\n")
-	mustWrite(t, "workflows.yaml", "design-build:\n  - name: no-instructions-here\n")
+	mustWrite(t, "cfg/workflows.yaml", "design-build:\n  - name: design\n    prompt: design the thing\n")
+	mustWrite(t, "workflows.yaml", "design-build:\n  - name: no-prompt-here\n")
 	mustWrite(t, "work.yaml", "- id: a\n  workflow: design-build\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--gateway-patience", "100ms", "--factory-config", "cfg/factory.yaml"})
 	if err == nil {
@@ -379,7 +379,7 @@ func TestCmdFactory_AGatewayThatDoesNotAnswerWarnsAndWaits(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 
 	done := make(chan error, 1)
 	go func() {
@@ -429,7 +429,7 @@ func TestCmdFactory_AGatewayThatRefusesTheTokenWarnsAndWaits(t *testing.T) {
 	defer srv.Close()
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 
 	done := make(chan error, 1)
 	go func() {
@@ -470,7 +470,7 @@ func TestCmdFactory_WorksAgainstAGatewayOnLoopback(t *testing.T) {
 	dir := t.TempDir()
 	fleetFileIn(t, dir, "nodes:\n"+node.entry("gpu-box"))
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: ./nowhere\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: ./nowhere\n  model: org/m\n")
 
 	srv, ln, err := newGatewayServer("", "127.0.0.1:0", "", "", 0)
 	if err != nil {
@@ -544,7 +544,7 @@ func TestCmdFactory_LoopbackConflictsWithAnExplicitListen(t *testing.T) {
 	isolateConfig(t)
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--loopback", "--listen", "127.0.0.1:4010"})
 	if err == nil || !strings.Contains(err.Error(), "--loopback") || !strings.Contains(err.Error(), "--listen") {
 		t.Errorf("the conflict should name both flags, got %v", err)
@@ -559,7 +559,7 @@ func TestCmdFactory_RefusesATokenlessNonLoopbackBind(t *testing.T) {
 	t.Setenv(factory.TokenEnvVar, "")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "--listen", "0.0.0.0:4010"})
 	if err == nil {
 		t.Fatal("a tokenless non-loopback bind should be refused")
@@ -579,7 +579,7 @@ func TestCmdFactory_TheAPITokenIsResolvedTheDaemonsWay(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 
 	// The environment: a non-loopback bind with it gets past the refusal,
 	// and the run ends on the gateway, not the token. Every interface on a
@@ -618,7 +618,7 @@ func TestCmdFactory_TheEnvBesideFactoryConfigFeedsTheToken(t *testing.T) {
 	t.Setenv(factory.TokenEnvVar, "")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	sub := filepath.Join(dir, "run")
 	if err := os.MkdirAll(sub, 0o755); err != nil {
 		t.Fatal(err)
@@ -664,7 +664,7 @@ func TestCmdFactory_LoopbackServesTheWorkListWithoutAToken(t *testing.T) {
 	t.Chdir(dir)
 	// The item's directory does not exist, so its launch fails on the
 	// directory alone and no agent is run.
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: ./nowhere\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: ./nowhere\n  model: org/m\n")
 
 	srv, ln, err := newGatewayServer("", "127.0.0.1:0", "", "", 0)
 	if err != nil {
@@ -762,8 +762,8 @@ func TestCmdFactory_StartupShowsARestartsRecoveredState(t *testing.T) {
 	// Item a is recorded done, so the run does not run it again. Item b is
 	// backlog: the run admits it, and its directory does not exist, so its
 	// launch fails on the directory alone and no agent is run.
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n"+
-		"- id: b\n  instructions: do\n  dir: ./nowhere\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n"+
+		"- id: b\n  prompt: do\n  dir: ./nowhere\n  model: org/m\n")
 	if err := factory.SaveStateFile("work.yaml", map[string]factory.ItemState{
 		"a": {State: factory.StateDone, EndedAt: "2026-01-01T00:00:00Z"},
 	}); err != nil {
@@ -831,7 +831,7 @@ func TestCmdFactory_AnUnrecognisedDispatchBackendNamesIt(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "vm"})
 	if err == nil {
 		t.Fatal("an unrecognised --dispatch should stop the command")
@@ -853,7 +853,7 @@ func TestCmdFactory_FactoryYamlDispatchIsUsedWhenFlagNotGiven(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "dispatch: vm\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l"})
 	if err == nil {
@@ -871,7 +871,7 @@ func TestCmdFactory_ExplicitDispatchFlagWinsOverFactoryYaml(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "dispatch: vm\n")
 	// bare, explicitly, reaches the (unreachable) gateway's own failure —
 	// not factory.yaml's unrecognised value, which --dispatch bare never
@@ -893,7 +893,7 @@ func TestCmdFactory_DispatchDockerChecksTheDaemonAtStartup(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "docker"})
 	if err == nil {
 		t.Fatal("an unreachable docker daemon should stop the command")
@@ -914,7 +914,7 @@ func TestCmdFactory_FactoryYamlEnvCollisionNamesTheVariable(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "env:\n  OPENAI_API_KEY: nope\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l"})
 	if err == nil || !strings.Contains(err.Error(), "OPENAI_API_KEY") {
@@ -932,7 +932,7 @@ func TestCmdFactory_FactoryConfigFlagOverridesTheDefault(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "env:\n  OPENAI_API_KEY: nope\n")
 	mustWrite(t, "other.yaml", "env:\n  FOO: bar\n")
 	err := cmdFactory([]string{"--gateway", "http://127.0.0.1:1", "-l", "--gateway-patience", "100ms", "--factory-config", "other.yaml"})
@@ -950,7 +950,7 @@ func TestCmdFactory_FactoryYamlHarnessIsUsedWhenFlagNotGiven(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "harness: not-a-real-harness\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l"})
 	if err == nil {
@@ -968,7 +968,7 @@ func TestCmdFactory_ExplicitHarnessFlagWinsOverFactoryYaml(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "harness: not-a-real-harness\n")
 	// opencode, explicitly, reaches the (unreachable) gateway's own
 	// failure — not factory.yaml's unrecognised value, which an explicit
@@ -986,7 +986,7 @@ func TestCmdFactory_AgentcoreBackendRequiresAProject(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore"})
 	if err == nil || !strings.Contains(err.Error(), "--dispatch-agentcore-project") {
@@ -1008,7 +1008,7 @@ func TestCmdFactory_AgentcoreBackendRequiresARuntimeName(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	if err := os.MkdirAll("agentcore", 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1024,7 +1024,7 @@ func TestCmdFactory_AgentcoreBackendRejectsManagedHarnessConfiguration(t *testin
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "dispatch-agentcore-harness: my-harness\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch", "agentcore"})
 	if err == nil || !strings.Contains(err.Error(), "removed") || !strings.Contains(err.Error(), "dispatch-agentcore-runtime") {
@@ -1050,7 +1050,7 @@ func TestCmdFactory_AgentcoreDeploymentAccountMismatchStopsBeforeResourceAccess(
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	if err := os.MkdirAll("agentcore", 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1093,7 +1093,7 @@ func TestCmdFactory_AgentcoreBackendRefusesTheLocalWorkspaceStore(t *testing.T) 
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	writeCustomRuntimeDeployment(t, "strands")
 	for _, factory := range []string{"", "workspace:\n  store: local\n"} {
 		if factory == "" {
@@ -1120,7 +1120,7 @@ func TestCmdFactory_AgentcoreBackendRequiresACustomDeployment(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	if err := os.MkdirAll("agentcore", 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1136,7 +1136,7 @@ func TestCmdFactory_ExplicitAgentcoreRuntimeFlagWinsOverFactoryYaml(t *testing.T
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	writeCustomRuntimeDeployment(t, "from-file")
 	mustWrite(t, "factory.yaml", "dispatch: agentcore\ndispatch-agentcore-project: .\ndispatch-agentcore-runtime: from-file\n")
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l", "--dispatch-agentcore-runtime", "flag-runtime"})
@@ -1232,7 +1232,7 @@ func TestCmdFactory_S3StoreRefusedWhenAccessCannotBeProven(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "workspace:\n  store: s3\n  bucket: ws-bucket\n")
 
 	orig := verifyWorkspaceStore
@@ -1266,7 +1266,7 @@ func TestCmdFactory_AgentcoreBackendRequiresTheRuntimeModel(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n  model: org/m\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n  model: org/m\n")
 	mustWrite(t, "factory.yaml", "workspace:\n  store: s3\n  bucket: ws\n")
 	writeCustomRuntimeDeployment(t, "strands")
 
@@ -1290,7 +1290,7 @@ func TestCmdFactory_ModellessItemNeedsAModelSomewhere(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "the-token")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n")
 
 	// No default: the gate refuses, naming the item and the fix.
 	err := cmdFactory([]string{"--gateway", "http://gw:4000", "-l"})

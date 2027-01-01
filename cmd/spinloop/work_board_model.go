@@ -91,7 +91,7 @@ type workBoardAction struct {
 // and — where the API refused the last send — the refusal itself, kept
 // visibly for the corrected send to replace.
 type workBoardForm struct {
-	fields []textinput.Model // id, instructions, dir, model, tags, priority — workFormLabel's order
+	fields []textinput.Model // id, prompt, dir, model, tags, priority — workFormLabel's order
 	cursor int               // the field taking keystrokes
 	err    string            // the API's refusal of the last send; cleared by the next
 }
@@ -101,7 +101,7 @@ type workBoardForm struct {
 // the model is the run's to default — a mark, not a validator: the API
 // stays the only judge of an item's shape, and says so itself.
 var (
-	workFormLabels   = []string{"id*", "instructions*", "dir*", "model", "tags", "priority"}
+	workFormLabels   = []string{"id*", "prompt*", "dir*", "model", "tags", "priority"}
 	workFormPromptW  = 13
 	workFormPriority = 5 // the index of the one field the form guards itself
 )
@@ -161,12 +161,12 @@ func (f *workBoardForm) values() (workAddBody, error) {
 		tags = strings.Fields(v)
 	}
 	return workAddBody{
-		ID:           f.fields[0].Value(),
-		Instructions: f.fields[1].Value(),
-		Dir:          f.fields[2].Value(),
-		Model:        f.fields[3].Value(),
-		Tags:         tags,
-		Priority:     priority,
+		ID:       f.fields[0].Value(),
+		Prompt:   f.fields[1].Value(),
+		Dir:      f.fields[2].Value(),
+		Model:    f.fields[3].Value(),
+		Tags:     tags,
+		Priority: priority,
 	}, nil
 }
 

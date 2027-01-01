@@ -259,8 +259,11 @@ type Attempt struct {
 // attempt. Item is the authored item; Launch is the effective item or workflow
 // step sent to the agent.
 type AttemptRequest struct {
-	Item          Item
-	Launch        Item
+	Item   Item
+	Launch Item
+	// AuthoredModel is the item row's model before default resolution. A
+	// non-nil pointer preserves an explicitly empty authored model.
+	AuthoredModel *string
 	Step          string
 	StepIndex     int
 	SessionID     string
@@ -286,6 +289,13 @@ type AttemptRequest struct {
 	HostedAdmission bool
 }
 
+func normalizeAttemptRequestAuthoredModel(req *AttemptRequest) {
+	if req.AuthoredModel == nil {
+		model := req.Item.Model
+		req.AuthoredModel = &model
+	}
+}
+
 // sameAttemptAdmission reports whether a durable attempt is the same logical
 // admission as the request. Session ID is the replay key; the authored item,
 // effective launch and workflow step must also match so a reused session cannot
@@ -298,6 +308,12 @@ func sameAttemptAdmission(record AttemptRecord, req AttemptRequest, launch Item,
 		return false
 	}
 	if record.Dispatch.Operation != OutboxOperationDispatch || record.ItemID != req.Item.ID || record.Step != step {
+		return false
+	}
+	// New attempts fence the authored value even when default resolution makes
+	// two different authored models have the same effective launch. Legacy
+	// records without the field retain their previous admission comparison.
+	if record.Dispatch.AuthoredModel != nil && req.AuthoredModel != nil && *record.Dispatch.AuthoredModel != *req.AuthoredModel {
 		return false
 	}
 	if step == "" {
@@ -573,6 +589,7 @@ func (s *MemoryAttemptStore) BeginAttempt(_ context.Context, req AttemptRequest)
 	if req.Item.ID == "" {
 		return Attempt{}, &errInvalid{msg: "an asynchronous attempt needs an item id"}
 	}
+	normalizeAttemptRequestAuthoredModel(&req)
 	if req.LogLocation != "" {
 		if strings.HasPrefix(req.LogLocation, "s3://") {
 			if err := validateRuntimeAttemptLogLocation(req.LogLocation); err != nil {
@@ -666,6 +683,7 @@ func (s *MemoryAttemptStore) BeginAttempt(_ context.Context, req AttemptRequest)
 		Operation: OutboxOperationDispatch, Dispatch: true, Async: true, Item: dispatchItemFromItem(req.Item),
 		CreatedAt: now, Step: req.Step,
 	}
+	record.Dispatch = withAuthoredModel(record.Dispatch, *req.AuthoredModel)
 	launchDispatch := dispatchItemFromItem(launch)
 	record.Dispatch.Launch = &launchDispatch
 	state := ItemState{State: StateRunning, Session: req.SessionID, AttemptID: attemptID, ClaimID: claimID}

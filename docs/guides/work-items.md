@@ -2,11 +2,12 @@
 
 Give the fleet a file of work items, and `spinloop factory` works them
 at the pace the run declares: each admitted item runs as a one-shot coding
-agent — its inference going through the [fleet's gateway](../commands/gateway.md),
-which routes by the model the item names — and its outcome is recorded beside
-the file. The factory knows nothing of the fleet's shape; it reads the
-fleet file, where there is one, only to find that gateway, and holds no node
-credentials of its own.
+agent or, for a workflow `run` step, a POSIX shell command. Agent inference
+goes through the [fleet's gateway](../commands/gateway.md), which routes by
+the model the item names; shell steps make no inference request. The outcome
+is recorded beside the file. The factory knows nothing of the fleet's shape;
+it reads the fleet file, where there is one, only to find that gateway, and
+holds no node credentials of its own.
 
 ## What it takes
 
@@ -26,20 +27,20 @@ A list of items, in the order they sit in the backlog:
 
 ```yaml
 - id: fix-parser
-  instructions: |
+  prompt: |
     The parser rejects a trailing newline in .spin files. Fix it and add a
     regression test.
   dir: ./parser
   model: qwen3-27b
 
 - id: docs-refresh
-  instructions: Refresh the README against the current flag set.
+  prompt: Refresh the README against the current flag set.
   dir: .
   model: qwen3-27b
   priority: 1
 
 - id: nightly-bench
-  instructions: Run the benchmark suite and record the figures.
+  prompt: Run the benchmark suite and record the figures.
   dir: ./bench
   model: qwen3-27b
   tags: [kind=batch]
@@ -48,15 +49,18 @@ A list of items, in the order they sit in the backlog:
 | Field          | What it is                                                             |
 | -------------- | ---------------------------------------------------------------------- |
 | `id`           | The item's name: unique in the file, and the key of its record in the state beside it |
-| `instructions` | What the item's agent is told to do. Beside a `workflow`, it leads the first step instead |
-| `workflow`     | The [workflow](workflows.md) the item runs: a local name from workflows.yaml or a qualified repository/path ID. An item carries `instructions`, a `workflow`, or both; an item with neither is refused unless `factory.yaml` sets `workflow.default` |
-| `dir`          | The item's directory — the agent works in its `workspace/` scratch (see [Self-contained items](#self-contained-items)). Created where the factory runs with `--create-item-dirs` |
-| `model`        | The model the item's agent runs against, as the gateway serves it. The gateway routes by model; name none and the item runs the run's default — factory.yaml's `model:` — and an item neither source can name is refused, naming both |
+| `prompt` | What the item's agent is told to do. Beside a `workflow`, it is appended to the first subsequent agent step instead |
+| `workflow`     | The [workflow](workflows.md) the item runs: a local name from workflows.yaml or a qualified repository/path ID. An item carries `prompt`, a `workflow`, or both; an item with neither is refused unless `factory.yaml` sets `workflow.default` |
+| `dir`          | The item's directory — the step works in its `workspace/` scratch (see [Self-contained items](#self-contained-items)). Created where the factory runs with `--create-item-dirs` |
+| `model`        | The model the item's agent steps run against, as the gateway serves it. The gateway routes by model; name none and the item runs the run's default — factory.yaml's `model:` — and an item neither source can name is refused, naming both. Shell steps make no model request |
 | `tags`         | `key=value` pacing labels the run's concurrency limits count — nothing else reads them |
 | `priority`     | Higher runs first. A file that states none runs in file order          |
 
 A file the factory cannot parse stops it before it works an item, naming
-the fault.
+the fault. A work item itself carries `prompt` or `workflow`; `run` belongs
+to a workflow step, not to an item or the add API. The old item-level
+`instructions` field is refused rather than accepted as an alias for
+`prompt`.
 
 ## Self-contained items
 
@@ -68,12 +72,12 @@ admitted for the very first time (an old pre-seeded checkout, a manual
 run's remains), they are moved whole to `dir/relocated-<stamp>/`, the
 move noted in the item's log, and the attempt starts without them.
 
-So an item brings what it works on in its instructions. A repository,
+So an item brings what it works on in its prompt. A repository,
 for instance:
 
 ```yaml
 - id: fix-parser
-  instructions: |
+  prompt: |
     Clone https://github.com/acme/parser into ./repo and work there.
     The parser rejects a trailing newline in .spin files. Fix it and add
     a regression test.
@@ -86,24 +90,27 @@ item's durable state: a workflow's next step finds the repository already
 mirrored in and must not clone it again; an item that fails or is stopped
 stores nothing, and its retry starts clean, clone included. The store
 itself is the run's choice — a directory beside the item on the factory
-host, or a bucket the agent reaches wherever it runs — and
+host, or a bucket the step reaches wherever it runs — and
 [the workspace store guide](../guides/workspace-store.md)
 says how each works.
 
 ## Workflows: an item's steps in order
 
-An item can be a named sequence of steps rather than one set of
-instructions — design, then implementation, then review — each step its own
-agent invocation in the item's workspace, the steps' files, carried by the
-item's durable [workspace store](../guides/workspace-store.md),
-the handoff between them. The workflow is defined in workflows.yaml or in a
-Git repository, and the item references it with its `workflow` field. Qualified
-repository/path IDs use the same cache as [`spinloop workflow`](../commands/workflow.md).
+An item can be a named sequence of steps rather than one prompt — design,
+then implementation, then review. Agent steps are one-shot invocations in
+the item's workspace; a workflow step may instead use a multiline POSIX
+`run` command. The steps' files are carried by the item's durable
+[workspace store](../guides/workspace-store.md), the handoff between them.
+The workflow is defined in workflows.yaml or in a Git repository, and the
+item references it with its `workflow` field. Qualified repository/path IDs
+use the same cache as [`spinloop workflow`](../commands/workflow.md). See
+[the workflows guide](workflows.md) for `run` and the non-secret shell
+metadata contract.
 
 To give every item without an explicit workflow the same sequence, set
 `workflow.default` in `factory.yaml` to a local name or qualified ID. The
 default is applied only at dispatch, never written into the authored item;
-an item's own workflow still wins. An item with neither instructions nor a
+an item's own workflow still wins. An item with neither a prompt nor a
 workflow can then use the default, while the no-default validation remains
 unchanged. [The workflows guide](workflows.md) — the format, per-step tags, the
 failure and resume semantics, and what a workflow item keeps and shows.
@@ -138,11 +145,22 @@ serves, which applies the file's validation on them:
 
 ```sh
 spinloop work add --url http://127.0.0.1:4010 --id fix-parser \
-  --instructions "fix the failing tests" --dir ./parser --model qwen3-27b
+  --prompt "fix the failing tests" --dir ./parser --model qwen3-27b
 ```
 
+The equivalent API request uses the `prompt` JSON field:
+
+```sh
+curl -fsS -X POST -H 'Content-Type: application/json' \
+  -d '{"id":"fix-parser","prompt":"fix the failing tests","dir":"./parser","model":"qwen3-27b"}' \
+  http://127.0.0.1:4010/v1/items
+```
+
+The old `--instructions` flag and `instructions` JSON field are not aliases;
+use `--prompt` and `prompt` instead.
+
 An item's `id` is its identity for life: the state beside the file keeps one
-record per `id`. To change what a finished item does, change its `instructions`
+record per `id`. To change what a finished item does, change its `prompt`
 and `dir` — the record is kept, so the factory will not work it again.
 To make it run once more, give it a new `id`. An item naming a
 [workflows guide](workflows.md) enters through the items
@@ -164,7 +182,7 @@ Beside the items file `spinloop` keeps:
   `done`, or `failed` (with the reason). An item with no entry is still
   in the backlog. A workflow item's record also carries its steps: the step
   it is on, and each step's state and times.
-- `<file>.logs/<id>.log` — what the item's agent wrote, kept per item, plus
+- `<file>.logs/<id>.log` — what the item's steps wrote, kept per item, plus
   the factory's own notes about the item: state changes appended as
   lines prefixed `spinloop: ` and stamped with a timestamp, so they read
   beside the agent's output. A clean interrupt and an abort's notes are
@@ -199,7 +217,7 @@ the way the API states it.
 
 ## Stopping and restarting
 
-Interrupt the factory (Ctrl-C) and it stops its running agents cleanly:
+Interrupt the factory (Ctrl-C) and it stops its running steps cleanly:
 the items go back to the backlog, and the next run picks them up where the
 file left off. A workflow item goes back at the step it was on, the steps
 before it standing done — the next run runs the unfinished step, not the

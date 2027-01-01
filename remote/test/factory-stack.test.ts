@@ -22,6 +22,7 @@ interface TestPolicyStatement {
   Action: string | string[];
   Resource?: unknown;
   Condition?: unknown;
+  Effect?: string;
 }
 
 function policyStatements(template: Template): TestPolicyStatement[] {
@@ -612,6 +613,31 @@ describe('factory stack', () => {
     for (const statement of secretReads) {
       expect(actionsOf(statement)).toEqual(['secretsmanager:GetSecretValue']);
       expect(JSON.stringify(statement.Resource)).not.toContain('"*"');
+    }
+  });
+
+  it('grants read-only access to shell launch documents', () => {
+    const statements = policyStatements(factoryTemplate());
+    for (const prefix of ['logs/launches/*', 'workspaces-test/launches/*']) {
+      const launch = statements.filter((statement) =>
+        JSON.stringify(statement.Resource).includes(prefix),
+      );
+      expect(
+        launch.some(
+          (statement) =>
+            statement.Effect !== 'Deny' &&
+            JSON.stringify(actionsOf(statement)) === JSON.stringify(['s3:GetObject']),
+        ),
+      ).toBe(true);
+      expect(
+        launch.some(
+          (statement) =>
+            statement.Effect === 'Deny' &&
+            ['s3:PutObject', 's3:DeleteObject'].every((action) =>
+              actionsOf(statement).includes(action),
+            ),
+        ),
+      ).toBe(true);
     }
   });
 

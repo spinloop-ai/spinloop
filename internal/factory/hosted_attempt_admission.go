@@ -331,6 +331,9 @@ func (s *DynamoDurableState) hostedWorkflowReplayMatches(record, existing Attemp
 	if workflowItem.Workflow == "" && launch.Workflow != "" {
 		workflowItem.Workflow = launch.Workflow
 	}
+	if workflowItem.DefinitionSnapshot == nil && launch.DefinitionSnapshot != nil {
+		workflowItem.DefinitionSnapshot = cloneWorkflowDefinitionSnapshotPtr(launch.DefinitionSnapshot)
+	}
 	ds := NewDynamoDurableState(nil, s.ns, s.objects, DurableStateOptions{
 		Workflows: s.workflows, WorkflowResolver: s.workflowResolver, DefaultWorkflow: s.defaultWorkflow,
 	})

@@ -60,6 +60,7 @@ func scaffoldFileDefinitions(dir, configBody string) []generatedFile {
 		{path: filepath.Join(dir, "src", "model", "load.ts"), asset: "src/model/load.ts", marker: "// spinloop-managed"},
 		{path: filepath.Join(dir, "src", "workspace.ts"), asset: "src/workspace.ts", marker: "// spinloop-managed"},
 		{path: filepath.Join(dir, "src", "agent.ts"), asset: "src/agent.ts", marker: "// spinloop-managed"},
+		{path: filepath.Join(dir, "src", "shell.ts"), asset: "src/shell.ts", marker: "// spinloop-managed"},
 		{path: filepath.Join(dir, "src", "completion.ts"), asset: "src/completion.ts", marker: "// spinloop-managed"},
 		{path: filepath.Join(dir, "src", "main.ts"), asset: "src/main.ts", marker: "// spinloop-managed"},
 		{path: filepath.Join(dir, "package.json"), asset: "package.json", marker: `"x-spinloop-managed"`},
@@ -82,7 +83,7 @@ func prepareScaffoldFiles(project string, opts DeployOptions, assets fs.FS) ([]g
 	}
 	dir := filepath.Join(project, "app", opts.Name)
 	packageName := harnessPackageName(opts.Name)
-	systemPrompt := WorkspaceContract(opts.Instructions)
+	systemPrompt := WorkspaceContract(opts.Prompt)
 	configBody, err := marshalHarnessConfig(opts, packageName, systemPrompt)
 	if err != nil {
 		return nil, nil, err
@@ -160,7 +161,7 @@ func writeScaffold(project string, opts DeployOptions, assets fs.FS) error {
 	// rather than silently bypassed by the new src implementation.
 	for _, asset := range []string{
 		"src/types.ts", "src/invocation.ts", "src/keys.ts", "src/signal.ts",
-		"src/model/load.ts", "src/workspace.ts", "src/agent.ts", "src/completion.ts",
+		"src/model/load.ts", "src/workspace.ts", "src/agent.ts", "src/shell.ts", "src/completion.ts",
 	} {
 		path := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(asset, "src/")))
 		state, err := readScaffoldFileState(path)
@@ -312,7 +313,7 @@ func legacyScaffoldBodyMatches(asset, actual, expected string) bool {
 	return actual == expected
 }
 
-// Instructions are deployment-owned and may change between redeploys. Normalize
+// Prompts are deployment-owned and may change between redeploys. Normalize
 // only that generated assignment when recognising a pristine legacy agent.ts.
 func normalizeLegacyAgentPrompt(body string) string {
 	const prefix = "const SYSTEM_PROMPT = "

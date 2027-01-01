@@ -269,8 +269,8 @@ func hostedTestState(tbl *hostedMemTable, objects logObjectStore) *DynamoDurable
 		ModelRules: ModelRules{Default: "org/default"},
 		Workflows: map[string][]WorkflowStep{
 			"design-build": {
-				{Name: "design", Instructions: "design it", Tags: []string{"team=design"}},
-				{Name: "build", Instructions: "build it", Tags: []string{"team=build"}},
+				{Name: "design", Prompt: "design it", Tags: []string{"team=design"}},
+				{Name: "build", Prompt: "build it", Tags: []string{"team=build"}},
 			},
 		},
 	})
@@ -298,7 +298,7 @@ func TestDynamoDurableState_AddCommitsItemAndOutboxTogether(t *testing.T) {
 	tbl := newHostedMemTable()
 	objects := newMemObjects()
 	state := hostedTestState(tbl, objects)
-	if err := state.Add(context.Background(), Item{ID: "a", Instructions: "do a", Dir: "./a"}); err != nil {
+	if err := state.Add(context.Background(), Item{ID: "a", Prompt: "do a", Dir: "./a"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(tbl.transactions) != 1 || len(tbl.transactions[0]) != 3 {
@@ -334,7 +334,7 @@ func TestDynamoDurableState_AddCommitsItemAndOutboxTogether(t *testing.T) {
 	}
 	// A second handler/state instance sees an external table change; there is
 	// no WorkList-style cached view to hide it.
-	if err := tbl.put(context.Background(), "ns", dynamoRowItem+"b", durableItemAttrs(fileItemFromItem(Item{ID: "b", Instructions: "do b", Dir: "./b", Model: "org/m"}), 1, "2026-01-02T00:00:00Z")); err != nil {
+	if err := tbl.put(context.Background(), "ns", dynamoRowItem+"b", durableItemAttrs(fileItemFromItem(Item{ID: "b", Prompt: "do b", Dir: "./b", Model: "org/m"}), 1, "2026-01-02T00:00:00Z")); err != nil {
 		t.Fatal(err)
 	}
 	views, err = state.List(context.Background())
@@ -353,7 +353,7 @@ func TestDynamoDurableStateWorkflowLogKeepsPendingAndAttemptHistory(t *testing.T
 	tbl := newHostedMemTable()
 	objects := newMemObjects()
 	state := hostedTestState(tbl, objects)
-	item := Item{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	item := Item{ID: "wf", Workflow: "design-build", Prompt: "brief", Dir: "./wf", Model: "org/m"}
 	seedHostedItem(tbl, item, 0)
 	seedHostedState(t, tbl, "wf", ItemState{State: StateBacklog, Steps: []StepState{
 		{Name: "design", State: StepPending}, {Name: "build", State: StepPending},
@@ -415,8 +415,8 @@ func TestDynamoDurableState_EnsureBacklogSeedsMissingRowsOnlyOnce(t *testing.T) 
 		return id, nil
 	}
 	items := []Item{
-		{ID: "a", Instructions: "do a", Dir: "./a"},
-		{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: "./wf"},
+		{ID: "a", Prompt: "do a", Dir: "./a"},
+		{ID: "wf", Workflow: "design-build", Prompt: "brief", Dir: "./wf"},
 	}
 	if err := state.EnsureBacklog(context.Background(), items); err != nil {
 		t.Fatal(err)
@@ -453,7 +453,7 @@ func TestDynamoDurableState_EnsureBacklogSeedsMissingRowsOnlyOnce(t *testing.T) 
 func TestDynamoDurableState_EnsureBacklogDoesNotResurrectEndedItems(t *testing.T) {
 	tbl := newHostedMemTable()
 	state := hostedTestState(tbl, newMemObjects())
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	seedHostedItem(tbl, item, 0)
 	seedHostedState(t, tbl, "a", ItemState{State: StateDone})
 	if err := state.EnsureBacklog(context.Background(), []Item{item}); err != nil {
@@ -468,7 +468,7 @@ func TestDynamoDurableState_AddFailureDoesNotLeavePartialRows(t *testing.T) {
 	tbl := newHostedMemTable()
 	tbl.transactErr = errors.New("transaction failed")
 	state := hostedTestState(tbl, newMemObjects())
-	if err := state.Add(context.Background(), Item{ID: "a", Instructions: "do", Dir: "./a"}); err == nil {
+	if err := state.Add(context.Background(), Item{ID: "a", Prompt: "do", Dir: "./a"}); err == nil {
 		t.Fatal("a failed transaction was reported as accepted")
 	}
 	if len(tbl.rows) != 0 {
@@ -479,7 +479,8 @@ func TestDynamoDurableState_AddFailureDoesNotLeavePartialRows(t *testing.T) {
 func TestDynamoDurableState_RetryCarriesWorkflowLaunchAndStepIdentity(t *testing.T) {
 	tbl := newHostedMemTable()
 	state := hostedTestState(tbl, newMemObjects())
-	item := Item{ID: "wf", Workflow: "design-build", Instructions: "item brief", Dir: "./wf", Model: "org/m"}
+	item := Item{ID: "wf", Workflow: "design-build", Prompt: "item brief", Dir: "./wf", Model: "org/m"}
+	seedWorkflowDefinitionSnapshot(t, tbl, "ns", item.ID, item.Workflow, state.workflows[item.Workflow])
 	seedHostedItem(tbl, item, 0)
 	seedHostedState(t, tbl, "wf", ItemState{
 		State: StateFailed, Why: "build failed", Step: "build",
@@ -510,7 +511,7 @@ func TestDynamoDurableState_RetryCarriesWorkflowLaunchAndStepIdentity(t *testing
 	if intent.Launch == nil || intent.Step != "build" || intent.StepIndex == nil || *intent.StepIndex != 1 {
 		t.Fatalf("retry launch identity is incomplete: %+v", intent)
 	}
-	if intent.Launch.Instructions != "build it" || len(intent.Launch.Tags) != 1 || intent.Launch.Tags[0] != "team=build" {
+	if intent.Launch.Prompt != "build it" || len(intent.Launch.Tags) != 1 || intent.Launch.Tags[0] != "team=build" {
 		t.Errorf("retry launch does not carry the step's effective input: %+v", intent.Launch)
 	}
 	var next ItemState
@@ -529,7 +530,7 @@ func TestDynamoDurableState_RetryCarriesWorkflowLaunchAndStepIdentity(t *testing
 func TestDynamoDurableState_AbortTargetsTheLatestAttempt(t *testing.T) {
 	tbl := newHostedMemTable()
 	state := hostedTestState(tbl, newMemObjects())
-	seedHostedItem(tbl, Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}, 0)
+	seedHostedItem(tbl, Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}, 0)
 	seedHostedState(t, tbl, "a", ItemState{State: StateRunning, StartedAt: "2026-01-01T00:00:00Z"})
 	old := DispatchIntent{
 		Version: 1, Namespace: "ns", ItemID: "a", AttemptID: "att_old",
@@ -571,7 +572,7 @@ func TestDynamoDurableState_RemoveCommitsFenceAndDeletesDurableOutput(t *testing
 	tbl := newHostedMemTable()
 	objects := newMemObjects()
 	state := hostedTestState(tbl, objects)
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	seedHostedItem(tbl, item, 0)
 	seedHostedState(t, tbl, "a", ItemState{State: StateDone})
 	intent := DispatchIntent{
@@ -635,7 +636,7 @@ func TestDynamoDurableState_RemoveRefusesRunningAndMissingItemsWithoutWrites(t *
 	tbl := newHostedMemTable()
 	objects := newMemObjects()
 	state := hostedTestState(tbl, objects)
-	item := Item{ID: "busy", Instructions: "do", Dir: "./busy", Model: "org/m"}
+	item := Item{ID: "busy", Prompt: "do", Dir: "./busy", Model: "org/m"}
 	seedHostedItem(tbl, item, 0)
 	seedHostedState(t, tbl, "busy", ItemState{State: StateRunning})
 	intent := DispatchIntent{
@@ -683,7 +684,7 @@ func TestDynamoDurableState_EnsureBacklogDoesNotResurrectRemovedItems(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	if err := state.EnsureBacklog(context.Background(), []Item{item}); err != nil {
 		t.Fatal(err)
 	}

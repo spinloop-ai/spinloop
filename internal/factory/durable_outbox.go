@@ -62,27 +62,174 @@ const (
 // deliberately has no JSON tags because it is also the foreground domain
 // type; this wire shape keeps the outbox contract explicit and stable.
 type DispatchItem struct {
-	ID           string   `json:"id"`
-	Instructions string   `json:"instructions"`
-	Workflow     string   `json:"workflow,omitempty"`
-	Dir          string   `json:"dir"`
-	Model        string   `json:"model"`
-	Tags         []string `json:"tags,omitempty"`
-	Priority     int      `json:"priority,omitempty"`
+	ID                 string                      `json:"id"`
+	Prompt             string                      `json:"prompt,omitempty"`
+	Run                string                      `json:"run,omitempty"`
+	Step               string                      `json:"step,omitempty"`
+	StepIndex          int                         `json:"stepIndex,omitempty"`
+	StepCount          int                         `json:"stepCount,omitempty"`
+	StepKind           string                      `json:"stepKind,omitempty"`
+	InputFingerprint   string                      `json:"inputFingerprint,omitempty"`
+	DefinitionSnapshot *workflowDefinitionSnapshot `json:"definitionSnapshot,omitempty"`
+	Workflow           string                      `json:"workflow,omitempty"`
+	Dir                string                      `json:"dir"`
+	Model              string                      `json:"model"`
+	Tags               []string                    `json:"tags,omitempty"`
+	Priority           int                         `json:"priority,omitempty"`
+}
+
+// UnmarshalJSON refuses the pre-rename durable field instead of decoding an
+// empty prompt and later executing the wrong work.
+func (item *DispatchItem) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if _, legacy := fields["instructions"]; legacy {
+		id := ""
+		_ = json.Unmarshal(fields["id"], &id)
+		return legacyInstructionsError(fmt.Sprintf("durable dispatch item %q", id), true)
+	}
+	type plain DispatchItem
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*item = DispatchItem(decoded)
+	return validateDispatchItemInputMetadata(*item)
+}
+
+func dispatchDefinitionIdentity(snapshot *workflowDefinitionSnapshot, step string, stepIndex int) (workflowStepIdentity, bool) {
+	if snapshot == nil || step == "" || stepIndex <= 0 {
+		return workflowStepIdentity{}, false
+	}
+	index := stepIndex - 1
+	if index >= len(snapshot.Steps) || snapshot.Steps[index].Name != step {
+		return workflowStepIdentity{}, false
+	}
+	return snapshot.Steps[index], true
+}
+
+func sameOptionalWorkflowDefinitionSnapshot(left, right *workflowDefinitionSnapshot) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return sameWorkflowDefinitionSnapshot(*left, *right)
+}
+
+func validateDispatchIntentInputMetadata(intent DispatchIntent) error {
+	if err := validateDispatchItemInputMetadata(intent.Item); err != nil {
+		return err
+	}
+	if intent.Launch == nil {
+		return nil
+	}
+	launch := *intent.Launch
+	workflowLaunch := intent.Item.Workflow != "" || intent.Step != "" || intent.StepIndex != nil ||
+		launch.Workflow != "" || launch.Step != "" || launch.Run != "" || launch.StepIndex != 0 ||
+		launch.StepCount != 0 || launch.StepKind != "" || launch.InputFingerprint != "" || launch.DefinitionSnapshot != nil
+	if workflowLaunch {
+		// A workflow launch is always a resolved step, even when a malformed
+		// document makes it look like an authored item with no step metadata.
+		if err := validateResolvedDispatchItemInputMetadata(launch); err != nil {
+			return err
+		}
+	} else if err := validateDispatchItemInputMetadata(launch); err != nil {
+		return err
+	}
+	if intent.Item.Workflow == "" && launch.Workflow != "" {
+		// An inherited workflow belongs only to the resolved launch. The
+		// authored item remains workflow-less and must not carry a snapshot for
+		// a different, effective definition.
+		if intent.Item.DefinitionSnapshot != nil {
+			return fmt.Errorf("durable dispatch intent for item %q carries a definition snapshot on its workflow-less authored item; back up the state and rewrite the launch metadata", intent.ItemID)
+		}
+	} else if !sameOptionalWorkflowDefinitionSnapshot(intent.Item.DefinitionSnapshot, launch.DefinitionSnapshot) {
+		return fmt.Errorf("durable dispatch intent for item %q carries conflicting definition snapshots; back up the state and rewrite the launch metadata", intent.ItemID)
+	}
+	return nil
+}
+
+func validateDispatchItemInputMetadata(item DispatchItem) error {
+	// An authored workflow item may carry a brief and a definition snapshot
+	// without being a resolved launch. A step, script, index, count, kind or
+	// fingerprint marks the resolved-launch shape, which has a stricter contract.
+	resolved := item.Step != "" || item.Run != "" || item.StepIndex != 0 || item.StepCount != 0 || item.StepKind != "" || item.InputFingerprint != ""
+	if !resolved {
+		return nil
+	}
+	return validateResolvedDispatchItemInputMetadata(item)
+}
+
+func validateResolvedDispatchItemInputMetadata(item DispatchItem) error {
+	if item.Step == "" || item.StepIndex <= 0 || item.StepCount <= 0 || item.StepIndex > item.StepCount || item.StepKind == "" || item.InputFingerprint == "" {
+		return fmt.Errorf("durable dispatch item %q has incomplete workflow step identity or input metadata; back up the state and rewrite the launch metadata", item.ID)
+	}
+	promptPresent := item.Prompt != ""
+	runPresent := item.Run != ""
+	if promptPresent == runPresent {
+		return fmt.Errorf("durable dispatch item %q must carry exactly one non-empty prompt or run input; back up the state and rewrite the launch metadata", item.ID)
+	}
+	definition := WorkflowStep{Prompt: item.Prompt, Run: item.Run, promptSet: promptPresent, runSet: runPresent}
+	if item.StepKind != stepKind(definition) {
+		return fmt.Errorf("durable dispatch item %q has step kind %q that does not match its prompt/run input; back up the state and rewrite the launch metadata", item.ID, item.StepKind)
+	}
+	if item.InputFingerprint != stepInputFingerprint(definition) {
+		return fmt.Errorf("durable dispatch item %q has an input fingerprint that does not match its resolved prompt/run input; back up the state and rewrite the launch metadata", item.ID)
+	}
+	if item.DefinitionSnapshot == nil {
+		return fmt.Errorf("durable dispatch item %q has resolved workflow metadata without a definition snapshot; back up the state and rewrite the launch with its step names, kinds and input fingerprints", item.ID)
+	}
+	snapshot := item.DefinitionSnapshot
+	if item.Workflow == "" || snapshot.Workflow == "" || snapshot.Workflow != item.Workflow {
+		return fmt.Errorf("durable dispatch item %q names workflow %q but carries a snapshot for %q; back up the state and rewrite the launch metadata", item.ID, item.Workflow, snapshot.Workflow)
+	}
+	if len(snapshot.Steps) != item.StepCount {
+		return fmt.Errorf("durable dispatch item %q has step count %d but its definition snapshot has %d steps; back up the state and rewrite the launch metadata", item.ID, item.StepCount, len(snapshot.Steps))
+	}
+	seenSteps := make(map[string]bool, len(snapshot.Steps))
+	for _, step := range snapshot.Steps {
+		if !isSafeStepName(step.Name) || (step.Kind != "prompt" && step.Kind != "run") || step.Fingerprint == "" || seenSteps[step.Name] {
+			return fmt.Errorf("durable dispatch item %q has an invalid or duplicate definition snapshot step; back up the state and rewrite the launch metadata", item.ID)
+		}
+		seenSteps[step.Name] = true
+	}
+	recorded, found := dispatchDefinitionIdentity(snapshot, item.Step, item.StepIndex)
+	if !found {
+		return fmt.Errorf("durable dispatch item %q names step %q at index %d, which does not match its definition snapshot; back up the state and rewrite the launch metadata", item.ID, item.Step, item.StepIndex)
+	}
+	if recorded.Kind != item.StepKind || recorded.Fingerprint == "" {
+		return fmt.Errorf("durable dispatch item %q step kind or definition fingerprint is invalid; back up the state and rewrite the launch metadata", item.ID)
+	}
+	// The snapshot fingerprint identifies the authored step. The launch
+	// fingerprint above identifies the resolved input, which may include an
+	// item-level brief; they are deliberately not expected to be equal.
+	return nil
 }
 
 func dispatchItemFromItem(item Item) DispatchItem {
-	return DispatchItem{
-		ID: item.ID, Instructions: item.Instructions, Workflow: item.Workflow,
-		Dir: item.Dir, Model: item.Model, Tags: append([]string(nil), item.Tags...),
+	dispatch := DispatchItem{
+		ID: item.ID, Prompt: item.Prompt, Run: item.Run, Step: item.Step, StepIndex: item.StepIndex, StepCount: item.StepCount, Workflow: item.Workflow,
+		DefinitionSnapshot: cloneWorkflowDefinitionSnapshotPtr(item.DefinitionSnapshot),
+		Dir:                item.Dir, Model: item.Model, Tags: append([]string(nil), item.Tags...),
 		Priority: item.Priority,
 	}
+	if item.Step != "" || item.Run != "" {
+		definition := WorkflowStep{Prompt: item.Prompt, Run: item.Run, promptSet: item.Prompt != "", runSet: item.Run != ""}
+		dispatch.StepKind = stepKind(definition)
+		// This fingerprint belongs to the resolved launch, not to the
+		// authored definition in DefinitionSnapshot. An item-level brief is
+		// appended to the first agent prompt and must be covered by it.
+		dispatch.InputFingerprint = stepInputFingerprint(definition)
+	}
+	return dispatch
 }
 
 func (item DispatchItem) item() Item {
 	return Item{
-		ID: item.ID, Instructions: item.Instructions, Workflow: item.Workflow,
-		Dir: item.Dir, Model: item.Model, Tags: append([]string(nil), item.Tags...),
+		ID: item.ID, Prompt: item.Prompt, Run: item.Run, Step: item.Step, StepIndex: item.StepIndex, StepCount: item.StepCount, Workflow: item.Workflow,
+		DefinitionSnapshot: cloneWorkflowDefinitionSnapshotPtr(item.DefinitionSnapshot),
+		Dir:                item.Dir, Model: item.Model, Tags: append([]string(nil), item.Tags...),
 		Priority: item.Priority,
 	}
 }
@@ -113,7 +260,7 @@ func (intent DispatchIntent) workflowOrDefault(defaultWorkflow string) string {
 // path. Namespace and Item identify the durable state; AttemptID identifies
 // this intent, and TargetAttemptID identifies the attempt an abort is acting
 // on. Launch is populated for a workflow step: it carries the
-// step's effective instructions and tags while Item retains the item's own
+// step's effective prompt and tags while Item retains the item's own
 // fields. State is the record at the time of the mutation, where one stands.
 // No credentials, tokens, or harness-specific AgentCore fields belong here.
 type DispatchIntent struct {
@@ -131,6 +278,10 @@ type DispatchIntent struct {
 	// Dispatch is false for the priority audit intent. Dispatch and control
 	// intents are true; the pipe can filter without interpreting ItemState.
 	Dispatch bool `json:"dispatch"`
+	// AuthoredModel is the item row's model, distinct from Item.Model's
+	// effective model. A pointer preserves an explicitly empty authored model
+	// so default inheritance and a later model removal can be fenced correctly.
+	AuthoredModel *string `json:"authoredModel,omitempty"`
 	// Async marks an intent owned by the custom asynchronous runtime path.
 	// Hosted Fargate intents leave it false and retain their supervisor contract.
 	Async     bool          `json:"async,omitempty"`
@@ -140,6 +291,48 @@ type DispatchIntent struct {
 	StepIndex *int          `json:"stepIndex,omitempty"`
 	State     *ItemState    `json:"state,omitempty"`
 	CreatedAt string        `json:"createdAt"`
+}
+
+func withAuthoredModel(intent DispatchIntent, model string) DispatchIntent {
+	intent.AuthoredModel = &model
+	return intent
+}
+
+// setIntentAuthoredWorkflow restores the authored workflow after an effective
+// dispatch copy was used to build a launch. A workflow-less authored item must
+// not retain the effective launch's definition snapshot.
+func setIntentAuthoredWorkflow(intent *DispatchIntent, workflow string) {
+	intent.Item.Workflow = workflow
+	if workflow == "" {
+		intent.Item.DefinitionSnapshot = nil
+	}
+}
+
+// inheritAuthoredModel carries the authored value across a hosted handoff.
+// A missing source value stays missing so legacy intents retain their explicit
+// migration/fail-closed behaviour rather than acquiring a guessed value.
+func inheritAuthoredModel(intent *DispatchIntent, source DispatchIntent) {
+	intent.AuthoredModel = nil
+	if source.AuthoredModel != nil {
+		model := *source.AuthoredModel
+		intent.AuthoredModel = &model
+	}
+}
+
+// UnmarshalJSON checks the complete durable document before decoding it. In
+// particular, AttemptRecord embeds this type, so old instructions keys in an
+// attempt's item or launch are refused here as well as in the outbox row.
+func (intent *DispatchIntent) UnmarshalJSON(data []byte) error {
+	if err := rejectLegacyJSONInstructions(data, "durable dispatch intent", true); err != nil {
+		return err
+	}
+	type plain DispatchIntent
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*intent = DispatchIntent(decoded)
+	return validateDispatchIntentInputMetadata(*intent)
 }
 
 // OutboxRecord is the table-facing view of an intent. Status is deliberately
@@ -274,6 +467,9 @@ func newDurableAttemptID() (string, error) {
 }
 
 func durableIntentRow(intent DispatchIntent, status string) (map[string]types.AttributeValue, error) {
+	if err := validateDispatchIntentInputMetadata(intent); err != nil {
+		return nil, err
+	}
 	doc, err := json.Marshal(intent)
 	if err != nil {
 		return nil, fmt.Errorf("encoding the dispatch intent for item %q: %v", intent.ItemID, err)

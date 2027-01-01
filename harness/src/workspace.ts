@@ -36,6 +36,10 @@ function rejectArchiveEntry(entry: unknown): void {
 // a dangling link, for which realpath/stat alone would report ENOENT and could
 // accidentally make a later write appear safe.
 async function assertNoLinks(root: string, signal?: AbortSignal): Promise<void> {
+  const rootInfo = await lstatNoFollow(root, signal);
+  if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
+    throw new Error('workspace root is missing, a symbolic link, or not a directory');
+  }
   const visit = async (directory: string): Promise<void> => {
     throwIfAborted(signal);
     const names = await withinSignal(readdir(directory), signal);
@@ -159,6 +163,9 @@ function pointedSnapshotKey(input: AttemptInput, location: string): { bucket: st
 
 export interface PreparedWorkspace {
   dir: string;
+  // parentDir is the private mkdtemp parent. Root shell execution keeps it
+  // root-owned and traverse-only so nobody can replace the workspace or archive.
+  parentDir: string;
   // beforeUpload runs after the local archive is complete and immediately
   // before the first S3 write. The runtime uses it to persist a staging intent.
   sync: (signal?: AbortSignal, beforeUpload?: () => Promise<void>) => Promise<string>;
@@ -204,7 +211,7 @@ export async function prepareWorkspace(input: AttemptInput, parentSignal?: Abort
         ), parentSignal);
         if (!response.Body) throw new Error('the workspace snapshot has no body');
         const bytes = await withinSignal(response.Body.transformToByteArray(), parentSignal);
-        await withinSignal(writeFile(archive, bytes), parentSignal);
+        await withinSignal(writeFile(archive, bytes, { mode: 0o600 }), parentSignal);
         await withinSignal(extractTar({ file: archive, cwd: dir, gzip: true, strict: true, preservePaths: false, unlink: true,
           filter: (_path, entry) => {
             rejectArchiveEntry(entry);
@@ -221,6 +228,7 @@ export async function prepareWorkspace(input: AttemptInput, parentSignal?: Abort
     let syncPromise: Promise<string> | undefined;
     return {
       dir,
+      parentDir: work,
       sync: (signal?: AbortSignal, beforeUpload?: () => Promise<void>) => {
         if (!syncPromise) {
           let uploadStarted = false;

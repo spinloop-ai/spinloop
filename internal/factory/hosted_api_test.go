@@ -62,7 +62,7 @@ func hostedRequest(t *testing.T, handler http.Handler, token, method, path, body
 
 func TestHostedHandler_AuthenticationAndApprovedSurface(t *testing.T) {
 	state := &hostedStateFake{
-		views: []ItemView{{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m", State: StateBacklog}},
+		views: []ItemView{{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m", State: StateBacklog}},
 		log:   "kept output", ok: true,
 	}
 	handler := NewHostedHandler(state, "secret", nil)
@@ -94,7 +94,7 @@ func TestHostedHandler_AuthenticationAndApprovedSurface(t *testing.T) {
 	for _, tc := range []struct {
 		method, path, body string
 	}{
-		{http.MethodPost, "/v1/items", `{"id":"b","instructions":"do","dir":"./b","model":"org/m"}`},
+		{http.MethodPost, "/v1/items", `{"id":"b","prompt":"do","dir":"./b","model":"org/m"}`},
 		{http.MethodPost, "/v1/items/a/abort", ""},
 		{http.MethodPost, "/v1/items/a/retry", ""},
 		{http.MethodPost, "/v1/items/a/priority", `{"priority":4}`},
@@ -160,7 +160,7 @@ func TestHostedHandler_EmptyTokenNeverBypassesAuthentication(t *testing.T) {
 
 func TestHostedHandler_EmptyTokenRejectsAttemptRoutesBeforeTransition(t *testing.T) {
 	attempts := NewMemoryAttemptStore()
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_empty_token"})
 	if err != nil {
 		t.Fatal(err)
@@ -206,7 +206,7 @@ func (s *recordingAttemptHostedState) CompleteAttemptWithIdempotencyKey(ctx cont
 
 func TestHostedAttemptCompletionUsesMutationStateOnFirstRequest(t *testing.T) {
 	attempts := NewMemoryAttemptStore()
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
 		t.Fatal(err)
@@ -256,7 +256,7 @@ func TestHostedHandler_RequestValidation(t *testing.T) {
 		}
 	}
 	var body map[string]any
-	rec := hostedRequest(t, handler, "secret", http.MethodPost, "/v1/items", `{"id":"b","instructions":"do","dir":"./b","model":"org/m"}`)
+	rec := hostedRequest(t, handler, "secret", http.MethodPost, "/v1/items", `{"id":"b","prompt":"do","dir":"./b","model":"org/m"}`)
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body["id"] != "b" {
 		t.Fatalf("accepted add did not retain the work API response shape: %v %s", err, rec.Body.String())
 	}

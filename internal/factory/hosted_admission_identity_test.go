@@ -6,7 +6,7 @@ import (
 )
 
 func TestHostedAdmissionDefaultWorkflowAndCompletionFallback(t *testing.T) {
-	authored := Item{ID: "wf", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	authored := Item{ID: "wf", Prompt: "brief", Dir: "./wf", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, authored, twoStepWorkflows())
 	store.defaultWorkflow = "design-build"
 
@@ -45,7 +45,7 @@ func TestHostedAdmissionDefaultWorkflowAndCompletionFallback(t *testing.T) {
 }
 
 func TestHostedAdmissionPreservesEffectiveWorkflowModel(t *testing.T) {
-	authored := Item{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: "./wf", Model: "org/authored"}
+	authored := Item{ID: "wf", Workflow: "design-build", Prompt: "brief", Dir: "./wf", Model: "org/authored"}
 	_, store := newAttemptTestStore(t, authored, twoStepWorkflows())
 	launch := authored
 	launch.Model = "org/effective"
@@ -62,7 +62,7 @@ func TestHostedAdmissionPreservesEffectiveWorkflowModel(t *testing.T) {
 }
 
 func TestAttemptReplayRequiresCanonicalFactoryEndpoint(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	store := NewMemoryAttemptStore()
 	req := AttemptRequest{Item: item, Launch: item, SessionID: "ses_endpoint", FactoryAPIURL: "http://factory.test"}
 	first, err := store.BeginAttempt(context.Background(), req)
@@ -94,7 +94,7 @@ func TestAttemptReplayRequiresExactEffectiveModel(t *testing.T) {
 		{name: "different nonempty model", firstModel: "org/first", nextModel: "org/second"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: test.firstModel}
+			item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: test.firstModel}
 			store := NewMemoryAttemptStore()
 			req := AttemptRequest{Item: item, Launch: item, SessionID: "ses_model"}
 			if _, err := store.BeginAttempt(context.Background(), req); err != nil {

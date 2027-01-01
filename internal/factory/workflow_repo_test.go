@@ -30,8 +30,8 @@ func (f *fakeWorkflowResolver) Resolve(ref workflowrepo.Reference) (workflow.Def
 
 func fakeWorkflowDefinition(name, instruction string) workflow.Definition {
 	return workflow.Definition{Name: name, Steps: []workflow.Step{
-		{Name: "design", Instructions: instruction + " design"},
-		{Name: "implement", Instructions: instruction + " implement"},
+		{Name: "design", Prompt: instruction + " design"},
+		{Name: "implement", Prompt: instruction + " implement"},
 	}}
 }
 
@@ -42,7 +42,7 @@ func TestResolveWorkflowReferencesShortAndSSHIDs(t *testing.T) {
 		shortID: fakeWorkflowDefinition("design-build-review", "shared"),
 		sshID:   fakeWorkflowDefinition("some-workflow", "ssh"),
 	}}
-	local := map[string][]WorkflowStep{"local": {{Name: "local", Instructions: "local instruction"}}}
+	local := map[string][]WorkflowStep{"local": {{Name: "local", Prompt: "local instruction"}}}
 	items := []Item{
 		{ID: "local-item", Workflow: "local"},
 		{ID: "short-item", Workflow: shortID},
@@ -55,13 +55,13 @@ func TestResolveWorkflowReferencesShortAndSSHIDs(t *testing.T) {
 	if resolver != fake || fake.calls != 2 {
 		t.Fatalf("resolver calls = %d, want 2", fake.calls)
 	}
-	if len(resolved["local"]) != 1 || resolved["local"][0].Instructions != "local instruction" {
+	if len(resolved["local"]) != 1 || resolved["local"][0].Prompt != "local instruction" {
 		t.Fatal("local workflow definition changed")
 	}
-	if len(resolved[shortID]) != 2 || resolved[shortID][0].Instructions != "shared design" {
+	if len(resolved[shortID]) != 2 || resolved[shortID][0].Prompt != "shared design" {
 		t.Fatalf("short ID was not resolved: %+v", resolved[shortID])
 	}
-	if len(resolved[sshID]) != 2 || resolved[sshID][0].Instructions != "ssh design" {
+	if len(resolved[sshID]) != 2 || resolved[sshID][0].Prompt != "ssh design" {
 		t.Fatalf("SSH ID was not resolved: %+v", resolved[sshID])
 	}
 }
@@ -133,7 +133,7 @@ func TestDurableWorkflowLaunchResolvesQualifiedID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if step != "design" || index != 0 || launch.Instructions != "durable design" {
+	if step != "design" || index != 0 || launch.Prompt != "durable design" {
 		t.Fatalf("durable launch = %+v, step %q, index %d", launch, step, index)
 	}
 	if _, _, _, _, err := state.durableWorkflowLaunch(item, nil); err != nil {

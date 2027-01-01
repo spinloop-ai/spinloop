@@ -119,7 +119,8 @@ type factoryDeployOptions struct {
 	DispatchRuntime string
 	Target          string
 	Model           string
-	Instructions    string
+	Prompt          string
+	PromptSet       bool
 	FactoryAPIURL   string
 	GatewayTokenEnv string
 	MaxIterations   int
@@ -288,6 +289,7 @@ confirmation.`,
 			if !c.Flags().Changed("fleet") {
 				opts.FleetPath = resolvedFleetFile()
 			}
+			opts.PromptSet = c.Flags().Changed("prompt")
 			return runFactoryDeploy(opts)
 		},
 	}
@@ -368,7 +370,7 @@ func registerFactoryHostingFlags(c *cobra.Command, opts *factoryDeployOptions, r
 		fs.StringVar(&opts.DispatchRuntime, "dispatch-agentcore-runtime", "", "the custom Runtime V2 name for agentcore dispatch and deployment")
 		fs.StringVar(&opts.Target, "target", "", "the AgentCore deployment target")
 		fs.StringVar(&opts.Model, "model", "", "the model alias the custom runtime asks the gateway for")
-		fs.StringVar(&opts.Instructions, "instructions", "", "the custom agent's system prompt")
+		fs.StringVar(&opts.Prompt, "prompt", "", "the custom agent's system prompt")
 		fs.StringVar(&opts.FactoryAPIURL, "factory-api-url", "", "the factory completion API address; agentcore deploy uses the bootstrapped Function URL")
 		fs.StringVar(&opts.GatewayTokenEnv, "gateway-token-env", "", "environment variable holding the gateway token; never the token itself")
 		fs.IntVar(&opts.MaxIterations, "max-iterations", 0, "max agent loop iterations per invocation")
@@ -1334,8 +1336,8 @@ func loadFactoryDeployInput(opts factoryDeployOptions) (factoryHostingInput, err
 	if opts.Model != "" {
 		hc.Model = opts.Model
 	}
-	if opts.Instructions != "" {
-		hc.Instructions = opts.Instructions
+	if opts.Prompt != "" {
+		hc.Prompt = opts.Prompt
 	}
 	if opts.FactoryAPIURL != "" {
 		hc.DispatchAgentcoreFactoryAPIURL = opts.FactoryAPIURL
@@ -2084,8 +2086,13 @@ COPY bootstrap /usr/local/bin/spinloop
 COPY config /var/task/config
 RUN chmod 0755 /usr/local/bin/spinloop \
     && mkdir -p /item/workspace /item/config \
-    && chown -R agent:agent /item /var/task/config
-USER agent
+    && chown -R agent:agent /item/workspace /item/config /var/task/config \
+    && chown root:root /item \
+    && chmod 0755 /item
+# /item stays root-owned so the dropped child cannot replace its workspace
+# root. The supervisor retains root only to drop each child to agent; the
+# child cannot read this process's credentials through a same-UID /proc entry.
+USER root
 ENV SPINLOOP_FACTORY_SUPERVISOR=1 \
     SPINLOOP_FACTORY_CONFIG_DIR=/var/task/config
 ENTRYPOINT ["/usr/local/bin/spinloop"]
@@ -2223,7 +2230,7 @@ func overlayFactoryResolvedYAML(doc *yaml.Node, hc factory.FactoryConfig) error 
 	}
 	factoryYAMLSetStringIfNeeded(root, "dispatch", hc.Dispatch)
 	factoryYAMLSetStringIfNeeded(root, "model", hc.Model)
-	factoryYAMLSetStringIfNeeded(root, "instructions", hc.Instructions)
+	factoryYAMLSetStringIfNeeded(root, "prompt", hc.Prompt)
 	factoryYAMLSetStringIfNeeded(root, "dispatch-agentcore-factory-api-url", hc.DispatchAgentcoreFactoryAPIURL)
 	factoryYAMLSetIntIfNeeded(root, "max-iterations", hc.MaxIterations)
 	factoryYAMLSetIntIfNeeded(root, "max-tokens", hc.MaxTokens)
@@ -2379,7 +2386,7 @@ func factorySecretValues(hc factory.FactoryConfig, extra ...string) []string {
 	for _, value := range hc.Env {
 		// Every env value is replaced in factory.yaml. Include all of them in
 		// the whole-file scan as a second line of defence against a secret
-		// repeated in instructions, a lifecycle script, or another YAML file.
+		// repeated in prompt, a lifecycle script, or another YAML file.
 		add(value)
 	}
 	for _, entry := range os.Environ() {

@@ -167,14 +167,14 @@ func TestResolverMemoisesDefinitions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Steps[0].Instructions != first.Steps[0].Instructions {
+	if again.Steps[0].Prompt != first.Steps[0].Prompt {
 		t.Fatal("resolver re-read a definition during the same run")
 	}
 	fresh, err := NewResolver(cache).Resolve(ref)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fresh.Steps[0].Instructions != "new instruction" {
+	if fresh.Steps[0].Prompt != "new instruction" {
 		t.Fatalf("a new resolver should see the refreshed cache: %+v", fresh)
 	}
 }
@@ -270,7 +270,7 @@ func TestCacheRemoveRefusesSymlink(t *testing.T) {
 func TestCacheListRejectsSymlinkDefinition(t *testing.T) {
 	repo := makeWorkflowRepo(t, "list-link")
 	outside := filepath.Join(t.TempDir(), "workflow.yaml")
-	writeFile(t, outside, "name: bare\nsteps:\n  - name: run\n    instructions: do\n")
+	writeFile(t, outside, "name: bare\nsteps:\n  - name: run\n    prompt: do\n")
 	definition := filepath.Join(repo.Source, "bare", DefinitionFile)
 	if err := os.Remove(definition); err != nil {
 		t.Fatal(err)
@@ -296,7 +296,7 @@ func TestReadDefinitionValidationErrors(t *testing.T) {
 		t.Fatalf("malformed definition error = %v", err)
 	}
 	writeFile(t, filepath.Join(dir, DefinitionFile), "name: broken\nsteps:\n  - name: run\n")
-	if _, err := ReadDefinition(ref, dir); err == nil || !strings.Contains(err.Error(), "no instructions") {
+	if _, err := ReadDefinition(ref, dir); err == nil || !strings.Contains(err.Error(), "exactly one") {
 		t.Fatalf("invalid step error = %v", err)
 	}
 }
@@ -356,7 +356,7 @@ func makeWorkflowRepo(t *testing.T, marker string) Repository {
 
 func writeWorkflow(t *testing.T, repo, path, name, instruction string) {
 	t.Helper()
-	content := "name: " + name + "\nsteps:\n  - name: run\n    instructions: " + instruction + "\n"
+	content := "name: " + name + "\nsteps:\n  - name: run\n    prompt: " + instruction + "\n"
 	writeFile(t, filepath.Join(repo, path, DefinitionFile), content)
 }
 

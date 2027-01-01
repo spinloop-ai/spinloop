@@ -91,7 +91,7 @@ func TestWorkList_DefaultModelResolvesAtIntake(t *testing.T) {
 		t.Errorf("a priority rewrite leaked the default:\n%s", onDisk)
 	}
 	// An added item may name none either: the file keeps the silence.
-	if err := wl.Add(Item{ID: "c", Instructions: "do", Dir: t.TempDir()}); err != nil {
+	if err := wl.Add(Item{ID: "c", Prompt: "do", Dir: t.TempDir()}); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 	list = wl.List()
@@ -136,7 +136,7 @@ func TestWorkList_ResolveRefusesWhatNoOneNamed(t *testing.T) {
 	}
 
 	wl3, _, _ := testWorkList(t, itemsFile(itemSpec{id: "a", dir: t.TempDir(), model: "mine"}), nil)
-	if err := wl3.Add(Item{ID: "c", Instructions: "do", Dir: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "model") {
+	if err := wl3.Add(Item{ID: "c", Prompt: "do", Dir: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "model") {
 		t.Fatalf("an added item naming no model in a default-less run should be refused, got %v", err)
 	}
 }

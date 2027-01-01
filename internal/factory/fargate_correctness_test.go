@@ -115,7 +115,8 @@ func TestExecuteFargateSpecWritesAttemptAndLatestStepLogs(t *testing.T) {
 	t.Cleanup(func() { newLogObjects = oldObjects })
 	dir := t.TempDir()
 	spec := fargateLaunchSpec{
-		ItemID: "wf", AttemptID: "att_new", Command: []string{"/bin/sh", "-c", "printf 'attempt output'"},
+		ItemID: "wf", AttemptID: "att_new", Kind: fargateLaunchKindShell, Harness: fargateLaunchKindShell,
+		Run: "printf 'attempt output'", Command: []string{"/bin/sh", "-c", "printf 'attempt output'"},
 		WorkspaceDir: filepath.Join(dir, "workspace"), LogPath: filepath.Join(dir, "step.log"),
 		LogBucket: "logs", LogKey: hostedFargateStepLogKey("wf", "design", "att_new"), LatestLogKey: "wf/design.log",
 	}
@@ -141,7 +142,8 @@ func TestExecuteFargateSpecLogFailureAfterWorkspaceCommitDoesNotFailAttempt(t *t
 		newFargateWorkspace, newLogObjects, fargateLogShipInterval = oldWorkspace, oldObjects, oldInterval
 	})
 	spec := fargateLaunchSpec{
-		ItemID: "a", AttemptID: "att_commit", Command: []string{"/bin/sh", "-c", "printf synced > result.txt"},
+		ItemID: "a", AttemptID: "att_commit", Kind: fargateLaunchKindShell, Harness: fargateLaunchKindShell,
+		Run: "printf synced > result.txt", Command: []string{"/bin/sh", "-c", "printf synced > result.txt"},
 		WorkspaceDir: filepath.Join(dir, "workspace"), ItemDir: dir, LogPath: filepath.Join(dir, "item.log"),
 		WorkspaceStore: "s3", LogBucket: "logs", LogKey: "a.log",
 	}
@@ -167,7 +169,8 @@ func TestExecuteFargateSpecShipsFailureWhenWorkspaceStoreCannotOpen(t *testing.T
 		newFargateWorkspace, newLogObjects, fargateLogShipInterval = oldWorkspace, oldObjects, oldInterval
 	})
 	spec := fargateLaunchSpec{
-		ItemID: "a", AttemptID: "att_open_error", StartNote: "launch\n", Command: []string{"/bin/sh", "-c", "exit 0"},
+		ItemID: "a", AttemptID: "att_open_error", StartNote: "launch\n", Kind: fargateLaunchKindShell, Harness: fargateLaunchKindShell,
+		Run: "exit 0", Command: []string{"/bin/sh", "-c", "exit 0"},
 		WorkspaceDir: filepath.Join(dir, "workspace"), LogPath: filepath.Join(dir, "item.log"),
 		WorkspaceStore: "s3", LogBucket: "logs", LogKey: "a.log",
 	}
@@ -183,16 +186,21 @@ func TestExecuteFargateSpecShipsFailureWhenWorkspaceStoreCannotOpen(t *testing.T
 func TestExecuteFargateSpecShipsInitialPeriodicAndFinalLogs(t *testing.T) {
 	dir := t.TempDir()
 	logStore := &correctnessLogStore{}
-	release := filepath.Join(dir, "release")
+	workspaceDir := filepath.Join(dir, "workspace")
+	release := filepath.Join(workspaceDir, "release")
+	script := `printf first; while [ ! -f "$SPINLOOP_WORKSPACE/release" ]; do sleep 0.01; done; printf second`
 	oldObjects, oldInterval := newLogObjects, fargateLogShipInterval
 	newLogObjects = func(context.Context, string, string) (logObjectStore, error) { return logStore, nil }
 	fargateLogShipInterval = 5 * time.Millisecond
 	t.Cleanup(func() { newLogObjects, fargateLogShipInterval = oldObjects, oldInterval })
 	spec := fargateLaunchSpec{
-		ItemID: "a", AttemptID: "att_logs", StartNote: "launch note\n",
-		Command:     []string{"/bin/sh", "-c", `printf first; while [ ! -f "$RELEASE" ]; do sleep 0.01; done; printf second`},
-		Environment: []string{"RELEASE=" + release}, WorkspaceDir: filepath.Join(dir, "workspace"),
-		LogPath: filepath.Join(dir, "item.log"), LogBucket: "logs", LogKey: "a.log",
+		ItemID: "a", AttemptID: "att_logs", StartNote: "launch note\n", Kind: fargateLaunchKindShell, Harness: fargateLaunchKindShell,
+		Run: script, Command: []string{"/bin/sh", "-c", script},
+		Environment:  []string{"SPINLOOP_WORKSPACE=" + workspaceDir},
+		WorkspaceDir: workspaceDir, LogPath: filepath.Join(dir, "item.log"), LogBucket: "logs", LogKey: "a.log",
+	}
+	if err := os.MkdirAll(workspaceDir, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- executeFargateSpec(context.Background(), spec) }()
@@ -233,7 +241,8 @@ func TestExecuteFargateSpecCancellationStillShipsFinalLog(t *testing.T) {
 	t.Cleanup(func() { newLogObjects, fargateLogShipInterval = oldObjects, oldInterval })
 	logPath := filepath.Join(dir, "item.log")
 	spec := fargateLaunchSpec{
-		ItemID: "a", AttemptID: "att_cancel", Command: []string{"/bin/sh", "-c", "printf started; exec sleep 30"},
+		ItemID: "a", AttemptID: "att_cancel", Kind: fargateLaunchKindShell, Harness: fargateLaunchKindShell,
+		Run: "printf started; exec sleep 30", Command: []string{"/bin/sh", "-c", "printf started; exec sleep 30"},
 		WorkspaceDir: filepath.Join(dir, "workspace"), LogPath: logPath, LogBucket: "logs", LogKey: "a.log",
 	}
 	ctx, cancel := context.WithCancel(context.Background())

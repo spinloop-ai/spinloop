@@ -153,7 +153,7 @@ func TestAPI_TheWorkListShowsEveryItemWithItsRecord(t *testing.T) {
 	if a["state"] != StateBacklog {
 		t.Errorf("an item with no record is backlog, got %s", raw)
 	}
-	if a["instructions"] != "do a" || a["dir"] != "./a" {
+	if a["prompt"] != "do a" || a["dir"] != "./a" {
 		t.Errorf("the item's fields are the file's, got %s", raw)
 	}
 	// Running with its model and its start.
@@ -295,7 +295,7 @@ func TestAPI_ABearerTokenGatesEveryPath(t *testing.T) {
 	paths := []struct{ method, path, body string }{
 		{http.MethodGet, "/health", ""},
 		{http.MethodGet, "/v1/items", ""},
-		{http.MethodPost, "/v1/items", `{"id":"b","instructions":"do","dir":"./b"}`},
+		{http.MethodPost, "/v1/items", `{"id":"b","prompt":"do","dir":"./b"}`},
 		{http.MethodGet, "/v1/items/a/log", ""},
 		{http.MethodDelete, "/v1/items/a", ""},
 		{http.MethodPost, "/v1/items/a/abort", ""},
@@ -375,7 +375,7 @@ func TestAPI_AnAddedItemEntersTheBacklog(t *testing.T) {
 	defer srv.Close()
 
 	code, raw := apiDo(t, srv, "", http.MethodPost, "/v1/items",
-		`{"id":"b","instructions":"do b","dir":"./b","model":"org/m","tags":["gpu=a100"],"priority":3}`)
+		`{"id":"b","prompt":"do b","dir":"./b","model":"org/m","tags":["gpu=a100"],"priority":3}`)
 	if code != http.StatusCreated {
 		t.Fatalf("an add the file accepts is created, got %d: %s", code, raw)
 	}
@@ -404,7 +404,7 @@ func TestAPI_ADuplicateIDIsRefusedNamingIt(t *testing.T) {
 	defer srv.Close()
 
 	code, raw := apiDo(t, srv, "", http.MethodPost, "/v1/items",
-		`{"id":"a","instructions":"again","dir":"./a","model":"org/m"}`)
+		`{"id":"a","prompt":"again","dir":"./a","model":"org/m"}`)
 	if code != http.StatusConflict || !strings.Contains(raw, `\"a\"`) {
 		t.Fatalf("a duplicate id is refused, naming it, got %d: %s", code, raw)
 	}
@@ -426,7 +426,7 @@ func TestAPI_AFinishedIDIsRefusedNamingTheRecord(t *testing.T) {
 	defer srv.Close()
 
 	code, raw := apiDo(t, srv, "", http.MethodPost, "/v1/items",
-		`{"id":"a","instructions":"again","dir":"./a","model":"org/m"}`)
+		`{"id":"a","prompt":"again","dir":"./a","model":"org/m"}`)
 	if code != http.StatusConflict || !strings.Contains(raw, "done") {
 		t.Fatalf("an id the state records done is refused, naming the record, got %d: %s", code, raw)
 	}
@@ -434,7 +434,7 @@ func TestAPI_AFinishedIDIsRefusedNamingTheRecord(t *testing.T) {
 	wl.records["a"] = ItemState{State: StateFailed, Why: "it failed"}
 	wl.mu.Unlock()
 	code, raw = apiDo(t, srv, "", http.MethodPost, "/v1/items",
-		`{"id":"a","instructions":"again","dir":"./a","model":"org/m"}`)
+		`{"id":"a","prompt":"again","dir":"./a","model":"org/m"}`)
 	if code != http.StatusConflict || !strings.Contains(raw, "failed") {
 		t.Fatalf("an id the state records failed is refused, naming the record, got %d: %s", code, raw)
 	}
@@ -450,12 +450,12 @@ func TestAPI_ANInvalidAddIsRefusedNamingTheFault(t *testing.T) {
 	defer srv.Close()
 
 	for name, body := range map[string]string{
-		"no id":           `{"instructions":"do","dir":"./b","model":"org/m"}`,
-		"no instructions": `{"id":"b","dir":"./b","model":"org/m"}`,
-		"no directory":    `{"id":"b","instructions":"do","model":"org/m"}`,
-		"no model":        `{"id":"b","instructions":"do","dir":"./b"}`,
-		"bad tag":         `{"id":"b","instructions":"do","dir":"./b","model":"org/m","tags":["notatag"]}`,
-		"not json":        `not: [a json body`,
+		"no id":        `{"prompt":"do","dir":"./b","model":"org/m"}`,
+		"no prompt":    `{"id":"b","dir":"./b","model":"org/m"}`,
+		"no directory": `{"id":"b","prompt":"do","model":"org/m"}`,
+		"no model":     `{"id":"b","prompt":"do","dir":"./b"}`,
+		"bad tag":      `{"id":"b","prompt":"do","dir":"./b","model":"org/m","tags":["notatag"]}`,
+		"not json":     `not: [a json body`,
 	} {
 		code, raw := apiDo(t, srv, "", http.MethodPost, "/v1/items", body)
 		if code != http.StatusBadRequest {
@@ -485,7 +485,7 @@ func TestAPI_AnAddNamingAWorkflowIsRefusedNamingIt(t *testing.T) {
 
 	// A plain add still succeeds the way it always did.
 	code, raw = apiDo(t, srv, "", http.MethodPost, "/v1/items",
-		`{"id":"c","instructions":"do c","dir":"./c","model":"org/m"}`)
+		`{"id":"c","prompt":"do c","dir":"./c","model":"org/m"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("a plain add still succeeds, got %d: %s", code, raw)
 	}
@@ -931,7 +931,7 @@ func TestWorkList_APrioritySetKeepsTheItemOtherwiseUntouched(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || items[0].ID != "a" || items[0].Instructions != "do a" || items[0].Dir != "./a" {
+	if len(items) != 1 || items[0].ID != "a" || items[0].Prompt != "do a" || items[0].Dir != "./a" {
 		t.Errorf("the item's other fields stand, got %+v", items[0])
 	}
 	if items[0].Priority != 7 {
@@ -1055,7 +1055,7 @@ func TestWorkList_TheLoopAndTheAPIShareOneState(t *testing.T) {
 		defer wg.Done()
 		for i := 0; i < 15; i++ {
 			id := fmt.Sprintf("x%d", i)
-			if err := wl.Add(Item{ID: id, Instructions: "do", Dir: dir, Model: "org/m"}); err != nil {
+			if err := wl.Add(Item{ID: id, Prompt: "do", Dir: dir, Model: "org/m"}); err != nil {
 				t.Errorf("an add from the API is accepted: %v", err)
 				return
 			}
@@ -1134,7 +1134,7 @@ func TestAPI_EveryCallIsLoggedWithItsOutcome(t *testing.T) {
 func TestAPI_TheRunsChangesReachTheRun(t *testing.T) {
 	health := &fakeHealth{}
 	h := &fakeHarness{name: "opencode", bin: "unused"}
-	// A child that holds where its instructions say hold; the rest end at
+	// A child that holds where its prompt say hold; the rest end at
 	// once.
 	var mu sync.Mutex
 	var holds []chan struct{}
@@ -1192,7 +1192,7 @@ func TestAPI_TheRunsChangesReachTheRun(t *testing.T) {
 	}
 	// An add over the API is worked to done, like any item the run reads.
 	code, raw := apiDo(t, srv, "", http.MethodPost, "/v1/items",
-		fmt.Sprintf(`{"id":"b","instructions":"do b","dir":"%s","model":"org/m"}`, dir))
+		fmt.Sprintf(`{"id":"b","prompt":"do b","dir":"%s","model":"org/m"}`, dir))
 	if code != http.StatusCreated {
 		t.Fatalf("the add is accepted: %d: %s", code, raw)
 	}
@@ -1201,7 +1201,7 @@ func TestAPI_TheRunsChangesReachTheRun(t *testing.T) {
 	}
 	// An item the agent holds: it goes running, and stays there.
 	code, raw = apiDo(t, srv, "", http.MethodPost, "/v1/items",
-		fmt.Sprintf(`{"id":"c","instructions":"hold the line","dir":"%s","model":"org/m"}`, dir))
+		fmt.Sprintf(`{"id":"c","prompt":"hold the line","dir":"%s","model":"org/m"}`, dir))
 	if code != http.StatusCreated {
 		t.Fatalf("the add is accepted: %d: %s", code, raw)
 	}

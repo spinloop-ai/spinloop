@@ -12,7 +12,7 @@ import (
 
 func TestMemoryAttemptCompletionIdempotencyKeyAndBody(t *testing.T) {
 	store := NewMemoryAttemptStore()
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_completion_key"})
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestMemoryAttemptCompletionIdempotencyKeyAndBody(t *testing.T) {
 		t.Fatal("a keyed completion accepted an empty key")
 	}
 
-	legacyItem := Item{ID: "b", Instructions: "do", Dir: "./b"}
+	legacyItem := Item{ID: "b", Prompt: "do", Dir: "./b"}
 	legacy, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: legacyItem, Launch: legacyItem, SessionID: "ses_legacy_completion"})
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestMemoryAttemptCompletionIdempotencyKeyAndBody(t *testing.T) {
 }
 
 func TestDynamoAttemptCompletionIdempotencySurvivesStoreRecreation(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_durable_completion_key"})
 	if err != nil {
@@ -139,7 +139,7 @@ func TestAttemptCompletionAPIKeyValidationAndRecordedResult(t *testing.T) {
 	wl, _, _ := testWorkList(t, itemsFile(itemSpec{id: "a", instr: "do", dir: "./a"}), nil)
 	store := NewMemoryAttemptStore()
 	wl.WithAttemptStore(store)
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_api_completion_key"})
 	if err != nil {
 		t.Fatal(err)

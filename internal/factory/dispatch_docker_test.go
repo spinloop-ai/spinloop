@@ -68,8 +68,8 @@ func TestDockerLaunch_RendersAScopedConfigPerItem(t *testing.T) {
 	if err := os.MkdirAll(dirB, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	itemA := Item{ID: "a", Instructions: "do a", Dir: dirA, Model: "org/model"}
-	itemB := Item{ID: "b", Instructions: "do b", Dir: dirB, Model: "org/model"}
+	itemA := Item{ID: "a", Prompt: "do a", Dir: dirA, Model: "org/model"}
+	itemB := Item{ID: "b", Prompt: "do b", Dir: dirB, Model: "org/model"}
 
 	if _, _, err := l.Launch(itemA, filepath.Join(work, "a.log")); err != nil {
 		t.Fatalf("Launch a: %v", err)
@@ -114,7 +114,7 @@ func TestDockerLaunch_TheKeptLogIsAlsoCopiedToTheItemsOwnDirectory(t *testing.T)
 		t.Fatal(err)
 	}
 
-	item := Item{ID: "a", Instructions: "do a", Dir: itemDir, Model: "org/model"}
+	item := Item{ID: "a", Prompt: "do a", Dir: itemDir, Model: "org/model"}
 	child, _, err := l.Launch(item, logPath)
 	if err != nil {
 		t.Fatalf("Launch: %v", err)
@@ -140,7 +140,7 @@ func TestDockerLaunch_ABaseDirResolvesTheItemsRelativeDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	item := Item{ID: "a", Instructions: "do a", Dir: "parser", Model: "org/model"}
+	item := Item{ID: "a", Prompt: "do a", Dir: "parser", Model: "org/model"}
 	if _, _, err := l.Launch(item, filepath.Join(work, "a.log")); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestDockerLaunch_BuildsTheExpectedInvocation(t *testing.T) {
 	if err := os.MkdirAll(itemDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	item := Item{ID: "a", Instructions: "fix it", Dir: itemDir, Model: "org/model"}
+	item := Item{ID: "a", Prompt: "fix it", Dir: itemDir, Model: "org/model"}
 	logPath := filepath.Join(work, "a.log")
 
 	_, sessionID, err := l.Launch(item, logPath)
@@ -216,6 +216,121 @@ func TestDockerLaunch_BuildsTheExpectedInvocation(t *testing.T) {
 	}
 }
 
+func TestDockerLaunch_ShellUsesOnlyWorkspaceMetadataAndLifecycleEnvironment(t *testing.T) {
+	h := testDockerHarness(t)
+	l, rec, work := testDockerLauncher(t, h, "spinloop/agent:test")
+	l.WithFactoryConfig(FactoryConfig{
+		Env:      map[string]string{"FACTORY_ENV": "factory-secret"},
+		Startup:  "printf 'startup\\n'",
+		Shutdown: "printf 'shutdown\\n'",
+	})
+	t.Setenv("OPENAI_API_KEY", "host-provider-secret")
+	t.Setenv("FACTORY_ENV", "host-factory-secret")
+	t.Setenv("HOST_ONLY", "host-only-secret")
+
+	script := "printf 'first line\\n'\nprintf 'second line\\n'\n"
+	item := Item{
+		ID: "a", Run: script, Dir: work,
+		Workflow: "release", Step: "build", StepIndex: 2, StepCount: 3,
+	}
+	logPath := filepath.Join(work, "a.log")
+	if err := os.WriteFile(logPath, []byte("shell output"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	child, sessionID, err := l.Launch(item, logPath)
+	if err != nil {
+		t.Fatalf("the shell launch should not need a model or provider plan: %v", err)
+	}
+	if sessionID != "" {
+		t.Errorf("a shell launch should not mint a session, got %q", sessionID)
+	}
+	if len(rec.calls) != 1 {
+		t.Fatalf("one docker run per shell launch, got %d", len(rec.calls))
+	}
+	call := rec.calls[0]
+	if call.containerName != "spinloop-a" || call.logPath != logPath {
+		t.Errorf("the shell container should retain its name and log path, got %+v", call)
+	}
+
+	mounts := []string{}
+	env := map[string]string{}
+	for i := 0; i < len(call.args); i++ {
+		switch call.args[i] {
+		case "-v":
+			if i+1 < len(call.args) {
+				mounts = append(mounts, call.args[i+1])
+				i++
+			}
+		case "-e":
+			if i+1 < len(call.args) {
+				key, value, _ := strings.Cut(call.args[i+1], "=")
+				env[key] = value
+				i++
+			}
+		}
+	}
+	wantMount := mustAbs(t, ItemWorkspaceDir(work)) + ":" + dockerWorkspaceRoot
+	if len(mounts) != 1 || mounts[0] != wantMount {
+		t.Errorf("a shell container should mount only its workspace, got %v", mounts)
+	}
+	wantEnv := map[string]string{
+		"SPINLOOP_WORKFLOW":   "release",
+		"SPINLOOP_STEP":       "build",
+		"SPINLOOP_ITEM_ID":    "a",
+		"SPINLOOP_WORKSPACE":  dockerWorkspaceRoot,
+		"SPINLOOP_STEP_INDEX": "2",
+		"SPINLOOP_STEP_COUNT": "3",
+		"SPINLOOP_DISPATCH":   "docker",
+		"STARTUP":             "printf 'startup\\n'",
+		"SHUTDOWN":            "printf 'shutdown\\n'",
+	}
+	for key, want := range wantEnv {
+		if got := env[key]; got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	for _, key := range []string{"XDG_CONFIG_HOME", "OPENAI_API_KEY", "FACTORY_ENV", "HOST_ONLY"} {
+		if _, ok := env[key]; ok {
+			t.Errorf("a shell container should not receive %s", key)
+		}
+	}
+	if _, err := os.Stat(ItemConfigDir(work)); !os.IsNotExist(err) {
+		t.Errorf("a shell launch should not render provider config, got %v", err)
+	}
+
+	imageAt := -1
+	for i, arg := range call.args {
+		if arg == "spinloop/agent:test" {
+			imageAt = i
+			break
+		}
+	}
+	if imageAt == -1 {
+		t.Fatalf("the official image should be used, got %v", call.args)
+	}
+	gotCommand := call.args[imageAt+1:]
+	wantCommand := []string{"/bin/sh", "-c", wrapperScript, "spinloop-wrapper", "/bin/sh", "-c", script}
+	if len(gotCommand) != len(wantCommand) {
+		t.Fatalf("shell command = %q, want %q", gotCommand, wantCommand)
+	}
+	for i := range wantCommand {
+		if gotCommand[i] != wantCommand[i] {
+			t.Errorf("shell command argument %d = %q, want %q", i, gotCommand[i], wantCommand[i])
+		}
+	}
+
+	if err := child.Wait(); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	copied, err := os.ReadFile(ItemLogFile(work))
+	if err != nil {
+		t.Fatalf("the shell log should still be copied to the item directory: %v", err)
+	}
+	if string(copied) != "shell output" {
+		t.Errorf("the copied shell log = %q, want shell output", copied)
+	}
+}
+
 // TestDockerLaunch_ALoopbackGatewayReachesTheContainerViaDockerInternal is
 // the bug a fleet.yaml naming a loopback gateway (http://localhost:4000,
 // http://127.0.0.1:4000) hits under the docker backend: the container is
@@ -230,7 +345,7 @@ func TestDockerLaunch_ALoopbackGatewayReachesTheContainerViaDockerInternal(t *te
 	rec := &dockerRunRecorder{}
 	l.run = rec.run
 
-	item := Item{ID: "a", Instructions: "do", Dir: work, Model: "org/model"}
+	item := Item{ID: "a", Prompt: "do", Dir: work, Model: "org/model"}
 	if _, _, err := l.Launch(item, filepath.Join(work, "a.log")); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
@@ -254,7 +369,7 @@ func TestDockerLaunch_ARoutableGatewayIsUnchanged(t *testing.T) {
 	h := testDockerHarness(t)
 	l, _, work := testDockerLauncher(t, h, "spinloop/agent:test") // gateway: http://gateway:4000
 
-	item := Item{ID: "a", Instructions: "do", Dir: work, Model: "org/model"}
+	item := Item{ID: "a", Prompt: "do", Dir: work, Model: "org/model"}
 	if _, _, err := l.Launch(item, filepath.Join(work, "a.log")); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
@@ -301,7 +416,7 @@ func TestDockerLaunch_AFailureFailsTheItemNamingIt(t *testing.T) {
 	l, rec, work := testDockerLauncher(t, h, "spinloop/agent:test")
 	rec.err = fmt.Errorf("starting the container: exec: \"docker\": executable file not found in $PATH")
 
-	item := Item{ID: "a", Instructions: "do", Dir: work, Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: work, Model: "org/m"}
 	_, _, err := l.Launch(item, filepath.Join(work, "a.log"))
 	if err == nil {
 		t.Fatal("a docker failure should fail the launch")

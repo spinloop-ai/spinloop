@@ -4,9 +4,10 @@
 import { createServer } from 'node:http';
 import { z } from 'zod';
 import { runAgent } from './agent.js';
+import { runShell } from './shell.js';
 import { clearFactoryApiCredential, completeAttempt, factoryApiCredential, heartbeatAttempt, startAttempt, writeAttemptLog, type AttemptStartDecision } from './completion.js';
 import { canonicalJSON, canonicalOutcome, factoryAPIBase, factorySecretArn, invocationTimeoutSignal, redactCredentials, runtimeUUID } from './invocation.js';
-import { logBucketAndPrefix, workspaceBucketAndPrefix } from './keys.js';
+import { logBucketAndPrefix, validateS3Key, validateStagedWorkspaceLocation, workspaceBucketAndPrefix } from './keys.js';
 import { anySignal, withinSignal } from './signal.js';
 import { isAmbiguousWorkspaceUpload, prepareWorkspace, stagingWorkspaceLocation, type PreparedWorkspace } from './workspace.js';
 import type { AttemptInput } from './types.js';
@@ -14,7 +15,13 @@ import type { AttemptInput } from './types.js';
 const invocationSchema = z.object({
   attemptId: z.string().min(1),
   claim: z.string().min(1),
-  prompt: z.string().min(1),
+  prompt: z.string().min(1).optional(),
+  run: z.string().min(1).optional(),
+  instructions: z.never().optional(),
+  workflow: z.string().optional(),
+  step: z.string().optional(),
+  stepIndex: z.number().int().positive().optional(),
+  stepCount: z.number().int().positive().optional(),
   // Trusted control-plane compatibility fields. Deployment environment values
   // take precedence; these are not independently authenticated config sources.
   factoryApiUrl: z.string().optional(),
@@ -32,7 +39,9 @@ const invocationSchema = z.object({
   maxIterations: z.number().int().positive().optional(),
   maxTokens: z.number().int().positive().optional(),
   timeoutSeconds: z.number().int().positive().optional(),
-}).passthrough();
+}).passthrough().refine((value) => (value.prompt !== undefined) !== (value.run !== undefined), {
+  message: 'exactly one of prompt or run is required',
+});
 
 // AgentCore can retry an invocation after a lost response. The active guard
 // suppresses only the same active attempt identity; it never suppresses a retry
@@ -184,7 +193,13 @@ async function runClaimedAttempt(
       location: decision.workspaceLocation || '',
       pointer: decision.workspacePointer === true,
     });
-    const agentOutcome = await runAgent(input, workspace.dir, sessionSignal);
+    const agentOutcome = input.run
+      ? await runShell(input, workspace.dir, sessionSignal, async (output) => {
+        // Staged snapshots make partial output durable while the command runs;
+        // the final transcript below replaces the last snapshot atomically.
+        await writeAttemptLog(input, 'staged', canonicalJSON({ output }), output, sessionSignal);
+      }, workspace.parentDir)
+      : await runAgent(input, workspace.dir, sessionSignal);
     const outcome = canonicalOutcome(agentOutcome.result, agentOutcome.transcript);
     // Revalidate the durable claim before publishing any workspace state.
     await heartbeat();
@@ -288,6 +303,8 @@ async function handleRequest(req: import('node:http').IncomingMessage, res: impo
     factorySecretArn(input);
     workspaceBucketAndPrefix(input);
     logBucketAndPrefix(input);
+    if (input.logKey) validateS3Key(input.logKey);
+    if (input.stagedWorkspaceLocation) validateStagedWorkspaceLocation(input, input.stagedWorkspaceLocation);
   } catch {
     sendJson(res, 400, { error: 'invalid invocation' });
     return;

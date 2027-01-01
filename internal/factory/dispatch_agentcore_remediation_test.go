@@ -26,7 +26,7 @@ func writeHostedAttemptRecord(t *testing.T, f hostedDispatcherFixture, record At
 }
 
 func TestHostedAgentcoreReturnedAcceptedCallIsReconciledOnDuplicate(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	now := f.store.now()
 	record := f.attempt.AttemptRecord
 	record.InvocationState = AttemptInvocationInvoking
@@ -84,7 +84,7 @@ func (s *hostedLosingClaimStore) TryMarkAttemptInvoking(ctx context.Context, id,
 }
 
 func TestHostedAgentcoreClaimLoserDoesNotAcknowledgeUnresolvedWinner(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	f.launcher.attempts = &hostedLosingClaimStore{DynamoAttemptStore: f.store}
 	invoked := false
 	f.launcher.invoke = func(context.Context, agentcoreRuntimeInvocation) (agentcoreRuntimeAcceptance, error) {
@@ -135,7 +135,7 @@ func newHostedExpiryRaceFixture(t *testing.T) (*hostedExpiryRaceTable, *DynamoAt
 	t.Helper()
 	base := newHostedMemTable()
 	race := &hostedExpiryRaceTable{hostedMemTable: base}
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	seedHostedItem(base, item, 0)
 	store := NewDynamoAttemptStore(race, "ns", newMemObjects(), nil)
 	store.WithAttemptCredentialProvider(hostedDispatcherCredentials{})
@@ -149,7 +149,7 @@ func newHostedExpiryRaceFixture(t *testing.T) (*hostedExpiryRaceTable, *DynamoAt
 }
 
 func TestHostedAgentcoreClaimLoserReconcilesFreshAbort(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	f.launcher.attempts = &hostedAbortingClaimStore{DynamoAttemptStore: f.store}
 	var stops int
 	f.launcher.stop = func(_ context.Context, inv agentcoreRuntimeStopInvocation) error {
@@ -266,7 +266,7 @@ func TestHostedAgentcoreReturnedMarkerRemainsWritableAfterCallExpiry(t *testing.
 }
 
 func TestHostedAgentcoreExpiredCallLeaseStopsExactSessionWithLiveClaim(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	if won, err := f.store.TryMarkAttemptInvoking(context.Background(), f.attempt.AttemptID, f.attempt.ClaimID); err != nil || !won {
 		t.Fatalf("invocation claim = %v, %v", won, err)
 	}
@@ -311,7 +311,7 @@ func (f hostedRecoveryClientFunc) Invoke(ctx context.Context, input *awslambda.I
 }
 
 func TestHostedAgentcoreExpiryCallsFactoryRecoveryBeforeFailure(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	const functionARN = "arn:aws:lambda:us-east-1:123456789012:function:factory-recovery"
 	calls := 0
 	f.dispatch.recoveryFunctionARN = functionARN
@@ -362,7 +362,7 @@ func TestHostedAgentcoreExpiryCallsFactoryRecoveryBeforeFailure(t *testing.T) {
 }
 
 func TestHostedAgentcoreRecoveryFailureRemainsRetryable(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	f.dispatch.recoveryFunctionARN = "arn:aws:lambda:us-east-1:123456789012:function:factory-recovery"
 	f.dispatch.recovery = hostedRecoveryClientFunc(func(context.Context, *awslambda.InvokeInput, ...func(*awslambda.Options)) (*awslambda.InvokeOutput, error) {
 		return nil, errors.New("transient recovery failure")
@@ -433,10 +433,10 @@ func TestParseHostedRecoveryEventRejectsForeignOrExtraInput(t *testing.T) {
 func prepareHostedRecoveryFixture(t *testing.T) (hostedDispatcherFixture, *DynamoDurableState) {
 	t.Helper()
 	workflows := map[string][]WorkflowStep{"wf": {
-		{Name: "one", Instructions: "first"},
-		{Name: "two", Instructions: "second"},
+		{Name: "one", Prompt: "first"},
+		{Name: "two", Prompt: "second"},
 	}}
-	item := Item{ID: "wf", Workflow: "wf", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	item := Item{ID: "wf", Workflow: "wf", Prompt: "brief", Dir: "./wf", Model: "org/m"}
 	f := newHostedDispatcherFixture(t, item, workflows)
 	f.store.WithLogConfig("factory-logs", "logs")
 	f.store.WithWorkspaceConfig("factory-workspaces", "workspaces")
@@ -547,7 +547,7 @@ func TestHostedAgentcoreDrainMarkerRefusesWorkflowAdmission(t *testing.T) {
 
 func TestHostedAgentcoreDrainMarkerGuardsAdmissionTransaction(t *testing.T) {
 	race, store, _ := newHostedExpiryRaceFixture(t)
-	item := Item{ID: "b", Instructions: "do b", Dir: "./b", Model: "org/m"}
+	item := Item{ID: "b", Prompt: "do b", Dir: "./b", Model: "org/m"}
 	race.beforeTransact = func() {
 		if err := race.put(context.Background(), "ns", AgentcoreDrainRowKey, map[string]types.AttributeValue{
 			"id": sAttr("agentcore"),
@@ -569,7 +569,7 @@ func TestHostedAgentcoreDrainMarkerGuardsAdmissionTransaction(t *testing.T) {
 }
 
 func TestHostedAgentcoreDrainMarkerRefusesOrdinaryAbort(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	if err := f.dispatch.writeAgentcoreDrainMarker(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -582,7 +582,7 @@ func TestHostedAgentcoreDrainMarkerRefusesOrdinaryAbort(t *testing.T) {
 }
 
 func TestHostedAgentcoreRecoveryResponseMustMatchDurableState(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	f.dispatch.recoveryFunctionARN = "arn:aws:lambda:us-east-1:123456789012:function:factory-recovery"
 	f.dispatch.recovery = hostedRecoveryClientFunc(func(context.Context, *awslambda.InvokeInput, ...func(*awslambda.Options)) (*awslambda.InvokeOutput, error) {
 		response, err := json.Marshal(HostedRecoveryResult{
@@ -616,7 +616,7 @@ func TestHostedAgentcoreRecoveryResponseMustMatchDurableState(t *testing.T) {
 }
 
 func TestHostedAgentcoreDrainStopsActiveSessionWithoutChaining(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	if won, err := f.store.TryMarkAttemptInvoking(context.Background(), f.attempt.AttemptID, f.attempt.ClaimID); err != nil || !won {
 		t.Fatalf("invocation claim = %v, %v", won, err)
 	}
@@ -650,7 +650,7 @@ func TestHostedAgentcoreDrainStopsActiveSessionWithoutChaining(t *testing.T) {
 func TestHostedAgentcoreDrainFinishesResidualAbortControl(t *testing.T) {
 	for _, controlStatus := range []string{OutboxStatusPending, OutboxStatusDone} {
 		t.Run(controlStatus, func(t *testing.T) {
-			f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+			f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 			if err := f.store.AbortAttempt(context.Background(), f.attempt.ItemID, f.attempt.AttemptID, f.attempt.ClaimID); err != nil {
 				t.Fatal(err)
 			}
@@ -688,7 +688,7 @@ func TestHostedAgentcoreDrainFinishesResidualAbortControl(t *testing.T) {
 }
 
 func TestHostedAgentcoreDrainDoesNotSuppressFreshReadFailure(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	fault := &hostedDrainFaultTable{hostedMemTable: f.tbl}
 	f.store.tbl = fault
 	f.dispatch.table = fault
@@ -699,7 +699,7 @@ func TestHostedAgentcoreDrainDoesNotSuppressFreshReadFailure(t *testing.T) {
 }
 
 func TestHostedAgentcoreDrainRefusesWorkAdmittedDuringDrain(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	if won, err := f.store.TryMarkAttemptInvoking(context.Background(), f.attempt.AttemptID, f.attempt.ClaimID); err != nil || !won {
 		t.Fatalf("invocation claim = %v, %v", won, err)
 	}
@@ -734,7 +734,7 @@ func TestHostedAgentcoreDrainRefusesWorkAdmittedDuringDrain(t *testing.T) {
 }
 
 func TestHostedAgentcoreTerminalReplayRefusesPendingRemoteStop(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	completion := AttemptCompletion{ClaimID: f.attempt.ClaimID, Status: AttemptStatusFailed, Error: "failed"}
 	if _, err := f.store.CompleteAttempt(context.Background(), f.attempt.AttemptID, f.attempt.Credential, completion); err != nil {
 		t.Fatal(err)
