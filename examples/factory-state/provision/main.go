@@ -10,6 +10,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -31,7 +34,7 @@ func main() {
 	flag.Parse()
 	args := flag.Args()
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: provision [-table t] [-bucket b] up|rows <ns>|objects|object <key>|put-object <key> <body>|add-item <ns> <id> <dir> <model> <workflow> <instructions>|put-state <ns> <id> <doc>")
+		fmt.Fprintln(os.Stderr, "usage: provision [-table t] [-bucket b] up|rows <ns>|objects|object <key>|put-object <key> <body>|add-item <ns> <id> <dir> <model> <workflow> <prompt>|put-state <ns> <id> <doc>|put-workflow-input <ns> <id> <workflow> <steps-json>")
 		os.Exit(2)
 	}
 
@@ -50,6 +53,8 @@ func main() {
 		addItem(ctx, cfg, *table, arg(args, 1, ""), arg(args, 2, ""), arg(args, 3, ""), arg(args, 4, ""), arg(args, 5, ""), arg(args, 6, ""))
 	case "put-state":
 		putState(ctx, cfg, *table, arg(args, 1, ""), arg(args, 2, ""), arg(args, 3, ""))
+	case "put-workflow-input":
+		putWorkflowInput(ctx, cfg, *table, arg(args, 1, ""), arg(args, 2, ""), arg(args, 3, ""), arg(args, 4, ""))
 	case "objects":
 		objects(ctx, cfg, *bucket)
 	case "object":
@@ -167,20 +172,20 @@ func rows(ctx context.Context, cfg aws.Config, table, ns string) {
 	}
 }
 
-func addItem(ctx context.Context, cfg aws.Config, table, ns, id, dir, model, workflow, instructions string) {
+func addItem(ctx context.Context, cfg aws.Config, table, ns, id, dir, model, workflow, prompt string) {
 	dynamo := dynamodb.NewFromConfig(cfg)
 	_, err := dynamo.PutItem(ctx, &dynamodb.PutItemInput{
 		TableName: aws.String(table),
 		Item: map[string]types.AttributeValue{
-			"ns":           &types.AttributeValueMemberS{Value: ns},
-			"k":            &types.AttributeValueMemberS{Value: "item#" + id},
-			"id":           &types.AttributeValueMemberS{Value: id},
-			"instructions": &types.AttributeValueMemberS{Value: instructions},
-			"dir":          &types.AttributeValueMemberS{Value: dir},
-			"model":        &types.AttributeValueMemberS{Value: model},
-			"pos":          &types.AttributeValueMemberN{Value: "1"},
-			"priority":     &types.AttributeValueMemberN{Value: "0"},
-			"updatedAt":    &types.AttributeValueMemberS{Value: time.Now().UTC().Format(time.RFC3339Nano)},
+			"ns":        &types.AttributeValueMemberS{Value: ns},
+			"k":         &types.AttributeValueMemberS{Value: "item#" + id},
+			"id":        &types.AttributeValueMemberS{Value: id},
+			"prompt":    &types.AttributeValueMemberS{Value: prompt},
+			"dir":       &types.AttributeValueMemberS{Value: dir},
+			"model":     &types.AttributeValueMemberS{Value: model},
+			"pos":       &types.AttributeValueMemberN{Value: "1"},
+			"priority":  &types.AttributeValueMemberN{Value: "0"},
+			"updatedAt": &types.AttributeValueMemberS{Value: time.Now().UTC().Format(time.RFC3339Nano)},
 		},
 	})
 	if workflow != "" && workflow != "-" {
@@ -207,6 +212,63 @@ func putState(ctx context.Context, cfg aws.Config, table, ns, id, doc string) {
 			"k":         &types.AttributeValueMemberS{Value: "state#" + id},
 			"id":        &types.AttributeValueMemberS{Value: id},
 			"doc":       &types.AttributeValueMemberS{Value: doc},
+			"updatedAt": &types.AttributeValueMemberS{Value: time.Now().UTC().Format(time.RFC3339Nano)},
+		},
+	})
+	exitOn(err)
+}
+
+// workflowInputStep is the operator-facing form of a workflow step for the
+// integration fixture. The helper derives the same durable identity as the
+// factory, so a planted interrupted record can be recovered by a cold host.
+type workflowInputStep struct {
+	Name   string `json:"name"`
+	Prompt string `json:"prompt"`
+	Run    string `json:"run"`
+}
+
+type workflowInputIdentity struct {
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+type workflowInputSnapshot struct {
+	Workflow string                  `json:"workflow"`
+	Steps    []workflowInputIdentity `json:"steps"`
+}
+
+func putWorkflowInput(ctx context.Context, cfg aws.Config, table, ns, id, workflow, stepsJSON string) {
+	var steps []workflowInputStep
+	exitOn(json.Unmarshal([]byte(stepsJSON), &steps))
+	if id == "" || workflow == "" || len(steps) == 0 {
+		exitOn(fmt.Errorf("put-workflow-input needs an item, workflow and at least one step"))
+	}
+	snapshot := workflowInputSnapshot{Workflow: workflow, Steps: make([]workflowInputIdentity, len(steps))}
+	for i, step := range steps {
+		kind, input := "prompt", step.Prompt
+		if step.Run != "" {
+			if step.Prompt != "" {
+				exitOn(fmt.Errorf("step %q has both prompt and run", step.Name))
+			}
+			kind, input = "run", step.Run
+		} else if step.Prompt == "" {
+			exitOn(fmt.Errorf("step %q has neither prompt nor run", step.Name))
+		}
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d\x00%s", kind, len(input), input)))
+		snapshot.Steps[i] = workflowInputIdentity{Name: step.Name, Kind: kind, Fingerprint: hex.EncodeToString(sum[:])}
+	}
+	doc, err := json.Marshal(snapshot)
+	exitOn(err)
+	dynamo := dynamodb.NewFromConfig(cfg)
+	_, err = dynamo.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName: aws.String(table),
+		Item: map[string]types.AttributeValue{
+			"ns":        &types.AttributeValueMemberS{Value: ns},
+			"k":         &types.AttributeValueMemberS{Value: "workflow#" + id},
+			"id":        &types.AttributeValueMemberS{Value: id},
+			"workflow":  &types.AttributeValueMemberS{Value: workflow},
+			"doc":       &types.AttributeValueMemberS{Value: string(doc)},
 			"updatedAt": &types.AttributeValueMemberS{Value: time.Now().UTC().Format(time.RFC3339Nano)},
 		},
 	})

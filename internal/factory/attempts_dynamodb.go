@@ -580,6 +580,7 @@ func (s *DynamoAttemptStore) BeginAttempt(ctx context.Context, req AttemptReques
 	if req.Item.ID == "" {
 		return Attempt{}, &errInvalid{msg: "an asynchronous attempt needs an item id"}
 	}
+	normalizeAttemptRequestAuthoredModel(&req)
 	if req.HostedAdmission {
 		if req.FactoryAPIURL == "" {
 			return Attempt{}, &errInvalid{msg: "hosted AgentCore admission needs a factory API URL"}
@@ -612,7 +613,7 @@ func (s *DynamoAttemptStore) BeginAttempt(ctx context.Context, req AttemptReques
 	if workflows == nil {
 		workflows = s.workflows
 	}
-	ds := NewDynamoDurableState(nil, s.ns, s.objects, DurableStateOptions{
+	ds := NewDynamoDurableState(s.tbl, s.ns, s.objects, DurableStateOptions{
 		Workflows: workflows, WorkflowResolver: s.workflowResolver, DefaultWorkflow: s.defaultWorkflow,
 	})
 	ds.now = s.now
@@ -739,6 +740,7 @@ func (s *DynamoAttemptStore) BeginAttempt(ctx context.Context, req AttemptReques
 	if err != nil {
 		return Attempt{}, err
 	}
+	intent = withAuthoredModel(intent, *req.AuthoredModel)
 	intent.Async = true
 	intent.Step = step
 	if step != "" {
@@ -2131,6 +2133,7 @@ func (s *DynamoAttemptStore) AbortAttempt(ctx context.Context, itemID, attemptID
 		Async: record.Dispatch.Async,
 		Item:  record.Dispatch.Item, State: statePointer(current, hasState), CreatedAt: now,
 	}
+	inheritAuthoredModel(&abortIntent, record.Dispatch)
 	abortAttrs, err := durableIntentRow(abortIntent, OutboxStatusPending)
 	if err != nil {
 		return err

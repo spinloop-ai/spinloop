@@ -66,26 +66,26 @@ bounds that wait; by default the run waits indefinitely.
 
 It reads the fleet file, where there is one, only to find the gateway: its
 address, and the section's token variable where no flag names one. The items
-file is a list of items, each with an id, the instructions its agent is
+file is a list of items, each with an id, the prompt its agent is
 given, the directory the agent works in, and the model the agent runs
 against:
 
     - id: fix-the-parser
-      instructions: fix the failing tests
+      prompt: fix the failing tests
       dir: ./parser
       model: org/model
 
 An item names the tags that pace it — the labels the run's per-tag
 concurrency limits count — and a priority, higher first. An item may carry
-a workflow instead of instructions — workflow: design-build — naming a
-workflow workflows.yaml defines: an ordered list of steps the factory
-runs in the item's place, one at a time, each as its own
-agent invocation in the item's own directory, each step paced on its own
-tags. An item may carry both, with its instructions leading the first step.
-factory.yaml's workflow.default supplies a workflow at dispatch when the
-item names none; without a default, an item carrying neither field is
-refused. What it keeps — one record per item, and each agent's output —
-lives beside the items file:
+a workflow as well as a prompt — workflow: design-build — naming a
+workflow workflows.yaml defines: an ordered list of agent or shell steps
+the factory runs in the item's place, one at a time, in the item's own
+directory, each step paced on its own tags. A workflow step carries exactly
+one of prompt or a multiline run command. An item may carry both, with its
+prompt leading the first agent step. factory.yaml's workflow.default supplies
+a workflow at dispatch when the item names none; without a default, an item
+carrying neither field is refused. What it keeps — one record per item, and
+each step's output — lives beside the items file:
 <file>.state.json and <file>.logs/. An item that has ended is not run again
 on a restart.
 

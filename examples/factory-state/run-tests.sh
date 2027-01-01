@@ -477,7 +477,7 @@ test_run_one_works_through_the_table() {
   assert_contains "and the log mirror" "${log}" "Logs mirror to s3://${BUCKET}/logs"
   assert_contains "the empty backlog says so" "${log}" "0 items in the backlog"
 
-  work add --id alpha --instructions "speak" --dir "${SANDBOX}/work/alpha" --model durable-model >/dev/null
+  work add --id alpha --prompt "speak" --dir "${SANDBOX}/work/alpha" --model durable-model >/dev/null
   local rows
   rows="$(provision rows "${NAMESPACE}")"
   assert_contains "the item entered as a row" "${rows}" "item#alpha"
@@ -531,7 +531,7 @@ test_second_factory_refused_by_name() {
 #######################################
 test_killed_lease_lapses_and_the_next_takes_it() {
   echo "A killed holder's lease lapses and the next process takes it"
-  work add --id hold --instructions "hold the line" --dir "${SANDBOX}/work/hold" --model durable-model >/dev/null
+  work add --id hold --prompt "hold the line" --dir "${SANDBOX}/work/hold" --model durable-model >/dev/null
   if ! wait_state hold running 30; then
     fail "an item is running before the kill" "running" "$(item_state hold)"
     return
@@ -598,6 +598,9 @@ test_cold_host_restores_the_truth() {
     '{"state":"running","startedAt":"2026-12-15T00:00:00Z","session":"sess-forgotten"}' >/dev/null
   provision put-state "${NAMESPACE}" wf \
     '{"state":"running","startedAt":"2026-12-15T00:00:00Z","step":"build","session":"sess-halfway","steps":[{"name":"design","state":"done","endedAt":"2026-12-15T00:01:00Z"},{"name":"build","state":"running","startedAt":"2026-12-15T00:02:00Z"}]}' >/dev/null
+  # Recorded progress also needs the definition identity that produced it.
+  provision put-workflow-input "${NAMESPACE}" wf twostep \
+    '[{"name":"design","prompt":"design the thing"},{"name":"build","prompt":"build the thing"}]' >/dev/null
 
   # The wipe: this host now knows the work only from the table and the
   # mirror — every log read below that fell back to the scratch would
@@ -749,7 +752,7 @@ EOF
   assert_equals "the hosted health accepts the bearer" "${code}" "200"
 
   cat > "${dir}/add.json" <<EOF
-{"id":"hosted","instructions":"hosted API work","dir":"${dir}/work/hosted","model":"durable-model"}
+{"id":"hosted","prompt":"hosted API work","dir":"${dir}/work/hosted","model":"durable-model"}
 EOF
   code="$(curl -sS -o "${dir}/add-response.json" -w '%{http_code}' \
     -X POST \
@@ -798,7 +801,7 @@ EOF
 
   # A second item proves the real CLI remove path, while the first item is
   # removed with a raw request so the 202 response itself is observable.
-  hosted_work add --id cli-item --instructions "hosted CLI removal" \
+  hosted_work add --id cli-item --prompt "hosted CLI removal" \
     --dir "${dir}/work/hosted" --model durable-model >/dev/null
   if ! hosted_wait_state cli-item done 90; then
     fail "the second hosted item reaches done before CLI removal" \
@@ -881,7 +884,7 @@ wait_for_ministack() {
 #######################################
 # The stub agent: records the launch in its working directory, speaks its
 # output (the kept log's agent half), and calls the stub gateway the way a
-# real agent's inference would arrive. On instructions that say hold it
+# real agent's inference would arrive. On a prompt that says hold it
 # stays up until its factory dies, so the crash scenario has an item
 # genuinely in flight and no orphan lingering after it.
 # Globals:
@@ -936,9 +939,9 @@ EOF
 cat > "${SANDBOX}/workflows.yaml" <<'EOF'
 twostep:
   - name: design
-    instructions: design the thing
+    prompt: design the thing
   - name: build
-    instructions: build the thing
+    prompt: build the thing
 EOF
 : > "${SANDBOX}/work.yaml"
 

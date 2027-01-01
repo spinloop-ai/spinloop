@@ -272,13 +272,34 @@ func (h *Handler) handleList(w http.ResponseWriter, _ *http.Request) {
 // takes, save the workflow — an item naming a workflow enters through the
 // items file, and the add path refuses one naming it.
 type addItemBody struct {
-	ID           string   `json:"id"`
-	Instructions string   `json:"instructions"`
-	Workflow     string   `json:"workflow"`
-	Dir          string   `json:"dir"`
-	Model        string   `json:"model"`
-	Tags         []string `json:"tags"`
-	Priority     int      `json:"priority"`
+	ID       string   `json:"id"`
+	Prompt   string   `json:"prompt"`
+	Workflow string   `json:"workflow"`
+	Dir      string   `json:"dir"`
+	Model    string   `json:"model"`
+	Tags     []string `json:"tags"`
+	Priority int      `json:"priority"`
+}
+
+// UnmarshalJSON rejects the old instructions key rather than allowing the
+// JSON decoder to ignore it in favour of an empty prompt.
+func (b *addItemBody) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if _, legacy := fields["instructions"]; legacy {
+		id := ""
+		_ = json.Unmarshal(fields["id"], &id)
+		return fmt.Errorf("item %q uses the old instructions field: rename instructions to prompt", id)
+	}
+	type plain addItemBody
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*b = addItemBody(decoded)
+	return nil
 }
 
 // handleAdd takes an item the caller gives: the file's validation on its
@@ -301,7 +322,7 @@ func (h *Handler) handleAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item := Item{
-		ID: body.ID, Instructions: body.Instructions, Dir: body.Dir,
+		ID: body.ID, Prompt: body.Prompt, Dir: body.Dir,
 		Model: body.Model, Tags: body.Tags, Priority: body.Priority,
 	}
 	if err := h.wl.Add(item); err != nil {

@@ -51,7 +51,7 @@ type itemSpec struct {
 	// to the run's default.
 	noModel bool
 	// workflow names a workflow the item runs instead of its own
-	// instructions: an item carries exactly one of the two.
+	// prompt: an item carries exactly one of the two.
 	workflow string
 	// extra are additional field lines, already indented two spaces.
 	extra []string
@@ -69,7 +69,7 @@ func (s itemSpec) render() string {
 	if s.workflow != "" {
 		fmt.Fprintf(&b, "  workflow: %s\n", s.workflow)
 	} else {
-		fmt.Fprintf(&b, "  instructions: %s\n", s.instr)
+		fmt.Fprintf(&b, "  prompt: %s\n", s.instr)
 	}
 	fmt.Fprintf(&b, "  dir: %s", s.dir)
 	if !s.noModel {
@@ -381,7 +381,7 @@ func TestParseItems_MinimalItem(t *testing.T) {
 		t.Fatalf("one item should parse, got %d", len(items))
 	}
 	it := items[0]
-	if it.ID != "a" || it.Instructions != "do a" || it.Dir != "./a" || it.Model != "org/m" {
+	if it.ID != "a" || it.Prompt != "do a" || it.Dir != "./a" || it.Model != "org/m" {
 		t.Errorf("the item's fields should be the file's, got %+v", it)
 	}
 	if len(it.Tags) != 0 || it.Priority != 0 {
@@ -392,7 +392,7 @@ func TestParseItems_MinimalItem(t *testing.T) {
 // The file no longer demands a model: it is the run's to resolve, from
 // factory.yaml where the item stays silent (see the model tests).
 func TestParseItems_ModelIsTheRunsToResolve(t *testing.T) {
-	items, err := ParseItems([]byte("- id: a\n  instructions: do a\n  dir: ./a\n"))
+	items, err := ParseItems([]byte("- id: a\n  prompt: do a\n  dir: ./a\n"))
 	if err != nil {
 		t.Fatalf("an item with no model parses; the run resolves it: %v", err)
 	}
@@ -416,10 +416,10 @@ func TestParseItems_DuplicateIDFailsNamingTheID(t *testing.T) {
 
 func TestParseItems_MissingFieldsNameTheItem(t *testing.T) {
 	_, err := ParseItems([]byte("- id: a\n  dir: ./a\n"))
-	if err == nil || !strings.Contains(err.Error(), `item "a"`) || !strings.Contains(err.Error(), "instructions") {
-		t.Errorf("a missing instructions should fail naming the item, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), `item "a"`) || !strings.Contains(err.Error(), "prompt") {
+		t.Errorf("a missing prompt should fail naming the item, got %v", err)
 	}
-	_, err = ParseItems([]byte("- id: a\n  instructions: do a\n"))
+	_, err = ParseItems([]byte("- id: a\n  prompt: do a\n"))
 	if err == nil || !strings.Contains(err.Error(), `item "a"`) || !strings.Contains(err.Error(), "working directory") {
 		t.Errorf("a missing working directory should fail naming the item, got %v", err)
 	}
@@ -673,7 +673,7 @@ func TestDispatch_RunsTheAgentOneShotInTheItemsWorkspaceDirectory(t *testing.T) 
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "fix the parser", Dir: work, Model: "org/model"},
+		Item{ID: "a", Prompt: "fix the parser", Dir: work, Model: "org/model"},
 		filepath.Join(work, "a.log"),
 	)
 	if err != nil {
@@ -751,7 +751,7 @@ func TestDispatch_TheKeptLogIsAlsoCopiedToTheItemsOwnDirectory(t *testing.T) {
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	logPath := filepath.Join(work, "a.log")
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "fix the parser", Dir: work, Model: "org/model"},
+		Item{ID: "a", Prompt: "fix the parser", Dir: work, Model: "org/model"},
 		logPath,
 	)
 	if err != nil {
@@ -788,7 +788,7 @@ func TestDispatch_ABaseDirResolvesTheItemsRelativeDirectory(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false).WithBaseDir(base)
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "fix the parser", Dir: "parser", Model: "org/model"},
+		Item{ID: "a", Prompt: "fix the parser", Dir: "parser", Model: "org/model"},
 		filepath.Join(work, "a.log"),
 	)
 	if err != nil {
@@ -820,7 +820,7 @@ func TestDispatch_ABaseDirLeavesAnAbsoluteItemDirUnaffected(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false).WithBaseDir(base)
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "fix the parser", Dir: work, Model: "org/model"},
+		Item{ID: "a", Prompt: "fix the parser", Dir: work, Model: "org/model"},
 		filepath.Join(work, "a.log"),
 	)
 	if err != nil {
@@ -859,7 +859,7 @@ func TestDispatch_TheChildsPWDVariableCarriesTheItemsWorkspaceDirectory(t *testi
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "fix the parser", Dir: itemDir, Model: "org/model"},
+		Item{ID: "a", Prompt: "fix the parser", Dir: itemDir, Model: "org/model"},
 		filepath.Join(work, "a.log"),
 	)
 	if err != nil {
@@ -881,7 +881,7 @@ func TestDispatch_MissingDirectoryFailsNamingTheItem(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: stubAgent(t)}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	_, _, err := d.Launch(
-		Item{ID: "ghost", Instructions: "do", Dir: "/nonexistent/dir", Model: "org/m"},
+		Item{ID: "ghost", Prompt: "do", Dir: "/nonexistent/dir", Model: "org/m"},
 		filepath.Join(t.TempDir(), "ghost.log"),
 	)
 	if err == nil {
@@ -906,7 +906,7 @@ func TestDispatch_AMissingDirectoryIsCreatedWhereTheCommandSaysTo(t *testing.T) 
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", true)
 	child, _, err := d.Launch(
-		Item{ID: "a", Instructions: "do", Dir: missing, Model: "org/m"},
+		Item{ID: "a", Prompt: "do", Dir: missing, Model: "org/m"},
 		filepath.Join(work, "a.log"),
 	)
 	if err != nil {
@@ -940,7 +940,7 @@ func TestDispatch_ADirectoryItCannotCreateFailsNamingTheItem(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: bin}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", true)
 	_, _, err := d.Launch(
-		Item{ID: "a", Instructions: "do", Dir: filepath.Join(takeThePath, "dir"), Model: "org/m"},
+		Item{ID: "a", Prompt: "do", Dir: filepath.Join(takeThePath, "dir"), Model: "org/m"},
 		filepath.Join(work, "a.log"),
 	)
 	if err == nil {
@@ -955,7 +955,7 @@ func TestDispatch_AHarnessWithoutASingleTaskFormFailsNamingIt(t *testing.T) {
 	h := &fakeHarness{name: "lucinate", bin: stubAgent(t)}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	_, _, err := d.Launch(
-		Item{ID: "a", Instructions: "do", Dir: t.TempDir(), Model: "org/m"},
+		Item{ID: "a", Prompt: "do", Dir: t.TempDir(), Model: "org/m"},
 		filepath.Join(t.TempDir(), "a.log"),
 	)
 	if err == nil {
@@ -970,7 +970,7 @@ func TestDispatch_AnItemWithNoModelFailsNamingIt(t *testing.T) {
 	h := &fakeHarness{name: "opencode", bin: stubAgent(t)}
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	_, _, err := d.Launch(
-		Item{ID: "a", Instructions: "do", Dir: t.TempDir()},
+		Item{ID: "a", Prompt: "do", Dir: t.TempDir()},
 		filepath.Join(t.TempDir(), "a.log"),
 	)
 	if err == nil || !strings.Contains(err.Error(), `item "a"`) {
@@ -1005,7 +1005,7 @@ func TestDispatch_OpencodeRunsUnderTheSessionTheRunMints(t *testing.T) {
 	d.start = seam.start
 
 	_, sessionID, err := d.Launch(
-		Item{ID: "a", Instructions: "do a", Dir: t.TempDir(), Model: "org/m"},
+		Item{ID: "a", Prompt: "do a", Dir: t.TempDir(), Model: "org/m"},
 		filepath.Join(t.TempDir(), "a.log"),
 	)
 	if err != nil {
@@ -1026,7 +1026,7 @@ func TestDispatch_PiLaunchesCarryNoSession(t *testing.T) {
 	d.start = seam.start
 
 	_, sessionID, err := d.Launch(
-		Item{ID: "a", Instructions: "do a", Dir: t.TempDir(), Model: "org/m"},
+		Item{ID: "a", Prompt: "do a", Dir: t.TempDir(), Model: "org/m"},
 		filepath.Join(t.TempDir(), "a.log"),
 	)
 	if err != nil {
@@ -1048,7 +1048,7 @@ func TestDispatch_StrandsRunsUnderTheSessionTheRunMints(t *testing.T) {
 	d.start = seam.start
 
 	_, sessionID, err := d.Launch(
-		Item{ID: "a", Instructions: "do a", Dir: t.TempDir(), Model: "org/m"},
+		Item{ID: "a", Prompt: "do a", Dir: t.TempDir(), Model: "org/m"},
 		filepath.Join(t.TempDir(), "a.log"),
 	)
 	if err != nil {
@@ -1067,7 +1067,7 @@ func TestDispatch_EachLaunchRunsAsItsOwnSession(t *testing.T) {
 	d := NewDispatcher(h, "http://gateway:4000", "gw", "the-token", false)
 	d.start = (&argsSeam{}).start
 
-	item := Item{ID: "a", Instructions: "do a", Dir: t.TempDir(), Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do a", Dir: t.TempDir(), Model: "org/m"}
 	logPath := filepath.Join(t.TempDir(), "a.log")
 	_, first, err := d.Launch(item, logPath)
 	if err != nil {

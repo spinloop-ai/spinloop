@@ -13,15 +13,16 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// ValidateItem is the strict item validation for callers without a factory
-// workflow default: instructions are present, the working directory is
-// present, and tags are well-formed key=value pairs with no key named twice.
-// The work list's add path applies the same fields with its configured
-// workflow.default, which can stand in for missing instructions. The model
+// ValidateItem is the item's fields through the validation the work list
+// API's add path applies: the prompt present — an added item carries
+// its prompt, a workflow item entering through the API is refused —
+// the working directory present, and the tags that are well-formed
+// key=value pairs, no key named twice. A configured workflow default may
+// supply the workflow for an item that has no prompt of its own. The model
 // is resolved at intake, where the run's default can stand in.
 func ValidateItem(item Item) error {
-	if item.Instructions == "" {
-		return fmt.Errorf("item %q has no instructions", item.ID)
+	if item.Prompt == "" {
+		return fmt.Errorf("item %q has no prompt", item.ID)
 	}
 	return validateItemFields(item.ID, item.Dir, item.Tags)
 }
@@ -91,7 +92,7 @@ func Join(items []Item, records map[string]ItemState) []ItemView {
 	out := make([]ItemView, 0, len(items))
 	for _, it := range items {
 		v := ItemView{
-			ID: it.ID, Instructions: it.Instructions, Workflow: it.Workflow,
+			ID: it.ID, Prompt: it.Prompt, Workflow: it.Workflow,
 			Dir: it.Dir, Model: it.Model,
 			Tags: it.Tags, Priority: it.Priority, State: StateBacklog,
 		}

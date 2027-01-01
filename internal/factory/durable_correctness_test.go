@@ -14,9 +14,10 @@ import (
 func TestBeginHostedFargateRunRejectsStaleWorkflowIntent(t *testing.T) {
 	tbl := newHostedMemTable()
 	workflows := map[string][]WorkflowStep{"design-build": {
-		{Name: "design", Instructions: "design it"},
-		{Name: "build", Instructions: "build it"},
+		{Name: "design", Prompt: "design it"},
+		{Name: "build", Prompt: "build it"},
 	}}
+	seedWorkflowDefinitionSnapshot(t, tbl, "ns", "wf", "design-build", workflows["design-build"])
 	state := ItemState{State: StateBacklog, Steps: []StepState{
 		{Name: "design", State: StepDone},
 		{Name: "build", State: StepPending},
@@ -32,7 +33,7 @@ func TestBeginHostedFargateRunRejectsStaleWorkflowIntent(t *testing.T) {
 	intent := DispatchIntent{
 		Version: 1, Namespace: "ns", ItemID: "wf", AttemptID: "att_stale",
 		Operation: OutboxOperationDispatch, Dispatch: true,
-		Item: DispatchItem{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: "./wf", Model: "org/m"},
+		Item: DispatchItem{ID: "wf", Workflow: "design-build", Prompt: "brief", Dir: "./wf", Model: "org/m"},
 		Step: "design", StepIndex: &index,
 	}
 	if _, err := beginHostedFargateRun(context.Background(), tbl, tbl, "ns", intent, fargateLaunchSpec{}, workflows); err == nil || !strings.Contains(err.Error(), "stale") {
@@ -45,11 +46,11 @@ func TestBeginHostedFargateRunRejectsStaleWorkflowIntent(t *testing.T) {
 
 func TestBeginHostedFargateRunRejectsChangedAuthoredItem(t *testing.T) {
 	tbl := newHostedMemTable()
-	item := Item{ID: "a", Instructions: "old", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "old", Dir: "./a", Model: "org/m"}
 	if err := tbl.put(context.Background(), "ns", dynamoRowItem+"a", durableItemAttrs(fileItemFromItem(item), 0, "2026-01-01T00:00:00Z")); err != nil {
 		t.Fatal(err)
 	}
-	intent := DispatchIntent{Namespace: "ns", ItemID: "a", AttemptID: "att_stale", Operation: OutboxOperationDispatch, Dispatch: true, Item: DispatchItem{ID: "a", Instructions: "new", Dir: "./a", Model: "org/m"}}
+	intent := DispatchIntent{Namespace: "ns", ItemID: "a", AttemptID: "att_stale", Operation: OutboxOperationDispatch, Dispatch: true, Item: DispatchItem{ID: "a", Prompt: "new", Dir: "./a", Model: "org/m"}}
 	if _, err := beginHostedFargateRun(context.Background(), tbl, tbl, "ns", intent, fargateLaunchSpec{}, nil); err == nil || !strings.Contains(err.Error(), "changed") {
 		t.Fatalf("changed authored item was accepted: %v", err)
 	}
@@ -60,12 +61,12 @@ func TestBeginHostedFargateRunRejectsChangedAuthoredItem(t *testing.T) {
 
 func TestValidateHostedItemIntentAcceptsReorderedTagSet(t *testing.T) {
 	tbl := newHostedMemTable()
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Tags: []string{"gpu=a100", "os=linux"}}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Tags: []string{"gpu=a100", "os=linux"}}
 	if err := tbl.put(context.Background(), "ns", dynamoRowItem+"a", durableItemAttrs(fileItemFromItem(item), 0, "2026-01-01T00:00:00Z")); err != nil {
 		t.Fatal(err)
 	}
 	intent := DispatchIntent{Namespace: "ns", ItemID: "a", AttemptID: "att_a", Operation: OutboxOperationDispatch, Dispatch: true,
-		Item: DispatchItem{ID: "a", Instructions: "do", Dir: "./a", Tags: []string{"os=linux", "gpu=a100"}}}
+		Item: DispatchItem{ID: "a", Prompt: "do", Dir: "./a", Tags: []string{"os=linux", "gpu=a100"}}}
 	if err := validateHostedItemIntent(context.Background(), tbl, "ns", intent); err != nil {
 		t.Fatalf("DynamoDB set order made an identical intent stale: %v", err)
 	}
@@ -79,9 +80,12 @@ func TestHostedNextDispatchGetsFreshAttemptIdentity(t *testing.T) {
 		{Name: "design", State: StepDone},
 		{Name: "build", State: StepPending},
 	}}
-	next, err := hostedNextDispatch("ns", Item{ID: "wf", Workflow: "design-build", Dir: "./wf", Model: "org/m"}, &state, map[string][]WorkflowStep{
-		"design-build": {{Name: "design", Instructions: "design"}, {Name: "build", Instructions: "build"}},
-	})
+	tbl := newHostedMemTable()
+	workflows := map[string][]WorkflowStep{
+		"design-build": {{Name: "design", Prompt: "design"}, {Name: "build", Prompt: "build"}},
+	}
+	seedWorkflowDefinitionSnapshot(t, tbl, "ns", "wf", "design-build", workflows["design-build"])
+	next, err := hostedNextDispatch("ns", Item{ID: "wf", Workflow: "design-build", Dir: "./wf", Model: "org/m"}, &state, workflows, tbl)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +97,7 @@ func TestHostedNextDispatchGetsFreshAttemptIdentity(t *testing.T) {
 func TestDynamoDurableStateAbortUsesCurrentAttemptIdentity(t *testing.T) {
 	tbl := newHostedMemTable()
 	state := hostedTestState(tbl, newMemObjects())
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	seedHostedItem(tbl, item, 0)
 	current := "att_current"
 	attrs, err := durableStateAttrsForAttempt("a", ItemState{State: StateRunning}, "2026-01-01T00:00:00Z", current)
@@ -150,7 +154,7 @@ func TestDynamoDurableStateAbortUsesCurrentAttemptIdentity(t *testing.T) {
 func TestDynamoDurableStateAbortPreservesIntentSnapshot(t *testing.T) {
 	tbl := newHostedMemTable()
 	state := hostedTestState(tbl, newMemObjects())
-	item := Item{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	item := Item{ID: "wf", Workflow: "design-build", Prompt: "brief", Dir: "./wf", Model: "org/m"}
 	seedHostedItem(tbl, item, 0)
 	running := ItemState{State: StateRunning, Session: "ses_wf", Steps: []StepState{
 		{Name: "design", State: StepRunning}, {Name: "build", State: StepPending},
@@ -207,7 +211,7 @@ func TestDynamoDurableStateAbortPreservesIntentSnapshot(t *testing.T) {
 func TestDynamoDurableStateAbortRefusesAmbiguousLiveRows(t *testing.T) {
 	tbl := newHostedMemTable()
 	state := hostedTestState(tbl, newMemObjects())
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	seedHostedItem(tbl, item, 0)
 	attrs, err := durableStateAttrsForAttempt("a", ItemState{State: StateRunning}, "2026-01-01T00:00:00Z", "att_current")
 	if err != nil {
@@ -250,7 +254,7 @@ func TestHostedFargateAbortRefusesStaleRunningRowsBeforeStop(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tbl := newHostedMemTable()
-			item := DispatchItem{ID: "a", Instructions: "do", Dir: "./a"}
+			item := DispatchItem{ID: "a", Prompt: "do", Dir: "./a"}
 			if tc.workflow {
 				item.Workflow = "design-build"
 			}
@@ -348,7 +352,7 @@ func TestHostedFargateAbortValidatesTargetARNAndMarkerIdentity(t *testing.T) {
 		tbl := newHostedMemTable()
 		old := DispatchIntent{
 			Version: 1, Namespace: "ns", ItemID: "a", AttemptID: "att_old", TaskARN: fargateTestTaskARN,
-			Operation: OutboxOperationDispatch, Dispatch: true, Item: DispatchItem{ID: "a", Instructions: "do", Dir: "./a"},
+			Operation: OutboxOperationDispatch, Dispatch: true, Item: DispatchItem{ID: "a", Prompt: "do", Dir: "./a"},
 		}
 		oldAttrs, _ := durableIntentRow(old, OutboxStatusRunning)
 		if err := tbl.put(context.Background(), "ns", dynamoRowOutbox+old.AttemptID, oldAttrs); err != nil {
@@ -447,7 +451,7 @@ func TestFargateLaunchRejectsProviderEnvCollision(t *testing.T) {
 }
 
 func TestFargateSpecRejectsProviderEnvCollision(t *testing.T) {
-	intent := DispatchIntent{Namespace: "ns", ItemID: "a", AttemptID: "att_a", Operation: OutboxOperationDispatch, Dispatch: true, Item: DispatchItem{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}}
+	intent := DispatchIntent{Namespace: "ns", ItemID: "a", AttemptID: "att_a", Operation: OutboxOperationDispatch, Dispatch: true, Item: DispatchItem{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}}
 	hc := FactoryConfig{State: &StateConfig{Namespace: "ns"}, Env: map[string]string{"OPENAI_API_KEY": "collision"}}
 	if _, err := fargateSpecForIntent(hc, nil, intent); err == nil || !strings.Contains(err.Error(), "OPENAI_API_KEY") {
 		t.Fatalf("hosted fargate environment collision was accepted: %v", err)
@@ -457,7 +461,7 @@ func TestFargateSpecRejectsProviderEnvCollision(t *testing.T) {
 func TestEnsureBacklogValidatesStagedWorkflows(t *testing.T) {
 	tbl := newHostedMemTable()
 	state := hostedTestState(tbl, newMemObjects())
-	state.workflows = map[string][]WorkflowStep{"broken": {{Name: "bad/name", Instructions: "do"}}}
+	state.workflows = map[string][]WorkflowStep{"broken": {{Name: "bad/name", Prompt: "do"}}}
 	err := state.EnsureBacklog(context.Background(), []Item{{ID: "wf", Workflow: "broken", Dir: "./wf", Model: "org/m"}})
 	if err == nil || !strings.Contains(err.Error(), "file name") {
 		t.Fatalf("invalid staged workflow was accepted: %v", err)
@@ -468,7 +472,7 @@ func TestAbortStopFailureCanBeRetriedWithoutDuplicateExecution(t *testing.T) {
 	tbl := newHostedMemTable()
 	old := DispatchIntent{
 		Version: 1, Namespace: "ns", ItemID: "a", AttemptID: "att_old", TaskARN: fargateTestTaskARN,
-		Operation: OutboxOperationDispatch, Dispatch: true, Item: DispatchItem{ID: "a", Instructions: "do", Dir: "./a"},
+		Operation: OutboxOperationDispatch, Dispatch: true, Item: DispatchItem{ID: "a", Prompt: "do", Dir: "./a"},
 	}
 	oldAttrs, _ := durableIntentRow(old, OutboxStatusRunning)
 	if err := tbl.put(context.Background(), "ns", dynamoRowOutbox+old.AttemptID, oldAttrs); err != nil {
@@ -537,7 +541,7 @@ func (t *correctnessCommitErrorTable) transact(ctx context.Context, ns string, w
 func TestHostedFargateClaimSurvivesLostTransactionResponse(t *testing.T) {
 	base := newHostedMemTable()
 	tbl := &correctnessCommitErrorTable{hostedMemTable: base, err: errors.New("response lost"), fail: true}
-	intent := DispatchIntent{Namespace: "ns", ItemID: "a", AttemptID: "att_a", Operation: OutboxOperationDispatch, Dispatch: true, Item: DispatchItem{ID: "a", Instructions: "do", Dir: "./a"}}
+	intent := DispatchIntent{Namespace: "ns", ItemID: "a", AttemptID: "att_a", Operation: OutboxOperationDispatch, Dispatch: true, Item: DispatchItem{ID: "a", Prompt: "do", Dir: "./a"}}
 	attrs, _ := durableIntentRow(intent, OutboxStatusPending)
 	if err := base.put(context.Background(), "ns", dynamoRowOutbox+intent.AttemptID, attrs); err != nil {
 		t.Fatal(err)
@@ -562,7 +566,7 @@ func TestHostedFargateClaimSurvivesLostTransactionResponse(t *testing.T) {
 
 func TestHostedFargateAbortClaimSurvivesLostTransactionResponse(t *testing.T) {
 	base := newHostedMemTable()
-	old := DispatchIntent{Namespace: "ns", ItemID: "a", AttemptID: "att_old", TaskARN: fargateTestTaskARN, Operation: OutboxOperationDispatch, Dispatch: true, Item: DispatchItem{ID: "a", Instructions: "do", Dir: "./a"}}
+	old := DispatchIntent{Namespace: "ns", ItemID: "a", AttemptID: "att_old", TaskARN: fargateTestTaskARN, Operation: OutboxOperationDispatch, Dispatch: true, Item: DispatchItem{ID: "a", Prompt: "do", Dir: "./a"}}
 	oldAttrs, _ := durableIntentRow(old, OutboxStatusRunning)
 	if err := base.put(context.Background(), "ns", dynamoRowOutbox+old.AttemptID, oldAttrs); err != nil {
 		t.Fatal(err)

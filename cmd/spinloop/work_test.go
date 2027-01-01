@@ -139,7 +139,7 @@ func TestWorkTarget_NoAddressNamesBothSources(t *testing.T) {
 func TestWorkAdd_SendsTheFieldsAndReportsTheAdd(t *testing.T) {
 	base, got := workAPIStub(t, http.StatusCreated, map[string]any{"object": "item", "id": "b"})
 	out, err := runWork(t, "add", "--url", base,
-		"--id", "b", "--instructions", "do b", "--dir", ".", "--model", "org/m",
+		"--id", "b", "--prompt", "do b", "--dir", ".", "--model", "org/m",
 		"--tag", "kind=gpu", "--tag", "org=me", "--priority", "3")
 	if err != nil {
 		t.Fatalf("the add: %v (out %s)", err, out)
@@ -154,30 +154,41 @@ func TestWorkAdd_SendsTheFieldsAndReportsTheAdd(t *testing.T) {
 	if err := json.Unmarshal(got.body, &body); err != nil {
 		t.Fatalf("the add sends a JSON item: %v\n%s", err, got.body)
 	}
-	if body.ID != "b" || body.Instructions != "do b" || body.Dir != "." || body.Model != "org/m" ||
+	if body.ID != "b" || body.Prompt != "do b" || body.Dir != "." || body.Model != "org/m" ||
 		len(body.Tags) != 2 || body.Tags[0] != "kind=gpu" || body.Tags[1] != "org=me" || body.Priority != 3 {
 		t.Errorf("the fields go as the API takes them: %+v", body)
+	}
+}
+
+func TestWorkAdd_RefusesTheLegacyInstructionsFlag(t *testing.T) {
+	base, got := workAPIStub(t, http.StatusCreated, map[string]any{"object": "item", "id": "b"})
+	_, err := runWork(t, "add", "--url", base, "--id", "b", "--instructions", "do b")
+	if err == nil || !strings.Contains(err.Error(), "unknown flag") || !strings.Contains(err.Error(), "instructions") {
+		t.Fatalf("the old flag was not refused: %v", err)
+	}
+	if got.method != "" {
+		t.Fatalf("the old flag called the API: %+v", got)
 	}
 }
 
 func TestWorkAdd_TheRefusalsReadTheWayTheAPIStatesThem(t *testing.T) {
 	base, _ := workAPIStub(t, http.StatusConflict,
 		workAPIErrorReply(`the items file already carries an item with id "a"`))
-	_, err := runWork(t, "add", "--url", base, "--id", "a", "--instructions", "again", "--dir", ".")
+	_, err := runWork(t, "add", "--url", base, "--id", "a", "--prompt", "again", "--dir", ".")
 	if err == nil || !strings.Contains(err.Error(), `already carries an item with id "a"`) {
 		t.Errorf("an id the file carries is refused, the way the API states it: %v", err)
 	}
 
 	base, _ = workAPIStub(t, http.StatusConflict,
 		workAPIErrorReply(`item "a" is recorded done: an ended item is not added again`))
-	_, err = runWork(t, "add", "--url", base, "--id", "a", "--instructions", "again", "--dir", ".")
+	_, err = runWork(t, "add", "--url", base, "--id", "a", "--prompt", "again", "--dir", ".")
 	if err == nil || !strings.Contains(err.Error(), "an ended item is not added again") {
 		t.Errorf("an ended id is refused, naming the record: %v", err)
 	}
 
 	base, _ = workAPIStub(t, http.StatusBadRequest,
 		workAPIErrorReply(`item "a" has no working directory`))
-	_, err = runWork(t, "add", "--url", base, "--id", "a", "--instructions", "do")
+	_, err = runWork(t, "add", "--url", base, "--id", "a", "--prompt", "do")
 	if err == nil || !strings.Contains(err.Error(), "has no working directory") {
 		t.Errorf("a field the validation refuses is refused, naming the fault: %v", err)
 	}
@@ -186,7 +197,7 @@ func TestWorkAdd_TheRefusalsReadTheWayTheAPIStatesThem(t *testing.T) {
 	// API's own words, the way it refuses any other missing field.
 	base, _ = workAPIStub(t, http.StatusBadRequest,
 		workAPIErrorReply(`item "a" has no model`))
-	_, err = runWork(t, "add", "--url", base, "--id", "a", "--instructions", "do", "--dir", ".")
+	_, err = runWork(t, "add", "--url", base, "--id", "a", "--prompt", "do", "--dir", ".")
 	if err == nil || !strings.Contains(err.Error(), `item "a" has no model`) {
 		t.Errorf("an add with no model is refused by the API, naming it: %v", err)
 	}
@@ -312,12 +323,12 @@ func TestWorkRetry_NeedsOneIDAndAnAddress(t *testing.T) {
 
 func TestWorkList_PlainLinesInFileOrder(t *testing.T) {
 	reply := map[string]any{"object": "list", "data": []any{
-		map[string]any{"id": "a", "instructions": "do a", "dir": ".", "state": "backlog", "model": "org/m"},
-		map[string]any{"id": "b", "instructions": "do b", "dir": ".", "state": "running",
+		map[string]any{"id": "a", "prompt": "do a", "dir": ".", "state": "backlog", "model": "org/m"},
+		map[string]any{"id": "b", "prompt": "do b", "dir": ".", "state": "running",
 			"model": "org/m", "startedAt": "2026-09-14T00:00:00Z"},
-		map[string]any{"id": "c", "instructions": "do c", "dir": ".", "state": "done",
+		map[string]any{"id": "c", "prompt": "do c", "dir": ".", "state": "done",
 			"model": "org/m", "startedAt": "2026-09-14T00:00:00Z", "endedAt": "2026-09-14T00:01:00Z"},
-		map[string]any{"id": "d", "instructions": "do d", "dir": ".", "state": "failed",
+		map[string]any{"id": "d", "prompt": "do d", "dir": ".", "state": "failed",
 			"why": "it failed", "endedAt": "2026-09-14T00:02:00Z"},
 		map[string]any{"id": "e", "workflow": "design-build", "dir": ".", "state": "running",
 			"step": "implementation",
@@ -526,7 +537,7 @@ func TestWorkPriority_NoURLFailsBeforeTheCall(t *testing.T) {
 func TestWork_NoURLFailsBeforeTheCall(t *testing.T) {
 	t.Setenv(workAPIURLEnv, "")
 	_, got := workAPIStub(t, http.StatusOK, map[string]any{"ok": true})
-	_, err := runWork(t, "add", "--id", "a", "--instructions", "do", "--dir", ".")
+	_, err := runWork(t, "add", "--id", "a", "--prompt", "do", "--dir", ".")
 	if err == nil || !strings.Contains(err.Error(), "--url") || !strings.Contains(err.Error(), workAPIURLEnv) {
 		t.Errorf("no address, the command fails naming the flag and the environment: %v", err)
 	}
@@ -596,7 +607,7 @@ func TestWork_TheFlagBeatsTheEnvironmentsAddress(t *testing.T) {
 func TestWork_TheAddReachesTheEnvironmentsAPI(t *testing.T) {
 	base, got := workAPIStub(t, http.StatusCreated, map[string]any{"object": "item", "id": "b"})
 	t.Setenv(workAPIURLEnv, base)
-	out, err := runWork(t, "add", "--id", "b", "--instructions", "do b", "--dir", ".")
+	out, err := runWork(t, "add", "--id", "b", "--prompt", "do b", "--dir", ".")
 	if err != nil {
 		t.Fatalf("the add: %v (out %s)", err, out)
 	}

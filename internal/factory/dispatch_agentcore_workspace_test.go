@@ -25,7 +25,7 @@ func TestAgentcoreRuntimePayloadCarriesWorkspaceAndLogDestinations(t *testing.T)
 		MaxIterations: 12, MaxTokens: 3456, TimeoutSeconds: 90,
 	})
 	attempt := Attempt{AttemptRecord: AttemptRecord{AttemptID: "att_a", ClaimID: "claim_a", SessionID: "ses_a", CredentialRef: "arn:aws:secretsmanager:us-east-1:123456789012:secret:factory-api"}, Credential: "secret"}
-	data, err := launcher.runtimePayload(Item{ID: "a", Instructions: "do"}, attempt)
+	data, err := launcher.runtimePayload(Item{ID: "a", Prompt: "do"}, attempt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestAgentcoreRuntimePayloadCarriesWorkspaceAndLogDestinations(t *testing.T)
 func TestAgentcoreRuntimePayloadFallsBackToWorkspaceLogBucket(t *testing.T) {
 	launcher, _ := testCustomAgentcoreLauncher(t)
 	launcher.WithFactoryConfig(FactoryConfig{Workspace: &WorkspaceConfig{Store: "s3", Bucket: "workspace-bucket"}})
-	data, err := launcher.runtimePayload(Item{ID: "a", Instructions: "do"}, Attempt{
+	data, err := launcher.runtimePayload(Item{ID: "a", Prompt: "do"}, Attempt{
 		AttemptRecord: AttemptRecord{AttemptID: "att_a", ClaimID: "claim_a", CredentialRef: "memory://factory-api"}, Credential: "secret",
 	})
 	if err != nil {
@@ -80,7 +80,7 @@ func TestAgentcoreRuntimePayloadPreservesWorkspaceExcludesPresence(t *testing.T)
 			launcher.WithFactoryConfig(FactoryConfig{Workspace: &WorkspaceConfig{
 				Store: "s3", Bucket: "workspace-bucket", Excludes: tc.excludes,
 			}})
-			data, err := launcher.runtimePayload(Item{ID: "a", Instructions: "do"}, Attempt{
+			data, err := launcher.runtimePayload(Item{ID: "a", Prompt: "do"}, Attempt{
 				AttemptRecord: AttemptRecord{AttemptID: "att_a", ClaimID: "claim_a", CredentialRef: "memory://factory-api"}, Credential: "secret",
 			})
 			if err != nil {

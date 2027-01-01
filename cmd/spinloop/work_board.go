@@ -29,7 +29,7 @@ re-read from the work list API on a cadence, so cards move as the run
 works.
 
 The arrow keys move the selection, enter opens the item's detail (its full
-instructions, its tags and record, and its kept output tailed live), esc
+prompt, its tags and record, and its kept output tailed live), esc
 closes it. n opens a form that adds an item through the API — the same add
 ` + "`work add`" + ` sends — a stops a running item, x removes one that is not,
 after asking, p sets a card's priority through the same path

@@ -68,10 +68,10 @@ func hostedAttemptRecords(t *testing.T, f hostedDispatcherFixture) []AttemptReco
 
 func TestHostedAgentcoreCompletionReplayRejectsWrongCredential(t *testing.T) {
 	workflows := map[string][]WorkflowStep{"wf": {
-		{Name: "one", Instructions: "first"},
-		{Name: "two", Instructions: "second"},
+		{Name: "one", Prompt: "first"},
+		{Name: "two", Prompt: "second"},
 	}}
-	item := Item{ID: "wf", Workflow: "wf", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	item := Item{ID: "wf", Workflow: "wf", Prompt: "brief", Dir: "./wf", Model: "org/m"}
 	f := newHostedDispatcherFixture(t, item, workflows)
 	state := hostedReplayState(f, workflows, "")
 	completion := completeHostedReplayFixture(t, f, state)
@@ -90,7 +90,7 @@ func TestHostedAgentcoreCompletionReplayRejectsWrongCredential(t *testing.T) {
 }
 
 func TestHostedAgentcorePendingDispatchFailsClosed(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	row, _, err := f.tbl.get(context.Background(), "ns", dynamoRowOutbox+f.attempt.AttemptID)
 	if err != nil {
 		t.Fatal(err)
@@ -123,10 +123,10 @@ func TestHostedAgentcoreWorkflowReplayChecksExactNextAdmission(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			workflows := map[string][]WorkflowStep{"wf": {
-				{Name: "one", Instructions: "first"},
-				{Name: "two", Instructions: "second"},
+				{Name: "one", Prompt: "first"},
+				{Name: "two", Prompt: "second"},
 			}}
-			item := Item{ID: "wf", Workflow: test.itemWorkflow, Instructions: "brief", Dir: "./wf", Model: "org/m"}
+			item := Item{ID: "wf", Workflow: test.itemWorkflow, Prompt: "brief", Dir: "./wf", Model: "org/m"}
 			f := newHostedDispatcherFixtureWithDefault(t, item, workflows, test.defaultWorkflow)
 			state := hostedReplayState(f, workflows, test.defaultWorkflow)
 			completion := completeHostedReplayFixture(t, f, state)
@@ -146,7 +146,7 @@ func TestHostedAgentcoreWorkflowReplayChecksExactNextAdmission(t *testing.T) {
 			if next.SessionID != deterministicAgentcoreSessionID("workflow:"+f.attempt.AttemptID) {
 				t.Fatalf("next attempt has wrong deterministic session: %q", next.SessionID)
 			}
-			if next.Dispatch.Item.Workflow != test.itemWorkflow || next.Dispatch.Launch == nil || next.Dispatch.Launch.Workflow != "wf" || next.Dispatch.Launch.Instructions != "second" {
+			if next.Dispatch.Item.Workflow != test.itemWorkflow || next.Dispatch.Launch == nil || next.Dispatch.Launch.Workflow != "wf" || next.Dispatch.Launch.Prompt != "second" {
 				t.Fatalf("next attempt has wrong authored/launch identity: %+v", next.Dispatch)
 			}
 
@@ -163,10 +163,10 @@ func TestHostedAgentcoreWorkflowReplayChecksExactNextAdmission(t *testing.T) {
 
 func TestHostedAgentcoreWorkflowReplayRejectsDifferentSessionWork(t *testing.T) {
 	workflows := map[string][]WorkflowStep{"wf": {
-		{Name: "one", Instructions: "first"},
-		{Name: "two", Instructions: "second"},
+		{Name: "one", Prompt: "first"},
+		{Name: "two", Prompt: "second"},
 	}}
-	item := Item{ID: "wf", Workflow: "wf", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	item := Item{ID: "wf", Workflow: "wf", Prompt: "brief", Dir: "./wf", Model: "org/m"}
 	f := newHostedDispatcherFixture(t, item, workflows)
 	state := hostedReplayState(f, workflows, "")
 	completion := completeHostedReplayFixture(t, f, state)
@@ -182,7 +182,8 @@ func TestHostedAgentcoreWorkflowReplayRejectsDifferentSessionWork(t *testing.T) 
 	}
 	// Keep the deterministic session but change the effective work. A session
 	// key alone must not make this look like the original next admission.
-	next.Dispatch.Launch.Instructions = "different work"
+	next.Dispatch.Launch.Prompt = "different work"
+	next.Dispatch.Launch.InputFingerprint = stepInputFingerprint(WorkflowStep{Prompt: "different work", promptSet: true})
 	attrs, err := attemptRecordRow(next)
 	if err != nil {
 		t.Fatal(err)
@@ -213,10 +214,10 @@ func (t *hostedReplayReadErrorTable) get(ctx context.Context, ns, kind string) (
 
 func TestHostedAgentcoreWorkflowReplayRejectsLaterChildRetry(t *testing.T) {
 	workflows := map[string][]WorkflowStep{"wf": {
-		{Name: "one", Instructions: "first"},
-		{Name: "two", Instructions: "second"},
+		{Name: "one", Prompt: "first"},
+		{Name: "two", Prompt: "second"},
 	}}
-	item := Item{ID: "wf", Workflow: "wf", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	item := Item{ID: "wf", Workflow: "wf", Prompt: "brief", Dir: "./wf", Model: "org/m"}
 	f := newHostedDispatcherFixture(t, item, workflows)
 	state := hostedReplayState(f, workflows, "")
 	completion := completeHostedReplayFixture(t, f, state)
@@ -257,10 +258,10 @@ func TestHostedAgentcoreWorkflowReplayRejectsLaterChildRetry(t *testing.T) {
 
 func TestHostedAgentcoreWorkflowReplayRejectsPendingParentStop(t *testing.T) {
 	workflows := map[string][]WorkflowStep{"wf": {
-		{Name: "one", Instructions: "first"},
-		{Name: "two", Instructions: "second"},
+		{Name: "one", Prompt: "first"},
+		{Name: "two", Prompt: "second"},
 	}}
-	item := Item{ID: "wf", Workflow: "wf", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	item := Item{ID: "wf", Workflow: "wf", Prompt: "brief", Dir: "./wf", Model: "org/m"}
 	f := newHostedDispatcherFixture(t, item, workflows)
 	state := hostedReplayState(f, workflows, "")
 	completion := completeHostedReplayFixture(t, f, state)
@@ -283,10 +284,10 @@ func TestHostedAgentcoreWorkflowReplayRejectsPendingParentStop(t *testing.T) {
 
 func TestHostedAgentcoreWorkflowReplayPropagatesReadErrors(t *testing.T) {
 	workflows := map[string][]WorkflowStep{"wf": {
-		{Name: "one", Instructions: "first"},
-		{Name: "two", Instructions: "second"},
+		{Name: "one", Prompt: "first"},
+		{Name: "two", Prompt: "second"},
 	}}
-	item := Item{ID: "wf", Workflow: "wf", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	item := Item{ID: "wf", Workflow: "wf", Prompt: "brief", Dir: "./wf", Model: "org/m"}
 	f := newHostedDispatcherFixture(t, item, workflows)
 	state := hostedReplayState(f, workflows, "")
 	completion := completeHostedReplayFixture(t, f, state)
@@ -299,11 +300,11 @@ func TestHostedAgentcoreWorkflowReplayPropagatesReadErrors(t *testing.T) {
 
 func TestHostedAgentcoreWorkflowReplayAfterNextStepCompletes(t *testing.T) {
 	workflows := map[string][]WorkflowStep{"wf": {
-		{Name: "one", Instructions: "first"},
-		{Name: "two", Instructions: "second"},
-		{Name: "three", Instructions: "third"},
+		{Name: "one", Prompt: "first"},
+		{Name: "two", Prompt: "second"},
+		{Name: "three", Prompt: "third"},
 	}}
-	item := Item{ID: "wf", Workflow: "wf", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	item := Item{ID: "wf", Workflow: "wf", Prompt: "brief", Dir: "./wf", Model: "org/m"}
 	f := newHostedDispatcherFixture(t, item, workflows)
 	state := hostedReplayState(f, workflows, "")
 	firstCompletion := completeHostedReplayFixture(t, f, state)

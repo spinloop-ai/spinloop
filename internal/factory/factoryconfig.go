@@ -102,7 +102,7 @@ type FactoryConfig struct {
 	// they live in the same file, so one factory.yaml drives the deploy
 	// and the dispatch. An explicit flag of the same name wins over each.
 	Model          string `yaml:"model"`
-	Instructions   string `yaml:"instructions"`
+	Prompt         string `yaml:"prompt"`
 	MaxIterations  int    `yaml:"max-iterations"`
 	MaxTokens      int    `yaml:"max-tokens"`
 	TimeoutSeconds int    `yaml:"timeout-seconds"`
@@ -434,23 +434,39 @@ func loadFactoryConfig(flagPath, itemsPath string, allowAgentcoreDestinationFall
 		}
 		return FactoryConfig{}, fmt.Errorf("reading %s: %v", path, err)
 	}
+	// Inspect the effective mapping before decoding into FactoryConfig. Unknown
+	// fields are otherwise tolerated, which would make the old name vanish
+	// without an actionable migration error. Include YAML merge keys and aliases
+	// so they cannot bypass the same refusal as a direct key.
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return FactoryConfig{}, fmt.Errorf("parsing %s: %v", path, err)
+	}
+	keys := map[string]bool{}
+	if len(doc.Content) > 0 {
+		var err error
+		keys, err = yamlEffectiveMappingKeys(doc.Content[0], map[*yaml.Node]bool{})
+		if err != nil {
+			return FactoryConfig{}, fmt.Errorf("parsing %s: %v", path, err)
+		}
+	}
+	if keys["instructions"] {
+		return FactoryConfig{}, fmt.Errorf("%s carries the old instructions field: back up the configuration, rename instructions to prompt, rewrite the file, and restart", path)
+	}
 	var cfg FactoryConfig
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return FactoryConfig{}, fmt.Errorf("parsing %s: %v", path, err)
 	}
 	// The workflows definitions moved to workflows.yaml. A file that
 	// still carries the section is refused rather than silently read
-	// without it — instructions vanishing without a word is the worst
+	// without it — the prompt vanishing without a word is the worst
 	// fault this file can have. Other unknown keys keep being tolerated.
-	var doc map[string]yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err == nil {
-		if _, stale := doc["workflows"]; stale {
-			return FactoryConfig{}, fmt.Errorf("%s carries a workflows section: move it to workflows.yaml, beside this file or named by --workflows", path)
-		}
-		for _, key := range []string{"dispatch-agentcore-harness", "memory", "skills"} {
-			if _, stale := doc[key]; stale {
-				return FactoryConfig{}, fmt.Errorf("%s carries removed managed AgentCore configuration %q: use dispatch-agentcore-runtime and the custom runtime settings", path, key)
-			}
+	if keys["workflows"] {
+		return FactoryConfig{}, fmt.Errorf("%s carries a workflows section: move it to workflows.yaml, beside this file or named by --workflows", path)
+	}
+	for _, key := range []string{"dispatch-agentcore-harness", "memory", "skills"} {
+		if keys[key] {
+			return FactoryConfig{}, fmt.Errorf("%s carries removed managed AgentCore configuration %q: use dispatch-agentcore-runtime and the custom runtime settings", path, key)
 		}
 	}
 	// Keep the authored destination shape alongside the validated config.

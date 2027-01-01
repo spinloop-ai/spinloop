@@ -260,7 +260,7 @@ func TestFactoryVariableNamesTheFleetFile(t *testing.T) {
 	node := newRoutableNode(t, "qwen3-27b", true, 300)
 	dir := t.TempDir()
 	t.Chdir(dir)
-	mustWrite(t, "work.yaml", "- id: a\n  instructions: do\n  dir: .\n")
+	mustWrite(t, "work.yaml", "- id: a\n  prompt: do\n  dir: .\n")
 	cluster := filepath.Join(dir, "cluster.yaml")
 	mustWrite(t, cluster, "gateway:\n  url: http://gw:4000\n  tokenEnv: ORCH_ENV_TOKEN\nnodes:\n"+node.entry("gpu-box"))
 

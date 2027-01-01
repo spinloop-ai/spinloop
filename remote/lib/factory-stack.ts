@@ -185,6 +185,31 @@ function factoryIAMPrefix(prefix: string, label: string): string {
   return normalized;
 }
 
+function grantFactoryLaunchReadOnly(
+  role: iam.Role,
+  bucket: s3.IBucket,
+  prefix: string,
+): void {
+  const normalized = factoryIAMPrefix(prefix, 'the factory launch prefix');
+  const resource = bucket.arnForObjects(`${normalized}/launches/*`);
+  role.addToPolicy(
+    new iam.PolicyStatement({
+      actions: ['s3:GetObject'],
+      resources: [resource],
+    }),
+  );
+  // The broad log grant also covers this prefix. An explicit deny is
+  // required because IAM allows are additive; otherwise the supervisor could
+  // replace or delete the durable command document it is meant only to read.
+  role.addToPolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.DENY,
+      actions: ['s3:PutObject', 's3:DeleteObject'],
+      resources: [resource],
+    }),
+  );
+}
+
 function grantFactoryLogs(role: iam.Role, bucket: s3.IBucket, prefix: string): void {
   const normalized = factoryIAMPrefix(prefix, 'the factory log prefix');
   role.addToPolicy(
@@ -202,6 +227,7 @@ function grantFactoryLogs(role: iam.Role, bucket: s3.IBucket, prefix: string): v
       },
     }),
   );
+  grantFactoryLaunchReadOnly(role, bucket, normalized);
 }
 
 function grantFactoryApiStagingRead(role: iam.Role, bucket: s3.IBucket, prefix: string): void {
@@ -225,6 +251,9 @@ function grantFactoryWorkspace(role: iam.Role, bucket: s3.IBucket, prefix: strin
       resources: [bucket.arnForObjects(`${normalized}/items/*`)],
     }),
   );
+  // Foreground shell launch documents are read by the supervisor. They live
+  // beside item snapshots and need an explicit read-only grant and deny.
+  grantFactoryLaunchReadOnly(role, bucket, normalized);
   role.addToPolicy(
     new iam.PolicyStatement({
       // VerifyAccess probes this exact key with HeadObject and PutObject;

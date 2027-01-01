@@ -26,7 +26,7 @@ workspace:
 	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	items := "- id: staged\n  instructions: do staged work\n  dir: ./staged\n  model: org/staged\n"
+	items := "- id: staged\n  prompt: do staged work\n  dir: ./staged\n  model: org/staged\n"
 	if err := os.WriteFile(filepath.Join(dir, "work.yaml"), []byte(items), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestNewHostedHandlerFromEnvironment_UsesStagedConfigAndDoesNotTakeLease(t *
 	tbl := newHostedMemTable()
 	objects := newMemObjects()
 	if err := tbl.put(context.Background(), "env-namespace", dynamoRowItem+"staged", durableItemAttrs(fileItemFromItem(Item{
-		ID: "staged", Instructions: "do staged work", Dir: "./staged", Model: "org/staged",
+		ID: "staged", Prompt: "do staged work", Dir: "./staged", Model: "org/staged",
 	}), 0, "2026-01-01T00:00:00Z")); err != nil {
 		t.Fatal(err)
 	}

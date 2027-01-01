@@ -72,7 +72,7 @@ func TestDynamoAttemptRejectsUnknownAndMismatchedRows(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+			item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 			tbl, store := newAttemptTestStore(t, item, nil)
 			attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 			if err != nil {
@@ -106,7 +106,7 @@ func TestDynamoAttemptRejectsUnknownAndMismatchedRows(t *testing.T) {
 }
 
 func TestDynamoAttemptBeginAndCompletionAreDurableAndIdempotent(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, FactoryAPIURL: "http://factory.test"})
 	if err != nil {
@@ -153,7 +153,7 @@ func TestDynamoAttemptBeginAndCompletionAreDurableAndIdempotent(t *testing.T) {
 }
 
 func TestDynamoAttemptInvocationUpdatesUseThePreviousRecordVersion(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	_, store := newAttemptTestStore(t, item, nil)
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	store.now = func() time.Time { return now }
@@ -179,7 +179,7 @@ func TestDynamoAttemptInvocationUpdatesUseThePreviousRecordVersion(t *testing.T)
 }
 
 func TestDynamoAttemptAdmissionReplayReusesTheSameClaim(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	_, store := newAttemptTestStore(t, item, nil)
 	req := AttemptRequest{Item: item, Launch: item, SessionID: "session-replay"}
 	first, err := store.BeginAttempt(context.Background(), req)
@@ -194,7 +194,7 @@ func TestDynamoAttemptAdmissionReplayReusesTheSameClaim(t *testing.T) {
 		t.Fatalf("replayed attempt = %+v, first = %+v", replayed, first)
 	}
 	changed := req
-	changed.Item.Instructions = "different work"
+	changed.Item.Prompt = "different work"
 	changed.Launch = changed.Item
 	if _, err := store.BeginAttempt(context.Background(), changed); err == nil {
 		t.Fatal("a reused session admitted different work")
@@ -202,7 +202,7 @@ func TestDynamoAttemptAdmissionReplayReusesTheSameClaim(t *testing.T) {
 }
 
 func TestDynamoAttemptInvocationRevisionRejectsStaleWriter(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -229,7 +229,7 @@ func TestDynamoAttemptInvocationRevisionRejectsStaleWriter(t *testing.T) {
 }
 
 func TestDynamoAttemptExpiredRecoveryLosesToHeartbeat(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	store.now = func() time.Time { return now }
@@ -260,7 +260,7 @@ func TestDynamoAttemptExpiredRecoveryLosesToHeartbeat(t *testing.T) {
 }
 
 func TestDynamoAttemptCompletionRejectsUnknownStaleAndWrongClaim(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	_, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -277,7 +277,7 @@ func TestDynamoAttemptCompletionRejectsUnknownStaleAndWrongClaim(t *testing.T) {
 }
 
 func TestDynamoAttemptAbortFencesLateCompletion(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	_, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -299,7 +299,7 @@ func TestDynamoAttemptAbortFencesLateCompletion(t *testing.T) {
 }
 
 func TestDynamoAttemptAbortDoesNotAcceptCompletedAttempt(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	_, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -320,7 +320,7 @@ func TestDynamoAttemptAbortDoesNotAcceptCompletedAttempt(t *testing.T) {
 }
 
 func TestDynamoAttemptRemovalFencesCompletion(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -338,7 +338,7 @@ func TestDynamoAttemptRemovalFencesCompletion(t *testing.T) {
 }
 
 func TestDynamoAttemptRecoverPendingOnlyTouchesAsyncIntents(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	for _, tc := range []struct {
 		id    string
@@ -368,10 +368,10 @@ func TestDynamoAttemptRecoverPendingOnlyTouchesAsyncIntents(t *testing.T) {
 }
 
 func TestDynamoAttemptPreservesAuthoredItemAndRejectsMismatchedLaunch(t *testing.T) {
-	item := Item{ID: "a", Instructions: "authored", Dir: "./a", Model: "authored/model"}
+	item := Item{ID: "a", Prompt: "authored", Dir: "./a", Model: "authored/model"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	launch := item
-	launch.Instructions = "effective"
+	launch.Prompt = "effective"
 	launch.Model = "deployed/model"
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: launch})
 	if err != nil {
@@ -394,7 +394,7 @@ func TestDynamoAttemptPreservesAuthoredItemAndRejectsMismatchedLaunch(t *testing
 }
 
 func TestDynamoAttemptDuplicateCompletionIsFencedByReplacement(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	first, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -425,7 +425,7 @@ func TestDynamoAttemptDuplicateCompletionIsFencedByReplacement(t *testing.T) {
 func TestDynamoAttemptDuplicateCompletionIgnoresControlIntents(t *testing.T) {
 	for _, operation := range []string{OutboxOperationPriority, OutboxOperationAbort} {
 		t.Run(operation, func(t *testing.T) {
-			item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+			item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 			tbl, store := newAttemptTestStore(t, item, nil)
 			attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 			if err != nil {
@@ -455,7 +455,7 @@ func TestDynamoAttemptDuplicateCompletionIgnoresControlIntents(t *testing.T) {
 }
 
 func TestDynamoAttemptCustomLogLocationIsReadExactly(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, LogKey: "custom/original.json"})
 	if err != nil {
@@ -496,7 +496,7 @@ func putTestAttemptStagingObject(t *testing.T, store *DynamoAttemptStore, attemp
 }
 
 func TestDynamoAttemptRecoversFinalTranscriptWithoutDuplicateCompletion(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	_, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -535,7 +535,7 @@ func TestDynamoAttemptRecoversFinalTranscriptWithoutDuplicateCompletion(t *testi
 }
 
 func TestDynamoAttemptRecoveryReconcilesExpiredStagedIntent(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -568,7 +568,7 @@ func TestDynamoAttemptRecoveryReconcilesExpiredStagedIntent(t *testing.T) {
 }
 
 func TestDynamoAttemptRecoveryLeavesAmbiguousStagedIntentForRemoteStop(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -600,7 +600,7 @@ func TestDynamoAttemptRecoveryLeavesAmbiguousStagedIntentForRemoteStop(t *testin
 }
 
 func TestDynamoAttemptRecoveryRequiresIdentityAndCommittedSuccess(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	_, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -630,7 +630,7 @@ func TestDynamoAttemptRecoveryRequiresIdentityAndCommittedSuccess(t *testing.T) 
 }
 
 func TestDynamoAttemptExactLogLocationWinsOverOriginalKey(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	_, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -652,7 +652,7 @@ func TestDynamoAttemptExactLogLocationWinsOverOriginalKey(t *testing.T) {
 }
 
 func TestDynamoAttemptRefusesSecondAdmissionWhenStateRowIsMissing(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	first, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -671,7 +671,7 @@ func TestDynamoAttemptRefusesSecondAdmissionWhenStateRowIsMissing(t *testing.T) 
 }
 
 func TestDynamoAttemptTerminalReplaySeesReplacementAttemptRow(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_original"})
 	if err != nil {
@@ -714,17 +714,18 @@ func TestDynamoAttemptTerminalReplaySeesReplacementAttemptRow(t *testing.T) {
 }
 
 func TestDynamoAttemptWorkflowCompletionAllowsNextStep(t *testing.T) {
-	item := Item{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	item := Item{ID: "wf", Workflow: "design-build", Prompt: "brief", Dir: "./wf", Model: "org/m"}
 	workflows := map[string][]WorkflowStep{"design-build": {
-		{Name: "design", Instructions: "design"},
-		{Name: "build", Instructions: "build"},
+		{Name: "design", Prompt: "design"},
+		{Name: "build", Prompt: "build"},
 	}}
-	_, store := newAttemptTestStore(t, item, workflows)
+	tbl, store := newAttemptTestStore(t, item, workflows)
+	seedWorkflowDefinitionSnapshot(t, tbl, "ns", item.ID, item.Workflow, workflows[item.Workflow])
 	first, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Step: "design", StepIndex: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Step != "design" || first.Dispatch.Launch == nil || first.Dispatch.Launch.Instructions != "design\n\nbrief" {
+	if first.Step != "design" || first.Dispatch.Launch == nil || first.Dispatch.Launch.Prompt != "design\n\nbrief" {
 		t.Fatalf("first workflow launch = %+v", first.Dispatch)
 	}
 	if _, err := store.CompleteAttempt(context.Background(), first.AttemptID, first.Credential, AttemptCompletion{
@@ -736,13 +737,13 @@ func TestDynamoAttemptWorkflowCompletionAllowsNextStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.AttemptID == first.AttemptID || second.Step != "build" || second.Dispatch.Launch.Instructions != "build" {
+	if second.AttemptID == first.AttemptID || second.Step != "build" || second.Dispatch.Launch.Prompt != "build" {
 		t.Fatalf("second workflow launch = %+v", second.Dispatch)
 	}
 }
 
 func TestDynamoAttemptWorkspacePromotionIsConditionalAndExact(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	_, store := newAttemptTestStore(t, item, nil)
 	store.WithWorkspaceConfig("workspace-bucket", "workspaces")
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
@@ -779,7 +780,7 @@ func TestDynamoAttemptCompletionRejectsStagedOrForeignTranscript(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+			item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 			_, store := newAttemptTestStore(t, item, nil)
 			attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 			if err != nil {
@@ -820,7 +821,7 @@ func TestDynamoAttemptWorkspacePromotionRejectsUnsafeLocations(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+			item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 			_, store := newAttemptTestStore(t, item, nil)
 			store.WithWorkspaceConfig("workspace-bucket", "workspaces")
 			attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
@@ -855,7 +856,7 @@ func TestDynamoAttemptCompletionReadsDocumentOnlyOwnership(t *testing.T) {
 		{name: "newer document owner", owner: "att_newer", wantErr: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+			item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 			tbl, store := newAttemptTestStore(t, item, nil)
 			attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 			if err != nil {
@@ -944,7 +945,7 @@ func TestDynamoAttemptReplayChecksCurrentOwnershipAndFences(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+			item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 			tbl, store := newAttemptTestStore(t, item, nil)
 			attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_replay_fence"})
 			if err != nil {
@@ -960,7 +961,7 @@ func TestDynamoAttemptReplayChecksCurrentOwnershipAndFences(t *testing.T) {
 }
 
 func TestDynamoAttemptAbortAdoptsCompatibleItemMarker(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_marker_adoption"})
 	if err != nil {
@@ -985,7 +986,7 @@ func TestDynamoAttemptAbortAdoptsCompatibleItemMarker(t *testing.T) {
 }
 
 func TestDynamoAttemptAbortRejectsUntargetedMarker(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_untargeted_marker"})
 	if err != nil {
@@ -1006,7 +1007,7 @@ func TestDynamoAttemptAbortRejectsUntargetedMarker(t *testing.T) {
 }
 
 func TestDynamoAttemptAbortMarkerReplacementIsFenced(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_marker_replacement"})
 	if err != nil {
@@ -1038,7 +1039,7 @@ func TestDynamoAttemptAbortMarkerReplacementIsFenced(t *testing.T) {
 }
 
 func TestDynamoAttemptAbortDoesNotOverwriteConcurrentInvocation(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_abort_race"})
 	if err != nil {
@@ -1062,7 +1063,7 @@ func TestDynamoAttemptAbortDoesNotOverwriteConcurrentInvocation(t *testing.T) {
 }
 
 func TestDynamoAttemptRemoteStopIntentAndConfirmationAreDurableAndIdempotent(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_remote_stop"})
 	if err != nil {

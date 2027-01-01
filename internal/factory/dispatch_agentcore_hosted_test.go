@@ -133,7 +133,7 @@ func TestParseAgentcoreDispatcherAttemptID(t *testing.T) {
 }
 
 func TestHostedAgentcoreDuplicateDeliveryInvokesOnceWithSecretReference(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	f := newHostedDispatcherFixture(t, item, nil)
 	var calls atomic.Int32
 	var payload []byte
@@ -170,7 +170,7 @@ func TestHostedAgentcoreDuplicateDeliveryInvokesOnceWithSecretReference(t *testi
 }
 
 func TestHostedAgentcorePendingDispatchIsNotInvoked(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	row, _, err := f.tbl.get(context.Background(), "ns", dynamoRowOutbox+f.attempt.AttemptID)
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +197,7 @@ func TestHostedAgentcorePendingDispatchIsNotInvoked(t *testing.T) {
 }
 
 func TestHostedAgentcoreInvocationErrorPropagatesAndKeepsFence(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	f := newHostedDispatcherFixture(t, item, nil)
 	var calls atomic.Int32
 	f.launcher.invoke = func(context.Context, agentcoreRuntimeInvocation) (agentcoreRuntimeAcceptance, error) {
@@ -223,7 +223,7 @@ func TestHostedAgentcoreInvocationErrorPropagatesAndKeepsFence(t *testing.T) {
 
 func TestHostedAgentcoreTerminalReplacedAndExpiredAttemptsDoNotInvoke(t *testing.T) {
 	t.Run("terminal", func(t *testing.T) {
-		f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+		f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 		if _, err := f.store.CompleteAttempt(context.Background(), f.attempt.AttemptID, f.attempt.Credential, AttemptCompletion{
 			ClaimID: f.attempt.ClaimID, Status: AttemptStatusFailed, Error: "failed",
 		}); err != nil {
@@ -238,7 +238,7 @@ func TestHostedAgentcoreTerminalReplacedAndExpiredAttemptsDoNotInvoke(t *testing
 		}
 	})
 	t.Run("replaced", func(t *testing.T) {
-		f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+		f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 		stateRow, _, _ := f.tbl.get(context.Background(), "ns", dynamoRowState+"a")
 		var current ItemState
 		if err := json.Unmarshal([]byte(attrStr(stateRow, "doc")), &current); err != nil {
@@ -264,7 +264,7 @@ func TestHostedAgentcoreTerminalReplacedAndExpiredAttemptsDoNotInvoke(t *testing
 		}
 	})
 	t.Run("expired", func(t *testing.T) {
-		f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+		f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 		now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC).Add(AttemptClaimLease + time.Second)
 		f.store.now = func() time.Time { return now }
 		f.dispatch.now = f.store.now
@@ -287,7 +287,7 @@ func TestHostedAgentcoreTerminalReplacedAndExpiredAttemptsDoNotInvoke(t *testing
 }
 
 func TestHostedAgentcoreNamespaceMismatchDoesNotInvoke(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	row, _, _ := f.tbl.get(context.Background(), "ns", dynamoRowOutbox+f.attempt.AttemptID)
 	intent, err := durableIntentFromRow(row)
 	if err != nil {
@@ -311,10 +311,10 @@ func TestHostedAgentcoreNamespaceMismatchDoesNotInvoke(t *testing.T) {
 
 func TestHostedAgentcorePendingAbortStopsExactSessionWithoutRequeue(t *testing.T) {
 	workflows := map[string][]WorkflowStep{"wf": {
-		{Name: "one", Instructions: "first"},
-		{Name: "two", Instructions: "second"},
+		{Name: "one", Prompt: "first"},
+		{Name: "two", Prompt: "second"},
 	}}
-	item := Item{ID: "wf", Workflow: "wf", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	item := Item{ID: "wf", Workflow: "wf", Prompt: "brief", Dir: "./wf", Model: "org/m"}
 	f := newHostedDispatcherFixture(t, item, workflows)
 	if won, err := f.store.TryMarkAttemptInvoking(context.Background(), f.attempt.AttemptID, f.attempt.ClaimID); err != nil || !won {
 		t.Fatalf("invocation claim = %v, %v", won, err)
@@ -365,9 +365,9 @@ func TestHostedAgentcorePendingAbortStopsExactSessionWithoutRequeue(t *testing.T
 
 func TestHostedAgentcoreSuccessfulCompletionChainsOnlyNextStep(t *testing.T) {
 	workflows := map[string][]WorkflowStep{"wf": {
-		{Name: "one", Instructions: "first"},
-		{Name: "two", Instructions: "second"},
-		{Name: "three", Instructions: "third"},
+		{Name: "one", Prompt: "first"},
+		{Name: "two", Prompt: "second"},
+		{Name: "three", Prompt: "third"},
 	}}
 	item := Item{ID: "wf", Workflow: "wf", Dir: "./wf", Model: "org/m"}
 	f := newHostedDispatcherFixture(t, item, workflows)
@@ -433,7 +433,7 @@ func TestHostedAgentcoreSuccessfulCompletionChainsOnlyNextStep(t *testing.T) {
 
 func TestHostedAgentcoreTerminalReplayRequiresCredential(t *testing.T) {
 	for _, credential := range []string{"", "wrong-credential"} {
-		f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+		f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 		state := NewDynamoDurableState(f.tbl, "ns", f.store.objects, DurableStateOptions{
 			Dispatch: DispatchAgentcore, FactoryAPIURL: f.hc.DispatchAgentcoreFactoryAPIURL,
 			AttemptCredentialProvider: hostedDispatcherCredentials{},
@@ -450,7 +450,7 @@ func TestHostedAgentcoreTerminalReplayRequiresCredential(t *testing.T) {
 }
 
 func TestHostedAgentcoreTerminalReplayDoesNotBypassReplacement(t *testing.T) {
-	f := newHostedDispatcherFixture(t, Item{ID: "a", Instructions: "do", Dir: "./a"}, nil)
+	f := newHostedDispatcherFixture(t, Item{ID: "a", Prompt: "do", Dir: "./a"}, nil)
 	state := NewDynamoDurableState(f.tbl, "ns", f.store.objects, DurableStateOptions{
 		Dispatch: DispatchAgentcore, FactoryAPIURL: f.hc.DispatchAgentcoreFactoryAPIURL,
 		AttemptCredentialProvider: hostedDispatcherCredentials{},
@@ -501,7 +501,7 @@ func TestHostedAgentcoreAddEnsureAndRetryAreAtomic(t *testing.T) {
 			state.attempts.WithAttemptCredentialProvider(hostedDispatcherCredentials{})
 			next := 0
 			state.attempts.attemptID = func() (string, error) { next++; return fmt.Sprintf("att_atomic_%d", next), nil }
-			item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+			item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 			var err error
 			if mode == "add" {
 				err = state.Add(context.Background(), item)
@@ -539,7 +539,7 @@ func TestHostedAgentcoreAddEnsureAndRetryAreAtomic(t *testing.T) {
 
 	t.Run("retry", func(t *testing.T) {
 		tbl := newHostedMemTable()
-		item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+		item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 		seedHostedItem(tbl, item, 0)
 		seedHostedState(t, tbl, item.ID, ItemState{State: StateFailed, AttemptID: "att_old", ClaimID: "claim_old"})
 		state := NewDynamoDurableState(tbl, "ns", newMemObjects(), DurableStateOptions{
@@ -569,7 +569,7 @@ func TestHostedAgentcoreEnsureBacklogDefersWithoutRuntimeCredentials(t *testing.
 		ModelRules: ModelRules{Default: "org/default"}, Dispatch: DispatchAgentcore,
 		FactoryAPIURL: "http://factory.test",
 	})
-	if err := state.EnsureBacklog(context.Background(), []Item{{ID: "a", Instructions: "do", Dir: "./a"}}); err != nil {
+	if err := state.EnsureBacklog(context.Background(), []Item{{ID: "a", Prompt: "do", Dir: "./a"}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(tbl.transactions) != 0 {

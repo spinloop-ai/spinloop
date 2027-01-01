@@ -9,7 +9,7 @@ import (
 )
 
 func TestDynamoAttemptPendingAbortMarkerFencesCompletion(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -57,10 +57,10 @@ func TestTransactDurableWritesRejectsOversizedTransactionBeforeWriting(t *testin
 }
 
 func TestDynamoStoreSaveAllowsWorkflowRetryAfterAttempt(t *testing.T) {
-	item := Item{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	item := Item{ID: "wf", Workflow: "design-build", Prompt: "brief", Dir: "./wf", Model: "org/m"}
 	workflows := map[string][]WorkflowStep{"design-build": {
-		{Name: "design", Instructions: "design"},
-		{Name: "build", Instructions: "build"},
+		{Name: "design", Prompt: "design"},
+		{Name: "build", Prompt: "build"},
 	}}
 	tbl, attempts := newAttemptTestStore(t, item, workflows)
 	first, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Step: "design", StepIndex: 0})

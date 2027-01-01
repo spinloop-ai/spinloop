@@ -98,7 +98,7 @@ model: qwen3.6-27b
 # dispatch-agentcore-factory-api-url: https://factory.example
 
 # The custom agent's system prompt and per-invocation limits.
-# instructions: |
+# prompt: |
 #   You are a helpful coding agent.
 # max-iterations: 25
 # max-tokens: 4096
@@ -145,13 +145,13 @@ const workflowsConfigTemplate = `# workflows.yaml — workflow definitions read 
 
 # design-build:
 #   - name: design
-#     instructions: >
+#     prompt: >
 #       Plan the work, writing to PLAN.md in the workspace.
 #   - name: implement
-#     instructions: >
+#     prompt: >
 #       Implement the plan in PLAN.md.
 #   - name: review
-#     instructions: >
+#     prompt: >
 #       Review the changes against PLAN.md
 `
 
@@ -323,7 +323,8 @@ type runtimeDeployFlags struct {
 	region          string
 	target          string
 	model           string
-	instructions    string
+	prompt          string
+	promptSet       bool
 	factoryAPIURL   string
 	maxIterations   int
 	maxTokens       int
@@ -870,9 +871,9 @@ func resolveRuntimeDeploy(f runtimeDeployFlags) (runtime.DeployOptions, runtimeG
 	if err := validateRuntimeHTTPURL(gatewayURL, "the gateway URL"); err != nil {
 		return runtime.DeployOptions{}, runtimeGatewayCredential{}, err
 	}
-	instructions := f.instructions
-	if instructions == "" {
-		instructions = hc.Instructions
+	prompt := f.prompt
+	if prompt == "" && !f.promptSet {
+		prompt = hc.Prompt
 	}
 	factoryAPIURL := f.factoryAPIURL
 	if factoryAPIURL == "" {
@@ -929,7 +930,7 @@ func resolveRuntimeDeploy(f runtimeDeployFlags) (runtime.DeployOptions, runtimeG
 	opts := runtime.DeployOptions{
 		Project: project, Name: name, Model: model, GatewayURL: gatewayURL,
 		FactoryAPIURL: factoryAPIURL, Region: region, Target: resolvedTarget.Name, Account: resolvedTarget.Account,
-		Instructions: instructions, Workspace: workspaceConfig, MaxIterations: maxIterations,
+		Prompt: prompt, Workspace: workspaceConfig, MaxIterations: maxIterations,
 		MaxTokens: maxTokens, TimeoutSeconds: timeoutSeconds,
 	}
 	if err := runtime.ValidateDeployOptions(opts); err != nil {

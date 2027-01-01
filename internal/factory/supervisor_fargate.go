@@ -37,6 +37,15 @@ const (
 	// FargateItemRootEnv overrides the remote item root for local supervisors
 	// and tests. Production uses the container's /item root by default.
 	FargateItemRootEnv = "SPINLOOP_FACTORY_ITEM_ROOT"
+
+	// Foreground shell launches keep the complete launch document in S3. The
+	// ECS override carries only its location, so a multiline run never has to
+	// fit ECS's 8192-character container-override limit. These values are
+	// supervisor lifecycle metadata; the shell command itself receives a
+	// separately constructed allowlist below.
+	fargateLaunchDocumentBucketEnv = "SPINLOOP_FARGATE_LAUNCH_BUCKET"
+	fargateLaunchDocumentPrefixEnv = "SPINLOOP_FARGATE_LAUNCH_PREFIX"
+	fargateLaunchDocumentKeyEnv    = "SPINLOOP_FARGATE_LAUNCH_KEY"
 )
 
 var (
@@ -64,6 +73,9 @@ func RunFargateSupervisorFromEnvironment() error {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 	if raw := os.Getenv(FargateIntentEnvVar); raw != "" {
+		if err := rejectLegacyJSONInstructions([]byte(raw), "durable dispatch intent", true); err != nil {
+			return err
+		}
 		var intent DispatchIntent
 		if err := json.Unmarshal([]byte(raw), &intent); err != nil {
 			return fmt.Errorf("parsing the hosted factory intent: %v", err)
@@ -73,12 +85,19 @@ func RunFargateSupervisorFromEnvironment() error {
 	if attemptID := os.Getenv(FargateAttemptEnvVar); attemptID != "" {
 		return runHostedFargateAttemptFromEnvironmentContext(ctx, attemptID)
 	}
-	raw := os.Getenv("SPINLOOP_FARGATE_LAUNCH")
-	if raw == "" {
-		return fmt.Errorf("the fargate supervisor needs SPINLOOP_FARGATE_LAUNCH, %s or %s", FargateIntentEnvVar, FargateAttemptEnvVar)
+	document, found, err := fargateLaunchDocumentFromEnvironment(ctx)
+	if err != nil {
+		return err
 	}
-	var spec fargateLaunchSpec
-	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
+	if found {
+		return executeFargateSpec(ctx, document)
+	}
+	raw := os.Getenv(fargateLaunchEnv)
+	if raw == "" {
+		return fmt.Errorf("the fargate supervisor needs %s, a durable launch document location, %s or %s", fargateLaunchEnv, FargateIntentEnvVar, FargateAttemptEnvVar)
+	}
+	spec, err := decodeFargateLaunchDocument([]byte(raw))
+	if err != nil {
 		return fmt.Errorf("parsing the fargate launch document: %v", err)
 	}
 	return executeFargateSpec(ctx, spec)
@@ -130,6 +149,17 @@ func verifyFargateSpecAccess(ctx context.Context, spec fargateLaunchSpec) error 
 	return nil
 }
 
+func ensureFargateWorkspaceRoot(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("workspace root %q is not a real directory", dir)
+	}
+	return nil
+}
+
 // executeFargateSpec materialises the scoped config and workspace, runs the
 // harness command, and ships its output to CloudWatch and, where configured,
 // the durable S3 log mirror. CloudWatch receives stdout/stderr continuously;
@@ -148,6 +178,9 @@ func executeFargateSpec(ctx context.Context, spec fargateLaunchSpec) error {
 	defer stopSignals()
 	if err := os.MkdirAll(spec.WorkspaceDir, 0o755); err != nil {
 		return fmt.Errorf("item %q: creating the remote workspace: %v", spec.ItemID, err)
+	}
+	if err := ensureFargateWorkspaceRoot(spec.WorkspaceDir); err != nil {
+		return fmt.Errorf("item %q: remote workspace root is unsafe: %v", spec.ItemID, err)
 	}
 	if spec.ConfigFile != "" {
 		if err := os.MkdirAll(filepath.Dir(spec.ConfigFile), 0o700); err != nil {
@@ -293,8 +326,24 @@ func executeFargateSpec(ctx context.Context, spec fargateLaunchSpec) error {
 			}
 		}
 	}
+	if runErr == nil && store != nil {
+		if err := ensureFargateWorkspaceRoot(spec.WorkspaceDir); err != nil {
+			runErr = fmt.Errorf("mirroring the remote workspace left an unsafe root: %v", err)
+		}
+	}
 	if runCtx.Err() != nil && runErr == nil {
 		runErr = runCtx.Err()
+	}
+	if runErr == nil {
+		// MirrorIn and config creation run as root. Give the dropped child
+		// ownership of only its scoped workspace and config tree before exec.
+		accessPaths := []string{spec.WorkspaceDir}
+		if spec.ConfigFile != "" {
+			accessPaths = append(accessPaths, filepath.Dir(spec.ConfigFile))
+		}
+		if err := prepareFargateChildAccess(accessPaths...); err != nil {
+			runErr = err
+		}
 	}
 	if runErr == nil {
 		stdout := &lockedFargateWriter{mu: &logMu, w: io.MultiWriter(file, os.Stdout)}
@@ -314,10 +363,18 @@ func executeFargateSpec(ctx context.Context, spec fargateLaunchSpec) error {
 		}
 		cmd.WaitDelay = 5 * time.Second
 		cmd.Dir = spec.WorkspaceDir
-		cmd.Env = fargateHarnessEnvironment(os.Environ(), spec.Environment)
+		if spec.Kind == fargateLaunchKindShell {
+			cmd.Env = fargateShellCommandEnvironment(spec.Environment)
+		} else {
+			cmd.Env = fargateHarnessEnvironment(os.Environ(), spec.Environment)
+		}
 		cmd.Env = setFargateEnvironment(cmd.Env, "PWD", spec.WorkspaceDir)
 		cmd.Stdout, cmd.Stderr = stdout, stderr
-		runErr = cmd.Run()
+		if err := configureFargateCommand(cmd); err != nil {
+			runErr = err
+		} else {
+			runErr = cmd.Run()
+		}
 		if runCtx.Err() != nil {
 			// CommandContext can report the signal's exit status rather than
 			// the context error. Keep the cancellation visible so the hosted
@@ -335,12 +392,16 @@ func executeFargateSpec(ctx context.Context, spec fargateLaunchSpec) error {
 	// workspace was committed into a failed attempt after the fact.
 	workspaceCommitted := false
 	if runErr == nil && store != nil {
-		n, err := store.SyncBack(runCtx, scope, spec.WorkspaceDir)
-		if err != nil {
-			runErr = fmt.Errorf("syncing the remote workspace: %v", err)
+		if err := ensureFargateWorkspaceRoot(spec.WorkspaceDir); err != nil {
+			runErr = fmt.Errorf("syncing the remote workspace: unsafe root: %v", err)
 		} else {
-			workspaceCommitted = true
-			notes = append(notes, fmt.Sprintf("workspace: synced %s back to the store", workspace.FormatBytes(n)))
+			n, err := store.SyncBack(runCtx, scope, spec.WorkspaceDir)
+			if err != nil {
+				runErr = fmt.Errorf("syncing the remote workspace: %v", err)
+			} else {
+				workspaceCommitted = true
+				notes = append(notes, fmt.Sprintf("workspace: synced %s back to the store", workspace.FormatBytes(n)))
+			}
 		}
 	}
 	if periodicStarted {
@@ -450,12 +511,38 @@ func fargateHarnessEnvironment(base, overrides []string) []string {
 	return filtered
 }
 
+// fargateShellCommandEnvironment is deliberately narrower than the harness
+// environment. A shell step gets its fixed workflow metadata and the two
+// lifecycle scripts, plus the small POSIX baseline used by the other shell
+// backends. In particular, spec.Environment is not a general-purpose container
+// environment: filtering it here prevents a malformed or future launch document
+// from leaking factory, provider, gateway or AWS values into the command.
+func fargateShellCommandEnvironment(overrides []string) []string {
+	filtered := make([]string, 0, len(overrides))
+	for _, entry := range overrides {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "SPINLOOP_WORKFLOW", "SPINLOOP_STEP", "SPINLOOP_ITEM_ID",
+			"SPINLOOP_WORKSPACE", "SPINLOOP_STEP_INDEX", "SPINLOOP_STEP_COUNT",
+			"SPINLOOP_DISPATCH", "STARTUP", "SHUTDOWN":
+			filtered = append(filtered, entry)
+		}
+	}
+	return shellEnvironmentWithOverrides(filtered)
+}
+
 func hostedRemovalFenceExists(ctx context.Context, tbl dynamoTable, ns, itemID string) (bool, error) {
 	_, found, err := tbl.get(ctx, ns, dynamoRowRemoval+itemID)
 	return found, err
 }
 
 func validateFargateIntentIdentity(hc FactoryConfig, intent DispatchIntent) error {
+	if err := validateDispatchIntentInputMetadata(intent); err != nil {
+		return err
+	}
 	if intent.ItemID == "" || intent.AttemptID == "" {
 		return &errInvalid{msg: "the fargate intent has no complete item/attempt identity"}
 	}
@@ -499,13 +586,19 @@ func sameTagSet(got, want []string) bool {
 }
 
 func sameDispatchLaunch(got, want DispatchItem) bool {
-	if got.ID != want.ID || got.Instructions != want.Instructions || got.Workflow != want.Workflow || got.Dir != want.Dir || got.Priority != want.Priority {
+	if got.ID != want.ID || got.Prompt != want.Prompt || got.Run != want.Run ||
+		got.Step != want.Step || got.StepIndex != want.StepIndex || got.StepCount != want.StepCount ||
+		got.StepKind != want.StepKind || got.InputFingerprint != want.InputFingerprint ||
+		got.Workflow != want.Workflow || got.Dir != want.Dir || got.Priority != want.Priority {
 		return false
 	}
-	// A model may be inherited from factory.yaml at render time when the
-	// carried launch leaves it empty. A carried model which differs from the
-	// staged launch is stale, including a model where the staged item has none.
-	if got.Model != want.Model && got.Model != "" {
+	// Authored and effective launches carry their model in separate fields.
+	// Compare the exact value, including empty, so clearing a model cannot
+	// turn into an inherited default during recovery.
+	if got.Model != want.Model {
+		return false
+	}
+	if !sameOptionalWorkflowDefinitionSnapshot(got.DefinitionSnapshot, want.DefinitionSnapshot) {
 		return false
 	}
 	return sameTagSet(got.Tags, want.Tags)
@@ -518,11 +611,106 @@ func sameDispatchLaunchExact(got, want DispatchItem) bool {
 	return got.Model == want.Model && sameDispatchLaunch(got, want)
 }
 
+// hasRecordedWorkflowProgress distinguishes a fresh pending intent from one
+// that already has step history. Retry and requeue can leave an all-pending
+// step list in a backlog record; that is still recorded progress and must keep
+// its definition/snapshot fencing.
+func hasRecordedWorkflowProgress(state *ItemState) bool {
+	if state == nil {
+		return false
+	}
+	if len(state.Steps) > 0 || state.State != "" && state.State != StateBacklog {
+		return true
+	}
+	return false
+}
+
+// validateFreshHostedWorkflowLaunch fences fields which must remain the
+// authored item's fields even when a fresh intent deliberately uses its
+// durable resolved input without re-reading workflows.yaml. AgentCore's
+// asynchronous launch can carry a model override under its own contract.
+func validateFreshHostedWorkflowLaunch(intent DispatchIntent, launch DispatchItem, defaultWorkflow string) error {
+	if intent.Async {
+		return nil
+	}
+	expectedWorkflow := intent.Item.Workflow
+	if expectedWorkflow == "" {
+		expectedWorkflow = defaultWorkflow
+	}
+	if launch.ID != intent.ItemID || launch.Workflow != expectedWorkflow {
+		return &errConflict{msg: fmt.Sprintf("item %q attempt %s carries a mismatched durable workflow launch", intent.ItemID, intent.AttemptID)}
+	}
+	if launch.Dir != intent.Item.Dir || launch.Priority != intent.Item.Priority {
+		return &errConflict{msg: fmt.Sprintf("item %q attempt %s carries a stale authored launch field", intent.ItemID, intent.AttemptID)}
+	}
+	if launch.Model != intent.Item.Model {
+		return &errConflict{msg: fmt.Sprintf("item %q attempt %s carries a stale launch model", intent.ItemID, intent.AttemptID)}
+	}
+	return nil
+}
+
+// hostedWorkflowLaunch resolves a hosted intent without discarding its durable
+// launch. Fresh intents execute the input already stored in the intent, even
+// if workflows.yaml has since changed or become unavailable. Recorded progress
+// still goes through the definition/snapshot checks before any new action.
+func hostedWorkflowLaunch(ds *DynamoDurableState, intent DispatchIntent, state *ItemState, hasState bool) (DispatchItem, string, int, []StepState, error) {
+	if intent.Launch != nil && !hasRecordedWorkflowProgress(state) {
+		launch := *intent.Launch
+		if err := validateResolvedDispatchItemInputMetadata(launch); err != nil {
+			return DispatchItem{}, "", -1, nil, err
+		}
+		if launch.ID == "" {
+			launch.ID = intent.ItemID
+		}
+		if err := validateFreshHostedWorkflowLaunch(intent, launch, ds.defaultWorkflow); err != nil {
+			return DispatchItem{}, "", -1, nil, err
+		}
+		if intent.Step != "" && launch.Step != intent.Step {
+			return DispatchItem{}, "", -1, nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s has a stale durable step", intent.ItemID, intent.AttemptID)}
+		}
+		if intent.StepIndex != nil && launch.StepIndex != *intent.StepIndex+1 {
+			return DispatchItem{}, "", -1, nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s has a stale durable step index", intent.ItemID, intent.AttemptID)}
+		}
+		var steps []StepState
+		if hasState && state != nil && len(state.Steps) > 0 {
+			steps = append([]StepState(nil), state.Steps...)
+		} else if launch.DefinitionSnapshot != nil {
+			steps = make([]StepState, len(launch.DefinitionSnapshot.Steps))
+			for i, step := range launch.DefinitionSnapshot.Steps {
+				steps[i] = StepState{Name: step.Name, State: StepPending}
+			}
+		} else {
+			workflow := intent.Item.Workflow
+			if workflow == "" {
+				workflow = ds.defaultWorkflow
+			}
+			if defs, ok := ds.workflows[workflow]; ok {
+				steps = initSteps(defs)
+			}
+		}
+		return launch, launch.Step, launch.StepIndex - 1, steps, nil
+	}
+	item := intent.Item.item()
+	if item.Workflow == "" {
+		item.Workflow = ds.defaultWorkflow
+		if item.Workflow == "" && intent.Async && intent.Launch != nil {
+			// Async attempts carry their canonical resolved workflow on Launch;
+			// the authored item deliberately remains workflow-less.
+			item.Workflow = intent.Launch.Workflow
+		}
+	}
+	return ds.durableWorkflowLaunch(item, state)
+}
+
 // fargateSpecForIntent resolves a hosted intent into the same launch plan and
 // scoped container config the Docker launcher uses. The item's original host
 // directory is deliberately replaced by /item: a Fargate task cannot use the
 // factory host's path.
-func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep, intent DispatchIntent) (fargateLaunchSpec, error) {
+func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep, intent DispatchIntent, tables ...dynamoTable) (fargateLaunchSpec, error) {
+	var tbl dynamoTable
+	if len(tables) > 0 {
+		tbl = tables[0]
+	}
 	if err := validateFactoryConfigDestinations(hc); err != nil {
 		return fargateLaunchSpec{}, err
 	}
@@ -537,9 +725,12 @@ func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep,
 	if item.Workflow != "" {
 		// Resolve every workflow intent from the staged definitions, including
 		// intents that already carry Launch. A stale or hand-edited launch must
-		// not bypass the next-step and step-input checks.
-		ds := NewDynamoDurableState(nil, intent.Namespace, nil, DurableStateOptions{Workflows: workflows, DefaultWorkflow: hc.DefaultWorkflow()})
-		launchItem, stepName, index, _, err := ds.durableWorkflowLaunch(item, intent.State)
+		// not bypass the next-step and step-input checks. Fresh hosted intents
+		// retain their durable resolved launch; recorded progress is fenced
+		// against the staged definition and snapshot.
+		ds := NewDynamoDurableState(tbl, intent.Namespace, nil, DurableStateOptions{Workflows: workflows, DefaultWorkflow: hc.DefaultWorkflow()})
+		recorded := hasRecordedWorkflowProgress(intent.State)
+		launchItem, stepName, index, _, err := hostedWorkflowLaunch(ds, intent, intent.State, intent.State != nil)
 		if err != nil {
 			return fargateLaunchSpec{}, err
 		}
@@ -558,13 +749,19 @@ func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep,
 			// override before checking the rest of the launch identity.
 			launchItem.Model = intent.Launch.Model
 		}
-		if intent.Launch != nil && !sameDispatchLaunch(*intent.Launch, launchItem) {
+		if intent.Launch != nil && recorded && !sameDispatchLaunch(*intent.Launch, launchItem) {
 			return fargateLaunchSpec{}, &errConflict{msg: fmt.Sprintf("item %q attempt %s carries a stale workflow launch for step %q", intent.ItemID, intent.AttemptID, stepName)}
 		}
 		item = launchItem.item()
 		workflowStep = stepName
 	} else if intent.Launch != nil {
 		return fargateLaunchSpec{}, &errInvalid{msg: fmt.Sprintf("item %q is not a workflow item but its intent carries a workflow launch", intent.ItemID)}
+	}
+	if item.Model == "" {
+		return fargateLaunchSpec{}, &errConflict{msg: fmt.Sprintf("item %q attempt %s has no effective model; back up the state and rewrite the durable launch rather than inheriting a new default", intent.ItemID, intent.AttemptID)}
+	}
+	if item.Run != "" {
+		return fargateShellSpecForIntent(hc, item, intent, workflowStep)
 	}
 	if _, err := (ModelRules{Default: hc.Model}).resolve(&item); err != nil {
 		return fargateLaunchSpec{}, err
@@ -650,9 +847,9 @@ func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep,
 		latestLogKey = item.ID + "/" + workflowStep + ".log"
 	}
 	spec := fargateLaunchSpec{
-		Version: 1, ItemID: item.ID, AttemptID: intent.AttemptID,
+		Version: 1, Kind: fargateLaunchKindAgent, ItemID: item.ID, AttemptID: intent.AttemptID,
 		SessionID: plan.sessionID, Harness: h.Name(), Model: item.Model,
-		Instructions: item.Instructions, Gateway: gateway, BaseURL: plan.sel.BaseURL,
+		Prompt: item.Prompt, Gateway: gateway, BaseURL: plan.sel.BaseURL,
 		ItemDir: plan.dir, WorkspaceDir: workspaceRoot,
 		ConfigDir: configRoot, ConfigFile: filepath.Join(configRoot, redirect.file),
 		Config: string(rendered), LogKey: logKey, LatestLogKey: latestLogKey, LogBucket: logBucket, LogPrefix: logPrefix,
@@ -682,6 +879,18 @@ func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep,
 	return spec, nil
 }
 
+// fargateIntentFromRow validates the complete durable document before the
+// ordinary decoder can ignore a legacy field. Keeping this at the Fargate row
+// boundary also covers abort control and target rows, not just dispatch rows.
+func fargateIntentFromRow(row map[string]types.AttributeValue) (DispatchIntent, error) {
+	if doc := attrStr(row, "doc"); doc != "" {
+		if err := rejectLegacyJSONInstructions([]byte(doc), "durable dispatch intent", true); err != nil {
+			return DispatchIntent{}, err
+		}
+	}
+	return durableIntentFromRow(row)
+}
+
 // runHostedFargateAttemptFromEnvironment resolves the small pipe override to
 // the durable outbox row. The row, not the event payload, is the source of
 // truth for the attempt and its current dispatch state.
@@ -705,7 +914,7 @@ func runHostedFargateAttemptFromEnvironmentContext(ctx context.Context, attemptI
 	if !found {
 		return fmt.Errorf("the outbox intent %s is not present", attemptID)
 	}
-	intent, err := durableIntentFromRow(row)
+	intent, err := fargateIntentFromRow(row)
 	if err != nil {
 		return err
 	}
@@ -744,7 +953,7 @@ func runHostedFargateIntent(ctx context.Context, intent DispatchIntent) error {
 	if !found {
 		return fmt.Errorf("the outbox intent %s is not present", intent.AttemptID)
 	}
-	stored, err := durableIntentFromRow(row)
+	stored, err := fargateIntentFromRow(row)
 	if err != nil {
 		return err
 	}
@@ -797,7 +1006,7 @@ func runHostedFargateIntent(ctx context.Context, intent DispatchIntent) error {
 	if err := validateFargateIntentIdentity(hc, intent); err != nil {
 		return err
 	}
-	spec, err := fargateSpecForIntent(hc, workflows, intent)
+	spec, err := fargateSpecForIntent(hc, workflows, intent, tbl)
 	if err != nil {
 		if hostedFargateStaleError(err) {
 			if failErr := failHostedFargateIntent(ctx, tx, tbl, hc.State.Namespace, intent, err); failErr != nil {
@@ -1052,15 +1261,19 @@ type hostedFargateRun struct {
 // A workflow with no pending step returns (nil, nil); a plain item always
 // returns one intent. The caller commits that intent with the state transition
 // that makes it eligible, so a failed transition cannot strand a dispatch.
-func hostedNextDispatch(ns string, item Item, state *ItemState, workflows map[string][]WorkflowStep) (*DispatchIntent, error) {
-	return hostedNextDispatchForWorkflow(ns, item, state, workflows, item.Workflow)
+func hostedNextDispatch(ns string, item Item, state *ItemState, workflows map[string][]WorkflowStep, tables ...dynamoTable) (*DispatchIntent, error) {
+	return hostedNextDispatchForWorkflow(ns, item, state, workflows, item.Workflow, tables...)
 }
 
 // hostedNextDispatchForWorkflow builds the next intent from an authored item
 // and its effective workflow. The authored workflow remains in Item; the
 // effective one is carried by the step Launch.
-func hostedNextDispatchForWorkflow(ns string, item Item, state *ItemState, workflows map[string][]WorkflowStep, defaultWorkflow string) (*DispatchIntent, error) {
-	ds := NewDynamoDurableState(nil, ns, nil, DurableStateOptions{Workflows: workflows, DefaultWorkflow: defaultWorkflow})
+func hostedNextDispatchForWorkflow(ns string, item Item, state *ItemState, workflows map[string][]WorkflowStep, defaultWorkflow string, tables ...dynamoTable) (*DispatchIntent, error) {
+	var tbl dynamoTable
+	if len(tables) > 0 {
+		tbl = tables[0]
+	}
+	ds := NewDynamoDurableState(tbl, ns, nil, DurableStateOptions{Workflows: workflows, DefaultWorkflow: defaultWorkflow})
 	ds.now = hostedFargateClock
 	ds.attemptID = hostedFargateAttemptID
 	effective := withWorkflowDefault(item, defaultWorkflow)
@@ -1082,7 +1295,7 @@ func hostedNextDispatchForWorkflow(ns string, item Item, state *ItemState, workf
 	if err != nil {
 		return nil, err
 	}
-	intent.Item.Workflow = item.Workflow
+	setIntentAuthoredWorkflow(&intent, item.Workflow)
 	intent.Step, intent.StepIndex = step, stepIndex
 	return &intent, nil
 }
@@ -1098,8 +1311,11 @@ func validateHostedItemIntent(ctx context.Context, tbl dynamoTable, ns string, i
 		// item row exists, it is an additional stale-intent fence.
 		return nil
 	}
+	if err := rejectLegacyItemRow(row); err != nil {
+		return err
+	}
 	current := Item{
-		ID: attrStr(row, "id"), Instructions: attrStr(row, "instructions"),
+		ID: attrStr(row, "id"), Prompt: attrStr(row, "prompt"),
 		Workflow: attrStr(row, "workflow"), Dir: attrStr(row, "dir"),
 		Model: attrStr(row, "model"), Tags: attrList(row, "tags"),
 	}
@@ -1110,11 +1326,18 @@ func validateHostedItemIntent(ctx context.Context, tbl dynamoTable, ns string, i
 	if expected.ID == "" {
 		expected.ID = intent.ItemID
 	}
-	if current.ID != expected.ID || current.Instructions != expected.Instructions || current.Workflow != expected.Workflow || current.Dir != expected.Dir {
+	if current.ID != expected.ID || current.Prompt != expected.Prompt || current.Workflow != expected.Workflow || current.Dir != expected.Dir {
 		return &errConflict{msg: fmt.Sprintf("item %q's authored definition changed after attempt %s was written", intent.ItemID, intent.AttemptID)}
 	}
-	if current.Model != "" && expected.Model != "" && current.Model != expected.Model {
-		return &errConflict{msg: fmt.Sprintf("item %q's model changed after attempt %s was written", intent.ItemID, intent.AttemptID)}
+	if intent.AuthoredModel != nil {
+		if current.Model != *intent.AuthoredModel {
+			return &errConflict{msg: fmt.Sprintf("item %q's authored model changed after attempt %s was written", intent.ItemID, intent.AttemptID)}
+		}
+	} else if current.Model != expected.Model {
+		// Legacy intents did not distinguish an authored model from the
+		// effective default. An empty/non-empty disagreement is ambiguous,
+		// so refuse it rather than silently choosing a new default.
+		return &errConflict{msg: fmt.Sprintf("item %q has a legacy intent without an authored model; back up the state and rewrite the intent before retrying attempt %s", intent.ItemID, intent.AttemptID)}
 	}
 	if !sameTagSet(current.Tags, expected.Tags) {
 		return &errConflict{msg: fmt.Sprintf("item %q's tags changed after attempt %s was written", intent.ItemID, intent.AttemptID)}
@@ -1212,17 +1435,20 @@ func beginHostedFargateRunWithDefault(ctx context.Context, tx dynamoTransactor, 
 		}
 	}
 	if workflowItem.Workflow != "" {
-		defs, ok := workflows[workflowItem.Workflow]
-		if !ok {
+		if _, ok := workflows[workflowItem.Workflow]; !ok && !isQualifiedWorkflow(workflowItem.Workflow) {
 			return nil, &errInvalid{msg: fmt.Sprintf("item %q names the workflow %q, which is not staged", intent.ItemID, workflowItem.Workflow)}
 		}
-		if len(st.Steps) == 0 && st.State != StateRunning {
-			st.Steps = initSteps(defs)
-		}
-		ds := NewDynamoDurableState(nil, ns, nil, DurableStateOptions{Workflows: workflows})
-		launchItem, stepName, index, _, err := ds.durableWorkflowLaunch(workflowItem, statePointer(st, hasState))
+		ds := NewDynamoDurableState(tbl, ns, nil, DurableStateOptions{Workflows: workflows, DefaultWorkflow: defaultWorkflow})
+		recorded := hasRecordedWorkflowProgress(&st)
+		launchItem, stepName, index, steps, err := hostedWorkflowLaunch(ds, intent, &st, hasState)
 		if err != nil {
 			return nil, err
+		}
+		if len(st.Steps) == 0 {
+			if len(steps) == 0 {
+				return nil, &errConflict{msg: fmt.Sprintf("item %q has no workflow step progress or durable definition snapshot", intent.ItemID)}
+			}
+			st.Steps = append([]StepState(nil), steps...)
 		}
 		if launchItem.ID == "" || index < 0 || index >= len(st.Steps) {
 			return nil, &errConflict{msg: fmt.Sprintf("item %q has no pending workflow step for attempt %s", intent.ItemID, intent.AttemptID)}
@@ -1239,7 +1465,7 @@ func beginHostedFargateRunWithDefault(ctx context.Context, tx dynamoTransactor, 
 			// against the canonical workflow step below.
 			launchItem.Model = intent.Launch.Model
 		}
-		if intent.Launch != nil && !sameDispatchLaunch(*intent.Launch, launchItem) {
+		if intent.Launch != nil && recorded && !sameDispatchLaunch(*intent.Launch, launchItem) {
 			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s carries a stale workflow launch", intent.ItemID, intent.AttemptID)}
 		}
 		legacyLogKey := intent.ItemID + "/" + stepName + ".log"
@@ -1250,14 +1476,20 @@ func beginHostedFargateRunWithDefault(ctx context.Context, tx dynamoTransactor, 
 		if spec.LatestLogKey != "" && spec.LatestLogKey != legacyLogKey {
 			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s has a stale latest-step log identity for step %q", intent.ItemID, intent.AttemptID, stepName)}
 		}
-		if spec.Model != "" && launchItem.Model != "" && spec.Model != launchItem.Model {
+		// An empty spec model belongs to async attempt metadata, which has no
+		// rendered Fargate command. A supplied model must exactly match the
+		// durable effective model, including an empty durable value.
+		if spec.Model != "" && spec.Model != launchItem.Model {
 			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s has a stale model for step %q", intent.ItemID, intent.AttemptID, stepName)}
 		}
 		// The rendered command is checked as well as the optional Launch
 		// pointer. Otherwise an old intent with no Launch can still render an
-		// old step's instructions from its snapshot.
-		if spec.Instructions != "" && spec.Instructions != launchItem.Instructions {
-			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s has stale instructions for workflow step %q", intent.ItemID, intent.AttemptID, stepName)}
+		// old step's prompt from its snapshot.
+		if spec.Prompt != "" && spec.Prompt != launchItem.Prompt {
+			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s has stale prompt for workflow step %q", intent.ItemID, intent.AttemptID, stepName)}
+		}
+		if spec.Run != launchItem.Run {
+			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s has stale run command for workflow step %q", intent.ItemID, intent.AttemptID, stepName)}
 		}
 		run.stepIndex = index
 		st.Steps[index].State = StepRunning
@@ -1274,13 +1506,16 @@ func beginHostedFargateRunWithDefault(ctx context.Context, tx dynamoTransactor, 
 		if len(st.Steps) > 0 {
 			return nil, &errConflict{msg: fmt.Sprintf("item %q has workflow progress but its intent is not for a workflow", intent.ItemID)}
 		}
-		if spec.Instructions != "" && spec.Instructions != intent.Item.Instructions {
-			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s has stale instructions", intent.ItemID, intent.AttemptID)}
+		if spec.Prompt != "" && spec.Prompt != intent.Item.Prompt {
+			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s has stale prompt", intent.ItemID, intent.AttemptID)}
+		}
+		if spec.Run != intent.Item.Run {
+			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s has stale run command", intent.ItemID, intent.AttemptID)}
 		}
 		if spec.LogKey != "" && spec.LogKey != intent.ItemID+".log" {
 			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s has a stale log identity", intent.ItemID, intent.AttemptID)}
 		}
-		if spec.Model != "" && intent.Item.Model != "" && spec.Model != intent.Item.Model {
+		if spec.Model != "" && spec.Model != intent.Item.Model {
 			return nil, &errConflict{msg: fmt.Sprintf("item %q attempt %s has a stale model", intent.ItemID, intent.AttemptID)}
 		}
 	}
@@ -1475,11 +1710,16 @@ func finishHostedFargateRun(ctx context.Context, tx dynamoTransactor, run *hoste
 		// intent that has no attempt record or invocation credential; WorkList
 		// admits that step through BeginAttempt on its next pass. Hosted
 		// Fargate retains its original supervisor-driven chain.
-		next, err := hostedNextDispatchForWorkflow(run.intent.Namespace, run.intent.Item.item(), statePointer(st, true), run.workflows, run.workflow)
+		var tbl dynamoTable
+		if table, ok := tx.(dynamoTable); ok {
+			tbl = table
+		}
+		next, err := hostedNextDispatchForWorkflow(run.intent.Namespace, run.intent.Item.item(), statePointer(st, true), run.workflows, run.workflow, tbl)
 		if err != nil {
 			return err
 		}
 		if next != nil {
+			inheritAuthoredModel(next, run.intent)
 			if run.attemptRecord != nil {
 				next.Async = true
 			}
@@ -1575,7 +1815,7 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 	if !found {
 		return fmt.Errorf("the abort outbox intent %s is not present", intent.AttemptID)
 	}
-	stored, err := durableIntentFromRow(controlRow)
+	stored, err := fargateIntentFromRow(controlRow)
 	if err != nil {
 		return err
 	}
@@ -1631,7 +1871,7 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 	if !found {
 		return fmt.Errorf("the abort target dispatch %s is not present", intent.TargetAttemptID)
 	}
-	target, err := durableIntentFromRow(targetRow)
+	target, err := fargateIntentFromRow(targetRow)
 	if err != nil {
 		return err
 	}
@@ -1755,7 +1995,7 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 	// replacement; it is fenced below without computing or writing one.
 	var next *DispatchIntent
 	if !missingWorkflowState {
-		next, err = hostedNextDispatchForWorkflow(hc.State.Namespace, intent.Item.item(), currentState, workflows, workflow)
+		next, err = hostedNextDispatchForWorkflow(hc.State.Namespace, intent.Item.item(), currentState, workflows, workflow, tbl)
 		if err != nil {
 			if hostedFargateStaleError(err) {
 				return validationError(err)
@@ -1764,6 +2004,9 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 		}
 		if next != nil && (next.AttemptID == "" || next.AttemptID == intent.AttemptID || next.AttemptID == target.AttemptID) {
 			return validationError(fmt.Errorf("the abort requeue did not receive a fresh attempt identity"))
+		}
+		if next != nil {
+			inheritAuthoredModel(next, intent)
 		}
 	}
 

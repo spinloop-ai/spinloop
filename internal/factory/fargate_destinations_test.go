@@ -57,7 +57,7 @@ func TestFactoryS3PrefixCleanupAllowsOnlyIntentionalTrailingSlash(t *testing.T) 
 }
 
 func TestDynamoAttemptRejectsUnsafeLogLocationBeforeWritingState(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	_, err := store.BeginAttempt(context.Background(), AttemptRequest{
 		Item: item, Launch: item, LogLocation: "s3://logs/logs/../outside.log",

@@ -69,7 +69,7 @@ func TestHandlerAttemptCompletionAuthenticationAndIdempotency(t *testing.T) {
 	store := NewMemoryAttemptStore()
 	wl.WithAttemptStore(store)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{
-		Item: Item{ID: "a", Instructions: "do", Dir: "./a"}, Launch: Item{ID: "a", Instructions: "do", Dir: "./a"},
+		Item: Item{ID: "a", Prompt: "do", Dir: "./a"}, Launch: Item{ID: "a", Prompt: "do", Dir: "./a"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestHandlerAttemptHeartbeatExtendsLeaseWithAttemptCredential(t *testing.T) 
 	store := NewMemoryAttemptStore()
 	wl.WithAttemptStore(store)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{
-		Item: Item{ID: "a", Instructions: "do", Dir: "./a"}, Launch: Item{ID: "a", Instructions: "do", Dir: "./a"},
+		Item: Item{ID: "a", Prompt: "do", Dir: "./a"}, Launch: Item{ID: "a", Prompt: "do", Dir: "./a"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -193,7 +193,7 @@ func TestHandlerAttemptStartIsSingleWinnerAndTerminalNoStart(t *testing.T) {
 	wl, _, _ := testWorkList(t, itemsFile(itemSpec{id: "a", instr: "do", dir: "./a"}), nil)
 	store := NewMemoryAttemptStore()
 	wl.WithAttemptStore(store)
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_start"})
 	if err != nil {
 		t.Fatal(err)
@@ -235,7 +235,7 @@ func TestHandlerAttemptStartRequiresIdempotencyKey(t *testing.T) {
 	wl, _, _ := testWorkList(t, itemsFile(itemSpec{id: "a", instr: "do", dir: "./a"}), nil)
 	store := NewMemoryAttemptStore()
 	wl.WithAttemptStore(store)
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_start_key_required"})
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +272,7 @@ func TestHandlerAttemptStartIdempotencyRecoversLostResponse(t *testing.T) {
 	wl, _, _ := testWorkList(t, itemsFile(itemSpec{id: "a", instr: "do", dir: "./a"}), nil)
 	store := NewMemoryAttemptStore()
 	wl.WithAttemptStore(store)
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_start_retry"})
 	if err != nil {
 		t.Fatal(err)
@@ -303,7 +303,7 @@ func TestHandlerAttemptStartIdempotencyRecoversLostResponse(t *testing.T) {
 
 func TestHostedHandlerAttemptStartIdempotencyRecoversLostResponse(t *testing.T) {
 	attempts := NewMemoryAttemptStore()
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_hosted_start_retry"})
 	if err != nil {
 		t.Fatal(err)
@@ -329,7 +329,7 @@ func TestHostedHandlerAttemptStartIdempotencyRecoversLostResponse(t *testing.T) 
 
 func TestHostedHandlerAttemptStartUsesDurableClaim(t *testing.T) {
 	attempts := NewMemoryAttemptStore()
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_start"})
 	if err != nil {
 		t.Fatal(err)
@@ -354,7 +354,7 @@ func TestHostedHandlerAttemptStartUsesDurableClaim(t *testing.T) {
 func TestHostedHandlerAttemptCompletionUsesAttemptCredential(t *testing.T) {
 	attempts := NewMemoryAttemptStore()
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
-		Item: Item{ID: "a", Instructions: "do", Dir: "./a"}, Launch: Item{ID: "a", Instructions: "do", Dir: "./a"},
+		Item: Item{ID: "a", Prompt: "do", Dir: "./a"}, Launch: Item{ID: "a", Prompt: "do", Dir: "./a"},
 	})
 	if err != nil {
 		t.Fatal(err)

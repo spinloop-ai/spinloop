@@ -34,7 +34,7 @@ type logObjectStore interface {
 // able to read, write and delete under the prefix, and the bucket must
 // stand. A bucket it cannot work is a refusal naming the fix — the
 // factory creates nothing. A test seam.
-var newLogObjects = func(ctx context.Context, bucket, prefix string) (logObjectStore, error) {
+func openLogObjects(ctx context.Context, bucket, prefix string, verify bool) (logObjectStore, error) {
 	ctx, cancel := factoryAWSOperationContext(ctx)
 	defer cancel()
 	if err := validateFactoryS3Bucket(bucket); err != nil {
@@ -62,10 +62,23 @@ var newLogObjects = func(ctx context.Context, bucket, prefix string) (logObjectS
 			o.UsePathStyle = true
 		}
 	})}
-	if err := m.verify(ctx); err != nil {
-		return nil, err
+	if verify {
+		if err := m.verify(ctx); err != nil {
+			return nil, err
+		}
 	}
 	return m, nil
+}
+
+var newLogObjects = func(ctx context.Context, bucket, prefix string) (logObjectStore, error) {
+	return openLogObjects(ctx, bucket, prefix, true)
+}
+
+// newLogObjectsReadOnly opens an object store for a supervisor that only
+// needs to fetch a durable launch document. It deliberately does not perform
+// the log mirror's write/delete probe.
+var newLogObjectsReadOnly = func(ctx context.Context, bucket, prefix string) (logObjectStore, error) {
+	return openLogObjects(ctx, bucket, prefix, false)
 }
 
 // VerifyHostedLogBucket checks an existing hosted log bucket with the

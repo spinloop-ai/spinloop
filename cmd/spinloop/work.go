@@ -180,18 +180,18 @@ func workAPIError(base string, status int, data []byte) error {
 // workAddBody is one item as the work list API takes it: the fields the items
 // file takes, the API's JSON form.
 type workAddBody struct {
-	ID           string   `json:"id"`
-	Instructions string   `json:"instructions"`
-	Dir          string   `json:"dir"`
-	Model        string   `json:"model"`
-	Tags         []string `json:"tags"`
-	Priority     int      `json:"priority"`
+	ID       string   `json:"id"`
+	Prompt   string   `json:"prompt"`
+	Dir      string   `json:"dir"`
+	Model    string   `json:"model"`
+	Tags     []string `json:"tags"`
+	Priority int      `json:"priority"`
 }
 
 // workAddCmd builds `work add`.
 func workAddCmd() *cobra.Command {
 	var base, apiToken, apiTokenFile string
-	var id, instructions, dir, model string
+	var id, prompt, dir, model string
 	var tags []string
 	var priority int
 	c := &cobra.Command{
@@ -199,7 +199,7 @@ func workAddCmd() *cobra.Command {
 		Short: "add an item to the factory's work list",
 		Long: `adds an item to the factory's work list: the item's fields
 come from the flags, sent to the work list API the factory serves, and
-the API applies the items file's validation on them — the instructions, the
+the API applies the items file's validation on them — the prompt, the
 working directory and the model present, the tags well-formed key=value
 pairs, no key named twice — and its own refusals.
 
@@ -217,7 +217,7 @@ reads the way the API states it.`,
 				return err
 			}
 			body := workAddBody{
-				ID: id, Instructions: instructions, Dir: dir, Model: model,
+				ID: id, Prompt: prompt, Dir: dir, Model: model,
 				Tags: tags, Priority: priority,
 			}
 			if _, err := workRequest(b, token, http.MethodPost, "/v1/items", body); err != nil {
@@ -230,7 +230,7 @@ reads the way the API states it.`,
 	fs := c.Flags()
 	workAPIFlags(fs, &base, &apiToken, &apiTokenFile)
 	fs.StringVar(&id, "id", "", "the item's id")
-	fs.StringVar(&instructions, "instructions", "", "the instructions the item's agent is given")
+	fs.StringVar(&prompt, "prompt", "", "the prompt the item's agent is given")
 	fs.StringVar(&dir, "dir", "", "the directory the agent works in")
 	fs.StringVar(&model, "model", "", "the model the item's agent runs against, as the gateway serves it")
 	fs.StringArrayVar(&tags, "tag", nil, "a tag the item carries, key=value; repeatable")
@@ -508,7 +508,7 @@ serves: the item's new rank, higher first, sent to the API's priority
 path, and the API re-writes the items file with it, carrying the run's view
 of every other item unchanged.
 
-Only the priority changes: the item's id, instructions, directory and tags
+Only the priority changes: the item's id, prompt, directory and tags
 stand, as does its record and its kept output. An id the file does not
 carry is refused, naming it. The API answers once the file carries the new
 priority, and the command reports its answer: a refusal reads the way the

@@ -94,7 +94,7 @@ func TestAgentcoreDeploymentMetadataRequiresCustomRuntime(t *testing.T) {
 
 func TestAgentcoreLaunchAttemptCommitsClaimBeforeInvoke(t *testing.T) {
 	launcher, store := testCustomAgentcoreLauncher(t)
-	item := Item{ID: "a", Instructions: "do the work", Dir: t.TempDir()}
+	item := Item{ID: "a", Prompt: "do the work", Dir: t.TempDir()}
 	attempt := beginTestAttempt(t, store, item)
 	launcher.invoke = func(_ context.Context, inv agentcoreRuntimeInvocation) (agentcoreRuntimeAcceptance, error) {
 		var payload agentcoreRuntimeInput
@@ -108,7 +108,7 @@ func TestAgentcoreLaunchAttemptCommitsClaimBeforeInvoke(t *testing.T) {
 		if record.Status != AttemptStatusActive || record.ClaimID != payload.Claim || record.CredentialHash == "" {
 			t.Fatalf("attempt was not claimed before invoke: %+v", record)
 		}
-		if payload.FactoryAPISecretArn != attempt.CredentialRef || payload.FactoryAPIURL != "http://factory.test" || payload.Prompt != item.Instructions {
+		if payload.FactoryAPISecretArn != attempt.CredentialRef || payload.FactoryAPIURL != "http://factory.test" || payload.Prompt != item.Prompt {
 			t.Fatalf("payload = %+v", payload)
 		}
 		if strings.Contains(string(inv.payload), attempt.Credential) {
@@ -138,7 +138,7 @@ func TestAgentcoreLaunchAttemptWaitsForDurableCompletion(t *testing.T) {
 	launcher.invoke = func(context.Context, agentcoreRuntimeInvocation) (agentcoreRuntimeAcceptance, error) {
 		return agentcoreRuntimeAcceptance{StatusCode: 202}, nil
 	}
-	item := Item{ID: "a", Instructions: "do the work", Dir: t.TempDir()}
+	item := Item{ID: "a", Prompt: "do the work", Dir: t.TempDir()}
 	attempt := beginTestAttempt(t, store, item)
 	child, _, err := launcher.LaunchAttempt(item, filepath.Join(t.TempDir(), "a.log"), attempt)
 	if err != nil {
@@ -169,7 +169,7 @@ func TestAgentcoreLaunchAttemptWaitsForDurableCompletion(t *testing.T) {
 
 func TestAgentcoreLaunchAttemptReplayWatchesWithoutInvokingAgain(t *testing.T) {
 	launcher, store := testCustomAgentcoreLauncher(t)
-	item := Item{ID: "a", Instructions: "do", Dir: t.TempDir()}
+	item := Item{ID: "a", Prompt: "do", Dir: t.TempDir()}
 	req := AttemptRequest{
 		Item: item, Launch: item, SessionID: "ses_replay", FactoryAPIURL: "http://factory.test", LogKey: item.ID + ".log",
 	}
@@ -207,7 +207,7 @@ func TestAgentcoreLaunchAttemptReplayWatchesWithoutInvokingAgain(t *testing.T) {
 
 func TestAgentcoreLaunchAttemptStaleClaimDoesNotInvokeAfterCompletion(t *testing.T) {
 	launcher, store := testCustomAgentcoreLauncher(t)
-	item := Item{ID: "a", Instructions: "do", Dir: t.TempDir()}
+	item := Item{ID: "a", Prompt: "do", Dir: t.TempDir()}
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_stale"})
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +243,7 @@ func TestAgentcoreLaunchAttemptClaimErrorDoesNotSilentlyWatch(t *testing.T) {
 	launcher, base := testCustomAgentcoreLauncher(t)
 	attempts := &failingInvocationClaimStore{MemoryAttemptStore: base, err: errors.New("injected claim transaction failure")}
 	launcher.WithAttemptStore(attempts)
-	item := Item{ID: "a", Instructions: "do", Dir: t.TempDir()}
+	item := Item{ID: "a", Prompt: "do", Dir: t.TempDir()}
 	attempt, err := base.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_claim_error"})
 	if err != nil {
 		t.Fatal(err)
@@ -264,7 +264,7 @@ func TestAgentcoreLaunchAttemptClaimErrorDoesNotSilentlyWatch(t *testing.T) {
 
 func TestAgentcoreLaunchAttemptConcurrentClaimInvokesOnce(t *testing.T) {
 	launcher, store := testCustomAgentcoreLauncher(t)
-	item := Item{ID: "a", Instructions: "do", Dir: t.TempDir()}
+	item := Item{ID: "a", Prompt: "do", Dir: t.TempDir()}
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{
 		Item: item, Launch: item, SessionID: "ses_race", FactoryAPIURL: "http://factory.test",
 	})
@@ -326,7 +326,7 @@ func TestAgentcoreInvokeFailureLeavesRecoverableAttempt(t *testing.T) {
 	launcher.invoke = func(context.Context, agentcoreRuntimeInvocation) (agentcoreRuntimeAcceptance, error) {
 		return agentcoreRuntimeAcceptance{}, errors.New("data plane refused")
 	}
-	item := Item{ID: "a", Instructions: "do", Dir: t.TempDir()}
+	item := Item{ID: "a", Prompt: "do", Dir: t.TempDir()}
 	_, _, err := launcher.Launch(item, filepath.Join(t.TempDir(), "a.log"))
 	if err != nil {
 		t.Fatalf("an ambiguous invoke response must remain recoverable: %v", err)
@@ -349,7 +349,7 @@ func TestAgentcoreInvokeFailureLeavesRecoverableAttempt(t *testing.T) {
 
 func TestRemoteAttemptChildStopConfirmationCanRetry(t *testing.T) {
 	_, store := testCustomAgentcoreLauncher(t)
-	item := Item{ID: "a", Instructions: "do", Dir: t.TempDir()}
+	item := Item{ID: "a", Prompt: "do", Dir: t.TempDir()}
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_stop"})
 	if err != nil {
 		t.Fatal(err)

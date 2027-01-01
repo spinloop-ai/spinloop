@@ -193,7 +193,7 @@ The hosted API SHALL authenticate the factory bearer token and serve work-list l
 
 ### Requirement: Dispatch starts item supervisors
 
-Outbox changes SHALL start the hosted dispatcher selected by `dispatch`: an ECS Fargate supervisor for `fargate` or an AgentCore dispatcher for `agentcore`. The pipe SHALL pass only the attempt ID and the dispatcher SHALL read the full durable row. The API Lambda SHALL NOT run the foreground loop or launch local subprocesses.
+DynamoDB outbox changes SHALL flow through DynamoDB Streams and an EventBridge Pipe to start the selected ECS Fargate or AgentCore dispatcher. The pipe SHALL pass only the attempt ID; each dispatcher SHALL read the full durable row. Fargate supervisors SHALL own the step's agent or shell output, workspace mirror-in/sync-back and conditional state updates. The API Lambda SHALL NOT run the foreground loop or launch local subprocesses.
 
 #### Scenario: One dispatch starts one supervisor
 - **WHEN** an outbox record names an eligible item or step
@@ -219,6 +219,14 @@ Outbox changes SHALL start the hosted dispatcher selected by `dispatch`: an ECS 
 - **WHEN** a supervisor finishes a workflow step successfully
 - **THEN** the next step's dispatch intent is committed with the step completion and runs with that step's effective input
 
+#### Scenario: A shell workflow step runs in its supervisor
+- **WHEN** an outbox record names a workflow step carrying multiline `run`
+- **THEN** the Fargate supervisor executes the commands with the S3 workspace contract and keeps their output
+
+#### Scenario: An agent launch cannot hide a shell behind an exec wrapper
+- **WHEN** a durable agent launch uses `env`, another exec wrapper, or a busybox applet to reach a shell interpreter
+- **THEN** the supervisor refuses the ambiguous command instead of selecting the credential-bearing harness environment
+
 #### Scenario: Hosted workflow logs retain every attempt
 - **WHEN** a workflow step is aborted or retried and its step is pending again
 - **THEN** the durable item log assembles the canonical log and all attempt-specific objects in step and attempt order, including the pending step's earlier output, with legacy fixed-key objects as fallback
@@ -230,7 +238,7 @@ Outbox changes SHALL start the hosted dispatcher selected by `dispatch`: an ECS 
 ### Requirement: Hosted supervisors fence attempts
 
 A hosted supervisor SHALL record its ECS task ARN in the dispatch intent before
-starting the harness. An abort intent SHALL carry the target attempt and task
+starting the harness or shell command. An abort intent SHALL carry the target attempt and task
 ARN. The item record SHALL carry the active attempt identity. State claim and
 completion SHALL be conditional on both that identity and the attempt's outbox
 claim, so a duplicate delivery, a distinct concurrent attempt or a late
@@ -238,7 +246,11 @@ completion cannot start or overwrite work twice.
 
 #### Scenario: Duplicate delivery does not run the harness twice
 - **WHEN** two supervisors receive the same pending dispatch intent
-- **THEN** only the attempt that wins the conditional claim executes the harness
+- **THEN** only the attempt that wins the conditional claim executes the agent or shell step
+
+#### Scenario: A duplicate shell delivery does not repeat commands
+- **WHEN** two supervisors receive the same pending `run` step intent
+- **THEN** only the winning attempt executes the commands, and the other performs no workspace or command side effects
 
 #### Scenario: An abort fences the original attempt
 - **WHEN** an abort stops the target ECS task and `DescribeTasks` observes `STOPPED` before its dispatch is marked aborted

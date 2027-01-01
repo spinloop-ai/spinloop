@@ -13,10 +13,10 @@ import (
 func TestHostedAgentcoreIntegrationDurableDeliveryStartCompletionAndReplay(t *testing.T) {
 	ctx := context.Background()
 	workflows := map[string][]WorkflowStep{"wf": {
-		{Name: "one", Instructions: "first"},
-		{Name: "two", Instructions: "second"},
+		{Name: "one", Prompt: "first"},
+		{Name: "two", Prompt: "second"},
 	}}
-	item := Item{ID: "wf", Workflow: "wf", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	item := Item{ID: "wf", Workflow: "wf", Prompt: "brief", Dir: "./wf", Model: "org/m"}
 	f := newHostedDispatcherFixture(t, item, workflows)
 	f.store.WithLogConfig("factory-logs", "logs")
 	f.store.WithWorkspaceConfig("factory-workspaces", "workspaces")
@@ -64,7 +64,7 @@ func TestHostedAgentcoreIntegrationDurableDeliveryStartCompletionAndReplay(t *te
 	if err := json.Unmarshal(payload, &input); err != nil {
 		t.Fatal(err)
 	}
-	if input.AttemptID != f.attempt.AttemptID || input.Claim != f.attempt.ClaimID || input.SessionID != f.attempt.SessionID || input.Prompt != appendLead("first", item.Instructions) {
+	if input.AttemptID != f.attempt.AttemptID || input.Claim != f.attempt.ClaimID || input.SessionID != f.attempt.SessionID || input.Prompt != appendLead("first", item.Prompt) {
 		t.Fatalf("invocation did not carry the admitted workflow launch: %+v", input)
 	}
 
@@ -143,7 +143,7 @@ func TestHostedAgentcoreIntegrationDurableDeliveryStartCompletionAndReplay(t *te
 		}
 	}
 	if next.AttemptID == "" || next.Status != AttemptStatusActive || next.Step != "two" || next.StepIndex == nil || *next.StepIndex != 1 ||
-		next.SessionID != deterministicAgentcoreSessionID("workflow:"+f.attempt.AttemptID) || next.Dispatch.Launch == nil || next.Dispatch.Launch.Instructions != "second" ||
+		next.SessionID != deterministicAgentcoreSessionID("workflow:"+f.attempt.AttemptID) || next.Dispatch.Launch == nil || next.Dispatch.Launch.Prompt != "second" ||
 		next.State.State != StateRunning || next.State.Step != "two" {
 		t.Fatalf("wrong next workflow attempt: %+v", next)
 	}

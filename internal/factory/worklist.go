@@ -2,6 +2,7 @@ package factory
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,7 +21,7 @@ import (
 // flight is one in-flight item: the item, its child, and the done channel
 // the child's wait closes when the agent ends. A workflow item's flight
 // also carries the step it runs: the definition of the step the launch
-// carries — its instructions the launch's prompt, its name the record's
+// carries — its prompt the launch's prompt, its name the record's
 // step and its log's name. Zero where the item names no workflow.
 type flight struct {
 	item      Item
@@ -72,6 +73,15 @@ type WorkList struct {
 	workflows        map[string][]WorkflowStep
 	workflowResolver WorkflowResolver
 	defaultWorkflow  string
+
+	// workflowInputs retains the definition identity that produced recorded
+	// step progress. It is deliberately separate from StepState's public
+	// lifecycle shape. Process-local stores may retain legacy name-only
+	// records; durable stores require a snapshot or an explicit migration error.
+	workflowInputs              map[string]workflowDefinitionSnapshot
+	workflowInputsDirty         bool
+	workflowInputsDeleted       map[string]bool
+	workflowInputsAtomicDeleted map[string]bool
 
 	// baseDir is factory.yaml's own baseDir — see dispatchConfig's field of
 	// the same name. Remove's own cleanup needs it to resolve an item's
@@ -132,21 +142,35 @@ func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string
 	if err != nil {
 		return nil, err
 	}
+	workflowIDs := make([]string, 0, len(items))
+	for _, item := range items {
+		workflowIDs = append(workflowIDs, item.ID)
+	}
+	workflowInputs, err := loadWorkflowInputsForStore(store, workflowIDs...)
+	if err != nil {
+		return nil, err
+	}
 	wl := &WorkList{
-		backlog:          backlog,
-		store:            store,
-		dispatch:         dispatch,
-		gateway:          gateway,
-		log:              log,
-		workflows:        workflows,
-		workflowResolver: workflowResolver,
-		defaultWorkflow:  defaultWorkflow,
-		items:            items,
-		written:          authoredModels(items),
-		records:          records,
-		inflight:         map[string]*flight{},
-		results:          make(chan result),
-		stopping:         map[string]*flight{},
+		backlog:                     backlog,
+		store:                       store,
+		dispatch:                    dispatch,
+		gateway:                     gateway,
+		log:                         log,
+		workflows:                   workflows,
+		workflowResolver:            workflowResolver,
+		defaultWorkflow:             defaultWorkflow,
+		workflowInputs:              cloneWorkflowInputs(workflowInputs),
+		workflowInputsDeleted:       map[string]bool{},
+		workflowInputsAtomicDeleted: map[string]bool{},
+		items:                       items,
+		written:                     authoredModels(items),
+		records:                     records,
+		inflight:                    map[string]*flight{},
+		results:                     make(chan result),
+		stopping:                    map[string]*flight{},
+	}
+	if err := wl.validateWorkflowInputsForRecovery(); err != nil {
+		return nil, err
 	}
 	if provider, ok := store.(AttemptStoreProvider); ok && provider.AttemptStore() != nil {
 		wl.attempts = provider.AttemptStore()
@@ -160,6 +184,51 @@ func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string
 		return nil, err
 	}
 	return wl, nil
+}
+
+// validateWorkflowInputsForRecovery prevents an active durable attempt from
+// being reattached after its workflow input changed. Between-step records are
+// checked at admission, where the item can be failed without stopping other
+// backlog work.
+func (w *WorkList) validateWorkflowInputsForRecovery() error {
+	if !workflowInputsDurable(w.store) {
+		return nil
+	}
+	for id, state := range w.records {
+		if state.State != StateRunning || state.AttemptID == "" || len(state.Steps) == 0 {
+			continue
+		}
+		item, found := w.itemByIDLocked(id)
+		if !found || item.Workflow == "" {
+			continue
+		}
+		defs, defined := w.workflows[item.Workflow]
+		if !defined {
+			continue
+		}
+		snapshot, hasSnapshot := w.workflowInputs[id]
+		if dynamo, ok := w.store.(*dynamoStore); ok {
+			ds := NewDynamoDurableState(dynamo.w.tbl, dynamo.w.ns, nil, DurableStateOptions{Workflows: w.workflows})
+			recovered, err := ds.intentWorkflowSnapshot(context.Background(), id, state.AttemptID)
+			if err != nil {
+				return err
+			}
+			if recovered != nil {
+				if hasSnapshot && !sameWorkflowDefinitionSnapshot(snapshot, *recovered) {
+					return fmt.Errorf("item %q has conflicting durable workflow definition snapshots", id)
+				}
+				snapshot = cloneWorkflowDefinitionSnapshot(*recovered)
+				hasSnapshot = true
+			}
+		}
+		if !hasSnapshot {
+			return legacyWorkflowSnapshotError(id)
+		}
+		if !snapshot.matches(item.Workflow, defs) {
+			return fmt.Errorf("item %q's workflow %q definition changed under its recorded step progress (step name, kind, or input)", id, item.Workflow)
+		}
+	}
+	return nil
 }
 
 // WithBaseDir sets factory.yaml's own baseDir — see dispatchConfig's
@@ -434,6 +503,10 @@ func (w *WorkList) refreshItems() error {
 	if err != nil {
 		return err
 	}
+	// Capture the file's authored values before resolving the run's view. The
+	// resolved copy may inherit a default, but the file must remain model-less
+	// when it was authored that way so a later default can still take effect.
+	authored := authoredModels(items)
 	// The re-read resolves through the run's rules before the view
 	// changes: the backlog may author no model, and an item the run cannot
 	// name is refused the re-read rather than admitted to fail later.
@@ -441,7 +514,7 @@ func (w *WorkList) refreshItems() error {
 		return err
 	}
 	w.items = items
-	w.written = authoredModels(items)
+	w.written = authored
 	return nil
 }
 
@@ -642,19 +715,40 @@ func (w *WorkList) consumeAborts() map[string]bool {
 
 // pruneLocked drops a record the file no longer carries and that is not in
 // flight: the file is the set of items the run works, and a record that
-// outlived its item would stand in the state, refusing the id's re-add. The
+// outlived its item would stand in the state, refusing the id's re-add. DynamoDB
+// record and snapshot deletion is atomic; on failure the in-memory record stays
+// in place so a later save cannot acknowledge only half of the transition. The
 // caller holds the lock.
-func (w *WorkList) pruneLocked() {
+func (w *WorkList) pruneLocked() error {
 	for id := range w.records {
 		if _, running := w.inflight[id]; running {
 			continue
 		}
 		if !w.carries(id) {
-			delete(w.records, id)
+			if dynamo, ok := w.store.(*dynamoStore); ok {
+				if err := dynamo.pruneRecordAndWorkflowInput(id); err != nil {
+					return err
+				}
+				delete(w.records, id)
+				delete(w.workflowInputs, id)
+				w.workflowInputsDirty = true
+				if w.workflowInputsDeleted == nil {
+					w.workflowInputsDeleted = map[string]bool{}
+				}
+				if w.workflowInputsAtomicDeleted == nil {
+					w.workflowInputsAtomicDeleted = map[string]bool{}
+				}
+				w.workflowInputsDeleted[id] = true
+				w.workflowInputsAtomicDeleted[id] = true
+			} else {
+				delete(w.records, id)
+				w.dropWorkflowInputsLocked(id)
+			}
 			w.log.Info("record dropped, the file no longer carries the item",
 				slog.String("item", id))
 		}
 	}
+	return nil
 }
 
 // holdLaunchedFlightLocked retains a child that won a launch race with an
@@ -684,6 +778,49 @@ func (w *WorkList) holdLaunchedFlightLocked(item Item, child Child, stepDef Work
 	child.Stop()
 }
 
+// persistWorkflowInputsLocked writes a new definition snapshot before a
+// launch can create recorded progress. The caller holds w.mu. Stores without
+// a durable sidecar are process-local and need no write.
+func (w *WorkList) persistWorkflowInputsLocked() error {
+	if !w.workflowInputsDirty || w.store == nil {
+		return nil
+	}
+	if err := saveWorkflowInputsForStore(w.store, w.workflowInputs); err != nil {
+		return err
+	}
+	if dynamo, ok := w.store.(*dynamoStore); ok {
+		for id := range w.workflowInputsDeleted {
+			if w.workflowInputsAtomicDeleted[id] {
+				// The item removal transaction already deleted this generation.
+				continue
+			}
+			if _, keep := w.workflowInputs[id]; keep {
+				continue
+			}
+			if err := dynamo.deleteWorkflowInput(id); err != nil {
+				return err
+			}
+		}
+	}
+	for id := range w.workflowInputsDeleted {
+		delete(w.workflowInputsDeleted, id)
+		delete(w.workflowInputsAtomicDeleted, id)
+	}
+	w.workflowInputsDirty = false
+	return nil
+}
+
+func (w *WorkList) dropWorkflowInputsLocked(id string) {
+	if _, found := w.workflowInputs[id]; found {
+		delete(w.workflowInputs, id)
+		w.workflowInputsDirty = true
+		if w.workflowInputsDeleted == nil {
+			w.workflowInputsDeleted = map[string]bool{}
+		}
+		w.workflowInputsDeleted[id] = true
+	}
+}
+
 // pass admits the backlog under the run's own limits: every item is a
 // candidate — the gateway routes by the model the item names, so there is
 // nothing to match a node against — and the launch follows, the record the
@@ -700,7 +837,12 @@ func (w *WorkList) pass(suppressed map[string]bool) {
 	if suppressed == nil {
 		suppressed = map[string]bool{}
 	}
-	w.pruneLocked()
+	if err := w.pruneLocked(); err != nil {
+		w.log.Error("pruning an externally removed item", slog.String("error", err.Error()))
+		// Do not admit work while a durable cleanup transition is unresolved.
+		// The next pass retries the same fenced transition.
+		return
+	}
 admissionItem:
 	for _, authored := range sortedForAdmission(w.items) {
 		// The default belongs to this dispatch copy only. w.items remains
@@ -718,24 +860,32 @@ admissionItem:
 		if w.stopping[item.ID] != nil {
 			continue // an abort detached this item, and its old agent has not exited yet
 		}
-		// The work to admit: a plain item's own instructions on its own
+		// The work to admit: a plain item's own prompt on its own
 		// tags, or — where the item names a workflow — the step it is to
-		// run, its instructions and its effective tags.
-		instructions, tags := item.Instructions, item.Tags
+		// run, its prompt and its effective tags.
+		prompt, tags := item.Prompt, item.Tags
 		var stepDef WorkflowStep
 		var steps []StepState
 		stepIdx := -1
 		if item.Workflow != "" {
 			var ok bool
-			instructions, tags, stepDef, steps, stepIdx, ok = w.workflowStepForAdmission(item)
+			prompt, tags, stepDef, steps, stepIdx, ok = w.workflowStepForAdmission(item)
 			if !ok {
 				continue // the item waits, or the pass has failed it naming the change
 			}
+			if snapshot, found := w.workflowInputs[item.ID]; found {
+				item.DefinitionSnapshot = cloneWorkflowDefinitionSnapshotPtr(&snapshot)
+				for i := range w.items {
+					if w.items[i].ID == item.ID {
+						w.items[i].DefinitionSnapshot = cloneWorkflowDefinitionSnapshotPtr(&snapshot)
+					}
+				}
+			}
 		} else if st, recorded := w.records[item.ID]; recorded && len(st.Steps) > 0 {
 			// The item no longer names a workflow, but its record holds
-			// step progress: the record's steps are a workflow the item
-			// no longer works. Fail it, naming the change.
-			w.failLocked(item, "the item no longer names a workflow, but its record holds step progress")
+			// step progress: retain that evidence so a retry cannot erase the
+			// definition/snapshot binding.
+			w.failWorkflowProgressLocked(item, "the item no longer names a workflow, but its record holds step progress")
 			continue
 		}
 		// The pacing is the step's too: a workflow item counts and is
@@ -768,10 +918,15 @@ admissionItem:
 			continue admissionItem
 		}
 		// The dispatcher learns nothing of steps: it is handed an Item
-		// whose Instructions is the step's, at the step's own log path —
+		// whose Prompt is the step's, at the step's own log path —
 		// the existing seam carries everything.
 		launchItem := item
-		launchItem.Instructions = instructions
+		launchItem.Prompt = prompt
+		launchItem.Run = ""
+		if item.Workflow != "" {
+			launchItem.Run = stepDef.Run
+			launchItem = withStepMetadata(launchItem, stepDef, stepIdx, steps)
+		}
 		logPath := w.store.LogPath(item.ID)
 		var child Child
 		var sessionID string
@@ -784,6 +939,11 @@ admissionItem:
 			// without knowing of steps.
 			if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 				launchErr = fmt.Errorf("creating the item's step log directory: %v", err)
+			}
+		}
+		if item.Workflow != "" && launchErr == nil {
+			if err := w.persistWorkflowInputsLocked(); err != nil {
+				launchErr = fmt.Errorf("persisting workflow definition state: %v", err)
 			}
 		}
 		if launchErr == nil {
@@ -902,16 +1062,24 @@ admissionItem:
 		} else if err := w.store.Sync(); err != nil {
 			w.log.Error("mirroring the kept logs", slog.String("error", err.Error()))
 		}
-		attrs := []any{slog.String("item", item.ID), slog.String("model", item.Model)}
+		shellStep := item.Workflow != "" && stepDef.Run != ""
+		attrs := []any{slog.String("item", item.ID)}
+		if !shellStep {
+			attrs = append(attrs, slog.String("model", item.Model))
+		}
 		if stepDef.Name != "" {
 			attrs = append(attrs, slog.String("step", stepDef.Name))
 		}
 		w.log.Info("item launched", attrs...)
 		launchNote := "running against " + item.Model
-		if item.Workflow != "" {
+		if shellStep {
+			// A shell step has no inference request. Quote the command so a
+			// multiline script cannot create unprefixed lines in the kept log.
+			launchNote = fmt.Sprintf("step %q running shell command %q", stepDef.Name, stepDef.Run)
+		} else if item.Workflow != "" {
 			launchNote = fmt.Sprintf("step %q running against %s", stepDef.Name, item.Model)
 		}
-		if sessionID != "" {
+		if sessionID != "" && !shellStep {
 			launchNote += ", session " + sessionID
 		}
 		w.note(item, launchNote)
@@ -924,12 +1092,12 @@ admissionItem:
 }
 
 // workflowStepForAdmission resolves the work a workflow item's next
-// admission runs: the step's instructions and effective tags, the step's
+// admission runs: the step's prompt and effective tags, the step's
 // definition, the record's step progress with the step's index in it. ok
 // false means the item is not admissible this pass: the pass has failed it
 // naming the change — an unknown workflow, steps that no longer match the
 // record — or there is no step left to run. The caller holds the lock.
-func (w *WorkList) workflowStepForAdmission(item Item) (instructions string, tags []string, stepDef WorkflowStep, steps []StepState, idx int, ok bool) {
+func (w *WorkList) workflowStepForAdmission(item Item) (prompt string, tags []string, stepDef WorkflowStep, steps []StepState, idx int, ok bool) {
 	defs, defined := w.workflows[item.Workflow]
 	if !defined && isQualifiedWorkflow(item.Workflow) {
 		var err error
@@ -942,23 +1110,74 @@ func (w *WorkList) workflowStepForAdmission(item Item) (instructions string, tag
 	}
 	if !defined {
 		// An unknown workflow fails the item alone, naming the item and
-		// the name: the run goes on with the rest of the backlog. The
-		// record carries no steps, so a retry starts the item's current
-		// workflow fresh once there is one.
-		w.failLocked(item, fmt.Sprintf("item %q names the workflow %q, which factory.yaml does not define", item.ID, item.Workflow))
+		// the name: the run goes on with the rest of the backlog. Preserve
+		// any recorded steps so retry cannot discard their snapshot binding.
+		why := fmt.Sprintf("item %q names the workflow %q, which factory.yaml does not define", item.ID, item.Workflow)
+		if st, recorded := w.records[item.ID]; recorded && len(st.Steps) > 0 {
+			w.failWorkflowProgressLocked(item, why)
+		} else {
+			w.failLocked(item, why)
+		}
 		return "", nil, WorkflowStep{}, nil, -1, false
 	}
 	st, recorded := w.records[item.ID]
-	if recorded && len(st.Steps) > 0 && !sameStepNames(recordedStepNames(st.Steps), definitionStepNames(defs)) {
-		// The record's steps no longer match the workflow the item names —
-		// the item's field changed under the record, or the definitions
-		// changed across a restart. Fail it, naming the change: the run
-		// works the steps the record holds until the record is gone, and a
-		// record that no longer stands is a fresh start.
-		w.failLocked(item, fmt.Sprintf("the item's workflow %q no longer matches the steps its record holds", item.Workflow))
-		return "", nil, WorkflowStep{}, nil, -1, false
+	if recorded && len(st.Steps) > 0 {
+		if !sameStepNames(recordedStepNames(st.Steps), definitionStepNames(defs)) {
+			// The record's steps no longer match the workflow the item names —
+			// the item's field changed under the record, or the definitions
+			// changed across a restart. Fail it, naming the change: the run
+			// works the steps the record holds until the record is gone, and a
+			// record that no longer stands is a fresh start.
+			w.failWorkflowProgressLocked(item, fmt.Sprintf("the item's workflow %q no longer matches the steps its record holds", item.Workflow))
+			return "", nil, WorkflowStep{}, nil, -1, false
+		}
+		snapshot, hasSnapshot := w.workflowInputs[item.ID]
+		if dynamo, ok := w.store.(*dynamoStore); ok {
+			ds := NewDynamoDurableState(dynamo.w.tbl, dynamo.w.ns, nil, DurableStateOptions{Workflows: w.workflows})
+			recovered, err := ds.intentWorkflowSnapshot(context.Background(), item.ID, st.AttemptID)
+			if err != nil {
+				w.failWorkflowProgressLocked(item, err.Error())
+				return "", nil, WorkflowStep{}, nil, -1, false
+			}
+			if recovered != nil {
+				if hasSnapshot && !sameWorkflowDefinitionSnapshot(snapshot, *recovered) {
+					w.failWorkflowProgressLocked(item, fmt.Sprintf("item %q has conflicting durable workflow definition snapshots", item.ID))
+					return "", nil, WorkflowStep{}, nil, -1, false
+				}
+				snapshot = cloneWorkflowDefinitionSnapshot(*recovered)
+				hasSnapshot = true
+				w.workflowInputs[item.ID] = cloneWorkflowDefinitionSnapshot(snapshot)
+				w.workflowInputsDirty = true
+			}
+		}
+		if !hasSnapshot && workflowInputsDurable(w.store) {
+			w.failWorkflowProgressLocked(item, legacyWorkflowSnapshotError(item.ID).Error())
+			return "", nil, WorkflowStep{}, nil, -1, false
+		}
+		if hasSnapshot && !snapshot.matches(item.Workflow, defs) {
+			w.failWorkflowProgressLocked(item, fmt.Sprintf("the item's workflow %q definition changed under its recorded step progress (step name, kind, or input)", item.Workflow))
+			return "", nil, WorkflowStep{}, nil, -1, false
+		}
+		if !hasSnapshot && !workflowInputsDurable(w.store) {
+			if w.workflowInputs == nil {
+				w.workflowInputs = map[string]workflowDefinitionSnapshot{}
+			}
+			w.workflowInputs[item.ID] = snapshotWorkflowDefinition(item.Workflow, defs)
+			w.workflowInputsDirty = true
+		}
 	}
 	if !recorded || len(st.Steps) == 0 {
+		// No recorded step history exists to fence. Replace even an old
+		// sidecar snapshot with the current definition; only recorded progress
+		// above may reject an edited workflow.
+		if w.workflowInputs == nil {
+			w.workflowInputs = map[string]workflowDefinitionSnapshot{}
+		}
+		snapshot := snapshotWorkflowDefinition(item.Workflow, defs)
+		if existing, exists := w.workflowInputs[item.ID]; !exists || !sameWorkflowDefinitionSnapshot(existing, snapshot) {
+			w.workflowInputs[item.ID] = snapshot
+			w.workflowInputsDirty = true
+		}
 		steps = initSteps(defs)
 	} else {
 		steps = st.Steps
@@ -979,17 +1198,13 @@ func (w *WorkList) workflowStepForAdmission(item Item) (instructions string, tag
 		return "", nil, WorkflowStep{}, nil, -1, false
 	}
 	stepDef = defs[idx]
-	// The item's own instructions, when it names a workflow too, are
-	// appended to the FIRST step: the step's prompt is its own words with
-	// the item's brief after, so the design step still designs and the
-	// item says what this particular one is for. Steps after the first are
-	// the workflow's alone. The dispatcher is handed this same seam's
-	// word, so its plan, the board and the step's agent speak one prompt.
-	instructions = stepDef.Instructions
-	if idx == 0 && item.Instructions != "" {
-		instructions = appendLead(stepDef.Instructions, item.Instructions)
+	resolved, err := workflowStepPrompt(item, defs, idx)
+	if err != nil {
+		w.failWorkflowProgressLocked(item, err.Error())
+		return "", nil, WorkflowStep{}, nil, -1, false
 	}
-	return instructions, stepTags(stepDef, item), stepDef, steps, idx, true
+	prompt = resolved
+	return prompt, stepTags(stepDef, item), stepDef, steps, idx, true
 }
 
 // resolveWorkflowForAdmission resolves a qualified item added after startup
@@ -1010,15 +1225,19 @@ func (w *WorkList) resolveWorkflowForAdmission(item Item) ([]WorkflowStep, error
 	if err != nil {
 		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
 	}
+	steps, err := factoryWorkflowSteps(def)
+	if err != nil {
+		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+	}
 	if w.workflows == nil {
 		w.workflows = map[string][]WorkflowStep{}
 	}
-	w.workflows[item.Workflow] = def.Steps
-	return def.Steps, nil
+	w.workflows[item.Workflow] = steps
+	return steps, nil
 }
 
-// appendLead is the first step's prompt: the step's own instructions with
-// the item's brief appended after, separated so each reads as its own
+// appendLead is the first subsequent agent step's prompt: the step's own
+// prompt with the item's brief appended after, separated so each reads as its own
 // paragraph.
 func appendLead(step, lead string) string {
 	if strings.TrimSpace(step) == "" {
@@ -1036,6 +1255,48 @@ func (w *WorkList) failLocked(item Item, why string) {
 		State: StateFailed, Why: why,
 		EndedAt: time.Now().UTC().Format(time.RFC3339),
 	}
+	w.log.Info("item failed",
+		slog.String("item", item.ID),
+		slog.String("error", why))
+	w.note(item, "failed: "+why)
+}
+
+// failWorkflowProgressLocked is the admission-failure counterpart for a
+// workflow with recorded steps. It retains those steps and marks the current
+// unfinished step failed, so Retry resumes that step instead of erasing the
+// evidence needed to reject a changed definition or a missing snapshot.
+func (w *WorkList) failWorkflowProgressLocked(item Item, why string) {
+	st := w.records[item.ID]
+	now := time.Now().UTC().Format(time.RFC3339)
+	st.State = StateFailed
+	st.Why = why
+	st.EndedAt = now
+	if len(st.Steps) > 0 {
+		index := -1
+		for i := range st.Steps {
+			if st.Steps[i].Name == st.Step && st.Steps[i].State != StepDone {
+				index = i
+				break
+			}
+		}
+		if index < 0 {
+			for i := range st.Steps {
+				if st.Steps[i].State != StepDone {
+					index = i
+					break
+				}
+			}
+		}
+		if index >= 0 {
+			st.Steps[index].State = StepFailed
+			st.Steps[index].Why = why
+			st.Steps[index].EndedAt = now
+		}
+		syncStep(&st)
+	} else {
+		st.Step = ""
+	}
+	w.records[item.ID] = st
 	w.log.Info("item failed",
 		slog.String("item", item.ID),
 		slog.String("error", why))
@@ -1193,7 +1454,7 @@ func (w *WorkList) finish(r result) {
 		w.finishStepLocked(fl, stepErr, now)
 		return
 	}
-	if r.err != nil && w.gatewayDown() {
+	if r.err != nil && fl.stepDef.Run == "" && w.gatewayDown() {
 		// The gateway was down when the agent died: the outage is the
 		// environment's fault, not the item's — back to the backlog,
 		// where the recovered run works it again by itself.
@@ -1244,7 +1505,7 @@ func (w *WorkList) finish(r result) {
 // is rewritten from the assembly. The caller holds the lock.
 func (w *WorkList) finishStepLocked(fl *flight, stepErr error, now string) {
 	st := w.records[fl.item.ID]
-	if stepErr != nil && w.gatewayDown() {
+	if stepErr != nil && fl.stepDef.Run == "" && w.gatewayDown() {
 		// The gateway was down when the step's agent died: the outage is
 		// the environment's fault, not the item's — the step returns to
 		// pending, the completed steps stand, and the recovered run
@@ -1416,6 +1677,9 @@ func (w *WorkList) save() {
 func (w *WorkList) saveLocked() {
 	if err := w.store.Save(w.records); err != nil {
 		w.log.Error("saving the state", slog.String("error", err.Error()))
+	}
+	if err := w.persistWorkflowInputsLocked(); err != nil {
+		w.log.Error("saving durable workflow definition state", slog.String("error", err.Error()))
 	}
 	if err := w.store.Sync(); err != nil {
 		w.log.Error("mirroring the kept logs", slog.String("error", err.Error()))
@@ -2007,6 +2271,14 @@ func (w *WorkList) Add(item Item) error {
 	if err != nil {
 		return &errInvalid{msg: err.Error()}
 	}
+	if dynamo, ok := w.store.(*dynamoStore); ok {
+		// Capture the snapshot generation before the backlog write. Remove may
+		// happen before the first admission, when no snapshot write has updated
+		// the store's observation yet.
+		if err := dynamo.observeWorkflowInput(item.ID); err != nil {
+			return err
+		}
+	}
 	kept := make([]fileItem, 0, len(w.items)+1)
 	for _, it := range w.items {
 		kept = append(kept, w.fileItemOf(it))
@@ -2034,7 +2306,7 @@ func (w *WorkList) Add(item Item) error {
 // SetPriority sets an item's priority: the items file re-written with the
 // new priority, carrying the run's view of every other item unchanged, the
 // view itself updated, and a not-carried id refused, naming it. Only the
-// priority changes — the id, instructions, directory, tags and the item's
+// priority changes — the id, prompt, directory, tags and the item's
 // record, kept output and position in the file all stand.
 func (w *WorkList) SetPriority(id string, priority int) error {
 	w.mu.Lock()
@@ -2061,6 +2333,33 @@ func (w *WorkList) SetPriority(id string, priority int) error {
 	w.items = kept
 	w.log.Info("item's priority set", slog.String("item", id), slog.Int("priority", priority))
 	return nil
+}
+
+// putAllRemovingWorkflowSnapshot uses the shared DynamoDB transaction for an
+// item removal and its snapshot deletion. It returns false for non-Dynamo
+// stores; a Dynamo store without the matching transactional backlog fails
+// closed instead of committing an orphaned snapshot.
+func (w *WorkList) putAllRemovingWorkflowSnapshot(files []fileItem, id string) (bool, error) {
+	dynamo, ok := w.store.(*dynamoStore)
+	if !ok {
+		return false, nil
+	}
+	backlog, ok := w.backlog.(*dynamoBacklog)
+	if !ok || dynamo.w != backlog.w {
+		return true, fmt.Errorf("removing item %q with its workflow snapshot requires the shared DynamoDB backlog and store", id)
+	}
+	// Use the generation captured when the item was loaded (or added). A fresh
+	// read here could bless a newer row installed after that observation and
+	// then delete it; an unobserved item must fail closed instead.
+	generation, observed := dynamo.workflowInputGeneration(id)
+	if !observed {
+		return true, fmt.Errorf("removing item %q requires an observed workflow snapshot generation", id)
+	}
+	if err := backlog.PutAllWithWorkflowSnapshotRemoval(files, id, generation); err != nil {
+		return true, err
+	}
+	dynamo.markWorkflowInputRemoved(id)
+	return true, nil
 }
 
 // Remove takes an item out of the work list: the items file, its record, and
@@ -2093,11 +2392,31 @@ func (w *WorkList) Remove(id string) error {
 	for _, it := range kept {
 		files = append(files, w.fileItemOf(it))
 	}
-	if err := w.backlog.PutAll(files); err != nil {
+	atomicSnapshotRemoval, err := w.putAllRemovingWorkflowSnapshot(files, id)
+	if err != nil {
 		return err
+	}
+	if !atomicSnapshotRemoval {
+		if err := w.backlog.PutAll(files); err != nil {
+			return err
+		}
 	}
 	w.items = kept
 	delete(w.records, id)
+	if atomicSnapshotRemoval {
+		delete(w.workflowInputs, id)
+		if w.workflowInputsDeleted == nil {
+			w.workflowInputsDeleted = map[string]bool{}
+		}
+		if w.workflowInputsAtomicDeleted == nil {
+			w.workflowInputsAtomicDeleted = map[string]bool{}
+		}
+		w.workflowInputsDeleted[id] = true
+		w.workflowInputsAtomicDeleted[id] = true
+		w.workflowInputsDirty = true
+	} else {
+		w.dropWorkflowInputsLocked(id)
+	}
 	w.saveLocked()
 	w.log.Info("item removed", slog.String("item", id))
 	// The kept output goes with it: the canonical file, the step
@@ -2445,8 +2764,8 @@ func writeItemsFileData(path string, data []byte) error {
 // ItemView is one item as the work list shows it: the file's fields joined
 // with the run's record — backlog where there is none.
 type ItemView struct {
-	ID           string `json:"id"`
-	Instructions string `json:"instructions"`
+	ID     string `json:"id"`
+	Prompt string `json:"prompt"`
 	// Workflow is the workflow the item's steps run, the item's own field.
 	Workflow string `json:"workflow,omitempty"`
 	Dir      string `json:"dir"`
@@ -2476,6 +2795,27 @@ type ItemView struct {
 	// Steps is a workflow item's step progress, in the workflow's order.
 	// Empty where the item names no workflow.
 	Steps []StepState `json:"steps,omitempty"`
+}
+
+// UnmarshalJSON refuses the old API view field instead of rendering an empty
+// prompt when a server still returns the pre-rename shape.
+func (v *ItemView) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if _, found := fields["instructions"]; found {
+		var id string
+		_ = json.Unmarshal(fields["id"], &id)
+		return fmt.Errorf("item %q uses the old instructions field: rename instructions to prompt", id)
+	}
+	type plain ItemView
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*v = ItemView(decoded)
+	return nil
 }
 
 // The API's refusal errors, the status the API answers each with: a

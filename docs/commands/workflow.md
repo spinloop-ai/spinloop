@@ -48,7 +48,7 @@ paths, `..` components, and symlink escapes are refused.
   cached bundles. It does not change the repository or any project file.
 
 Each repository workflow directory contains `workflow.yaml` with a `name` and
-an ordered `steps` list. Steps use the same `name`, `instructions`, and optional
+an ordered `steps` list. Steps use the same `name`, exactly one of `prompt` or `run`, and optional
 `tags` fields as [local workflow definitions](../guides/workflows.md). Other
 files in the directory are retained with the cached bundle.
 

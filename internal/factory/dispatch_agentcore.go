@@ -808,7 +808,12 @@ func (l *agentcoreLauncher) resolveDeployment(ctx context.Context) (string, stri
 type agentcoreRuntimeInput struct {
 	AttemptID               string    `json:"attemptId"`
 	Claim                   string    `json:"claim"`
-	Prompt                  string    `json:"prompt"`
+	Prompt                  string    `json:"prompt,omitempty"`
+	Run                     string    `json:"run,omitempty"`
+	Workflow                string    `json:"workflow,omitempty"`
+	Step                    string    `json:"step,omitempty"`
+	StepIndex               int       `json:"stepIndex,omitempty"`
+	StepCount               int       `json:"stepCount,omitempty"`
 	FactoryAPIURL           string    `json:"factoryApiUrl"`
 	FactoryAPISecretArn     string    `json:"factoryApiSecretArn"`
 	FactoryAPISecretVersion string    `json:"factoryApiSecretVersion,omitempty"`
@@ -826,8 +831,11 @@ type agentcoreRuntimeInput struct {
 }
 
 func (l *agentcoreLauncher) runtimePayload(item Item, attempt Attempt) ([]byte, error) {
-	prompt := item.Instructions
-	if prompt == "" {
+	if item.Prompt != "" && item.Run != "" {
+		return nil, fmt.Errorf("item %q carries both prompt and run", item.ID)
+	}
+	prompt := item.Prompt
+	if item.Run == "" && prompt == "" {
 		prompt = item.ID
 	}
 	payloadCtx, cancel := agentcoreOperationContext(context.Background(), agentcoreInvokeTimeout)
@@ -835,6 +843,11 @@ func (l *agentcoreLauncher) runtimePayload(item Item, attempt Attempt) ([]byte, 
 	deployment, err := l.runtimeMetadata(payloadCtx)
 	if err != nil {
 		return nil, err
+	}
+	if item.Run != "" {
+		if err := runtimecontract.ValidateShellScaffoldContractVersion(deployment.ScaffoldContractVersion); err != nil {
+			return nil, err
+		}
 	}
 	if l.deployment == nil && l.arn != "" {
 		if err := runtimecontract.ValidateScaffoldContractVersion(deployment.ScaffoldContractVersion); err != nil {
@@ -919,7 +932,8 @@ func (l *agentcoreLauncher) runtimePayload(item Item, attempt Attempt) ([]byte, 
 	}
 
 	input := agentcoreRuntimeInput{
-		AttemptID: attempt.AttemptID, Claim: attempt.ClaimID, Prompt: prompt,
+		AttemptID: attempt.AttemptID, Claim: attempt.ClaimID, Prompt: prompt, Run: item.Run,
+		Workflow: item.Workflow, Step: item.Step, StepIndex: item.StepIndex, StepCount: item.StepCount,
 		FactoryAPIURL: strings.TrimRight(factoryURL, "/"), FactoryAPISecretArn: secretRef,
 		FactoryAPISecretVersion: attempt.CredentialVersion,
 		ItemID:                  item.ID, SessionID: attempt.SessionID, LogKey: attempt.LogKey,

@@ -8,7 +8,7 @@ That one rule is what lets the same item run as a process on your host,
 in a container, or in a cloud session with no shared filesystem at all,
 and still hand its files to the next attempt intact.
 
-It is a second axis to [`--dispatch`](../commands/factory.md#where-an-items-agent-runs-dispatch),
+It is a second axis to [`--dispatch`](../commands/factory.md#where-an-items-step-runs-dispatch),
 chosen independently: *where the agent runs* is the dispatch's, *where
 the files live between attempts* is the
 [`workspace`](../commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
@@ -68,7 +68,7 @@ than silently using the workspace bucket.
 
 `local` is right when the factory host *is* where work happens — the bare
 and docker backends. `s3` is mandatory under
-[`--dispatch agentcore`](../commands/factory.md#where-an-items-agent-runs-dispatch)
+[`--dispatch agentcore`](../commands/factory.md#where-an-items-step-runs-dispatch)
 and for hosted `fargate`: neither the custom Runtime V2 agent nor a hosted
 Fargate task can use the factory host's local store, and the combination is
 refused at startup rather than silently losing files. The custom runtime's
@@ -133,11 +133,11 @@ A minimum policy for a factory identity, no more than items need:
 ## An item brings what it works on
 
 Because an item starts from an empty store, it brings its inputs in its
-instructions:
+prompt:
 
 ```yaml
 - id: fix-parser
-  instructions: |
+  prompt: |
     Clone https://github.com/acme/parser into ./repo and work there.
     The parser rejects a trailing newline; fix it and add a test.
   dir: ./parser

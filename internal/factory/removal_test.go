@@ -36,7 +36,7 @@ func TestHostedFargateLateDispatchHonoursRemovalFence(t *testing.T) {
 	intent := DispatchIntent{
 		Version: 1, Namespace: "ns", ItemID: "a", AttemptID: "att_late",
 		Operation: OutboxOperationDispatch, Dispatch: true,
-		Item: DispatchItem{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"},
+		Item: DispatchItem{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"},
 	}
 	attrs, err := durableIntentRow(intent, OutboxStatusPending)
 	if err != nil {
@@ -80,7 +80,7 @@ func (t *removalRaceTable) transact(ctx context.Context, ns string, writes []dur
 func TestHostedFargateClaimCannotRaceRemoval(t *testing.T) {
 	base := newHostedMemTable()
 	tbl := &removalRaceTable{hostedMemTable: base}
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	seedHostedItem(base, item, 0)
 	intent := DispatchIntent{
 		Version: 1, Namespace: "ns", ItemID: "a", AttemptID: "att_race",

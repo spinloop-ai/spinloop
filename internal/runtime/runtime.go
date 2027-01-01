@@ -37,7 +37,8 @@ const (
 	// ScaffoldContractVersion identifies the generated runtime's durable
 	// attempt execution, completion and evidence contract. Older scaffolds did
 	// not carry this marker and must be redeployed rather than dispatched blindly.
-	ScaffoldContractVersion = scaffoldcontract.Version
+	ScaffoldContractVersion       = scaffoldcontract.Version
+	LegacyScaffoldContractVersion = scaffoldcontract.LegacyVersion
 	// DefaultWorkspacePrefix is the S3 prefix used when factory.yaml omits one.
 	DefaultWorkspacePrefix = "workspaces"
 	// DefaultLogPrefix is the S3 prefix used for attempt transcripts/results.
@@ -271,8 +272,17 @@ func NormalizeDeploymentIdentity(deployment Deployment) Deployment {
 // generated scaffold. Dispatch must not silently accept a runtime that predates
 // the execution gate or the current completion/evidence contract.
 func ValidateScaffoldContractVersion(version int) error {
-	if version != ScaffoldContractVersion {
-		return fmt.Errorf("the custom runtime scaffold contract version %d is missing or unsupported (required %d); run `spinloop factory deploy` again or use a new runtime/project", version, ScaffoldContractVersion)
+	if version != LegacyScaffoldContractVersion && version != ScaffoldContractVersion {
+		return fmt.Errorf("the custom runtime scaffold contract version %d is missing or unsupported (required %d or legacy %d); run `spinloop factory deploy` again or use a new runtime/project", version, ScaffoldContractVersion, LegacyScaffoldContractVersion)
+	}
+	return nil
+}
+
+// ValidateShellScaffoldContractVersion refuses a runtime that predates shell
+// workflow steps. Prompt-only deployments may remain on the legacy contract.
+func ValidateShellScaffoldContractVersion(version int) error {
+	if version < ScaffoldContractVersion {
+		return fmt.Errorf("shell workflow steps require custom runtime scaffold contract version %d; redeploy with `spinloop factory deploy` or use a new runtime/project", ScaffoldContractVersion)
 	}
 	return nil
 }
@@ -338,7 +348,7 @@ type DeployOptions struct {
 	Region              string
 	Target              string
 	Account             string
-	Instructions        string
+	Prompt              string
 	Workspace           WorkspaceConfig
 	MaxIterations       int
 	MaxTokens           int
@@ -1287,10 +1297,10 @@ func redactSecret(err error, token string) string {
 
 // WorkspaceContract is the instruction appended to the custom agent's system
 // prompt. It is kept as a small pure helper for callers that compose prompts.
-func WorkspaceContract(instructions string) string {
+func WorkspaceContract(prompt string) string {
 	const contract = "Your task names a workspace directory. Use the workspace tools to read and write files beneath that directory; do not use direct DynamoDB access for factory state."
-	if instructions == "" {
+	if prompt == "" {
 		return contract
 	}
-	return instructions + "\n\n" + contract
+	return prompt + "\n\n" + contract
 }

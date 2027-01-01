@@ -242,7 +242,7 @@ func (s *selectiveAbortAttemptStore) AbortAttempt(ctx context.Context, itemID, a
 
 func TestMemoryAttemptStoreFencesAdmissionAndTerminalFailure(t *testing.T) {
 	attempts := NewMemoryAttemptStore()
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	first, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "first"})
 	if err != nil {
 		t.Fatal(err)
@@ -261,7 +261,7 @@ func TestMemoryAttemptStoreFencesAdmissionAndTerminalFailure(t *testing.T) {
 }
 
 func TestWorkListLaunchAttemptReusesActiveSession(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: t.TempDir()}
+	item := Item{ID: "a", Prompt: "do", Dir: t.TempDir()}
 	attempts := NewMemoryAttemptStore()
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
 		Item: item, Launch: item, SessionID: "ses_replay_worklist",
@@ -286,9 +286,9 @@ func TestWorkListLaunchAttemptReusesActiveSession(t *testing.T) {
 }
 
 func TestWorkListClaimedRecoveryUsesPersistedWorkflowLaunch(t *testing.T) {
-	item := Item{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: t.TempDir()}
+	item := Item{ID: "wf", Workflow: "design-build", Prompt: "brief", Dir: t.TempDir()}
 	launchItem := item
-	launchItem.Instructions = "design\n\nbrief"
+	launchItem.Prompt = "design\n\nbrief"
 	attempts := NewMemoryAttemptStore()
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
 		Item: item, Launch: launchItem, Step: "design", StepIndex: 0, SessionID: "ses_workflow_recovery",
@@ -301,12 +301,12 @@ func TestWorkListClaimedRecoveryUsesPersistedWorkflowLaunch(t *testing.T) {
 		dispatch: launcher, attempts: attempts, store: newMemStore(t), items: []Item{item},
 		records:  map[string]ItemState{item.ID: {State: StateRunning, Session: attempt.SessionID, AttemptID: attempt.AttemptID, ClaimID: attempt.ClaimID}},
 		inflight: map[string]*flight{}, results: make(chan result, 1), log: slog.New(slog.DiscardHandler),
-		workflows: map[string][]WorkflowStep{"design-build": {{Name: "design", Instructions: "design"}, {Name: "build", Instructions: "build"}}},
+		workflows: map[string][]WorkflowStep{"design-build": {{Name: "design", Prompt: "design"}, {Name: "build", Prompt: "build"}}},
 	}
 	if err := wl.resumeClaimedAttempt(attempt.AttemptRecord); err != nil {
 		t.Fatal(err)
 	}
-	if len(launcher.launchItems) != 1 || launcher.launchItems[0].Instructions != launchItem.Instructions {
+	if len(launcher.launchItems) != 1 || launcher.launchItems[0].Prompt != launchItem.Prompt {
 		t.Fatalf("recovered launch item = %+v", launcher.launchItems)
 	}
 	completeTestAttempt(t, attempts, attempt, "recovered workflow transcript\n")
@@ -317,7 +317,7 @@ func TestWorkListRecoveryResumesClaimedAttemptOnce(t *testing.T) {
 	dir := t.TempDir()
 	attempts := NewMemoryAttemptStore()
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
-		Item: Item{ID: "a", Instructions: "do", Dir: dir}, Launch: Item{ID: "a", Instructions: "do", Dir: dir}, SessionID: "ses_recovered_claim",
+		Item: Item{ID: "a", Prompt: "do", Dir: dir}, Launch: Item{ID: "a", Prompt: "do", Dir: dir}, SessionID: "ses_recovered_claim",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -346,7 +346,7 @@ func TestWorkListRecoveryWatchesAmbiguousInvocationWithoutDuplicateLaunch(t *tes
 	dir := t.TempDir()
 	attempts := NewMemoryAttemptStore()
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
-		Item: Item{ID: "a", Instructions: "do", Dir: dir}, Launch: Item{ID: "a", Instructions: "do", Dir: dir},
+		Item: Item{ID: "a", Prompt: "do", Dir: dir}, Launch: Item{ID: "a", Prompt: "do", Dir: dir},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -383,7 +383,7 @@ func TestWorkListRecoveryWatchesAmbiguousInvocationWithoutDuplicateLaunch(t *tes
 
 func TestAttemptChildRetriesTransientRecoveryFailure(t *testing.T) {
 	attempts := &failingRecoveryAttemptStore{MemoryAttemptStore: NewMemoryAttemptStore()}
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
 		t.Fatal(err)
@@ -402,7 +402,7 @@ func TestAttemptChildRetriesTransientRecoveryFailure(t *testing.T) {
 
 func TestAttemptChildReportsAbortFenceFailure(t *testing.T) {
 	attempts := &failingAbortAttemptStore{MemoryAttemptStore: NewMemoryAttemptStore()}
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
 		t.Fatal(err)
@@ -416,7 +416,7 @@ func TestAttemptChildReportsAbortFenceFailure(t *testing.T) {
 
 func TestAttemptChildStopsOnPermanentRecoveryConflict(t *testing.T) {
 	attempts := &permanentRecoveryAttemptStore{MemoryAttemptStore: NewMemoryAttemptStore()}
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
 		t.Fatal(err)
@@ -438,7 +438,7 @@ func TestAttemptChildStopsOnPermanentRecoveryConflict(t *testing.T) {
 
 func TestWorkListDetachKeepsFlightWhenAbortFenceFails(t *testing.T) {
 	attempts := &failingAbortAttemptStore{MemoryAttemptStore: NewMemoryAttemptStore()}
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
 		t.Fatal(err)
@@ -461,7 +461,7 @@ func TestWorkListLaunchAttemptDoesNotDoubleFencePreInvocationError(t *testing.T)
 	attempts := &missingCredentialAttemptStore{MemoryAttemptStore: base}
 	launcher, _ := testCustomAgentcoreLauncher(t)
 	launcher.WithAttemptStore(attempts)
-	item := Item{ID: "a", Instructions: "do", Dir: t.TempDir()}
+	item := Item{ID: "a", Prompt: "do", Dir: t.TempDir()}
 	wl := &WorkList{
 		dispatch: launcher, attempts: attempts, store: newMemStore(t), factoryAPIURL: "http://factory.test",
 		records: map[string]ItemState{}, inflight: map[string]*flight{}, results: make(chan result, 1), log: slog.New(slog.DiscardHandler),
@@ -559,8 +559,8 @@ func TestWorkListDropFlightIgnoresStaleResult(t *testing.T) {
 
 func TestWorkListShutdownFencesAllFlightsBeforeStopping(t *testing.T) {
 	attempts := NewMemoryAttemptStore()
-	firstItem := Item{ID: "a", Instructions: "do", Dir: "./a"}
-	secondItem := Item{ID: "b", Instructions: "do", Dir: "./b"}
+	firstItem := Item{ID: "a", Prompt: "do", Dir: "./a"}
+	secondItem := Item{ID: "b", Prompt: "do", Dir: "./b"}
 	first, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
 		Item: firstItem, Launch: firstItem,
 	})
@@ -600,8 +600,8 @@ func TestWorkListShutdownFencesAllFlightsBeforeStopping(t *testing.T) {
 
 func TestWorkListShutdownPreservesTerminalFlightAndStopsActiveFlight(t *testing.T) {
 	attempts := NewMemoryAttemptStore()
-	doneItem := Item{ID: "done", Instructions: "do", Dir: "./done"}
-	activeItem := Item{ID: "active", Instructions: "do", Dir: "./active"}
+	doneItem := Item{ID: "done", Prompt: "do", Dir: "./done"}
+	activeItem := Item{ID: "active", Prompt: "do", Dir: "./active"}
 	doneAttempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: doneItem, Launch: doneItem})
 	if err != nil {
 		t.Fatal(err)
@@ -680,7 +680,7 @@ func TestWorkListAsyncAttemptCompletesAndReadsRuntimeLog(t *testing.T) {
 
 func TestWorkListAbortBetweenWorkflowStepsReturnsToBacklog(t *testing.T) {
 	dir := t.TempDir()
-	item := Item{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: dir}
+	item := Item{ID: "wf", Workflow: "design-build", Prompt: "brief", Dir: dir}
 	attempts := NewMemoryAttemptStore()
 	previous, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
 		Item: item, Launch: item, Step: "design", StepIndex: 0,
@@ -704,7 +704,7 @@ func TestWorkListAbortBetweenWorkflowStepsReturnsToBacklog(t *testing.T) {
 	path := writeItems(t, itemsFile(itemSpec{id: item.ID, dir: dir, workflow: item.Workflow}))
 	launcher := &fakeAttemptLauncher{store: attempts}
 	wl, err := NewWorkList(&fileBacklog{path: path}, store, launcher, "http://gateway", map[string][]WorkflowStep{
-		item.Workflow: {{Name: "design", Instructions: "design"}, {Name: "build", Instructions: "build"}},
+		item.Workflow: {{Name: "design", Prompt: "design"}, {Name: "build", Prompt: "build"}},
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -723,7 +723,7 @@ func TestWorkListAbortBetweenWorkflowStepsReturnsToBacklog(t *testing.T) {
 }
 
 func TestWorkListAbortReadFailureSuppressesAdmission(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	wl := &WorkList{
 		backlog: &abortErrorBacklog{pendingErr: errors.New("abort read failed")},
 		items:   []Item{item}, records: map[string]ItemState{}, inflight: map[string]*flight{},
@@ -737,7 +737,7 @@ func TestWorkListAbortReadFailureSuppressesAdmission(t *testing.T) {
 
 func TestWorkListAbortConsumeFailureRetainsSuppression(t *testing.T) {
 	dir := t.TempDir()
-	item := Item{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: dir}
+	item := Item{ID: "wf", Workflow: "design-build", Prompt: "brief", Dir: dir}
 	path := writeItems(t, itemsFile(itemSpec{id: item.ID, dir: dir, workflow: item.Workflow}))
 	if err := RequestAbort(path, item.ID); err != nil {
 		t.Fatal(err)
@@ -761,7 +761,7 @@ func TestWorkListAbortConsumeFailureRetainsSuppression(t *testing.T) {
 
 func TestWorkListAbortMarkerBetweenWorkflowStepsReturnsToBacklog(t *testing.T) {
 	dir := t.TempDir()
-	item := Item{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: dir}
+	item := Item{ID: "wf", Workflow: "design-build", Prompt: "brief", Dir: dir}
 	attempts := NewMemoryAttemptStore()
 	previous, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
 		Item: item, Launch: item, Step: "design", StepIndex: 0,
@@ -785,7 +785,7 @@ func TestWorkListAbortMarkerBetweenWorkflowStepsReturnsToBacklog(t *testing.T) {
 	path := writeItems(t, itemsFile(itemSpec{id: item.ID, dir: dir, workflow: item.Workflow}))
 	launcher := &fakeAttemptLauncher{store: attempts}
 	wl, err := NewWorkList(&fileBacklog{path: path}, store, launcher, "http://gateway", map[string][]WorkflowStep{
-		item.Workflow: {{Name: "design", Instructions: "design"}, {Name: "build", Instructions: "build"}},
+		item.Workflow: {{Name: "design", Prompt: "design"}, {Name: "build", Prompt: "build"}},
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -821,7 +821,7 @@ func TestWorkListAbortMarkerBetweenWorkflowStepsReturnsToBacklog(t *testing.T) {
 }
 
 func TestWorkListPendingAbortDoesNotBecomeLaunchFailure(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a", Model: "org/m"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a", Model: "org/m"}
 	tbl, attempts := newAttemptTestStore(t, item, nil)
 	if err := tbl.put(context.Background(), "ns", dynamoRowAbort+item.ID, map[string]types.AttributeValue{
 		"id": sAttr(item.ID), "requestedAt": sAttr("2026-01-02T03:04:05Z"),
@@ -853,7 +853,7 @@ func TestWorkListPendingAbortDoesNotBecomeLaunchFailure(t *testing.T) {
 
 func TestWorkListAbortMarkerRetainsActiveAttemptFence(t *testing.T) {
 	dir := t.TempDir()
-	item := Item{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: dir}
+	item := Item{ID: "wf", Workflow: "design-build", Prompt: "brief", Dir: dir}
 	attempts := NewMemoryAttemptStore()
 	active, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
 		Item: item, Launch: item, Step: "design", StepIndex: 0,
@@ -877,7 +877,7 @@ func TestWorkListAbortMarkerRetainsActiveAttemptFence(t *testing.T) {
 		items: []Item{item}, records: map[string]ItemState{item.ID: state},
 		inflight: map[string]*flight{}, stopping: map[string]*flight{},
 		workflows: map[string][]WorkflowStep{item.Workflow: {
-			{Name: "design", Instructions: "design"}, {Name: "build", Instructions: "build"},
+			{Name: "design", Prompt: "design"}, {Name: "build", Prompt: "build"},
 		}},
 		log: slog.New(slog.DiscardHandler),
 	}
@@ -898,7 +898,7 @@ func TestWorkListAbortMarkerRetainsActiveAttemptFence(t *testing.T) {
 
 func TestWorkListRecoveredWorkflowStepIsAssembledOnce(t *testing.T) {
 	dir := t.TempDir()
-	item := Item{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: dir}
+	item := Item{ID: "wf", Workflow: "design-build", Prompt: "brief", Dir: dir}
 	base := NewMemoryAttemptStore()
 	active, err := base.BeginAttempt(context.Background(), AttemptRequest{
 		Item: item, Launch: item, Step: "design", StepIndex: 0,
@@ -921,7 +921,7 @@ func TestWorkListRecoveredWorkflowStepIsAssembledOnce(t *testing.T) {
 	path := writeItems(t, itemsFile(itemSpec{id: item.ID, dir: dir, workflow: item.Workflow}))
 	launcher := &fakeAttemptLauncher{store: base}
 	wl, err := NewWorkList(&fileBacklog{path: path}, store, launcher, "http://gateway", map[string][]WorkflowStep{
-		item.Workflow: {{Name: "design", Instructions: "design"}, {Name: "build", Instructions: "build"}},
+		item.Workflow: {{Name: "design", Prompt: "design"}, {Name: "build", Prompt: "build"}},
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -954,8 +954,8 @@ func TestWorkListAsyncWorkflowAdvancesAndRecoversWithoutDuplicateLaunch(t *testi
 	attempts := NewMemoryAttemptStore()
 	launcher := &fakeAttemptLauncher{store: attempts}
 	workflows := map[string][]WorkflowStep{"design-build": {
-		{Name: "design", Instructions: "design"},
-		{Name: "build", Instructions: "build"},
+		{Name: "design", Prompt: "design"},
+		{Name: "build", Prompt: "build"},
 	}}
 	wl, err := NewWorkList(&fileBacklog{path: path}, store, launcher, "http://gateway", workflows, nil)
 	if err != nil {
@@ -990,7 +990,7 @@ func TestWorkListAsyncWorkflowAdvancesAndRecoversWithoutDuplicateLaunch(t *testi
 	// LaunchAttempt. Complete it and verify that the same flight finishes.
 	recoveryAttempts := NewMemoryAttemptStore()
 	recoveryAttempt, err := recoveryAttempts.BeginAttempt(context.Background(), AttemptRequest{
-		Item: Item{ID: "a", Instructions: "do", Dir: dir}, Launch: Item{ID: "a", Instructions: "do", Dir: dir},
+		Item: Item{ID: "a", Prompt: "do", Dir: dir}, Launch: Item{ID: "a", Prompt: "do", Dir: dir},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1023,8 +1023,8 @@ func TestWorkListAsyncWorkflowAdvancesAndRecoversWithoutDuplicateLaunch(t *testi
 
 func TestWorkListCrashRecoveryRetriesAbortedRemoteStop(t *testing.T) {
 	dir := t.TempDir()
-	item := Item{ID: "a", Instructions: "do", Dir: dir}
-	path := writeItems(t, itemsFile(itemSpec{id: item.ID, instr: item.Instructions, dir: dir}))
+	item := Item{ID: "a", Prompt: "do", Dir: dir}
+	path := writeItems(t, itemsFile(itemSpec{id: item.ID, instr: item.Prompt, dir: dir}))
 	backlog := &fileBacklog{path: path}
 	launcher, _ := testCustomAgentcoreLauncher(t)
 	_, attempts := newAttemptTestStore(t, item, nil)
@@ -1109,10 +1109,10 @@ func TestWorkListCrashRecoveryRetriesAbortedRemoteStop(t *testing.T) {
 
 func TestWorkListRecoveryReattachesRemoteStopConfirmingChild(t *testing.T) {
 	dir := t.TempDir()
-	item := Item{ID: "a", Instructions: "do", Dir: dir}
+	item := Item{ID: "a", Prompt: "do", Dir: dir}
 	attemptsStore := newMemStore(t)
 	attemptsStore.seedRecord(item.ID, ItemState{State: StateRunning})
-	path := writeItems(t, itemsFile(itemSpec{id: item.ID, instr: item.Instructions, dir: dir}))
+	path := writeItems(t, itemsFile(itemSpec{id: item.ID, instr: item.Prompt, dir: dir}))
 	launcher, attempts := testCustomAgentcoreLauncher(t)
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
 		Item: item, Launch: item, SessionID: "ses_ambiguous_recovery", FactoryAPIURL: "http://factory.test",
@@ -1164,9 +1164,9 @@ func TestWorkListRecoveryReattachesRemoteStopConfirmingChild(t *testing.T) {
 
 func TestWorkListDynamoWorkflowAbortRecoveryConfirmsBeforeMarkerConsumption(t *testing.T) {
 	dir := t.TempDir()
-	item := Item{ID: "wf", Workflow: "design-build", Instructions: "brief", Dir: dir}
+	item := Item{ID: "wf", Workflow: "design-build", Prompt: "brief", Dir: dir}
 	workflows := map[string][]WorkflowStep{"design-build": {
-		{Name: "design", Instructions: "design"}, {Name: "build", Instructions: "build"},
+		{Name: "design", Prompt: "design"}, {Name: "build", Prompt: "build"},
 	}}
 	tbl, attempts := newAttemptTestStore(t, item, workflows)
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
@@ -1251,7 +1251,7 @@ func TestWorkListDynamoWorkflowAbortRecoveryConfirmsBeforeMarkerConsumption(t *t
 }
 
 func TestWorkListShutdownDrainsOrdinaryStoppingFlight(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	child := newFakeChild(nil, make(chan struct{}))
 	fl := &flight{item: item, child: child, done: make(chan struct{})}
 	wl := &WorkList{
@@ -1277,7 +1277,7 @@ func TestWorkListShutdownDrainsOrdinaryStoppingFlight(t *testing.T) {
 }
 
 func TestWorkListShutdownDrainsTerminalStoppingAttempt(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	attempts := NewMemoryAttemptStore()
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -1314,8 +1314,8 @@ func TestWorkListShutdownDrainsTerminalStoppingAttempt(t *testing.T) {
 
 func TestWorkListShutdownKeepsAbortedUnconfirmedAttemptFenced(t *testing.T) {
 	dir := t.TempDir()
-	item := Item{ID: "a", Instructions: "do", Dir: dir}
-	path := writeItems(t, itemsFile(itemSpec{id: item.ID, instr: item.Instructions, dir: dir}))
+	item := Item{ID: "a", Prompt: "do", Dir: dir}
+	path := writeItems(t, itemsFile(itemSpec{id: item.ID, instr: item.Prompt, dir: dir}))
 	backlog := &fileBacklog{path: path}
 	launcher, attempts := testCustomAgentcoreLauncher(t)
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
@@ -1385,9 +1385,9 @@ func TestWorkListShutdownKeepsAbortedUnconfirmedAttemptFenced(t *testing.T) {
 
 func TestWorkListLiveExpiryUsesRemoteStopConfirmation(t *testing.T) {
 	dir := t.TempDir()
-	item := Item{ID: "a", Instructions: "do", Dir: dir}
+	item := Item{ID: "a", Prompt: "do", Dir: dir}
 	stateStore := newMemStore(t)
-	path := writeItems(t, itemsFile(itemSpec{id: item.ID, instr: item.Instructions, dir: dir}))
+	path := writeItems(t, itemsFile(itemSpec{id: item.ID, instr: item.Prompt, dir: dir}))
 	backlog := &fileBacklog{path: path}
 	launcher, attempts := testCustomAgentcoreLauncher(t)
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
@@ -1458,9 +1458,9 @@ func TestWorkListLiveExpiryUsesRemoteStopConfirmation(t *testing.T) {
 
 func TestWorkListExpiryRecoveryStopsLiveRemoteInsteadOfFailing(t *testing.T) {
 	dir := t.TempDir()
-	item := Item{ID: "a", Instructions: "do", Dir: dir}
+	item := Item{ID: "a", Prompt: "do", Dir: dir}
 	stateStore := newMemStore(t)
-	path := writeItems(t, itemsFile(itemSpec{id: item.ID, instr: item.Instructions, dir: dir}))
+	path := writeItems(t, itemsFile(itemSpec{id: item.ID, instr: item.Prompt, dir: dir}))
 	launcher, attempts := testCustomAgentcoreLauncher(t)
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
 		Item: item, Launch: item, SessionID: "ses_expired_live", FactoryAPIURL: "http://factory.test",

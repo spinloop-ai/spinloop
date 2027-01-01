@@ -119,7 +119,7 @@ func fargateTestItem(t *testing.T, work, id string) Item {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return Item{ID: id, Instructions: "fix it", Dir: dir, Model: "org/model"}
+	return Item{ID: id, Prompt: "fix it", Dir: dir, Model: "org/model"}
 }
 
 func fargateTestEnvironment(t *testing.T, in *ecs.RunTaskInput) map[string]string {

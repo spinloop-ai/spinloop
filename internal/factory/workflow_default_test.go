@@ -20,7 +20,7 @@ func defaultWorkflowWorkList(t *testing.T, content string, workflows map[string]
 	backlogDefault := defaultWorkflow
 	if resolver != nil {
 		// The fake is installed after construction; these remote-default
-		// fixtures already carry instructions, so parsing needs no default.
+		// fixtures already carry prompt, so parsing needs no default.
 		backlogDefault = ""
 	}
 	wl, err := NewWorkList(&fileBacklog{path: path, defaultWorkflow: backlogDefault}, newMemStore(t), d, "http://gateway:4000", workflows, nil)
@@ -64,7 +64,7 @@ func TestWorkListDefaultWorkflowRunsWithoutChangingAuthoredItem(t *testing.T) {
 
 func TestWorkListExplicitWorkflowWinsOverDefault(t *testing.T) {
 	workflows := twoStepWorkflows()
-	workflows["other"] = []WorkflowStep{{Name: "other", Instructions: "other step"}}
+	workflows["other"] = []WorkflowStep{{Name: "other", Prompt: "other step"}}
 	wl, _, rec := defaultWorkflowWorkList(t, itemsFile(itemSpec{id: "a", dir: t.TempDir(), workflow: "other"}), workflows, "design-build", nil)
 	wl.pass(nil)
 	if got := rec.at(0).prompt(); got != "other step" {
@@ -78,7 +78,7 @@ func TestWorkListExplicitWorkflowWinsOverDefault(t *testing.T) {
 }
 
 func TestWorkListDefaultOnlyItemAndNoDefaultCompatibility(t *testing.T) {
-	oneStep := map[string][]WorkflowStep{"design-build": {{Name: "design", Instructions: "design"}}}
+	oneStep := map[string][]WorkflowStep{"design-build": {{Name: "design", Prompt: "design"}}}
 	content := "- id: a\n  dir: " + t.TempDir() + "\n  model: org/m\n"
 	wl, path, rec := defaultWorkflowWorkList(t, content, oneStep, "design-build", nil)
 	wl.pass(nil)
@@ -108,7 +108,7 @@ func TestWorkListDefaultOnlyItemAndNoDefaultCompatibility(t *testing.T) {
 }
 
 func TestWorkListAddDefaultOnlyItem(t *testing.T) {
-	oneStep := map[string][]WorkflowStep{"design-build": {{Name: "design", Instructions: "design"}}}
+	oneStep := map[string][]WorkflowStep{"design-build": {{Name: "design", Prompt: "design"}}}
 	wl, path, _ := defaultWorkflowWorkList(t, "[]\n", oneStep, "design-build", nil)
 	item := Item{ID: "added", Dir: t.TempDir(), Model: "org/m"}
 	if err := wl.Add(item); err != nil {
@@ -204,7 +204,7 @@ func TestDurableQualifiedDefaultUsesRepositoryResolver(t *testing.T) {
 	})
 	state.now = func() time.Time { return time.Date(2026, 12, 20, 1, 2, 3, 0, time.UTC) }
 	state.attemptID = func() (string, error) { return "att_remote", nil }
-	if err := state.Add(context.Background(), Item{ID: "remote", Instructions: "do", Dir: "./remote"}); err != nil {
+	if err := state.Add(context.Background(), Item{ID: "remote", Prompt: "do", Dir: "./remote"}); err != nil {
 		t.Fatal(err)
 	}
 	row, ok := tbl.rows[tkey("ns", dynamoRowOutbox+"att_remote")]
@@ -230,6 +230,7 @@ func TestDurableDefaultWorkflowRetryAndAbortKeepStepProgress(t *testing.T) {
 		seedHostedState(t, tbl, "a", ItemState{State: StateFailed, Steps: []StepState{
 			{Name: "design", State: StepFailed}, {Name: "build", State: StepPending},
 		}})
+		seedWorkflowDefinitionSnapshot(t, tbl, "ns", "a", "design-build", state.workflows["design-build"])
 		if err := state.Retry(context.Background(), "a"); err != nil {
 			t.Fatalf("retry with default workflow: %v", err)
 		}
@@ -259,8 +260,11 @@ func TestDurableDefaultWorkflowRetryAndAbortKeepStepProgress(t *testing.T) {
 		if err := tbl.put(context.Background(), "ns", dynamoRowState+"a", attrs); err != nil {
 			t.Fatal(err)
 		}
+		effectiveItem := item
+		effectiveItem.Model = "org/default"
 		current := DispatchIntent{Namespace: "ns", ItemID: "a", AttemptID: "att_current", TaskARN: fargateTestTaskARN,
-			Operation: OutboxOperationDispatch, Dispatch: true, Item: dispatchItemFromItem(item)}
+			Operation: OutboxOperationDispatch, Dispatch: true, Item: dispatchItemFromItem(effectiveItem)}
+		current = withAuthoredModel(current, item.Model)
 		row, err := durableIntentRow(current, OutboxStatusRunning)
 		if err != nil {
 			t.Fatal(err)
@@ -271,6 +275,17 @@ func TestDurableDefaultWorkflowRetryAndAbortKeepStepProgress(t *testing.T) {
 		state.attemptID = func() (string, error) { return "att_abort", nil }
 		if err := state.Abort(context.Background(), "a"); err != nil {
 			t.Fatalf("abort with default workflow: %v", err)
+		}
+		abortRow, ok := tbl.rows[tkey("ns", dynamoRowOutbox+"att_abort")]
+		if !ok {
+			t.Fatal("abort intent was not written")
+		}
+		abortIntent, err := durableIntentFromRow(abortRow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if abortIntent.Item.Model != "org/default" || abortIntent.AuthoredModel == nil || *abortIntent.AuthoredModel != "" {
+			t.Fatalf("abort lost effective or authored model: %+v", abortIntent)
 		}
 		views, err := state.List(context.Background())
 		if err != nil {
@@ -290,7 +305,7 @@ func TestHostedDefaultWorkflowChainsNextStepWithoutChangingItem(t *testing.T) {
 
 	tbl := newHostedMemTable()
 	workflows := twoStepWorkflows()
-	intent, err := hostedNextDispatchForWorkflow("ns", Item{ID: "wf", Instructions: "brief", Dir: "./wf", Model: "org/m"}, nil, workflows, "design-build")
+	intent, err := hostedNextDispatchForWorkflow("ns", Item{ID: "wf", Prompt: "brief", Dir: "./wf", Model: "org/m"}, nil, workflows, "design-build")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,13 +341,13 @@ func TestHostedDefaultWorkflowChainsNextStepWithoutChangingItem(t *testing.T) {
 }
 
 func TestDynamoAttemptDefaultWorkflowKeepsAuthoredItem(t *testing.T) {
-	authored := Item{ID: "wf", Instructions: "brief", Dir: "./wf", Model: "org/m"}
+	authored := Item{ID: "wf", Prompt: "brief", Dir: "./wf", Model: "org/m"}
 	workflows := twoStepWorkflows()
 	_, store := newAttemptTestStore(t, authored, workflows)
 
 	firstLaunch := authored
 	firstLaunch.Workflow = "design-build"
-	firstLaunch.Instructions = "design the thing\n\nbrief"
+	firstLaunch.Prompt = "design the thing\n\nbrief"
 	first, err := store.BeginAttempt(context.Background(), AttemptRequest{
 		Item: authored, Launch: firstLaunch, Step: "design", StepIndex: 0,
 	})
@@ -349,7 +364,7 @@ func TestDynamoAttemptDefaultWorkflowKeepsAuthoredItem(t *testing.T) {
 	}
 	secondLaunch := authored
 	secondLaunch.Workflow = "design-build"
-	secondLaunch.Instructions = "implement the design"
+	secondLaunch.Prompt = "implement the design"
 	second, err := store.BeginAttempt(context.Background(), AttemptRequest{
 		Item: authored, Launch: secondLaunch, Step: "implement", StepIndex: 1,
 	})

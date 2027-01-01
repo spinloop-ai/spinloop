@@ -19,7 +19,7 @@ import (
 )
 
 func TestAttemptLogEvidenceRejectsLocalAndConfinesS3(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -87,7 +87,7 @@ func TestAttemptLogEvidenceRejectsLocalAndConfinesS3(t *testing.T) {
 }
 
 func TestDynamoRecoveryNeverUsesTrustedLocalEvidence(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -133,7 +133,7 @@ func TestDynamoRecoveryNeverUsesTrustedLocalEvidence(t *testing.T) {
 }
 
 func TestMemoryAttemptLogEvidenceAlsoRejectsLocalCompletion(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	store := NewMemoryAttemptStore()
 	local := filepath.Join(t.TempDir(), "secret.log")
 	if err := os.WriteFile(local, []byte("secret"), 0o600); err != nil {
@@ -163,7 +163,7 @@ func TestMemoryAttemptLogEvidenceAlsoRejectsLocalCompletion(t *testing.T) {
 }
 
 func TestDynamoAttemptLegacyInvocationIndexBackfillsOnWrite(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -209,7 +209,7 @@ func TestDynamoAttemptLegacyInvocationIndexBackfillsOnWrite(t *testing.T) {
 }
 
 func TestDynamoAttemptLegacyCredentialVersionIndexBackfillsOnWrite(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -272,7 +272,7 @@ func TestDynamoAttemptCredentialVersionBackfillAcceptsEmptyLegacyIndexes(t *test
 		{name: "present empty", presentEmpty: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+			item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 			tbl, store := newAttemptTestStore(t, item, nil)
 			attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 			if err != nil {
@@ -309,7 +309,7 @@ func TestDynamoAttemptCredentialVersionBackfillAcceptsEmptyLegacyIndexes(t *test
 func TestAgentcoreDeploymentOmittedPrefixesInheritRecordedDestinations(t *testing.T) {
 	dir := t.TempDir()
 	itemsPath := filepath.Join(dir, "work.yaml")
-	if err := os.WriteFile(itemsPath, []byte("- id: a\n  instructions: do\n"), 0o600); err != nil {
+	if err := os.WriteFile(itemsPath, []byte("- id: a\n  prompt: do\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	configPath := filepath.Join(dir, "factory.yaml")
@@ -349,7 +349,7 @@ func TestAgentcoreDeploymentOmittedPrefixesInheritRecordedDestinations(t *testin
 func TestAgentcoreLauncherFallbackReachesRuntimePayload(t *testing.T) {
 	dir := t.TempDir()
 	itemsPath := filepath.Join(dir, "work.yaml")
-	if err := os.WriteFile(itemsPath, []byte("- id: a\n  instructions: do\n"), 0o600); err != nil {
+	if err := os.WriteFile(itemsPath, []byte("- id: a\n  prompt: do\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	configPath := filepath.Join(dir, "factory.yaml")
@@ -386,7 +386,7 @@ func TestAgentcoreLauncherFallbackReachesRuntimePayload(t *testing.T) {
 		CredentialRef:  "arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123",
 		CredentialHash: "stored-hash", CredentialVersion: "version-1",
 	}}
-	data, err := launcher.runtimePayload(Item{ID: "a", Instructions: "do"}, attempt)
+	data, err := launcher.runtimePayload(Item{ID: "a", Prompt: "do"}, attempt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,7 +426,7 @@ func TestAgentcorePayloadCachedDeploymentInheritsDestinations(t *testing.T) {
 				FactoryAPIURL: deployment.FactoryAPIURL, CredentialRef: deployment.FactoryAPISecretArn,
 				CredentialHash: "stored-hash", CredentialVersion: "version-1",
 			}}
-			data, err := launcher.runtimePayload(Item{ID: "a", Instructions: "do"}, attempt)
+			data, err := launcher.runtimePayload(Item{ID: "a", Prompt: "do"}, attempt)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -486,7 +486,7 @@ func TestAgentcoreFallbackCanonicalizesProgrammaticExplicitPrefixes(t *testing.T
 		FactoryAPIURL: metadata.FactoryAPIURL, CredentialRef: metadata.FactoryAPISecretArn,
 		CredentialHash: "stored-hash", CredentialVersion: "version-1",
 	}}
-	data, err := launcher.runtimePayload(Item{ID: "a", Instructions: "do"}, attempt)
+	data, err := launcher.runtimePayload(Item{ID: "a", Prompt: "do"}, attempt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -535,7 +535,7 @@ func TestAgentcoreDeploymentContractAndLegacyIdentity(t *testing.T) {
 	}{
 		{name: "missing", body: strings.Replace(base, `"scaffoldContractVersion":1,`, "", 1)},
 		{name: "old", body: strings.Replace(base, `"scaffoldContractVersion":1`, `"scaffoldContractVersion":0`, 1)},
-		{name: "unknown", body: strings.Replace(base, `"scaffoldContractVersion":1`, `"scaffoldContractVersion":2`, 1)},
+		{name: "unknown", body: strings.Replace(base, `"scaffoldContractVersion":1`, fmt.Sprintf(`"scaffoldContractVersion":%d`, runtimecontract.ScaffoldContractVersion+1), 1)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if err := os.WriteFile(path, []byte(test.body), 0o600); err != nil {
@@ -579,7 +579,7 @@ func TestAttemptCredentialsStayPinnedAcrossRotationAndRevocation(t *testing.T) {
 		"v2": {SecretString: aws.String("after"), VersionId: aws.String("v2")},
 	}}
 	provider := &SecretsManagerAttemptCredentialProvider{client: client, secretRef: "factory-api-secret"}
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	store.WithAttemptCredentialProvider(provider)
 	req := AttemptRequest{Item: item, Launch: item, SessionID: "ses_rotation"}
@@ -640,7 +640,7 @@ func TestAttemptCredentialsStayPinnedAcrossRotationAndRevocation(t *testing.T) {
 }
 
 func TestDynamoAttemptLegacyPendingStopConfirmation(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -667,7 +667,7 @@ func TestDynamoAttemptLegacyPendingStopConfirmation(t *testing.T) {
 }
 
 func TestDynamoAttemptLegacyEmptyPendingStopIndexConfirmation(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	tbl, store := newAttemptTestStore(t, item, nil)
 	attempt, err := store.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {
@@ -705,7 +705,7 @@ func TestDynamoAttemptLegacyEmptyPendingStopIndexConfirmation(t *testing.T) {
 
 func TestDynamoStateLegacyOwnershipLoadAndSave(t *testing.T) {
 	tbl := newHostedMemTable()
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	now := "2026-01-02T03:04:05Z"
 	record := AttemptRecord{
 		Version: 1, Namespace: "ns", ItemID: item.ID, AttemptID: "att_legacy", ClaimID: "claim_legacy",
@@ -785,7 +785,7 @@ func TestDynamoStateLegacyOwnershipLoadAndSave(t *testing.T) {
 }
 
 func TestWorkListRecoversPendingStopAfterBacklogDeletion(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: t.TempDir()}
+	item := Item{ID: "a", Prompt: "do", Dir: t.TempDir()}
 	tbl, attempts := newAttemptTestStore(t, item, nil)
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item, SessionID: "ses_deleted_backlog"})
 	if err != nil {
@@ -853,7 +853,7 @@ func (s *reviewHardKillStore) AbortAttempt(ctx context.Context, itemID, attemptI
 }
 
 func TestRemoteAttemptHardKillKeepsConfirmationAndAbortContextsLive(t *testing.T) {
-	item := Item{ID: "a", Instructions: "do", Dir: "./a"}
+	item := Item{ID: "a", Prompt: "do", Dir: "./a"}
 	base := NewMemoryAttemptStore()
 	attempt, err := base.BeginAttempt(context.Background(), AttemptRequest{Item: item, Launch: item})
 	if err != nil {

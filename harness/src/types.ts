@@ -3,7 +3,12 @@
 export interface AttemptInput {
   attemptId: string;
   claim: string;
-  prompt: string;
+  prompt?: string;
+  run?: string;
+  workflow?: string;
+  step?: string;
+  stepIndex?: number;
+  stepCount?: number;
   // The control plane is trusted. Deployment environment values take
   // precedence; these fields are compatibility fallbacks for older deployments.
   factoryApiUrl?: string;

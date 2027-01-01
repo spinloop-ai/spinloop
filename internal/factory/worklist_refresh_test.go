@@ -52,7 +52,7 @@ func TestWorkListRefreshItemsDoesNotOverwriteConcurrentAdd(t *testing.T) {
 	// releasing its stale read. With the fix, Add waits for the refresh and
 	// then publishes its new item; without the fix, the stale refresh wins.
 	addDone := make(chan error, 1)
-	item := Item{ID: "b", Instructions: "do b", Dir: dir, Model: "org/m"}
+	item := Item{ID: "b", Prompt: "do b", Dir: dir, Model: "org/m"}
 	if wl.mu.TryLock() {
 		wl.mu.Unlock()
 		addDone <- wl.Add(item)

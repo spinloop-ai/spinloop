@@ -1046,7 +1046,7 @@ func attemptRecoveryItem(record AttemptRecord) (Item, error) {
 		return record.Dispatch.Launch.item(), nil
 	}
 	// Very old rows may predate the dispatch document. The durable item id is
-	// sufficient for a stop watcher; no instructions or workspace are invented.
+	// sufficient for a stop watcher; no prompt or workspace are invented.
 	return Item{ID: record.ItemID}, nil
 }
 
@@ -1167,8 +1167,12 @@ func (w *WorkList) launchAttempt(item, launchItem Item, stepDef WorkflowStep, st
 			break
 		}
 	}
+	authoredModel := authored.Model
+	if raw, ok := w.written[item.ID]; ok {
+		authoredModel = raw
+	}
 	request := AttemptRequest{
-		Item: authored, Launch: launchItem, Step: stepDef.Name, StepIndex: stepIndex,
+		Item: authored, Launch: launchItem, AuthoredModel: &authoredModel, Step: stepDef.Name, StepIndex: stepIndex,
 		SessionID: sessionID, FactoryAPIURL: w.factoryAPIURL, Workflows: w.workflows,
 	}
 	attempt, err := w.beginAttempt(request)

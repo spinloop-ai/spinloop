@@ -23,15 +23,15 @@ func TestRenderPackageManifestRejectsInvalidRequiredFields(t *testing.T) {
 }
 
 func TestRenderPackageManifestPreservesUnknownMetadata(t *testing.T) {
-	body := []byte(`{
+	body := []byte(fmt.Sprintf(`{
 		"name": "old-name",
-		"scaffoldContractVersion": 1,
+		"scaffoldContractVersion": %d,
 		"overrides": {"example": "1.0.0"},
 		"optionalDependencies": {"optional": "1.0.0"},
 		"peerDependencies": {"peer": "1.0.0"},
 		"workspaces": ["app/*"],
 		"custom": {"nested": true}
-	}`)
+	}`, ScaffoldContractVersion))
 	rendered, err := renderPackageManifest(body, "new-name")
 	if err != nil {
 		t.Fatal(err)

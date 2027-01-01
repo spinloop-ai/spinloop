@@ -27,7 +27,7 @@ func TestHostedFargatePreflightFailureLeavesIntentPending(t *testing.T) {
 	intent := DispatchIntent{
 		Version: 1, Namespace: "env-namespace", ItemID: "staged", AttemptID: "att_preflight",
 		Operation: OutboxOperationDispatch, Dispatch: true,
-		Item: DispatchItem{ID: "staged", Instructions: "do staged work", Dir: "./staged", Model: "org/staged"},
+		Item: DispatchItem{ID: "staged", Prompt: "do staged work", Dir: "./staged", Model: "org/staged"},
 	}
 	attrs, err := durableIntentRow(intent, OutboxStatusPending)
 	if err != nil {

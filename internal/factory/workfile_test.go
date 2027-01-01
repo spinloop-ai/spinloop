@@ -148,24 +148,24 @@ func TestLogPathFor_TheLogsBesideTheFile(t *testing.T) {
 }
 
 func TestValidateItem_TheFields(t *testing.T) {
-	if err := ValidateItem(Item{ID: "a", Instructions: "", Dir: t.TempDir(), Model: "org/m"}); err == nil {
-		t.Error("an item with no instructions is a fault")
+	if err := ValidateItem(Item{ID: "a", Prompt: "", Dir: t.TempDir(), Model: "org/m"}); err == nil {
+		t.Error("an item with no prompt is a fault")
 	}
-	if err := ValidateItem(Item{ID: "a", Instructions: "do", Model: "org/m"}); err == nil {
+	if err := ValidateItem(Item{ID: "a", Prompt: "do", Model: "org/m"}); err == nil {
 		t.Error("an item with no working directory is a fault")
 	}
 	// A model-less item validates: the model is the run's to resolve at
 	// intake, where factory.yaml's default can stand in.
-	if err := ValidateItem(Item{ID: "a", Instructions: "do", Dir: t.TempDir()}); err != nil {
+	if err := ValidateItem(Item{ID: "a", Prompt: "do", Dir: t.TempDir()}); err != nil {
 		t.Errorf("an item naming no model validates — the run resolves it: %v", err)
 	}
-	if err := ValidateItem(Item{ID: "a", Instructions: "do", Dir: t.TempDir(), Model: "org/m", Tags: []string{"plain"}}); err == nil {
+	if err := ValidateItem(Item{ID: "a", Prompt: "do", Dir: t.TempDir(), Model: "org/m", Tags: []string{"plain"}}); err == nil {
 		t.Error("a tag that is not key=value is a fault")
 	}
-	if err := ValidateItem(Item{ID: "a", Instructions: "do", Dir: t.TempDir(), Model: "org/m", Tags: []string{"k=v", "k=2"}}); err == nil {
+	if err := ValidateItem(Item{ID: "a", Prompt: "do", Dir: t.TempDir(), Model: "org/m", Tags: []string{"k=v", "k=2"}}); err == nil {
 		t.Error("a tag key named twice is a fault")
 	}
-	if err := ValidateItem(Item{ID: "a", Instructions: "do", Dir: t.TempDir(), Model: "org/m", Tags: []string{"k=v", "n=2"}}); err != nil {
+	if err := ValidateItem(Item{ID: "a", Prompt: "do", Dir: t.TempDir(), Model: "org/m", Tags: []string{"k=v", "n=2"}}); err != nil {
 		t.Errorf("a well-formed item passes: %v", err)
 	}
 }
@@ -177,7 +177,7 @@ func TestSaveItems_AValidItemsFileThroughTheWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	items = append(items, Item{ID: "b", Instructions: "do b", Dir: t.TempDir(), Model: "org/m"})
+	items = append(items, Item{ID: "b", Prompt: "do b", Dir: t.TempDir(), Model: "org/m"})
 	if err := SaveItems(path, items); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestSaveItems_AValidItemsFileThroughTheWrite(t *testing.T) {
 		t.Errorf("both items stand, in the file's order: %+v", items)
 	}
 
-	dup := append(append([]Item{}, items...), Item{ID: "a", Instructions: "again", Dir: t.TempDir(), Model: "org/m"})
+	dup := append(append([]Item{}, items...), Item{ID: "a", Prompt: "again", Dir: t.TempDir(), Model: "org/m"})
 	if err := SaveItems(path, dup); err == nil {
 		t.Error("an id named twice is a fault the save refuses")
 	}
@@ -204,9 +204,9 @@ func TestSaveItems_AValidItemsFileThroughTheWrite(t *testing.T) {
 
 func TestJoin_TheFileJoinedWithTheRecord(t *testing.T) {
 	items := []Item{
-		{ID: "a", Instructions: "do a", Dir: "da", Model: "org/a"},
-		{ID: "b", Instructions: "do b", Dir: "db", Model: "org/b", Tags: []string{"k=v"}, Priority: 3},
-		{ID: "c", Instructions: "do c", Dir: "dc", Model: "org/c"},
+		{ID: "a", Prompt: "do a", Dir: "da", Model: "org/a"},
+		{ID: "b", Prompt: "do b", Dir: "db", Model: "org/b", Tags: []string{"k=v"}, Priority: 3},
+		{ID: "c", Prompt: "do c", Dir: "dc", Model: "org/c"},
 	}
 	records := map[string]ItemState{
 		"b": {State: StateRunning, StartedAt: "2026-09-14T00:00:00Z"},

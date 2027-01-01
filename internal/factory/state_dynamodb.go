@@ -31,10 +31,11 @@ import (
 
 // Row kinds key the namespace's rows by sort-key prefix.
 const (
-	dynamoRowItem  = "item#"
-	dynamoRowState = "state#"
-	dynamoRowAbort = "abort#"
-	dynamoRowLease = "lease"
+	dynamoRowItem     = "item#"
+	dynamoRowState    = "state#"
+	dynamoRowAbort    = "abort#"
+	dynamoRowLease    = "lease"
+	dynamoRowWorkflow = "workflow#"
 )
 
 // dynamoTable is the seam the shared state works the table through.
@@ -59,6 +60,14 @@ type dynamoTable interface {
 	renewLease(ctx context.Context, ns, holder string, expiresAt int64) (bool, string, error)
 	// releaseLease gives up the lease, best-effort: only our own.
 	releaseLease(ctx context.Context, ns, holder string)
+}
+
+// dynamoConditionalWriter is implemented by the real AWS table. Lifecycle
+// snapshot changes use dynamoTransactor; this seam also supports conditional
+// standalone deletes without an unconditional fallback.
+type dynamoConditionalWriter interface {
+	putIfAbsent(ctx context.Context, ns string, write durableWrite) error
+	deleteIfMatches(ctx context.Context, ns string, write durableWrite) error
 }
 
 // newDynamoTable resolves the client the shared state signs with and
@@ -136,6 +145,57 @@ func (t *awsTable) del(ctx context.Context, ns, kind string) error {
 		return errUnreachable(t.table, err)
 	}
 	return nil
+}
+
+// putIfAbsent applies the condition carried by write. New snapshot rows use
+// durablePutIfAbsent; an identical existing row uses its generation condition
+// so a compare-and-write cannot resurrect or overwrite a concurrent generation.
+// It returns the SDK error so the caller can distinguish a lost race from a
+// table fault without adding a transaction to the surrounding state change.
+func (t *awsTable) putIfAbsent(ctx context.Context, ns string, write durableWrite) error {
+	item := t.key(ns, write.kind)
+	for name, value := range write.attrs {
+		item[name] = value
+	}
+	condition := write.condition
+	if condition == "" {
+		condition = "attribute_not_exists(#k)"
+	}
+	input := &dynamodb.PutItemInput{
+		TableName:           aws.String(t.table),
+		Item:                item,
+		ConditionExpression: aws.String(condition),
+	}
+	if len(write.names) > 0 {
+		input.ExpressionAttributeNames = write.names
+	} else {
+		input.ExpressionAttributeNames = map[string]string{"#k": "k"}
+	}
+	if len(write.values) > 0 {
+		input.ExpressionAttributeValues = write.values
+	}
+	_, err := t.client.PutItem(ctx, input)
+	return err
+}
+
+// deleteIfMatches applies the condition read by the snapshot writer. The
+// document condition is included by the caller for legacy rows as well.
+func (t *awsTable) deleteIfMatches(ctx context.Context, ns string, write durableWrite) error {
+	input := &dynamodb.DeleteItemInput{
+		TableName: aws.String(t.table),
+		Key:       t.key(ns, write.kind),
+	}
+	if write.condition != "" {
+		input.ConditionExpression = aws.String(write.condition)
+	}
+	if len(write.names) > 0 {
+		input.ExpressionAttributeNames = write.names
+	}
+	if len(write.values) > 0 {
+		input.ExpressionAttributeValues = write.values
+	}
+	_, err := t.client.DeleteItem(ctx, input)
+	return err
 }
 
 func (t *awsTable) queryPrefix(ctx context.Context, ns, prefix string) ([]map[string]types.AttributeValue, error) {
@@ -270,6 +330,465 @@ func attrStr(row map[string]types.AttributeValue, name string) string {
 	return ""
 }
 
+// rejectLegacyItemRow checks presence, not just a non-empty value. An old row
+// with an empty instructions attribute is still a row that must be migrated,
+// not a prompt-less item to reinterpret.
+func rejectLegacyItemRow(row map[string]types.AttributeValue) error {
+	if _, found := row["instructions"]; !found {
+		return nil
+	}
+	return legacyInstructionsError(fmt.Sprintf("durable item row %q", attrStr(row, "id")), true)
+}
+
+// dynamoWorkflowSnapshotGeneration is the row shape observed when a
+// snapshot was loaded. observed distinguishes an observed absence from a
+// cache entry that has never been read. The document and updatedAt attributes
+// pin the generation in subsequent conditional writes and deletes.
+type dynamoWorkflowSnapshotGeneration struct {
+	row      map[string]types.AttributeValue
+	found    bool
+	observed bool
+}
+
+func cloneDynamoWorkflowRow(row map[string]types.AttributeValue) map[string]types.AttributeValue {
+	if row == nil {
+		return nil
+	}
+	cloned := make(map[string]types.AttributeValue, len(row))
+	for name, value := range row {
+		cloned[name] = value
+	}
+	return cloned
+}
+
+// loadDynamoWorkflowInputState reads the sidecar rows used to bind recorded
+// workflow progress to the exact step inputs that produced it. ids are the
+// item ids whose absence was observed by the same query; recording those
+// absences lets a later delete fail if a new generation appears before it.
+func loadDynamoWorkflowInputState(ctx context.Context, tbl dynamoTable, ns string, ids ...string) (map[string]workflowDefinitionSnapshot, map[string]dynamoWorkflowSnapshotGeneration, error) {
+	inputs := map[string]workflowDefinitionSnapshot{}
+	generations := map[string]dynamoWorkflowSnapshotGeneration{}
+	if tbl == nil {
+		return inputs, generations, nil
+	}
+	rows, err := tbl.queryPrefix(ctx, ns, dynamoRowWorkflow)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, row := range rows {
+		id := attrStr(row, "id")
+		doc := attrStr(row, "doc")
+		if id == "" || doc == "" {
+			return nil, nil, legacyWorkflowSnapshotError(id)
+		}
+		var snapshot workflowDefinitionSnapshot
+		if err := rejectLegacyJSONInstructions([]byte(doc), fmt.Sprintf("durable workflow definition row %q", id), true); err != nil {
+			return nil, nil, err
+		}
+		if err := json.Unmarshal([]byte(doc), &snapshot); err != nil {
+			return nil, nil, fmt.Errorf("the durable workflow definition row for item %q is invalid: %v", id, err)
+		}
+		if snapshot.Workflow == "" || len(snapshot.Steps) == 0 {
+			return nil, nil, legacyWorkflowSnapshotError(id)
+		}
+		for _, step := range snapshot.Steps {
+			if step.Name == "" || (step.Kind != "prompt" && step.Kind != "run") || step.Fingerprint == "" {
+				return nil, nil, legacyWorkflowSnapshotError(id)
+			}
+		}
+		inputs[id] = snapshot
+		generations[id] = dynamoWorkflowSnapshotGeneration{row: cloneDynamoWorkflowRow(row), found: true, observed: true}
+	}
+	for _, id := range ids {
+		if _, found := generations[id]; !found {
+			generations[id] = dynamoWorkflowSnapshotGeneration{observed: true}
+		}
+	}
+	return cloneWorkflowInputs(inputs), generations, nil
+}
+
+// loadDynamoWorkflowInputs retains the read-only helper used by backlog
+// loading. Writers use loadDynamoWorkflowInputState so they retain the exact
+// generations they observed.
+func loadDynamoWorkflowInputs(ctx context.Context, tbl dynamoTable, ns string) (map[string]workflowDefinitionSnapshot, error) {
+	inputs, _, err := loadDynamoWorkflowInputState(ctx, tbl, ns)
+	return inputs, err
+}
+
+// workflowSnapshotGenerationCondition pins row presence, the complete
+// snapshot document, and the complete updatedAt presence/value. In
+// particular, an absent updatedAt is not a wildcard for a timestamped
+// replacement row.
+func workflowSnapshotGenerationCondition(row map[string]types.AttributeValue, doc string) (string, map[string]string, map[string]types.AttributeValue) {
+	condition := "attribute_exists(#k) AND #doc = :doc"
+	names := map[string]string{"#k": "k", "#doc": "doc"}
+	values := map[string]types.AttributeValue{":doc": sAttr(doc)}
+	if updatedAt, present := row["updatedAt"]; present {
+		condition += " AND #updatedAt = :updatedAt"
+		names["#updatedAt"] = "updatedAt"
+		values[":updatedAt"] = updatedAt
+	} else {
+		condition += " AND attribute_not_exists(#updatedAt)"
+		names["#updatedAt"] = "updatedAt"
+	}
+	return condition, names, values
+}
+
+// addWorkflowSnapshotGenerationCondition is retained for callers that build
+// a durableWrite incrementally. New snapshot writes use the complete helper
+// above so row presence is explicit as well.
+func addWorkflowSnapshotGenerationCondition(write *durableWrite, row map[string]types.AttributeValue, doc string) {
+	if write.condition != "" {
+		write.condition += " AND "
+	}
+	write.condition += "#doc = :doc"
+	if write.names == nil {
+		write.names = map[string]string{}
+	}
+	write.names["#doc"] = "doc"
+	if write.values == nil {
+		write.values = map[string]types.AttributeValue{}
+	}
+	write.values[":doc"] = sAttr(doc)
+	if _, present := row["updatedAt"]; !present {
+		write.condition += " AND attribute_not_exists(#updatedAt)"
+		write.names["#updatedAt"] = "updatedAt"
+	} else if attrStr(row, "updatedAt") == "" {
+		// Preserve an explicitly present empty legacy timestamp as a value,
+		// rather than treating it as an absent attribute.
+		write.condition += " AND #updatedAt = :updatedAt"
+		write.names["#updatedAt"] = "updatedAt"
+		write.values[":updatedAt"] = row["updatedAt"]
+	}
+}
+
+func dynamoWorkflowSnapshotPutWrite(id string, snapshot workflowDefinitionSnapshot, generation dynamoWorkflowSnapshotGeneration) (durableWrite, error) {
+	if !generation.observed {
+		return durableWrite{}, fmt.Errorf("workflow definition snapshot for item %q has no observed generation", id)
+	}
+	doc, err := json.Marshal(snapshot)
+	if err != nil {
+		return durableWrite{}, err
+	}
+	kind := dynamoRowWorkflow + id
+	if generation.found {
+		if generation.row == nil {
+			return durableWrite{}, fmt.Errorf("workflow definition snapshot for item %q has an invalid observed generation", id)
+		}
+		// Pin the observed old document, not the requested new one. A valid
+		// definition edit must be able to replace its snapshot, while a writer
+		// holding an older generation still fails after a replacement lands.
+		condition, names, values := workflowSnapshotGenerationCondition(generation.row, attrStr(generation.row, "doc"))
+		return durableWrite{kind: kind, attrs: map[string]types.AttributeValue{
+			"id": sAttr(id), "workflow": sAttr(snapshot.Workflow), "doc": sAttr(string(doc)), "updatedAt": sAttr(stampClock()),
+		}, condition: condition, names: names, values: values}, nil
+	}
+	condition, names, values := durablePutIfAbsent()
+	return durableWrite{kind: kind, attrs: map[string]types.AttributeValue{
+		"id": sAttr(id), "workflow": sAttr(snapshot.Workflow), "doc": sAttr(string(doc)), "updatedAt": sAttr(stampClock()),
+	}, condition: condition, names: names, values: values}, nil
+}
+
+func dynamoWorkflowSnapshotDeleteWrite(id string, generation dynamoWorkflowSnapshotGeneration) (durableWrite, error) {
+	if !generation.observed {
+		return durableWrite{}, fmt.Errorf("workflow definition snapshot for item %q has no observed generation", id)
+	}
+	kind := dynamoRowWorkflow + id
+	if generation.found {
+		if generation.row == nil {
+			return durableWrite{}, fmt.Errorf("workflow definition snapshot for item %q has an invalid observed generation", id)
+		}
+		condition, names, values := workflowSnapshotGenerationCondition(generation.row, attrStr(generation.row, "doc"))
+		return durableWrite{delete: true, kind: kind, condition: condition, names: names, values: values}, nil
+	}
+	// An observed absence is a fence too: a row installed after that
+	// observation makes the conditional delete fail instead of deleting the
+	// new generation. When the row is still absent this is a successful no-op.
+	condition, names, values := durablePutIfAbsent()
+	return durableWrite{delete: true, kind: kind, condition: condition, names: names, values: values}, nil
+}
+
+// saveDynamoWorkflowInputsWithGenerations persists snapshots and their
+// removal fences. When observed is supplied, its generations are authoritative:
+// reading a row at save time could otherwise bless a newer generation and let
+// this writer overwrite it. Each snapshot is committed with its removal guard
+// in a separate bounded transaction; standalone persistence is not one
+// lifecycle transition and must not exceed DynamoDB's 100-action limit.
+func saveDynamoWorkflowInputsWithGenerations(ctx context.Context, tbl dynamoTable, ns string, inputs map[string]workflowDefinitionSnapshot, observed ...map[string]dynamoWorkflowSnapshotGeneration) (map[string]dynamoWorkflowSnapshotGeneration, error) {
+	if tbl == nil {
+		return nil, fmt.Errorf("the durable workflow definition state has no table")
+	}
+	if len(observed) > 1 {
+		return nil, fmt.Errorf("snapshot persistence accepts at most one observed-generation map")
+	}
+	var observedGenerations map[string]dynamoWorkflowSnapshotGeneration
+	if len(observed) == 1 {
+		observedGenerations = observed[0]
+	}
+	generations := make(map[string]dynamoWorkflowSnapshotGeneration, len(inputs))
+	missing := make([]string, 0, len(inputs))
+	for id := range inputs {
+		if observedGenerations != nil {
+			if generation, ok := observedGenerations[id]; ok {
+				if !generation.observed {
+					return nil, fmt.Errorf("workflow definition snapshot for item %q has an invalid observed generation", id)
+				}
+				generations[id] = generation
+				continue
+			}
+		}
+		missing = append(missing, id)
+	}
+	sort.Strings(missing)
+	if len(missing) > 0 {
+		_, loaded, err := loadDynamoWorkflowInputState(ctx, tbl, ns, missing...)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range missing {
+			generation, ok := loaded[id]
+			if !ok {
+				// The loader records an observed absence for every requested id.
+				generation = dynamoWorkflowSnapshotGeneration{observed: true}
+			}
+			generations[id] = generation
+		}
+	}
+
+	committed := make(map[string]dynamoWorkflowSnapshotGeneration, len(inputs))
+	for _, id := range sortedWorkflowInputIDs(inputs) {
+		state := &DynamoDurableState{
+			tbl: tbl, ns: ns,
+			workflowInputs:           map[string]workflowDefinitionSnapshot{id: cloneWorkflowDefinitionSnapshot(inputs[id])},
+			workflowInputGenerations: map[string]dynamoWorkflowSnapshotGeneration{id: generations[id]},
+			workflowInputsDirtyIDs:   map[string]bool{id: true},
+			workflowInputsDirty:      true,
+			workflowInputsLoaded:     true,
+		}
+		if err := state.persistWorkflowInputs(ctx); err != nil {
+			return committed, err
+		}
+		if !state.workflowInputsLoaded {
+			// An idempotent conflict was reconciled by rereading the table. Do
+			// not adopt those rows as this writer's deletion generations.
+			continue
+		}
+		committed[id] = state.workflowInputGenerations[id]
+	}
+	return committed, nil
+}
+
+func saveDynamoWorkflowInputs(ctx context.Context, tbl dynamoTable, ns string, inputs map[string]workflowDefinitionSnapshot) error {
+	_, err := saveDynamoWorkflowInputsWithGenerations(ctx, tbl, ns, inputs)
+	return err
+}
+
+// deleteDynamoWorkflowInput deletes only the generation supplied by the
+// caller. Omitting that generation is an error rather than a fresh read:
+// reading at deletion time could bless a newer row installed after the
+// snapshot was originally observed.
+func deleteDynamoWorkflowInput(ctx context.Context, tbl dynamoTable, ns, id string, expected ...dynamoWorkflowSnapshotGeneration) error {
+	if tbl == nil {
+		return fmt.Errorf("the durable workflow definition state has no table")
+	}
+	if len(expected) != 1 || !expected[0].observed {
+		return fmt.Errorf("deleting workflow definition snapshot for item %q requires its observed generation", id)
+	}
+	write, err := dynamoWorkflowSnapshotDeleteWrite(id, expected[0])
+	if err != nil {
+		return err
+	}
+	if writer, ok := tbl.(dynamoConditionalWriter); ok {
+		if err := writer.deleteIfMatches(ctx, ns, write); err != nil {
+			return durableConditionalConflict(err)
+		}
+		return nil
+	}
+	if tx, ok := tbl.(dynamoTransactor); ok {
+		if err := transactDurableWrites(ctx, tx, ns, []durableWrite{write}); err != nil {
+			return durableConditionalConflict(err)
+		}
+		return nil
+	}
+	return fmt.Errorf("the durable workflow definition table cannot provide conditional snapshot deletes")
+}
+
+func (s *dynamoStore) loadWorkflowInputs(ids ...string) (map[string]workflowDefinitionSnapshot, error) {
+	inputs, generations, err := loadDynamoWorkflowInputState(context.Background(), s.w.tbl, s.w.ns, ids...)
+	if err != nil {
+		return nil, err
+	}
+	s.workflowInputMu.Lock()
+	if s.workflowInputGenerations == nil {
+		s.workflowInputGenerations = map[string]dynamoWorkflowSnapshotGeneration{}
+	}
+	for id, generation := range generations {
+		s.workflowInputGenerations[id] = generation
+	}
+	s.workflowInputMu.Unlock()
+	return inputs, nil
+}
+
+func (s *dynamoStore) saveWorkflowInputs(inputs map[string]workflowDefinitionSnapshot) error {
+	s.workflowInputMu.Lock()
+	observed := make(map[string]dynamoWorkflowSnapshotGeneration, len(s.workflowInputGenerations))
+	for id, generation := range s.workflowInputGenerations {
+		observed[id] = generation
+	}
+	s.workflowInputMu.Unlock()
+	generations, err := saveDynamoWorkflowInputsWithGenerations(context.Background(), s.w.tbl, s.w.ns, inputs, observed)
+	s.workflowInputMu.Lock()
+	if s.workflowInputGenerations == nil {
+		s.workflowInputGenerations = map[string]dynamoWorkflowSnapshotGeneration{}
+	}
+	for id, generation := range generations {
+		s.workflowInputGenerations[id] = generation
+	}
+	s.workflowInputMu.Unlock()
+	return err
+}
+
+func (s *dynamoStore) workflowInputGeneration(id string) (dynamoWorkflowSnapshotGeneration, bool) {
+	s.workflowInputMu.Lock()
+	defer s.workflowInputMu.Unlock()
+	generation, observed := s.workflowInputGenerations[id]
+	return generation, observed
+}
+
+// observeWorkflowInput captures a generation for an item added after startup.
+// It never replaces an existing observation; in particular, Add must not bless
+// a row installed by another writer after this store last loaded the item.
+func (s *dynamoStore) observeWorkflowInput(id string) error {
+	s.workflowInputMu.Lock()
+	_, observed := s.workflowInputGenerations[id]
+	s.workflowInputMu.Unlock()
+	if observed {
+		return nil
+	}
+	row, found, err := s.w.tbl.get(context.Background(), s.w.ns, dynamoRowWorkflow+id)
+	if err != nil {
+		return err
+	}
+	generation := dynamoWorkflowSnapshotGeneration{row: cloneDynamoWorkflowRow(row), found: found, observed: true}
+	s.workflowInputMu.Lock()
+	defer s.workflowInputMu.Unlock()
+	if s.workflowInputGenerations == nil {
+		s.workflowInputGenerations = map[string]dynamoWorkflowSnapshotGeneration{}
+	}
+	if _, alreadyObserved := s.workflowInputGenerations[id]; !alreadyObserved {
+		s.workflowInputGenerations[id] = generation
+	}
+	return nil
+}
+
+func (s *dynamoStore) markWorkflowInputRemoved(id string) {
+	s.workflowInputMu.Lock()
+	defer s.workflowInputMu.Unlock()
+	if s.workflowInputGenerations == nil {
+		s.workflowInputGenerations = map[string]dynamoWorkflowSnapshotGeneration{}
+	}
+	s.workflowInputGenerations[id] = dynamoWorkflowSnapshotGeneration{observed: true}
+}
+
+func (s *dynamoStore) deleteWorkflowInput(id string) error {
+	s.workflowInputMu.Lock()
+	generation, observed := s.workflowInputGenerations[id]
+	s.workflowInputMu.Unlock()
+	if !observed {
+		return fmt.Errorf("deleting workflow definition snapshot for item %q requires its observed generation", id)
+	}
+	if err := deleteDynamoWorkflowInput(context.Background(), s.w.tbl, s.w.ns, id, generation); err != nil {
+		return err
+	}
+	s.workflowInputMu.Lock()
+	if s.workflowInputGenerations == nil {
+		s.workflowInputGenerations = map[string]dynamoWorkflowSnapshotGeneration{}
+	}
+	s.workflowInputGenerations[id] = dynamoWorkflowSnapshotGeneration{observed: true}
+	s.workflowInputMu.Unlock()
+	return nil
+}
+
+// pruneRecordAndWorkflowInput removes an externally pruned item's record and
+// snapshot as one conditional transition. The item-absence check prevents a
+// concurrent re-add from having its new record or snapshot deleted. No fresh
+// read replaces an already observed snapshot generation.
+func (s *dynamoStore) pruneRecordAndWorkflowInput(id string) error {
+	ctx := context.Background()
+	tx, transactional := s.w.tbl.(dynamoTransactor)
+	if !transactional {
+		return fmt.Errorf("pruning item %q and its workflow snapshot requires a conditional DynamoDB transaction", id)
+	}
+	_, itemFound, err := s.w.tbl.get(ctx, s.w.ns, dynamoRowItem+id)
+	if err != nil {
+		return err
+	}
+	if itemFound {
+		return &errConflict{msg: fmt.Sprintf("item %q was re-added before its old record could be pruned", id)}
+	}
+	stateRow, stateFound, err := s.w.tbl.get(ctx, s.w.ns, dynamoRowState+id)
+	if err != nil {
+		return err
+	}
+	if stateFound {
+		_, owner, _, err := decodeStateRow(stateRow, id)
+		if err != nil {
+			return err
+		}
+		if owner != "" && s.attempts != nil {
+			info, err := s.stateAttemptInfo(ctx, id, owner)
+			if err != nil {
+				return err
+			}
+			if !info.terminal && !info.legacy {
+				return &errConflict{msg: fmt.Sprintf("item %q has an active attempt; refusing to prune its record", id)}
+			}
+		}
+	}
+
+	s.workflowInputMu.Lock()
+	generation, observed := s.workflowInputGenerations[id]
+	s.workflowInputMu.Unlock()
+	if !observed {
+		// With no prior observation, only an observed absence is safe to use.
+		// An existing row must be loaded and its generation explicitly adopted
+		// by the caller rather than silently blessed here.
+		_, found, err := s.w.tbl.get(ctx, s.w.ns, dynamoRowWorkflow+id)
+		if err != nil {
+			return err
+		}
+		if found {
+			return fmt.Errorf("pruning item %q requires its observed workflow snapshot generation", id)
+		}
+		generation = dynamoWorkflowSnapshotGeneration{observed: true}
+	}
+	writes := make([]durableWrite, 0, 4)
+	if stateFound {
+		condition, names, values := stateRowExactCondition(stateRow, "", "")
+		writes = append(writes, durableWrite{delete: true, kind: dynamoRowState + id, condition: condition, names: names, values: values})
+	} else {
+		condition, names, _ := durablePutIfAbsent()
+		writes = append(writes, durableWrite{check: true, kind: dynamoRowState + id, condition: condition, names: names})
+	}
+	snapshotDelete, err := dynamoWorkflowSnapshotDeleteWrite(id, generation)
+	if err != nil {
+		return err
+	}
+	writes = append(writes, snapshotDelete)
+	condition, names, _ := durablePutIfAbsent()
+	writes = append(writes, durableWrite{check: true, kind: dynamoRowItem + id, condition: condition, names: names})
+	if err := transactDurableWrites(ctx, tx, s.w.ns, writes); err != nil {
+		return durableConditionalConflict(err)
+	}
+	s.workflowInputMu.Lock()
+	if s.workflowInputGenerations == nil {
+		s.workflowInputGenerations = map[string]dynamoWorkflowSnapshotGeneration{}
+	}
+	s.workflowInputGenerations[id] = dynamoWorkflowSnapshotGeneration{observed: true}
+	s.workflowInputMu.Unlock()
+	return nil
+}
+
 func attrNum(row map[string]types.AttributeValue, name string) int64 {
 	if n, ok := row[name].(*types.AttributeValueMemberN); ok {
 		v, _ := strconv.ParseInt(n.Value, 10, 64)
@@ -315,6 +834,13 @@ type dynamoBacklog struct {
 	fp              string // the fingerprint of the rows the last Load saw
 }
 
+// dynamoWorkflowSnapshotRemoval binds a snapshot deletion to the same
+// transaction as the backlog removal that owns it.
+type dynamoWorkflowSnapshotRemoval struct {
+	id         string
+	generation dynamoWorkflowSnapshotGeneration
+}
+
 func (b *dynamoBacklog) fingerprint(rows []map[string]types.AttributeValue) string {
 	var sb strings.Builder
 	for _, r := range rows {
@@ -356,21 +882,29 @@ func (b *dynamoBacklog) Load() ([]Item, error) {
 	}
 	files := make([]fileItem, 0, len(rows))
 	for _, r := range rows {
+		if err := rejectLegacyItemRow(r); err != nil {
+			return nil, err
+		}
 		priority := int(attrNum(r, "priority"))
 		files = append(files, fileItem{
-			ID:           attrStr(r, "id"),
-			Instructions: attrStr(r, "instructions"),
-			Workflow:     attrStr(r, "workflow"),
-			Dir:          attrStr(r, "dir"),
-			Model:        attrStr(r, "model"),
-			Tags:         attrList(r, "tags"),
-			Priority:     &priority,
+			ID:       attrStr(r, "id"),
+			Prompt:   attrStr(r, "prompt"),
+			Workflow: attrStr(r, "workflow"),
+			Dir:      attrStr(r, "dir"),
+			Model:    attrStr(r, "model"),
+			Tags:     attrList(r, "tags"),
+			Priority: &priority,
 		})
 	}
 	items, err := parseItems(marshalFiles(files), b.defaultWorkflow)
 	if err != nil {
 		return nil, fmt.Errorf("the backlog of namespace %q: %v", b.w.ns, err)
 	}
+	inputs, err := loadDynamoWorkflowInputs(ctx, b.w.tbl, b.w.ns)
+	if err != nil {
+		return nil, err
+	}
+	attachWorkflowInputsToItems(items, inputs)
 	b.fp = b.fingerprint(rows)
 	return items, nil
 }
@@ -386,7 +920,14 @@ func (b *dynamoBacklog) PutAllWithReadds(items []fileItem, readds map[string]boo
 	return b.putAll(items, readds)
 }
 
-func (b *dynamoBacklog) putAll(items []fileItem, readds map[string]bool) error {
+// PutAllWithWorkflowSnapshotRemoval removes an item and its workflow snapshot
+// in one conditional transaction. The caller supplies the generation observed
+// immediately before the transaction; no fresh read can bless a newer row.
+func (b *dynamoBacklog) PutAllWithWorkflowSnapshotRemoval(items []fileItem, id string, generation dynamoWorkflowSnapshotGeneration) error {
+	return b.putAll(items, nil, dynamoWorkflowSnapshotRemoval{id: id, generation: generation})
+}
+
+func (b *dynamoBacklog) putAll(items []fileItem, readds map[string]bool, snapshotRemovals ...dynamoWorkflowSnapshotRemoval) error {
 	ctx := context.Background()
 	have, err := b.rows(ctx)
 	if err != nil {
@@ -402,6 +943,9 @@ func (b *dynamoBacklog) putAll(items []fileItem, readds map[string]bool) error {
 		return durableItemAttrs(f, i, now)
 	}
 	tx, transactional := b.w.tbl.(dynamoTransactor)
+	if len(snapshotRemovals) > 0 && !transactional {
+		return fmt.Errorf("removing an item with its workflow snapshot requires a conditional DynamoDB transaction")
+	}
 	if transactional {
 		removalRows, err := b.w.tbl.queryPrefix(ctx, b.w.ns, dynamoRowRemoval)
 		if err != nil {
@@ -450,6 +994,19 @@ func (b *dynamoBacklog) putAll(items []fileItem, readds map[string]bool) error {
 				},
 				condition: condition, names: names, values: values,
 			})
+		}
+		for _, removal := range snapshotRemovals {
+			if removal.id == "" {
+				return fmt.Errorf("a workflow snapshot removal needs an item id")
+			}
+			if !durableRemovalWritePresent(writes, removal.id) {
+				writes = append(writes, durableRemovalGuard(removal.id))
+			}
+			write, err := dynamoWorkflowSnapshotDeleteWrite(removal.id, removal.generation)
+			if err != nil {
+				return err
+			}
+			writes = append(writes, write)
 		}
 		if err := transactDurableWrites(ctx, tx, b.w.ns, writes); err != nil {
 			return durableConditionalConflict(err)
@@ -840,6 +1397,9 @@ type dynamoStore struct {
 
 	mu     sync.Mutex
 	synced map[string]string // scratch path -> size@modtime the last Sync pushed
+
+	workflowInputMu          sync.Mutex
+	workflowInputGenerations map[string]dynamoWorkflowSnapshotGeneration
 }
 
 // newHolder names this factory on the lease: host, pid and a random tail,
@@ -907,6 +1467,9 @@ func decodeStateRow(row map[string]types.AttributeValue, expectedID string) (Ite
 		if err == nil {
 			err = fmt.Errorf("the item state row has no record document")
 		}
+		return current, "", "", err
+	}
+	if err := rejectLegacyJSONInstructions([]byte(doc), fmt.Sprintf("durable record for item %q", expectedID), true); err != nil {
 		return current, "", "", err
 	}
 	if err := json.Unmarshal([]byte(doc), &current); err != nil {

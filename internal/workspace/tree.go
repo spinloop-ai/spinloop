@@ -39,11 +39,28 @@ func excluded(excludes []string, elem string) bool {
 	return false
 }
 
+// checkWorkspaceRoot rejects a symlink or non-directory at the workspace
+// root itself. Nested entries are checked separately below; a root link would
+// otherwise make a root-side sync read or replace a tree outside the workspace.
+func checkWorkspaceRoot(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("workspace root %q is not a real directory", dir)
+	}
+	return nil
+}
+
 // walk visits the tree under dir in a stable order, skipping directories
 // the excludes set omits and files that are neither regular nor symlinks.
 // rel is the path relative to dir, always with forward slashes so the
 // tar entries match whatever host tarred them.
 func walk(dir string, excludes []string, fn func(rel string, info os.FileInfo) error) error {
+	if err := checkWorkspaceRoot(dir); err != nil {
+		return err
+	}
 	var rec func(cur string) error
 	rec = func(cur string) error {
 		entries, err := os.ReadDir(cur)
@@ -107,6 +124,9 @@ func treeSize(dir string, excludes []string) (int64, error) {
 // copy interrupted mid-way leaves whatever stood at dst whole.
 func copyTree(src, dst string) (int64, error) {
 	if err := os.MkdirAll(src, 0o755); err != nil {
+		return 0, err
+	}
+	if err := checkWorkspaceRoot(src); err != nil {
 		return 0, err
 	}
 	tmp, err := os.MkdirTemp(filepath.Dir(dst), filepath.Base(dst)+".tmp-*")
@@ -182,6 +202,9 @@ func replaceDir(dst, src string) error {
 // tarGz writes the tree under dir to w as one gzipped tar, omitting the
 // excludes set, and returns the bytes the tree's files held.
 func tarGz(w io.Writer, dir string, excludes []string) (int64, error) {
+	if err := checkWorkspaceRoot(dir); err != nil {
+		return 0, err
+	}
 	gz := gzip.NewWriter(w)
 	tw := tar.NewWriter(gz)
 	var total int64
