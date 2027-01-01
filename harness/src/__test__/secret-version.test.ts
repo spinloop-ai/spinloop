@@ -17,3 +17,9 @@ await factoryApiCredential({ ...input, factoryApiSecretVersion: 'version-2' });
 assert.deepEqual(versions, ['version-1', 'version-2']);
 await factoryApiCredential(input);
 assert.deepEqual(versions, ['version-1', 'version-2'], 'the original version must remain cached independently');
+
+globalThis.__secretSend = async () => ({ SecretString: 'secret', VersionId: 'version-other' });
+await assert.rejects(
+  factoryApiCredential({ ...input, attemptId: 'attempt-version-mismatch', factoryApiSecretVersion: 'version-1' }),
+  /different factory API secret version/,
+);

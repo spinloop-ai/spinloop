@@ -5,29 +5,25 @@ import { loadModel } from './model/load.js';
 import { canonicalJSON, effectiveTimeoutSeconds, redactCredentials } from './invocation.js';
 import { withinSignal } from './signal.js';
 import { createWorkspaceTools } from './workspace.js';
-
-const SYSTEM_PROMPT = __SYSTEM_PROMPT__;
-
-function envNumber(name: string): number | undefined {
-  const value = Number(process.env[name]);
-  return Number.isFinite(value) && value > 0 ? value : undefined;
-}
+import { configNumber, systemPrompt } from './config.js';
 
 export async function runAgent(input: AttemptInput, workspaceDir?: string, parentSignal?: AbortSignal): Promise<{ result: string; transcript: string }> {
   const model = await withinSignal(loadModel(parentSignal), parentSignal);
-  const tools = createWorkspaceTools(input, workspaceDir || '', parentSignal);
+  const tools = createWorkspaceTools(workspaceDir || '', parentSignal);
   const agent = new Agent({
     model,
-    systemPrompt: SYSTEM_PROMPT,
+    systemPrompt: systemPrompt(),
     tools,
     printer: false,
   });
-  const maxIterations = input.maxIterations ?? envNumber('SPINLOOP_MAX_ITERATIONS');
-  const maxTokens = input.maxTokens ?? envNumber('SPINLOOP_MAX_TOKENS');
+  const maxIterations = input.maxIterations ?? configNumber('SPINLOOP_MAX_ITERATIONS', 'maxIterations');
+  const maxTokens = input.maxTokens ?? configNumber('SPINLOOP_MAX_TOKENS', 'maxTokens');
   const timeoutSeconds = effectiveTimeoutSeconds(input);
-  // runAttempt supplies the single effective invocation signal. Direct callers
-  // without one get the same payload/environment timeout here.
-  const cancelSignal = parentSignal ?? (timeoutSeconds === undefined ? undefined : AbortSignal.timeout(timeoutSeconds * 1000));
+  // Combine the agent-loop fallback with the session signal. The invocation
+  // signal itself is payload-only; the environment fallback applies here.
+  const timeoutSignal = timeoutSeconds === undefined ? undefined : AbortSignal.timeout(timeoutSeconds * 1000);
+  const cancelSignal = timeoutSignal ?
+    (parentSignal ? AbortSignal.any([parentSignal, timeoutSignal]) : timeoutSignal) : parentSignal;
   const invocation = agent.invoke(input.prompt, {
     limits: {
       ...(maxIterations ? { turns: maxIterations } : {}),

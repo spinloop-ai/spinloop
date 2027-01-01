@@ -353,7 +353,7 @@ func registerFactoryHostingFlags(c *cobra.Command, opts *factoryDeployOptions, r
 	fs.StringVar(&opts.TokenEnv, "token-env", "", "the environment variable holding the gateway token (default: the fleet section or OPENAI_API_KEY)")
 	fs.StringVar(&opts.APIToken, "api-token", "", "the factory API bearer token (default: SPINLOOP_WORK_API_TOKEN; never staged)")
 	fs.StringVar(&opts.GatewayToken, "gateway-token", "", "the gateway bearer token (default: the variable named by --token-env; never staged)")
-	fs.StringVar(&opts.Ref, "ref", "", "git ref of remote/ to download (default: matches this binary)")
+	fs.StringVar(&opts.Ref, "ref", "", "git ref of remote/ and, for agentcore, harness/ to download (default: matches this binary)")
 	fs.StringVar(&opts.Dir, "dir", "", "where to place the downloaded remote/ sources")
 	fs.StringVar(&opts.Region, "region", "", "AWS region (default: AWS_REGION or us-east-1)")
 	fs.BoolVarP(&opts.DryRun, "dry-run", "n", false, "print the plan and exit without doing anything")

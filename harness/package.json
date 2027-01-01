@@ -1,7 +1,7 @@
 {
-  "name": "%s",
+  "name": "spinloop-runtime",
   "version": "0.1.0",
-  "scaffoldContractVersion": %d,
+  "scaffoldContractVersion": 1,
   "private": true,
   "type": "module",
   "main": "main.ts",

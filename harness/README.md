@@ -7,24 +7,34 @@ completion boundary. Do not add credentials to this directory.
 
 ## Repository layout
 
-In the spinloop repository, this directory is the source template as well as
-the root of a generated application. It is at the top level because Go's
-`go:embed` patterns cannot use `..` to reach parent directories or follow
-symlinks. A symlink is not a workaround: Go rejects symlinked files and does
-not follow symlinked directories during embedding.
-
-The small `harness/embed.go` Go package therefore provides the embedding
-boundary, and `internal/runtime` consumes its `Assets` filesystem. This keeps
-the Node project out of the Go file tree while still producing a self-contained
-spinloop binary.
+In the spinloop repository, this directory is the source for generated
+applications. At deploy time, spinloop downloads the production `harness/`
+subtree from GitHub at the CLI-matched ref, or at the ref supplied with
+`spinloop runtime deploy --ref`. The generated application does not depend on
+the repository checkout or on deployment-specific source templates.
 
 The root `main.ts` is a thin compatibility entrypoint for AgentCore CodeZip,
 which requires that path. It imports the implementation in `src/main.ts`; the
 implementation does not move back to the repository root.
 
-Only production files are embedded. The `src/__test__` fixtures and their
-support files are read from the source tree by Go tests; they are not embedded
-or copied into generated applications.
+Only production files are included. The `src/__test__` fixtures, support files,
+and npm test runner are read from the source tree by the repository's `npm test`
+command; they are not downloaded into generated applications.
+
+## Configuration
+
+`spinloop runtime deploy` writes `spinloop.config.json` beside the application
+source. It contains non-secret deployment values and secret references, never
+credential values. The validated loader in `src/config.ts` reads it relative to
+the application directory. Explicit `SPINLOOP_*` environment values take
+precedence over file values; legacy invocation fields are used only when both
+deployment sources omit an optional setting. Per-attempt limits retain
+payload-first precedence, with environment and then file defaults.
+
+## Tests
+
+From the spinloop repository root, run `npm test`. The test-only runner uses a
+temporary application and does not require test fixtures in a generated app.
 
 ## Use
 

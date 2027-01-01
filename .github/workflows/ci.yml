@@ -71,6 +71,9 @@ jobs:
       - name: Test
         run: go test ./... -race -cover
 
+      - name: Harness behaviour tests
+        run: npm test
+
       # Exercise the full release pipeline without publishing: --snapshot
       # builds every target (and the Homebrew formula) but skips tagging and
       # upload, so the release config is validated on every push and PR.

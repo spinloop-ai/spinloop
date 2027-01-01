@@ -27,6 +27,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
+	"github.com/spinloop-ai/spinloop/internal/scaffoldcontract"
 )
 
 const (
@@ -36,7 +37,7 @@ const (
 	// ScaffoldContractVersion identifies the generated runtime's durable
 	// attempt execution, completion and evidence contract. Older scaffolds did
 	// not carry this marker and must be redeployed rather than dispatched blindly.
-	ScaffoldContractVersion = 1
+	ScaffoldContractVersion = scaffoldcontract.Version
 	// DefaultWorkspacePrefix is the S3 prefix used when factory.yaml omits one.
 	DefaultWorkspacePrefix = "workspaces"
 	// DefaultLogPrefix is the S3 prefix used for attempt transcripts/results.
@@ -173,9 +174,9 @@ func JoinS3Key(prefix, relative string) (string, error) {
 	return key, nil
 }
 
-// ValidateHTTPURL rejects ambiguous URLs before they cross a deployment or
-// invocation trust boundary. In particular, URL parsers normalize dot segments,
-// so inspect both the raw and parsed paths.
+// ValidateHTTPURL rejects ambiguous URLs before they cross a deployment
+// boundary. In particular, URL parsers normalize dot segments, so inspect both
+// the raw and parsed paths.
 func ValidateHTTPURL(raw, label string) error {
 	lower := strings.ToLower(raw)
 	if raw == "" || (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) || strings.ContainsAny(raw, "\\\x00\r\n\t ") {

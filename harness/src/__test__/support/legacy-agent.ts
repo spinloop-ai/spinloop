@@ -1,0 +1,50 @@
+// spinloop-managed by spinloop runtime deploy.
+import { Agent } from '@strands-agents/sdk';
+import type { AttemptInput } from './types.js';
+import { loadModel } from './model/load.js';
+import { canonicalJSON, effectiveTimeoutSeconds, redactCredentials } from './invocation.js';
+import { withinSignal } from './signal.js';
+import { createWorkspaceTools } from './workspace.js';
+
+const SYSTEM_PROMPT = __SYSTEM_PROMPT__;
+
+function envNumber(name: string): number | undefined {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+export async function runAgent(input: AttemptInput, workspaceDir?: string, parentSignal?: AbortSignal): Promise<{ result: string; transcript: string }> {
+  const model = await withinSignal(loadModel(parentSignal), parentSignal);
+  const tools = createWorkspaceTools(workspaceDir || '', parentSignal);
+  const agent = new Agent({
+    model,
+    systemPrompt: SYSTEM_PROMPT,
+    tools,
+    printer: false,
+  });
+  const maxIterations = input.maxIterations ?? envNumber('SPINLOOP_MAX_ITERATIONS');
+  const maxTokens = input.maxTokens ?? envNumber('SPINLOOP_MAX_TOKENS');
+  const timeoutSeconds = effectiveTimeoutSeconds(input);
+  // Combine the agent-loop fallback with the session signal. The invocation
+  // signal itself is payload-only; the environment fallback applies here.
+  const timeoutSignal = timeoutSeconds === undefined ? undefined : AbortSignal.timeout(timeoutSeconds * 1000);
+  const cancelSignal = timeoutSignal ?
+    (parentSignal ? AbortSignal.any([parentSignal, timeoutSignal]) : timeoutSignal) : parentSignal;
+  const invocation = agent.invoke(input.prompt, {
+    limits: {
+      ...(maxIterations ? { turns: maxIterations } : {}),
+      ...(maxTokens ? { outputTokens: maxTokens } : {}),
+    },
+    ...(cancelSignal ? { cancelSignal } : {}),
+  });
+  // The SDK receives the cancellation signal; the race also bounds SDKs that
+  // do not propagate it through every model/tool request.
+  const result = await withinSignal(invocation, cancelSignal);
+  if (result.stopReason !== 'endTurn' && result.stopReason !== 'stopSequence') {
+    throw new Error('agent stopped before completion: ' + result.stopReason);
+  }
+  return {
+    result: redactCredentials(result.toString()),
+    transcript: canonicalJSON(result.toJSON()),
+  };
+}

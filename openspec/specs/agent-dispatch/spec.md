@@ -524,7 +524,8 @@ renew the claim through `/heartbeat`.
 
 For credential delivery, the invocation payload SHALL carry only the factory API
 secret reference and no raw credential; the runtime SHALL derive the attempt
-credential in memory.
+credential in memory. The trusted control-plane configuration rules in
+`factory-api` apply to this reference.
 
 #### Scenario: The runtime derives its attempt credential
 - **WHEN** the runtime receives the invocation payload

@@ -1,4 +1,5 @@
 // spinloop-managed by spinloop runtime deploy.
+import { workspaceConfig } from './config.js';
 import type { AttemptInput } from './types.js';
 
 // Go's net/url.PathEscape uses encodePathSegment semantics. In particular it
@@ -53,38 +54,22 @@ export function joinS3Key(prefix: string, relative: string): string {
   return key;
 }
 
-function deploymentValue(deployed: string | undefined, supplied: string | undefined, label: string): string {
-  if (deployed !== undefined && supplied !== undefined && supplied !== deployed) {
-    throw new Error('the invocation ' + label + ' does not match the deployment');
-  }
-  return deployed ?? supplied ?? '';
-}
-
+// The control plane is trusted. Deployment values win; payload values are
+// compatibility fallbacks for older deployments, not a second security policy.
 export function workspaceBucketAndPrefix(input: AttemptInput): { bucket: string; prefix: string } {
-  const deployedBucket = process.env.SPINLOOP_WORKSPACE_BUCKET;
-  const bucket = deploymentValue(deployedBucket, input.workspaceBucket, 'workspace bucket');
+  const configured = workspaceConfig();
+  const bucket = process.env.SPINLOOP_WORKSPACE_BUCKET || configured.bucket || input.workspaceBucket || '';
   if (!bucket) throw new Error('no S3 workspace bucket is configured');
-  const deployedPrefix = process.env.SPINLOOP_WORKSPACE_PREFIX;
-  const prefix = normalizeS3Prefix(deployedPrefix ?? input.workspacePrefix ?? '', 'workspaces');
-  if (deployedPrefix !== undefined && input.workspacePrefix !== undefined &&
-      normalizeS3Prefix(input.workspacePrefix, 'workspaces') !== prefix) {
-    throw new Error('the invocation workspace prefix does not match the deployment');
-  }
+  const prefix = normalizeS3Prefix(process.env.SPINLOOP_WORKSPACE_PREFIX || configured.prefix || input.workspacePrefix || '', 'workspaces');
   return { bucket, prefix };
 }
 
 export function logBucketAndPrefix(input: AttemptInput): { bucket: string; prefix: string } {
-  const deployedBucket = process.env.SPINLOOP_LOG_BUCKET;
-  const suppliedBucket = deployedBucket === undefined ?
-    input.logBucket || input.workspaceBucket || process.env.SPINLOOP_WORKSPACE_BUCKET : input.logBucket;
-  const bucket = deploymentValue(deployedBucket, suppliedBucket, 'log bucket');
+  const configured = workspaceConfig();
+  const bucket = process.env.SPINLOOP_LOG_BUCKET || configured.logsBucket || input.logBucket ||
+    process.env.SPINLOOP_WORKSPACE_BUCKET || configured.bucket || input.workspaceBucket || '';
   if (!bucket) throw new Error('no S3 log bucket is configured');
-  const deployedPrefix = process.env.SPINLOOP_LOG_PREFIX;
-  const prefix = normalizeS3Prefix(deployedPrefix ?? input.logPrefix ?? '', 'logs');
-  if (deployedPrefix !== undefined && input.logPrefix !== undefined &&
-      normalizeS3Prefix(input.logPrefix, 'logs') !== prefix) {
-    throw new Error('the invocation log prefix does not match the deployment');
-  }
+  const prefix = normalizeS3Prefix(process.env.SPINLOOP_LOG_PREFIX || configured.logsPrefix || input.logPrefix || '', 'logs');
   return { bucket, prefix };
 }
 
@@ -106,19 +91,10 @@ export function stagingWorkspaceLocation(input: AttemptInput): string {
 }
 
 export function validateStagedWorkspaceLocation(input: AttemptInput, location: string): { bucket: string; key: string } {
-  const expected = stagingWorkspaceLocation(input);
+  const snapshot = stagingSnapshotKey(input);
+  const expected = 's3://' + snapshot.bucket + '/' + snapshot.key;
   if (location !== expected) throw new Error('the transcript workspace location is not the immutable staging object');
-  const configured = workspaceBucketAndPrefix(input);
-  if (!location.startsWith('s3://')) throw new Error('the workspace pointer is not an S3 URI');
-  const withoutScheme = location.slice('s3://'.length);
-  const slash = withoutScheme.indexOf('/');
-  const bucket = slash < 0 ? '' : withoutScheme.slice(0, slash);
-  const key = slash < 0 ? '' : withoutScheme.slice(slash + 1);
-  validateS3Key(key);
-  if (!bucket || bucket !== configured.bucket || !key.startsWith(configured.prefix + '/')) {
-    throw new Error('the workspace pointer is outside the configured destination');
-  }
-  return { bucket, key };
+  return snapshot;
 }
 
 export function parseS3Location(location: string, configured: { bucket: string; prefix: string }): { bucket: string; key: string } {

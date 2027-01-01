@@ -34,8 +34,17 @@ custom runtime deployment flow to create a missing workspace bucket.
 Install Node.js 22 and the AgentCore CLI with `npm install -g @aws/agentcore`
 before running `spinloop factory init <project-name>`. Node.js 22 includes npm;
 ensure its global bin directory is on `PATH`. Deployment checks that npm is
-available and runnable before provisioning. The generated application installs
-with npm using `--ignore-scripts --workspaces=false --prefix .`, and npm
+available and runnable before provisioning. It also downloads the production
+harness sources from GitHub before any AWS operation: clean releases use the
+matching version tag and development builds use `main`. Use
+`spinloop factory deploy --ref <git-ref>` to select a different source ref. The
+same ref selects the CDK `remote/` sources and the harness `harness/` sources;
+their caches are separate. The ref-keyed harness cache is reused only after all
+required production files have been validated; test fixtures and dependency
+directories are not deployed.
+
+The generated application installs with npm using
+`--ignore-scripts --no-audit --no-fund --workspaces=false --prefix .`, and npm
 subprocesses do not inherit AWS settings or the deployment credential chain.
 
 The custom runtime requires an S3 workspace. Set `workspace.store: s3` and
@@ -64,6 +73,18 @@ For hosted AgentCore dispatch, run bootstrap before deploy:
 A runtime deployment failure leaves the bootstrapped infrastructure and the last
 good metadata available for diagnosis and retry. Fargate continues to use its
 existing supervisor deployment path.
+
+## Generated application
+
+Deployment writes the application under `app/<runtime>/`, including a
+spinloop-managed `spinloop.config.json` containing non-secret deployment values
+and secret references. The validated loader reads that file relative to the
+application. Explicit deployment environment values take precedence over file
+values; legacy invocation fields are fallbacks only when both deployment sources
+omit an optional setting. Per-attempt limits retain payload-first precedence,
+with environment and then file defaults. Credential values are never written to
+the configuration, and a hand-written or locally modified generated configuration
+is refused rather than overwritten.
 
 ## Status and metadata
 

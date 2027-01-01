@@ -76,6 +76,7 @@ func factoryRuntimeDeployFlagsForHosting(opts factoryDeployOptions, in factoryHo
 	}
 	return runtimeDeployFlags{
 		factoryConfig:            in.ConfigPath,
+		ref:                      opts.Ref,
 		project:                  project,
 		name:                     name,
 		fleet:                    opts.FleetPath,
