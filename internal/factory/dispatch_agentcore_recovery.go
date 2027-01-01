@@ -63,6 +63,7 @@ func (d *AgentcoreDispatcher) localHostedRecoveryState() (*DynamoDurableState, e
 	opts := DurableStateOptions{
 		Workflows:                 d.attempts.workflows,
 		WorkflowResolver:          d.attempts.workflowResolver,
+		ContextResolver:           d.attempts.contextResolver,
 		DefaultWorkflow:           d.attempts.defaultWorkflow,
 		Dispatch:                  d.config.Dispatch,
 		FactoryAPIURL:             d.config.DispatchAgentcoreFactoryAPIURL,

@@ -107,7 +107,7 @@ func TestCmdFactoryRejectsConflictingLogDestinationsBeforeResourceAccess(t *test
 }
 
 func TestCmdFactoryInheritsOmittedPrefixesAndCanonicalizesLegacyRecord(t *testing.T) {
-	writeReviewFactoryProject(t, `{"scaffoldContractVersion":1,"runtime":"strands","runtimeArn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc","region":"us-east-1","account":"123456789012","state":"deployed","factoryApiUrl":"https://factory.example","factoryApiSecretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123","workspace":{"bucket":"recorded-workspace","prefix":"/team/workspaces/","logsBucket":"recorded-logs","logsPrefix":"/team/logs/"}}`)
+	writeReviewFactoryProject(t, `{"scaffoldContractVersion":2,"runtime":"strands","runtimeArn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc","region":"us-east-1","account":"123456789012","state":"deployed","factoryApiUrl":"https://factory.example","factoryApiSecretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123","workspace":{"bucket":"recorded-workspace","prefix":"/team/workspaces/","logsBucket":"recorded-logs","logsPrefix":"/team/logs/"}}`)
 	mustWrite(t, "factory.yaml", "dispatch: agentcore\n"+
 		"dispatch-agentcore-project: .\n"+
 		"dispatch-agentcore-runtime: strands\n"+

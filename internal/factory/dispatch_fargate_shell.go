@@ -34,6 +34,7 @@ func newFargateShellSpec(hc FactoryConfig, item Item, attemptID, itemDir, worksp
 		Model:            item.Model,
 		Prompt:           item.Prompt,
 		Run:              item.Run,
+		Context:          item.Context,
 		ItemDir:          itemDir,
 		WorkspaceDir:     workspaceDir,
 		LogPath:          logPath,

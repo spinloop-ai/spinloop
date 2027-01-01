@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 )
 
 // Attempt statuses are deliberately separate from ItemState. An attempt is
@@ -272,6 +274,8 @@ type AttemptRequest struct {
 	FactoryAPIURL string
 	Workflows     map[string][]WorkflowStep
 
+	ContextResolver ContextResolver
+
 	// CreateItem is used by hosted admission when the authored backlog row and
 	// the complete asynchronous attempt must commit atomically. ItemPosition is
 	// the authored row's durable position. ClearRemoval permits the same
@@ -307,6 +311,14 @@ func sameAttemptAdmission(record AttemptRecord, req AttemptRequest, launch Item,
 	if record.FactoryAPIURL != "" && !sameAgentcoreFactoryURL(record.FactoryAPIURL, req.FactoryAPIURL) {
 		return false
 	}
+	if err := validateAttemptContext(req.Item, launch); err != nil {
+		return false
+	}
+	if record.Dispatch.Launch != nil {
+		if err := validateContextManifest(record.Dispatch.Launch.Context); err != nil {
+			return false
+		}
+	}
 	if record.Dispatch.Operation != OutboxOperationDispatch || record.ItemID != req.Item.ID || record.Step != step {
 		return false
 	}
@@ -323,7 +335,9 @@ func sameAttemptAdmission(record AttemptRecord, req AttemptRequest, launch Item,
 	} else if record.StepIndex == nil || *record.StepIndex != stepIndex {
 		return false
 	}
-	if !sameDispatchLaunchExact(record.Dispatch.Item, dispatchItemFromItem(req.Item)) {
+	// The authored snapshot may omit a model which the run later supplies as a
+	// default. The effective launch below remains an exact replay identity.
+	if !sameDispatchLaunch(record.Dispatch.Item, authoredDispatchItemFromItem(req.Item)) {
 		return false
 	}
 	return record.Dispatch.Launch != nil && sameDispatchLaunchExact(*record.Dispatch.Launch, dispatchItemFromItem(launch))
@@ -340,6 +354,13 @@ type AttemptStore interface {
 	AbortAttempt(context.Context, string, string, string) error
 	ActiveAttempts(context.Context) ([]AttemptRecord, error)
 	ReadAttemptLog(context.Context, AttemptRecord) (string, bool, error)
+}
+
+// AttemptContextHistoryStore exposes the effective launch manifests retained
+// by attempt records. It is optional so existing embedders' attempt stores do
+// not need a history query merely to launch work.
+type AttemptContextHistoryStore interface {
+	AttemptContextManifest(context.Context, string, string) (*ContextManifest, error)
 }
 
 const attemptOperationTimeout = 5 * time.Second
@@ -583,6 +604,115 @@ func (s *MemoryAttemptStore) WithTrustedLocalAttemptLogRoot(root string) *Memory
 	return s
 }
 
+// prepareAttemptLaunch resolves a memory attempt's workflow context without
+// ever replacing an already recorded launch with a fresh resolver result.
+// The caller holds s.mu.
+func (s *MemoryAttemptStore) prepareAttemptLaunch(req AttemptRequest, launch Item) (Item, error) {
+	if err := validateContextManifest(req.Item.Context); err != nil {
+		return Item{}, &errInvalid{msg: fmt.Sprintf("authored context manifest is invalid: %v", err)}
+	}
+	if err := validateContextManifest(launch.Context); err != nil {
+		return Item{}, &errInvalid{msg: fmt.Sprintf("effective context manifest is invalid: %v", err)}
+	}
+	workflow := req.Item.Workflow
+	if workflow == "" {
+		workflow = launch.Workflow
+	}
+	defs, hasDefs := req.Workflows[workflow]
+	if hasDefs && req.Step == "" && workflowContextSelected(defs) {
+		return Item{}, &errInvalid{msg: fmt.Sprintf("workflow %q context requires an explicit step", workflowrepo.SafeReferenceForError(workflow))}
+	}
+	var stepDef WorkflowStep
+	if req.Step != "" && hasDefs {
+		found := false
+		for _, def := range defs {
+			if def.Name == req.Step {
+				stepDef, found = def, true
+				break
+			}
+		}
+		if !found {
+			return Item{}, &errInvalid{msg: fmt.Sprintf("workflow %q has no step %q", workflowrepo.SafeReferenceForError(workflow), req.Step)}
+		}
+	}
+
+	var replay, previous *AttemptRecord
+	for _, record := range s.records {
+		if record.ItemID != req.Item.ID {
+			continue
+		}
+		copy := record
+		if req.SessionID != "" && record.SessionID == req.SessionID {
+			if replay != nil {
+				return Item{}, &errConflict{msg: fmt.Sprintf("item %q has multiple attempts for session %q", req.Item.ID, req.SessionID)}
+			}
+			replay = &copy
+		}
+		if previous == nil || record.CreatedAt > previous.CreatedAt || record.CreatedAt == previous.CreatedAt && record.AttemptID > previous.AttemptID {
+			previous = &copy
+		}
+	}
+	progress := previous
+	if replay != nil {
+		progress = replay
+	}
+	if hasDefs && progress != nil && hasRecordedWorkflowProgress(&progress.State) && progress.State.ContextHash == "" && workflowProgressContextSelected(&progress.State, defs) {
+		return Item{}, &errConflict{msg: "recorded workflow progress has no context hash; refusing to mix context versions"}
+	}
+
+	var recorded *ContextManifest
+	recordedWorkflow := ""
+	if replay != nil && replay.Dispatch.Launch != nil {
+		recorded = replay.Dispatch.Launch.Context
+		recordedWorkflow = replay.Dispatch.Launch.Workflow
+	} else if previous != nil && previous.Dispatch.Launch != nil {
+		recorded = previous.Dispatch.Launch.Context
+		recordedWorkflow = previous.Dispatch.Launch.Workflow
+	}
+	if recorded != nil {
+		if err := validateContextManifest(recorded); err != nil {
+			return Item{}, &errConflict{msg: fmt.Sprintf("recorded attempt context is invalid: %v", err)}
+		}
+		if workflow != "" && recordedWorkflow != workflow {
+			return Item{}, &errConflict{msg: "recorded attempt belongs to a different workflow"}
+		}
+		if stepDef.Name != "" && !sameContextIDs(recorded, stepDef.Context) {
+			return Item{}, &errConflict{msg: "recorded attempt context selection does not match the workflow step"}
+		}
+		if launch.Context == nil {
+			launch.Context = recorded
+		}
+	}
+	if hasDefs && stepDef.Name != "" {
+		if launch.Context != nil && !sameContextIDs(launch.Context, stepDef.Context) {
+			return Item{}, &errConflict{msg: "effective context selection does not match the workflow step"}
+		}
+		if len(stepDef.Context) > 0 && launch.Context == nil {
+			if req.ContextResolver == nil {
+				return Item{}, &errInvalid{msg: fmt.Sprintf("context items %s require context.yaml", strings.Join(stepDef.Context, ", "))}
+			}
+			resolved, err := resolveDispatchContextManifest(req.ContextResolver, stepDef.Context)
+			if err != nil {
+				return Item{}, err
+			}
+			launch.Context = resolved
+		}
+	}
+	if progress != nil && hasRecordedWorkflowProgress(&progress.State) && progress.State.ContextHash != "" && launch.Context != nil {
+		hash, err := validatedContextHash(launch.Context)
+		if err != nil {
+			return Item{}, &errConflict{msg: fmt.Sprintf("effective context manifest is invalid: %v", err)}
+		}
+		if hash != progress.State.ContextHash {
+			return Item{}, &errConflict{msg: "effective context no longer matches the recorded workflow progress"}
+		}
+	}
+	if err := validateAttemptContext(req.Item, launch); err != nil {
+		return Item{}, err
+	}
+	return launch, nil
+}
+
 func (s *MemoryAttemptStore) BeginAttempt(_ context.Context, req AttemptRequest) (Attempt, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -629,6 +759,11 @@ func (s *MemoryAttemptStore) BeginAttempt(_ context.Context, req AttemptRequest)
 	if launch.ID != req.Item.ID || launch.Workflow != req.Item.Workflow && !(req.Item.Workflow == "" && launch.Workflow != "") {
 		return Attempt{}, &errInvalid{msg: "the launch identity does not match the authored item"}
 	}
+	launch, err = s.prepareAttemptLaunch(req, launch)
+	if err != nil {
+		return Attempt{}, err
+	}
+	req.Launch = launch
 	if req.SessionID != "" {
 		var existing AttemptRecord
 		found := false
@@ -680,13 +815,17 @@ func (s *MemoryAttemptStore) BeginAttempt(_ context.Context, req AttemptRequest)
 	}
 	record.Dispatch = DispatchIntent{
 		Version: 1, Namespace: "memory", ItemID: req.Item.ID, AttemptID: attemptID,
-		Operation: OutboxOperationDispatch, Dispatch: true, Async: true, Item: dispatchItemFromItem(req.Item),
+		Operation: OutboxOperationDispatch, Dispatch: true, Async: true, Item: authoredDispatchItemFromItem(req.Item),
 		CreatedAt: now, Step: req.Step,
 	}
 	record.Dispatch = withAuthoredModel(record.Dispatch, *req.AuthoredModel)
 	launchDispatch := dispatchItemFromItem(launch)
 	record.Dispatch.Launch = &launchDispatch
-	state := ItemState{State: StateRunning, Session: req.SessionID, AttemptID: attemptID, ClaimID: claimID}
+	launchContextHash, err := validatedContextHash(launch.Context)
+	if err != nil {
+		return Attempt{}, &errInvalid{msg: fmt.Sprintf("effective context manifest is invalid: %v", err)}
+	}
+	state := ItemState{State: StateRunning, Session: req.SessionID, AttemptID: attemptID, ClaimID: claimID, ContextHash: launchContextHash}
 	if req.Step != "" {
 		state.Step = req.Step
 		state.Steps = []StepState{{Name: req.Step, State: StepRunning, StartedAt: now}}
@@ -705,6 +844,84 @@ func (s *MemoryAttemptStore) GetAttempt(_ context.Context, id string) (AttemptRe
 		return AttemptRecord{}, &errMissing{msg: fmt.Sprintf("the factory carries no attempt with id %q", id)}
 	}
 	return record, nil
+}
+
+func attemptRecordContextHash(record AttemptRecord) string {
+	if record.State.ContextHash != "" {
+		return record.State.ContextHash
+	}
+	if record.Dispatch.State != nil {
+		return record.Dispatch.State.ContextHash
+	}
+	return ""
+}
+
+func attemptRecordNewer(candidate, current AttemptRecord) bool {
+	if candidate.CreatedAt != current.CreatedAt {
+		return candidate.CreatedAt > current.CreatedAt
+	}
+	return candidate.AttemptID > current.AttemptID
+}
+
+func selectAttemptContext(record AttemptRecord, itemID, hash string) bool {
+	if record.ItemID != itemID || record.Dispatch.Launch == nil || record.Dispatch.Launch.Context == nil {
+		return false
+	}
+	return hash == "" || attemptRecordContextHash(record) == hash
+}
+
+// AttemptContextManifest returns the newest recorded effective manifest for an
+// item, optionally restricted to the hash carried by its workflow progress.
+func (s *MemoryAttemptStore) AttemptContextManifest(_ context.Context, itemID, hash string) (*ContextManifest, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var found AttemptRecord
+	foundAny := false
+	for _, record := range s.records {
+		if !selectAttemptContext(record, itemID, hash) {
+			continue
+		}
+		if !foundAny || attemptRecordNewer(record, found) {
+			found, foundAny = record, true
+		}
+	}
+	if !foundAny {
+		return nil, nil
+	}
+	if err := validateContextManifest(found.Dispatch.Launch.Context); err != nil {
+		return nil, &errConflict{msg: fmt.Sprintf("recorded attempt context is invalid: %v", err)}
+	}
+	return found.Dispatch.Launch.Context, nil
+}
+
+// AttemptContextManifest is the DynamoDB counterpart of the memory history
+// query. It reads only attempt rows already owned by this namespace.
+func (s *DynamoAttemptStore) AttemptContextManifest(ctx context.Context, itemID, hash string) (*ContextManifest, error) {
+	rows, err := s.tbl.queryPrefix(ctx, s.ns, dynamoRowAttempt)
+	if err != nil {
+		return nil, err
+	}
+	var found AttemptRecord
+	foundAny := false
+	for _, row := range rows {
+		record, err := s.decodeAttemptRow(row, attemptRowKey(row))
+		if err != nil {
+			return nil, err
+		}
+		if !selectAttemptContext(record, itemID, hash) {
+			continue
+		}
+		if !foundAny || attemptRecordNewer(record, found) {
+			found, foundAny = record, true
+		}
+	}
+	if !foundAny {
+		return nil, nil
+	}
+	if err := validateContextManifest(found.Dispatch.Launch.Context); err != nil {
+		return nil, &errConflict{msg: fmt.Sprintf("recorded attempt context is invalid: %v", err)}
+	}
+	return found.Dispatch.Launch.Context, nil
 }
 
 func (s *MemoryAttemptStore) ValidateAttemptCredential(_ context.Context, id, credential string) error {

@@ -59,6 +59,9 @@ type Item struct {
 	// Priority ranks the backlog: higher first. It defaults to the lowest,
 	// and among equals file order wins.
 	Priority int
+	// Context is resolved launch state for a workflow's selected context
+	// items. It is never authored in the items file or public item views.
+	Context *ContextManifest
 }
 
 // fileItem is one item as written in the file.
@@ -144,6 +147,9 @@ func ParseItems(data []byte) ([]Item, error) {
 }
 
 func parseItems(data []byte, defaultWorkflow string) ([]Item, error) {
+	if err := ValidateYAMLDocument(data); err != nil {
+		return nil, fmt.Errorf("not a list of items: %v", err)
+	}
 	var file []fileItem
 	if err := yaml.Unmarshal(data, &file); err != nil {
 		return nil, fmt.Errorf("not a list of items: %v", err)

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 )
 
 // hostedPathsServed is the complete authenticated hosted surface. It mirrors
@@ -321,7 +323,7 @@ func (h *HostedHandler) handleAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Workflow != "" {
-		writeError(w, statusBadRequest, fmt.Errorf("an item naming the workflow %q enters through the items file: the add path carries plain items", body.Workflow))
+		writeError(w, statusBadRequest, fmt.Errorf("an item naming the workflow %q enters through the items file: the add path carries plain items", workflowrepo.SafeReferenceForError(body.Workflow)))
 		return
 	}
 	item := Item{

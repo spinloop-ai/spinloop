@@ -4,18 +4,24 @@ import type { AttemptInput } from './types.js';
 import { loadModel } from './model/load.js';
 import { canonicalJSON, effectiveTimeoutSeconds, redactCredentials } from './invocation.js';
 import { withinSignal } from './signal.js';
-import { createWorkspaceTools } from './workspace.js';
+import { agentSkillSystemPrompt, createAgentSkillsPlugin, createWorkspaceTools, loadAgentSkills } from './workspace.js';
 import { configNumber, systemPrompt } from './config.js';
 
 export async function runAgent(input: AttemptInput, workspaceDir?: string, parentSignal?: AbortSignal): Promise<{ result: string; transcript: string }> {
   const prompt = input.prompt;
   if (prompt === undefined || input.run !== undefined) throw new Error('exactly one of prompt or run is required');
+  // Validate and load every discovered skill before model/agent startup. A
+  // malformed skill therefore fails the attempt instead of being silently
+  // skipped or invoked without its instructions.
+  const skills = workspaceDir ? await loadAgentSkills(workspaceDir, parentSignal) : [];
+  const skillsPlugin = await createAgentSkillsPlugin(skills);
   const model = await withinSignal(loadModel(parentSignal), parentSignal);
   const tools = createWorkspaceTools(workspaceDir || '', parentSignal);
   const agent = new Agent({
     model,
-    systemPrompt: systemPrompt(),
+    systemPrompt: systemPrompt() + agentSkillSystemPrompt(skills),
     tools,
+    ...(skillsPlugin ? { plugins: [skillsPlugin] } : {}),
     printer: false,
   });
   const maxIterations = input.maxIterations ?? configNumber('SPINLOOP_MAX_ITERATIONS', 'maxIterations');

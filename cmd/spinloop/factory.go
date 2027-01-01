@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/spinloop-ai/spinloop/internal/factory"
+	"github.com/spinloop-ai/spinloop/internal/factorycontext"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/harness"
 	"github.com/spinloop-ai/spinloop/internal/runtime"
@@ -298,6 +299,11 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	if hc.Path != "" {
 		configDir = filepath.Dir(hc.Path)
 	}
+	contextRegistry, err := factorycontext.Load("", hc.Path, itemsPath)
+	if err != nil {
+		return err
+	}
+	contextResolver := factory.NewRegistryContextResolver(contextRegistry)
 	// The workflow definitions stand in workflows.yaml beside it, unless
 	// --workflows names one elsewhere; no file is no definitions, and
 	// items that name no workflow are worked as they always were.
@@ -355,6 +361,9 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 	// shared backlog is a table's rows, not a file, and a file the shared
 	// state could not carry is not read at all.
 	if err := factory.ValidateWorkflows(workflows); err != nil {
+		return err
+	}
+	if err := factory.ValidateWorkflowContexts(workflows, contextRegistry); err != nil {
 		return err
 	}
 	logger, err := commandLogger(logLevel)
@@ -538,7 +547,7 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		// copies the config, so constructing it earlier would leave the runtime
 		// payload with the uninherited prefixes and buckets.
 		dispatch = factory.NewAgentcoreLauncher(h, gatewayAddr, token, agentcoreProject, agentcoreRuntime, createItemDirs).
-			WithFactoryConfig(agentcoreLauncherFactoryConfig(hc)).WithWorkflows(workflows).WithBaseDir(hc.BaseDir)
+			WithFactoryConfig(agentcoreLauncherFactoryConfig(hc)).WithWorkflows(workflows).WithContextResolver(contextResolver).WithBaseDir(hc.BaseDir)
 	}
 	// Every launch runs inside the workspace contract: the attempt works
 	// a scratch mirrored from the store, and only a clean end syncs it
@@ -618,11 +627,12 @@ func runFactoryCommand(gatewayAddr, gatewayLabel, itemsPath, token, harnessName 
 		state.Store.Close()
 		return err
 	}
-	wl, err := factory.NewWorkList(state.Backlog, state.Store, dispatch, gatewayAddr, workflows, logger)
+	wl, err := factory.NewWorkList(state.Backlog, state.Store, dispatch, gatewayAddr, workflows, logger, contextResolver)
 	if err != nil {
 		state.Store.Close()
 		return err
 	}
+	wl = wl.WithContextResolver(contextResolver)
 	wl = wl.WithBaseDir(hc.BaseDir)
 	if wl, err = wl.WithDefaultWorkflow(hc.DefaultWorkflow()); err != nil {
 		state.Store.Close()

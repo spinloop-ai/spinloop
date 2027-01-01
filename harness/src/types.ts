@@ -24,6 +24,15 @@ export interface AttemptInput {
   workspaceBucket?: string;
   workspacePrefix?: string;
   workspaceExcludes?: string[];
+  // Optional, non-secret context delivery. The bundle is an S3 object beneath
+  // the attempt workspace prefix; contextHash is its SHA-256 content digest.
+  contextBundle?: string;
+  // SHA-256 of the downloaded bundle, verified before extraction.
+  contextHash?: string;
+  // Canonical launch-manifest identity retained for factory recovery. The
+  // bundle's root context-manifest.json must carry the same hash; this field
+  // is not a substitute for the bundle digest above.
+  contextManifestHash?: string;
   logBucket?: string;
   logPrefix?: string;
   // Set by the runtime before the staging intent and final transcript. It is

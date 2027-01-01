@@ -80,6 +80,9 @@ type ItemState struct {
 	// item that names no workflow — a record without steps is a plain
 	// record, however the item was written.
 	Steps []StepState `json:"steps,omitempty"`
+	// ContextHash identifies the resolved context used by the recorded
+	// workflow progress. Empty for plain items and legacy records.
+	ContextHash string `json:"contextHash,omitempty"`
 }
 
 // syncStep sets the record's current step from its steps: the step in

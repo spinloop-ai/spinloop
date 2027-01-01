@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -243,12 +244,19 @@ var previousScaffoldSHA256 = map[string]string{
 // the config-driven scaffold change. Keep these as exact hashes: a marker or a
 // similar file is never sufficient to authorize overwriting local edits.
 var historicalScaffoldSHA256 = map[string]string{
+	"main.ts":           "9a47ae719a0d3864c72046011bc73ae2969c877c8c1a307a43e201e84d73ffef",
 	"README.md":         "71c7e89bd42ef05aa77c48e32c8e9a8a15bc90bad284f78b0ac101dd18c9f1ee",
 	"src/agent.ts":      "c1ad44946bf07faed39d0523a55f383d7860d23e0d989f3c5f61bc5fc205843a",
+	"src/completion.ts": "28407c484466aea6aa3cb680e368820263d96753e3ac741e6c2d7130379461dc",
 	"src/invocation.ts": "5435a8bf15e58c29f72ec9472c7860b14b11d91f6768308599008b7c4f915cf7",
 	"src/keys.ts":       "2363e9a8066d638055d8202dfe9f8974101425705bb887ee0748a5af21843749",
+	"src/main.ts":       "c46483b7056e2078181ff53f80ad57a13f7acfb4784f7d17824bd27a484c1462",
 	"src/model/load.ts": "be25b370714883a239ef4329a5d08488d6511c6b7e9017c10a5cff6d9844cd6a",
+	"src/signal.ts":     "2ef3d5e4492aba6133c34e2ce8bcf4dd3dbbdecfc9cbd0eb4329966ef489d58f",
+	"src/types.ts":      "3c8602b91e54736362a9e031b9a0d549ab32fa90277ed8ed6456286532cef865",
 	"src/workspace.ts":  "827838796bc790d01a674c7acc18f27151509ba68712fa018273db37e89a28f5",
+	"tsconfig.json":     "7d5768017aa808d0e1927c31f5f4e1c8d423651a6d84f027e6cf484e1765fb5c",
+	"gitignore":         "013089adcb512e0f3e201fc10491df30648a576dc49093b3ad108d27c319a486",
 }
 
 func previousScaffoldBodyMatches(asset, actual string) bool {
@@ -274,11 +282,14 @@ func scaffoldFileBodyMatches(file generatedFile, actual string, bodyByAsset map[
 	case "src/agent.ts":
 		return normalizeLegacyAgentPrompt(actual) == normalizeLegacyAgentPrompt(file.body)
 	case "main.ts":
-		return actual == bodyByAsset["src/main.ts"]
+		return actual == bodyByAsset["src/main.ts"] || previousScaffoldBodyMatches("src/main.ts", actual) || previousScaffoldBodyMatches("main.ts", actual)
 	case "tsconfig.json":
 		legacy := strings.Replace(file.body, `"include": ["main.ts", "src/**/*.ts"]`, `"include": ["**/*.ts"]`, 1)
 		return actual == legacy
 	case "package.json":
+		if packageManifestMatches(actual, file.body) {
+			return true
+		}
 		bodies := []string{file.body}
 		if file.legacyBody != "" && file.legacyBody != file.body {
 			bodies = append(bodies, file.legacyBody)
@@ -300,6 +311,50 @@ func scaffoldFileBodyMatches(file generatedFile, actual string, bodyByAsset map[
 	default:
 		return false
 	}
+}
+
+// packageManifestMatches recognises deployment-owned contract migration and
+// harmless JSON formatting changes. Every other field must be identical;
+// local dependency, script or metadata edits remain refusal cases.
+func packageManifestMatches(actual, expected string) bool {
+	var actualDocument, expectedDocument map[string]any
+	if err := json.Unmarshal([]byte(actual), &actualDocument); err != nil {
+		return false
+	}
+	if err := json.Unmarshal([]byte(expected), &expectedDocument); err != nil {
+		return false
+	}
+	actualContract, actualOK := actualDocument["scaffoldContractVersion"].(float64)
+	expectedContract, expectedOK := expectedDocument["scaffoldContractVersion"].(float64)
+	if !actualOK || !expectedOK {
+		return false
+	}
+	legacyOnly := int(actualContract) == LegacyScaffoldContractVersion && int(expectedContract) == ScaffoldContractVersion
+	if int(actualContract) != int(expectedContract) && !legacyOnly {
+		return false
+	}
+	if legacyOnly {
+		delete(actualDocument, "scaffoldContractVersion")
+		delete(expectedDocument, "scaffoldContractVersion")
+		// Contract v1 predates the YAML parser used by skill frontmatter.
+		// Accept that exact dependency-list transition, but no other edit.
+		actualDependencies, actualHasDependencies := actualDocument["dependencies"].(map[string]any)
+		expectedDependencies, expectedHasDependencies := expectedDocument["dependencies"].(map[string]any)
+		if actualHasDependencies && expectedHasDependencies {
+			if _, actualHasYAML := actualDependencies["yaml"]; !actualHasYAML {
+				delete(expectedDependencies, "yaml")
+			}
+		}
+	}
+	actualCanonical, err := json.Marshal(actualDocument)
+	if err != nil {
+		return false
+	}
+	expectedCanonical, err := json.Marshal(expectedDocument)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(actualCanonical, expectedCanonical)
 }
 
 func legacyScaffoldBodyMatches(asset, actual, expected string) bool {

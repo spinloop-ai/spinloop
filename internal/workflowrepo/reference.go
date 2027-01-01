@@ -39,6 +39,9 @@ func ParseRepository(value string) (Repository, error) {
 	if value == "" {
 		return Repository{}, fmt.Errorf("repository cannot be empty")
 	}
+	if strings.ContainsAny(value, "?#") {
+		return Repository{}, fmt.Errorf("repository reference must not contain query or fragment components")
+	}
 	if isLocalRepository(value) {
 		return localRepository(value)
 	}
@@ -64,6 +67,9 @@ func ParseID(value string) (Reference, error) {
 	if value == "" {
 		return Reference{}, fmt.Errorf("workflow ID cannot be empty")
 	}
+	if strings.ContainsAny(value, "?#") {
+		return Reference{}, fmt.Errorf("workflow ID must not contain query or fragment components")
+	}
 	if isSCPRepository(value) {
 		return parseSCPRepository(value, true)
 	}
@@ -71,7 +77,10 @@ func ParseID(value string) (Reference, error) {
 		return parseURLReference(value)
 	}
 	parts := strings.Split(value, "/")
-	if isHostName(parts[0]) && len(parts) >= 4 {
+	if isHostName(parts[0]) {
+		if len(parts) < 4 {
+			return Reference{}, fmt.Errorf("workflow ID %q must name a repository and path", SafeReferenceForError(value))
+		}
 		repo, err := ParseRepository(strings.Join(parts[:3], "/"))
 		if err != nil {
 			return Reference{}, err
@@ -79,7 +88,7 @@ func ParseID(value string) (Reference, error) {
 		return makeReference(repo, strings.Join(parts[3:], "/"))
 	}
 	if len(parts) < 3 {
-		return Reference{}, fmt.Errorf("workflow ID %q must name a repository and path", value)
+		return Reference{}, fmt.Errorf("workflow ID %q must name a repository and path", SafeReferenceForError(value))
 	}
 	repo, err := ParseRepository(strings.Join(parts[:2], "/"))
 	if err != nil {
@@ -106,7 +115,7 @@ func ParseReference(arg, repo string, repoSet bool) (Reference, error) {
 				return Reference{}, err
 			}
 			if selected.Canonical != ref.Repo.Canonical {
-				return Reference{}, fmt.Errorf("workflow ID %q names a different repository from --repo %q", arg, repo)
+				return Reference{}, fmt.Errorf("workflow ID %q names a different repository from --repo %q", SafeReferenceForError(arg), SafeReferenceForError(repo))
 			}
 		}
 		return ref, nil
@@ -136,16 +145,51 @@ func ParseReference(arg, repo string, repoSet bool) (Reference, error) {
 	return Reference{Repo: selected, Path: path}, nil
 }
 
+// SafeReferenceForError returns a diagnostic label without echoing
+// credential-bearing or query/fragment coordinates.
+func SafeReferenceForError(value string) string {
+	if value == "" {
+		return value
+	}
+	// Query, fragment, userinfo and malformed URL material are never useful in
+	// a diagnostic. In particular, url.Parse errors often quote the complete
+	// input, including credentials, so malformed URLs are redacted wholesale.
+	if strings.ContainsAny(value, "?#") || strings.Contains(value, "%") || strings.IndexFunc(value, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) >= 0 {
+		return "<invalid>"
+	}
+	if strings.Contains(value, "://") {
+		u, err := url.Parse(value)
+		if err != nil || u.User != nil || strings.ContainsAny(u.Path, "@:") {
+			return "<invalid>"
+		}
+		return value
+	}
+	// SCP and other credential-like coordinates are not safe to echo, even
+	// when they are malformed. Ordinary owner/repository and local names do
+	// not contain these characters.
+	if strings.ContainsAny(value, "@:") {
+		return "<invalid>"
+	}
+	return value
+}
+
 // IsQualified reports whether a factory workflow value has the repository/path
 // form rather than being a local workflows.yaml name. Malformed qualified
 // values still return true so the resolver can report the fault.
 func IsQualified(value string) bool {
+	// A query or fragment makes even a two-component local-looking value an
+	// invalid repository coordinate, not a safe local workflow name.
+	if strings.ContainsAny(value, "?#") {
+		return true
+	}
 	if isFullGitReference(value) {
 		return true
 	}
 	parts := strings.Split(value, "/")
 	if isHostName(parts[0]) {
-		return len(parts) >= 4
+		return len(parts) >= 2
 	}
 	return len(parts) >= 3
 }
@@ -155,12 +199,14 @@ func CleanPath(value string) (string, error) {
 	if value == "" {
 		return "", fmt.Errorf("workflow path cannot be empty")
 	}
-	if strings.IndexByte(value, 0) >= 0 || strings.Contains(value, `\`) || filepath.IsAbs(value) || strings.HasPrefix(value, "/") || (len(value) > 1 && value[1] == ':') {
-		return "", fmt.Errorf("workflow path %q must be a relative, clean directory path", value)
+	if strings.IndexByte(value, 0) >= 0 || strings.ContainsAny(value, "?#@:%\\") || strings.IndexFunc(value, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) >= 0 || filepath.IsAbs(value) || strings.HasPrefix(value, "/") || (len(value) > 1 && value[1] == ':') {
+		return "", fmt.Errorf("workflow path %q must be a relative, clean directory path", SafeReferenceForError(value))
 	}
 	for _, part := range strings.Split(value, "/") {
 		if part == "" || part == "." || part == ".." {
-			return "", fmt.Errorf("workflow path %q must be a relative, clean directory path", value)
+			return "", fmt.Errorf("workflow path %q must be a relative, clean directory path", SafeReferenceForError(value))
 		}
 	}
 	return value, nil
@@ -179,13 +225,46 @@ func isFullGitReference(value string) bool {
 }
 
 func isSCPRepository(value string) bool {
+	if strings.Contains(value, "://") {
+		return false
+	}
 	at := strings.Index(value, "@")
-	colon := strings.Index(value, ":")
-	return at > 0 && colon > at
+	return at > 0 && strings.Contains(value[at+1:], ":")
 }
 
 func isHostName(value string) bool {
-	return value == "github.com" || value == "www.github.com" || strings.Contains(value, ".")
+	return value == "github.com" || value == "www.github.com" || value == "localhost" || strings.Contains(value, ".")
+}
+
+func canonicalGitHost(value string) string {
+	host := strings.ToLower(strings.TrimSuffix(value, "."))
+	if host == "www.github.com" {
+		return "github.com"
+	}
+	return host
+}
+
+func isGitHubHost(value string) bool {
+	host := canonicalGitHost(value)
+	return host == "github.com"
+}
+
+func validGitHost(value string) bool {
+	if value == "" || strings.ContainsAny(value, `/\\@?:#%`) {
+		return false
+	}
+	return !strings.ContainsFunc(value, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r)
+	})
+}
+
+func validRepositoryComponent(value string) bool {
+	if value == "" || value == "." || value == ".." || strings.EqualFold(value, ".git") || strings.ContainsAny(value, `:(@?#%\\`) {
+		return false
+	}
+	return !strings.ContainsFunc(value, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r)
+	})
 }
 
 func isLocalRepository(value string) bool {
@@ -197,21 +276,21 @@ func localRepository(value string) (Repository, error) {
 	canonical := value
 	if strings.HasPrefix(value, "file://") {
 		u, err := url.Parse(value)
-		if err != nil || u.Path == "" {
-			return Repository{}, fmt.Errorf("invalid local repository %q", value)
+		if err != nil || u.Path == "" || u.User != nil || u.Host != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			return Repository{}, fmt.Errorf("invalid local repository %q", SafeReferenceForError(value))
 		}
 		canonical = "file://" + filepath.ToSlash(filepath.Clean(u.Path))
 	} else {
 		if strings.HasPrefix(value, "~/") {
 			home, err := os.UserHomeDir()
 			if err != nil {
-				return Repository{}, fmt.Errorf("resolving local repository %q: %w", value, err)
+				return Repository{}, fmt.Errorf("resolving local repository %q: %w", SafeReferenceForError(value), err)
 			}
 			source = filepath.Join(home, value[2:])
 		}
 		absolute, err := filepath.Abs(source)
 		if err != nil {
-			return Repository{}, fmt.Errorf("resolving local repository %q: %w", value, err)
+			return Repository{}, fmt.Errorf("resolving local repository %q: %w", SafeReferenceForError(value), err)
 		}
 		source = absolute
 		canonical = absolute
@@ -220,65 +299,67 @@ func localRepository(value string) (Repository, error) {
 }
 
 func parseSCPRepository(value string, withPath bool) (Reference, error) {
+	// SCP coordinates have exactly one git user, one host and one colon. Do
+	// not let a second userinfo-like component or an empty host slip through.
+	if strings.Count(value, "@") != 1 || strings.Count(value, ":") != 1 {
+		return Reference{}, fmt.Errorf("invalid Git repository reference")
+	}
+	at := strings.Index(value, "@")
 	colon := strings.Index(value, ":")
-	prefix := value[:colon+1]
+	if at <= 0 || colon <= at || value[:at] != "git" {
+		return Reference{}, fmt.Errorf("repository reference must not contain credentials")
+	}
+	host := value[at+1 : colon]
+	if !validGitHost(host) {
+		return Reference{}, fmt.Errorf("invalid Git repository host")
+	}
 	parts := strings.Split(value[colon+1:], "/")
-	need := 2
-	if withPath {
-		need = 3
+	if (!withPath && len(parts) != 2) || (withPath && len(parts) < 3) {
+		return Reference{}, fmt.Errorf("invalid Git repository reference")
 	}
-	if len(parts) < need || parts[0] == "" || parts[1] == "" {
-		return Reference{}, fmt.Errorf("invalid Git repository reference %q", value)
+	if !validRepositoryComponent(parts[0]) {
+		return Reference{}, fmt.Errorf("invalid Git repository owner")
 	}
-	repoValue := prefix + strings.Join(parts[:2], "/")
-	repo, err := parseSCPRepositoryOnly(repoValue)
-	if err != nil {
-		return Reference{}, err
+	repoName := strings.TrimSuffix(parts[1], ".git")
+	if !validRepositoryComponent(repoName) {
+		return Reference{}, fmt.Errorf("invalid Git repository name")
 	}
+	display := "git@" + host + ":" + parts[0] + "/" + repoName
+	canonical := canonicalGitHost(host) + "/" + parts[0] + "/" + repoName
+	repo := Repository{Canonical: canonical, Display: display, Source: display}
 	if !withPath {
 		return Reference{Repo: repo}, nil
 	}
 	return makeReference(repo, strings.Join(parts[2:], "/"))
 }
 
-func parseSCPRepositoryOnly(value string) (Repository, error) {
-	colon := strings.Index(value, ":")
-	if colon < 0 {
-		return Repository{}, fmt.Errorf("invalid Git repository %q", value)
-	}
-	prefix := value[:colon+1]
-	parts := strings.Split(value[colon+1:], "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return Repository{}, fmt.Errorf("invalid Git repository %q", value)
-	}
-	repoName := strings.TrimSuffix(parts[1], ".git")
-	if repoName == "" {
-		return Repository{}, fmt.Errorf("invalid Git repository %q", value)
-	}
-	display := prefix + parts[0] + "/" + repoName
-	canonical := display
-	source := display
-	if strings.HasPrefix(display, "git@github.com:") || strings.HasPrefix(display, "git@www.github.com:") {
-		canonical = "github.com/" + parts[0] + "/" + repoName
-	}
-	return Repository{Canonical: canonical, Display: display, Source: source}, nil
-}
-
 func parseURLRepository(value string, withPath bool) (Reference, error) {
 	u, err := url.Parse(value)
 	if err != nil || u.Host == "" {
-		return Reference{}, fmt.Errorf("invalid Git repository URL %q", value)
+		return Reference{}, fmt.Errorf("invalid Git repository URL")
+	}
+	if strings.EqualFold(u.Scheme, "file") {
+		return Reference{}, fmt.Errorf("file repository URLs are not valid workflow references")
+	}
+	if u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || strings.ContainsAny(u.Path, "?#") {
+		return Reference{}, fmt.Errorf("repository URL must not contain query or fragment components")
+	}
+	escapedPath := strings.ToLower(u.EscapedPath())
+	if strings.Contains(escapedPath, "%2f") || strings.Contains(escapedPath, "%5c") || strings.Contains(escapedPath, "%00") {
+		return Reference{}, fmt.Errorf("repository URL contains an encoded path escape")
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
-		return Reference{}, fmt.Errorf("invalid Git repository URL %q", value)
+	if len(parts) < 2 || !validRepositoryComponent(parts[0]) || !validRepositoryComponent(strings.TrimSuffix(parts[1], ".git")) {
+		return Reference{}, fmt.Errorf("invalid Git repository URL")
 	}
 	if withPath && len(parts) < 3 {
-		return Reference{}, fmt.Errorf("workflow ID %q must name a repository and path", value)
+		return Reference{}, fmt.Errorf("workflow ID must name a repository and path")
 	}
 	repoValue := *u
 	repoValue.Path = "/" + strings.Join(parts[:2], "/")
+	repoValue.RawPath = ""
 	repoValue.RawQuery = ""
+	repoValue.ForceQuery = false
 	repoValue.Fragment = ""
 	repo, err := repositoryFromURL(repoValue)
 	if err != nil {
@@ -297,29 +378,37 @@ func parseURLReference(value string) (Reference, error) {
 func repositoryFromURL(u url.URL) (Repository, error) {
 	if u.User != nil {
 		_, hasPassword := u.User.Password()
-		if hasPassword || u.Scheme != "ssh" || u.User.Username() != "git" {
+		if hasPassword || !strings.EqualFold(u.Scheme, "ssh") || u.User.Username() != "git" {
 			return Repository{}, fmt.Errorf("repository URL must not contain credentials")
 		}
 	}
+	if !validGitHost(u.Hostname()) {
+		return Repository{}, fmt.Errorf("invalid Git repository host")
+	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(parts) != 2 {
-		return Repository{}, fmt.Errorf("invalid Git repository URL %q", u.String())
+	if len(parts) != 2 || !validRepositoryComponent(parts[0]) {
+		return Repository{}, fmt.Errorf("invalid Git repository URL")
 	}
 	repoName := strings.TrimSuffix(parts[1], ".git")
-	if repoName == "" {
-		return Repository{}, fmt.Errorf("invalid Git repository URL %q", u.String())
+	if !validRepositoryComponent(repoName) {
+		return Repository{}, fmt.Errorf("invalid Git repository URL")
 	}
 	u.Path = "/" + parts[0] + "/" + repoName
+	u.RawPath = ""
 	display := u.String()
-	canonical := display
+	hostname := canonicalGitHost(u.Hostname())
+	host := hostname
+	if port := u.Port(); port != "" {
+		host += ":" + port
+	}
+	canonical := host + "/" + parts[0] + "/" + repoName
 	source := display
-	if strings.EqualFold(u.Hostname(), "github.com") || strings.EqualFold(u.Hostname(), "www.github.com") {
+	if isGitHubHost(hostname) && u.Port() == "" {
 		canonical = "github.com/" + parts[0] + "/" + repoName
 		display = parts[0] + "/" + repoName
-		if u.Scheme == "ssh" {
+		if strings.EqualFold(u.Scheme, "ssh") {
 			display = u.String()
-		}
-		if u.Scheme != "ssh" {
+		} else {
 			source = "https://github.com/" + parts[0] + "/" + repoName + ".git"
 		}
 	}
@@ -327,25 +416,37 @@ func repositoryFromURL(u url.URL) (Repository, error) {
 }
 
 func parseShortRepository(value string) (Repository, error) {
+	if strings.ContainsAny(value, "@:") {
+		return Repository{}, fmt.Errorf("repository reference must not contain credentials")
+	}
 	parts := strings.Split(value, "/")
-	if isHostName(parts[0]) && (len(parts) >= 3 || parts[0] == "github.com" || parts[0] == "www.github.com") {
+	host := ""
+	if isHostName(parts[0]) && len(parts) >= 2 {
 		if len(parts) != 3 {
-			return Repository{}, fmt.Errorf("repository %q must name a host, owner, and repository", value)
+			return Repository{}, fmt.Errorf("repository %q must name a host, owner, and repository", SafeReferenceForError(value))
 		}
-		value = strings.Join(parts[1:], "/")
+		host = parts[0]
 		parts = parts[1:]
 	}
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" || strings.IndexFunc(value, unicode.IsSpace) >= 0 {
-		return Repository{}, fmt.Errorf("repository %q must use owner/repository form", value)
+	if len(parts) != 2 || !validRepositoryComponent(parts[0]) || !validRepositoryComponent(strings.TrimSuffix(parts[1], ".git")) || strings.IndexFunc(value, unicode.IsSpace) >= 0 {
+		return Repository{}, fmt.Errorf("repository %q must use owner/repository form", SafeReferenceForError(value))
 	}
 	repoName := strings.TrimSuffix(parts[1], ".git")
-	if repoName == "" {
-		return Repository{}, fmt.Errorf("repository %q must use owner/repository form", value)
-	}
 	display := parts[0] + "/" + repoName
+	canonicalHost := "github.com"
+	sourceHost := "github.com"
+	if host != "" {
+		canonicalHost = canonicalGitHost(host)
+		sourceHost = canonicalHost
+		if !isGitHubHost(host) {
+			// Keep a non-GitHub host in the display identity. Rewriting it to
+			// GitHub would resolve a different repository and break alias matching.
+			display = canonicalHost + "/" + display
+		}
+	}
 	return Repository{
-		Canonical: "github.com/" + display,
+		Canonical: canonicalHost + "/" + parts[0] + "/" + repoName,
 		Display:   display,
-		Source:    "https://github.com/" + display + ".git",
+		Source:    "https://" + sourceHost + "/" + parts[0] + "/" + repoName + ".git",
 	}, nil
 }

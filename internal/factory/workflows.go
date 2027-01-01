@@ -22,6 +22,8 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/spinloop-ai/spinloop/internal/fleet"
+	"github.com/spinloop-ai/spinloop/internal/workflow"
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 )
 
 // WorkflowFile is the name the definitions file carries where the run
@@ -116,11 +118,40 @@ func LoadWorkflows(flagPath, defaultDir string) (map[string][]WorkflowStep, erro
 		}
 		return nil, fmt.Errorf("reading %s: %v", path, err)
 	}
-	var workflows workflowDefinitions
-	if err := yaml.Unmarshal(data, &workflows); err != nil {
+	if err := ValidateYAMLDocument(data); err != nil {
 		return nil, fmt.Errorf("parsing %s: %v", path, err)
 	}
-	return map[string][]WorkflowStep(workflows), nil
+	var raw map[string]yaml.Node
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("parsing %s: %v", path, err)
+	}
+	if raw == nil {
+		return nil, nil
+	}
+	workflows := make(map[string][]WorkflowStep, len(raw))
+	for name, node := range raw {
+		if node.Kind == yaml.SequenceNode {
+			var steps []WorkflowStep
+			if err := node.Decode(&steps); err != nil {
+				return nil, fmt.Errorf("parsing %s: workflow %q: %v", path, workflowrepo.SafeReferenceForError(name), err)
+			}
+			workflows[name] = steps
+			continue
+		}
+		var def workflow.Definition
+		if err := node.Decode(&def); err != nil {
+			return nil, fmt.Errorf("parsing %s: workflow %q: %v", path, workflowrepo.SafeReferenceForError(name), err)
+		}
+		// In the map-of-workflows form the key is the definition name; the
+		// optional name field inside the object is not required.
+		def.Name = name
+		steps, err := factoryWorkflowSteps(def.ApplyContext())
+		if err != nil {
+			return nil, fmt.Errorf("parsing %s: workflow %q: %v", path, name, err)
+		}
+		workflows[name] = steps
+	}
+	return workflows, nil
 }
 
 // WorkflowStep is one named step of a workflow: the prompt its agent
@@ -138,6 +169,8 @@ type WorkflowStep struct {
 	// Tags are the nodes the step needs, named the way an item's tags are
 	// named. Empty means the step runs on the nodes the item's tags match.
 	Tags []string `yaml:"tags" json:"tags,omitempty"`
+	// Context carries the workflow-level context-item IDs on the effective step.
+	Context []string `yaml:"context" json:"context,omitempty"`
 
 	promptSet bool
 	runSet    bool
@@ -213,6 +246,9 @@ func (s *WorkflowStep) UnmarshalYAML(node *yaml.Node) error {
 	var decoded plain
 	if err := mapping.Decode(&decoded); err != nil {
 		return err
+	}
+	if keys["context"] {
+		return fmt.Errorf("per-step context is not allowed; declare context on the workflow")
 	}
 	if keys["instructions"] {
 		return legacyInstructionsError(fmt.Sprintf("workflow step %q", decoded.Name), false)
@@ -292,6 +328,16 @@ func ValidateWorkflows(workflows map[string][]WorkflowStep) error {
 				return fmt.Errorf("workflow %q: step name %q is named twice", name, step.Name)
 			}
 			seen[step.Name] = true
+			seenContext := map[string]bool{}
+			for _, id := range step.Context {
+				if id == "" {
+					return fmt.Errorf("workflow %q: step %q has an empty context item ID", name, step.Name)
+				}
+				if seenContext[id] {
+					return fmt.Errorf("workflow %q: step %q names context item %q more than once", name, step.Name, id)
+				}
+				seenContext[id] = true
+			}
 			for _, tag := range step.Tags {
 				if _, _, ok := fleet.SplitTag(tag); !ok {
 					return fmt.Errorf("workflow %q: step %q's tag %q is not a key=value pair", name, step.Name, tag)
@@ -319,7 +365,7 @@ func CheckItemsWorkflows(items []Item, workflows map[string][]WorkflowStep) erro
 		}
 		defs, ok := workflows[it.Workflow]
 		if !ok {
-			return fmt.Errorf("item %q names the workflow %q, which workflows.yaml does not define", it.ID, it.Workflow)
+			return fmt.Errorf("item %q names the workflow %q, which workflows.yaml does not define", it.ID, workflowrepo.SafeReferenceForError(it.Workflow))
 		}
 		if it.Prompt != "" && firstAgentStepIndex(defs) < 0 {
 			return fmt.Errorf("item %q prompt has no subsequent agent step", it.ID)

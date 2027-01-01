@@ -28,6 +28,20 @@ func TestHostedAgentcoreMetadataValidationNormalizesNamesAndChecksARNs(t *testin
 	}
 }
 
+func TestHostedAgentcoreMetadataRejectsDuplicateAndSpacedCredentialFields(t *testing.T) {
+	for _, body := range []string{
+		`{"instructions":"abc\\u0026def","instructions":"safe"}`,
+		`{"workspace":{"access key":"raw-secret"}}`,
+		`{"workspace":{"access_key":"safe","access key":"raw-secret"}}`,
+		`{"factory_api_url":"https://factory.example"}`,
+		`{"runtimeArn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc","RUNTIMEARN":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc"}`,
+	} {
+		if err := ValidateAgentcoreMetadataFields([]byte(body)); err == nil {
+			t.Errorf("unsafe or ambiguous metadata was accepted: %s", body)
+		}
+	}
+}
+
 func TestHostedAgentcoreMetadataRejectsNonDeployedState(t *testing.T) {
 	for _, state := range []string{"failed", "local-only"} {
 		t.Run(state, func(t *testing.T) {

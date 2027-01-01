@@ -24,6 +24,9 @@ func TestScaffoldContractVersionAndLegacyIdentityNormalization(t *testing.T) {
 	if deployment.ScaffoldContractVersion != ScaffoldContractVersion {
 		t.Fatalf("deployment metadata contract = %d", deployment.ScaffoldContractVersion)
 	}
+	if err := ValidateScaffoldContractVersion(LegacyScaffoldContractVersion); err != nil {
+		t.Fatalf("the immediately preceding contract should remain compatible for no-context invocations: %v", err)
+	}
 	if err := ValidateScaffoldContractVersion(0); err == nil {
 		t.Fatal("a missing scaffold contract was accepted")
 	}

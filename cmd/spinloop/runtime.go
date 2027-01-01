@@ -19,6 +19,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsarn "github.com/aws/aws-sdk-go-v2/aws/arn"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	dynamotypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/spf13/cobra"
 	"github.com/spinloop-ai/spinloop/internal/cloud"
@@ -41,8 +43,9 @@ func factoryInitCmd() *cobra.Command {
 		Long: `creates an empty AgentCore project named <project-name> and writes
 factory.yaml and workflows.yaml in the working directory. The files select the
 custom agentcore runtime backend and carry the project, runtime, model, gateway,
-workspace and invocation settings shared by deploy and factory. An existing
-project or configuration file is refused unless --overwrite is supplied.
+workspace and invocation settings shared by deploy and factory. The boilerplate
+includes commented context examples; context.yaml is not created implicitly. An
+existing project or configuration file is refused unless --overwrite is supplied.
 Nothing is deployed and no deployed AWS resource is removed.`,
 		Args:              cobra.ExactArgs(1),
 		SilenceErrors:     true,
@@ -85,6 +88,16 @@ dispatch-agentcore-runtime: strands
 
 # The model alias the custom Strands agent asks the fleet gateway for.
 model: qwen3.6-27b
+
+# Optional reusable context is declared in a separate context.yaml beside this
+# file. Create it with skills and repositories, then select their IDs from a
+# workflow in workflows.yaml. Example context.yaml:
+# skills:
+#   - id: documentation
+#     source: git@github.com:example/agent-skills
+# repos:
+#   - id: shared-library
+#     source: git@github.com:example/shared-library
 
 # Optional endpoint and token-variable overrides. With no endpoint, deploy
 # reads the gateway section from --fleet (default ./fleet.yaml).
@@ -153,6 +166,18 @@ const workflowsConfigTemplate = `# workflows.yaml — workflow definitions read 
 #   - name: review
 #     prompt: >
 #       Review the changes against PLAN.md
+#
+# Optional context: declare matching IDs in context.yaml beside factory.yaml,
+# then select them at workflow level using the object form:
+#
+# design-with-context:
+#   steps:
+#     - name: design
+#       instructions: >
+#         Plan the work using the documentation and shared-library context.
+#   context:
+#     - documentation
+#     - shared-library
 `
 
 var agentcoreProjectNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
@@ -985,10 +1010,30 @@ func sameRuntimeWorkspaceDestination(a, b runtime.WorkspaceConfig) bool {
 		normalizedA.LogsBucket == normalizedB.LogsBucket && normalizedA.LogsPrefix == normalizedB.LogsPrefix
 }
 
+// runtimeScaffoldContractChange identifies the one redeploy compatibility
+// change that can be made safely after the factory's active attempts drain.
+// Keeping it distinct lets runRuntimeDeploy perform that drain check without
+// weakening the other in-place redeployment refusals.
+type runtimeScaffoldContractChange struct {
+	previous int
+	current  int
+}
+
+func (e *runtimeScaffoldContractChange) Error() string {
+	return fmt.Sprintf("the deployed runtime's scaffold contract version %d differs from the current version %d; drain active attempts before redeploying", e.previous, e.current)
+}
+
+// runtimeActiveAttemptIDsFn is the durable-attempt read seam used only when a
+// scaffold contract changes. It returns active attempt IDs, never credentials
+// or attempt documents. Tests replace it; production reads the same DynamoDB
+// rows as the factory's ActiveAttempts method without opening the run lease or
+// performing recovery.
+var runtimeActiveAttemptIDsFn = queryRuntimeActiveAttemptIDs
+
 // validateRuntimeRedeploy refuses compatibility-changing in-place redeploys.
-// Active attempts and workflow gaps can still hold the old payload and object
-// destinations, and this command has no drain/migration protocol. Use a new
-// runtime name or project after draining instead.
+// Destination changes still require a new runtime name or project after
+// draining. A scaffold contract change is returned as a distinct gate so the
+// caller can require the durable active-attempt drain before allowing it.
 func validateRuntimeRedeploy(previous *runtime.Deployment, opts runtime.DeployOptions) error {
 	if previous == nil || previous.State != runtime.DeployedState {
 		return nil
@@ -1008,7 +1053,136 @@ func validateRuntimeRedeploy(previous *runtime.Deployment, opts runtime.DeployOp
 	if opts.Target != previousTarget || opts.Region != previous.Region || previousAccount != "" && opts.Account != previousAccount || opts.GatewayURL != previousEndpoint || opts.FactoryAPIURL != previousFactoryAPIURL || !sameRuntimeWorkspaceDestination(opts.Workspace, previous.Workspace) {
 		return fmt.Errorf("the deployed runtime's target, region, gateway, factory API or S3 destinations cannot change in place; drain active work and use a new runtime name or project")
 	}
+	if err := runtime.ValidateScaffoldContractVersion(previous.ScaffoldContractVersion); err != nil {
+		return err
+	}
+	if previous.ScaffoldContractVersion != runtime.ScaffoldContractVersion {
+		return &runtimeScaffoldContractChange{previous: previous.ScaffoldContractVersion, current: runtime.ScaffoldContractVersion}
+	}
 	return nil
+}
+
+// checkRuntimeRedeployDrained is the active-attempt gate for a scaffold
+// contract change. File-backed state cannot carry AgentCore attempts; shared
+// state is inspected read-only. A read failure fails closed rather than
+// allowing a contract change with unknown in-flight work.
+func checkRuntimeRedeployDrained(f runtimeDeployFlags, region string) error {
+	hc, err := factory.LoadFactoryConfig(f.factoryConfig, "")
+	if err != nil {
+		return err
+	}
+	if hc.State == nil || hc.State.StoreName() != factory.StateDynamoDB {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ids, err := runtimeActiveAttemptIDsFn(ctx, region, hc.State.Table, hc.State.Namespace)
+	if err != nil {
+		return fmt.Errorf("checking active attempts before scaffold contract redeployment: %v; drain active work and retry", err)
+	}
+	if len(ids) > 0 {
+		return fmt.Errorf("active attempt %s is still running; drain active attempts before redeploying the scaffold contract", ids[0])
+	}
+	return nil
+}
+
+// queryRuntimeActiveAttemptIDs reads active attempt rows directly, without
+// opening the factory lease, recovering attempts, or touching workspace,
+// secret, policy or scaffold resources. The row shape is the factory's durable
+// attempt contract: ns/k is the table key and attempt# is the row prefix.
+func queryRuntimeActiveAttemptIDs(ctx context.Context, region, table, namespace string) ([]string, error) {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
+	if err != nil {
+		return nil, err
+	}
+	client := dynamodb.NewFromConfig(cfg)
+	var ids []string
+	var start map[string]dynamotypes.AttributeValue
+	for {
+		out, err := client.Query(ctx, &dynamodb.QueryInput{
+			TableName:              aws.String(table),
+			ConsistentRead:         aws.Bool(true),
+			KeyConditionExpression: aws.String("#ns = :ns AND begins_with (#k, :prefix)"),
+			ExpressionAttributeNames: map[string]string{
+				"#ns": "ns", "#k": "k",
+			},
+			ExpressionAttributeValues: map[string]dynamotypes.AttributeValue{
+				":ns":     &dynamotypes.AttributeValueMemberS{Value: namespace},
+				":prefix": &dynamotypes.AttributeValueMemberS{Value: "attempt#"},
+			},
+			ExclusiveStartKey: start,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range out.Items {
+			id, active, err := runtimeAttemptRowActive(row)
+			if err != nil {
+				return nil, err
+			}
+			if active {
+				ids = append(ids, id)
+			}
+		}
+		if out.LastEvaluatedKey == nil {
+			return ids, nil
+		}
+		start = out.LastEvaluatedKey
+	}
+}
+
+// runtimeAttemptRowActive decodes only the status and identity needed by the
+// redeploy gate. It deliberately checks the document/index agreement just as
+// the factory does: a malformed row is an error, never proof that work drained.
+func runtimeAttemptRowActive(row map[string]dynamotypes.AttributeValue) (string, bool, error) {
+	stringAttribute := func(name string) (string, error) {
+		raw, present := row[name]
+		if !present {
+			return "", fmt.Errorf("the durable attempt row is missing the %s index", name)
+		}
+		value, ok := raw.(*dynamotypes.AttributeValueMemberS)
+		if !ok || value.Value == "" {
+			return "", fmt.Errorf("the durable attempt row has an invalid %s index", name)
+		}
+		return value.Value, nil
+	}
+	doc, err := stringAttribute("doc")
+	if err != nil {
+		return "", false, err
+	}
+	var record struct {
+		AttemptID string `json:"attemptId"`
+		Status    string `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(doc), &record); err != nil {
+		return "", false, fmt.Errorf("decoding the durable attempt record: %v", err)
+	}
+	status, err := stringAttribute("status")
+	if err != nil {
+		return "", false, err
+	}
+	if record.Status == "" || record.Status != status {
+		return "", false, fmt.Errorf("the durable attempt row status does not match its document")
+	}
+	attemptID, err := stringAttribute("attemptId")
+	if err != nil {
+		return "", false, err
+	}
+	key, err := stringAttribute("k")
+	if err != nil {
+		return "", false, err
+	}
+	if record.AttemptID == "" || record.AttemptID != attemptID || !strings.HasPrefix(key, "attempt#") || strings.TrimPrefix(key, "attempt#") != record.AttemptID {
+		return "", false, fmt.Errorf("the durable attempt row key, index and document identity do not match")
+	}
+	switch status {
+	case factory.AttemptStatusDone, factory.AttemptStatusFailed, factory.AttemptStatusAborted, factory.AttemptStatusRemoved:
+		return "", false, nil
+	case factory.AttemptStatusActive:
+		return record.AttemptID, true, nil
+	default:
+		return "", false, fmt.Errorf("the durable attempt row has unknown status %q", status)
+	}
 }
 
 // runRuntimeDeploy is the body of `spinloop factory deploy`.
@@ -1068,8 +1242,13 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 		if err := runtime.ValidateDeployOptions(opts); err != nil {
 			return err
 		}
+		contractChanged := false
 		if err := validateRuntimeRedeploy(previous, opts); err != nil {
-			return err
+			var change *runtimeScaffoldContractChange
+			if !errors.As(err, &change) {
+				return err
+			}
+			contractChanged = true
 		}
 		if previous.State == runtime.DeployedState && opts.Target == previous.Target {
 			resolved := runtime.DeploymentTarget{Name: opts.Target, Region: opts.Region, Account: opts.Account}
@@ -1080,6 +1259,14 @@ func runRuntimeDeploy(f runtimeDeployFlags) (retErr error) {
 		if previous.FactoryAPISecretArn != "" {
 			if err := runtime.ValidateSecretARN(previous.FactoryAPISecretArn, opts.Region, opts.Account, opts.Name, "factory-api"); err != nil {
 				return fmt.Errorf("the recorded factory API secret is incompatible with this deployment: %v", err)
+			}
+		}
+		if contractChanged {
+			// The contract change is allowed only after the existing durable
+			// attempt drain has completed. This check precedes npm, STS, bucket,
+			// secret, policy and scaffold writes.
+			if err := checkRuntimeRedeployDrained(f, opts.Region); err != nil {
+				return err
 			}
 		}
 	} else if err := runtime.ValidateDeployOptions(opts); err != nil {

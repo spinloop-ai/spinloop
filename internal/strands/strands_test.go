@@ -60,6 +60,8 @@ func TestRender_CustomEndpoint(t *testing.T) {
 		`modelId: "my-model"`,
 		"export const agent = await createHarness({",
 		"  model,",
+		"const skills = process.env." + SkillsDirEnv + " ? [process.env." + SkillsDirEnv + "] : true",
+		"  skills,",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("wrapper missing %q:\n%s", want, text)
@@ -98,6 +100,8 @@ func TestRender_Bedrock(t *testing.T) {
 		"import { createHarness } from '@strands-agents/harness'",
 		`model: "bedrock/global.anthropic.claude-opus-5-5"`,
 		"export const agent = await createHarness({",
+		"const skills = process.env." + SkillsDirEnv + " ? [process.env." + SkillsDirEnv + "] : true",
+		"  skills,",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("wrapper missing %q:\n%s", want, text)

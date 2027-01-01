@@ -72,6 +72,8 @@ type WorkList struct {
 	// on a restart. Nil where no workflows.yaml stands where the run looks.
 	workflows        map[string][]WorkflowStep
 	workflowResolver WorkflowResolver
+	contextResolver  ContextResolver
+	contexts         map[string]*ContextManifest
 	defaultWorkflow  string
 
 	// workflowInputs retains the definition identity that produced recorded
@@ -122,7 +124,11 @@ type WorkList struct {
 // NewWorkList reads the work a run works from: the backlog's items, the
 // record the store keeps, factory.yaml's workflow definitions. The
 // store's lease or lock is the one it took opening.
-func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string, workflows map[string][]WorkflowStep, log *slog.Logger) (*WorkList, error) {
+func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string, workflows map[string][]WorkflowStep, log *slog.Logger, resolvers ...ContextResolver) (*WorkList, error) {
+	var contextResolver ContextResolver
+	if len(resolvers) > 0 {
+		contextResolver = resolvers[0]
+	}
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
@@ -158,6 +164,8 @@ func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string
 		log:                         log,
 		workflows:                   workflows,
 		workflowResolver:            workflowResolver,
+		contextResolver:             contextResolver,
+		contexts:                    map[string]*ContextManifest{},
 		defaultWorkflow:             defaultWorkflow,
 		workflowInputs:              cloneWorkflowInputs(workflowInputs),
 		workflowInputsDeleted:       map[string]bool{},
@@ -178,6 +186,11 @@ func NewWorkList(backlog Backlog, store Store, dispatch Launcher, gateway string
 			WithWorkflows(map[string][]WorkflowStep) *DynamoAttemptStore
 		}); ok {
 			configurable.WithWorkflows(workflows)
+		}
+		if configurable, ok := wl.attempts.(interface {
+			WithContextResolver(ContextResolver) *DynamoAttemptStore
+		}); ok {
+			configurable.WithContextResolver(contextResolver)
 		}
 	}
 	if err := wl.resumeAttempts(); err != nil {
@@ -235,6 +248,20 @@ func (w *WorkList) validateWorkflowInputsForRecovery() error {
 // baseDir field. Unset (empty) means unchanged behavior.
 func (w *WorkList) WithBaseDir(dir string) *WorkList {
 	w.baseDir = dir
+	return w
+}
+
+// WithContextResolver supplies the operator's context.yaml registry for
+// workflow context selection. A nil resolver leaves no-context launches
+// unchanged and makes context-enabled launches fail explicitly.
+func (w *WorkList) WithContextResolver(resolver ContextResolver) *WorkList {
+	w.contextResolver = resolver
+	w.contexts = map[string]*ContextManifest{}
+	if configurable, ok := w.attempts.(interface {
+		WithContextResolver(ContextResolver) *DynamoAttemptStore
+	}); ok {
+		configurable.WithContextResolver(resolver)
+	}
 	return w
 }
 
@@ -821,6 +848,83 @@ func (w *WorkList) dropWorkflowInputsLocked(id string) {
 	}
 }
 
+func (w *WorkList) recordedAttemptContext(itemID, hash string) (*ContextManifest, error) {
+	if w.attempts == nil {
+		return nil, nil
+	}
+	history, ok := w.attempts.(AttemptContextHistoryStore)
+	if !ok {
+		return nil, nil
+	}
+	ctx, cancel := attemptOperationContext(context.Background())
+	defer cancel()
+	return history.AttemptContextManifest(ctx, itemID, hash)
+}
+
+func (w *WorkList) reuseWorkflowContext(manifest *ContextManifest) (*ContextManifest, error) {
+	if manifest == nil {
+		return nil, nil
+	}
+	if contextManifestHasAssets(manifest) {
+		if err := validateContextManifest(manifest); err != nil {
+			return nil, &errConflict{msg: fmt.Sprintf("cached context manifest is invalid: %v", err)}
+		}
+		return manifest.withHash(), nil
+	}
+	return reattachRecordedContextManifest(w.contextResolver, manifest)
+}
+
+func (w *WorkList) contextForWorkflow(item Item, step WorkflowStep) (*ContextManifest, error) {
+	if cached := w.contexts[item.ID]; cached != nil {
+		if err := validateContextManifest(cached); err != nil {
+			return nil, &errConflict{msg: fmt.Sprintf("cached context manifest is invalid: %v", err)}
+		}
+		if st, recorded := w.records[item.ID]; recorded && st.ContextHash != "" && !sameContextIDs(cached, step.Context) {
+			return nil, &errConflict{msg: "recorded workflow context selection changed"}
+		}
+	}
+	if len(step.Context) == 0 {
+		return nil, nil
+	}
+	if cached := w.contexts[item.ID]; cached != nil && sameContextIDs(cached, step.Context) {
+		return w.reuseWorkflowContext(cached)
+	}
+	// Attempt history is the durable record of the effective launch. It lets a
+	// cold process reuse commit A for a later step without another Git/network
+	// resolution, while the hash still fences changed context under progress.
+	if st, recorded := w.records[item.ID]; recorded && st.ContextHash != "" {
+		manifest, err := w.recordedAttemptContext(item.ID, st.ContextHash)
+		if err != nil {
+			return nil, err
+		}
+		if manifest != nil {
+			if err := validateContextManifest(manifest); err != nil {
+				return nil, &errConflict{msg: fmt.Sprintf("recorded attempt context is invalid: %v", err)}
+			}
+			if !sameContextIDs(manifest, step.Context) {
+				return nil, &errConflict{msg: "recorded attempt context selection does not match the workflow step"}
+			}
+			hash, err := validatedContextHash(manifest)
+			if err != nil {
+				return nil, &errConflict{msg: err.Error()}
+			}
+			if hash != st.ContextHash {
+				return nil, &errConflict{msg: "recorded attempt context no longer matches workflow progress"}
+			}
+			resolved, err := w.reuseWorkflowContext(manifest)
+			if err != nil {
+				return nil, err
+			}
+			if w.contexts == nil {
+				w.contexts = map[string]*ContextManifest{}
+			}
+			w.contexts[item.ID] = resolved
+			return resolved.withHash(), nil
+		}
+	}
+	return resolveDispatchContextManifest(w.contextResolver, step.Context)
+}
+
 // pass admits the backlog under the run's own limits: every item is a
 // candidate — the gateway routes by the model the item names, so there is
 // nothing to match a node against — and the launch follows, the record the
@@ -923,9 +1027,41 @@ admissionItem:
 		launchItem := item
 		launchItem.Prompt = prompt
 		launchItem.Run = ""
+		launchContextHash := ""
 		if item.Workflow != "" {
 			launchItem.Run = stepDef.Run
 			launchItem = withStepMetadata(launchItem, stepDef, stepIdx, steps)
+			if st, recorded := w.records[item.ID]; recorded {
+				if err := validateWorkflowContextProgress(&st, w.workflows[item.Workflow]); err != nil {
+					w.failLocked(item, fmt.Sprintf("item %q: %v", item.ID, err))
+					continue
+				}
+			}
+			manifest, err := w.contextForWorkflow(item, stepDef)
+			if err != nil {
+				if isTransientContextResolutionError(err) || !isPermanentContextError(err) {
+					// Resolution is retryable and must not erase the steps or the
+					// context identity which a later attempt will reuse.
+					w.log.Warn("context resolution failed; retaining workflow progress",
+						slog.String("item", item.ID), slog.String("error", err.Error()))
+					continue
+				}
+				w.failLocked(item, err.Error())
+				continue
+			}
+			launchContextHash, err = validatedContextHash(manifest)
+			if err != nil {
+				w.failLocked(item, fmt.Sprintf("item %q has an invalid context manifest: %v", item.ID, err))
+				continue
+			}
+			if st, recorded := w.records[item.ID]; recorded && st.ContextHash != "" && launchContextHash != st.ContextHash {
+				w.failLocked(item, fmt.Sprintf("item %q's workflow context no longer matches its record", item.ID))
+				continue
+			}
+			launchItem.Context = manifest
+		} else if err := validateContextManifest(launchItem.Context); err != nil {
+			w.failLocked(item, fmt.Sprintf("item %q has an invalid context manifest: %v", item.ID, err))
+			continue
 		}
 		logPath := w.store.LogPath(item.ID)
 		var child Child
@@ -1004,6 +1140,12 @@ admissionItem:
 				State: StateFailed, Why: err.Error(),
 				EndedAt: time.Now().UTC().Format(time.RFC3339),
 			}
+			if current, recorded := w.records[item.ID]; recorded {
+				st.StartedAt = current.StartedAt
+				st.ContextHash = current.ContextHash
+				st.WorkspaceLocation = current.WorkspaceLocation
+				st.WorkspacePointer = current.WorkspacePointer
+			}
 			note := "failed to launch: " + err.Error()
 			if item.Workflow != "" {
 				// The step stands failed in the record: a retry resumes
@@ -1024,6 +1166,14 @@ admissionItem:
 			}
 			continue // the rest of the backlog goes on
 		}
+		if w.contexts == nil {
+			w.contexts = map[string]*ContextManifest{}
+		}
+		if item.Workflow != "" && launchItem.Context != nil {
+			w.contexts[item.ID] = launchItem.Context
+		} else {
+			delete(w.contexts, item.ID)
+		}
 		fl := &flight{item: item, child: child, done: make(chan struct{}), stepDef: stepDef, attempt: attempt}
 		w.inflight[item.ID] = fl
 		now := time.Now().UTC().Format(time.RFC3339)
@@ -1042,6 +1192,11 @@ admissionItem:
 		// not the session's turn, and the recovery of an interrupted item
 		// names where its agent may still be working.
 		st.Session = sessionID
+		if item.Workflow != "" {
+			st.ContextHash = launchContextHash
+		} else {
+			st.ContextHash = ""
+		}
 		if attempt != nil {
 			st.AttemptID = attempt.AttemptID
 			st.ClaimID = attempt.ClaimID
@@ -1099,7 +1254,7 @@ admissionItem:
 // record — or there is no step left to run. The caller holds the lock.
 func (w *WorkList) workflowStepForAdmission(item Item) (prompt string, tags []string, stepDef WorkflowStep, steps []StepState, idx int, ok bool) {
 	defs, defined := w.workflows[item.Workflow]
-	if !defined && isQualifiedWorkflow(item.Workflow) {
+	if isQualifiedWorkflow(item.Workflow) && (!defined || w.workflowResolver == nil || hasStagedWorkflowResolver(w.workflowResolver)) {
 		var err error
 		defs, err = w.resolveWorkflowForAdmission(item)
 		if err != nil {
@@ -1112,7 +1267,7 @@ func (w *WorkList) workflowStepForAdmission(item Item) (prompt string, tags []st
 		// An unknown workflow fails the item alone, naming the item and
 		// the name: the run goes on with the rest of the backlog. Preserve
 		// any recorded steps so retry cannot discard their snapshot binding.
-		why := fmt.Sprintf("item %q names the workflow %q, which factory.yaml does not define", item.ID, item.Workflow)
+		why := fmt.Sprintf("item %q names the workflow %q, which factory.yaml does not define", item.ID, workflowrepo.SafeReferenceForError(item.Workflow))
 		if st, recorded := w.records[item.ID]; recorded && len(st.Steps) > 0 {
 			w.failWorkflowProgressLocked(item, why)
 		} else {
@@ -1128,7 +1283,7 @@ func (w *WorkList) workflowStepForAdmission(item Item) (prompt string, tags []st
 			// changed across a restart. Fail it, naming the change: the run
 			// works the steps the record holds until the record is gone, and a
 			// record that no longer stands is a fresh start.
-			w.failWorkflowProgressLocked(item, fmt.Sprintf("the item's workflow %q no longer matches the steps its record holds", item.Workflow))
+			w.failWorkflowProgressLocked(item, fmt.Sprintf("the item's workflow %q no longer matches the steps its record holds", workflowrepo.SafeReferenceForError(item.Workflow)))
 			return "", nil, WorkflowStep{}, nil, -1, false
 		}
 		snapshot, hasSnapshot := w.workflowInputs[item.ID]
@@ -1213,19 +1368,19 @@ func (w *WorkList) resolveWorkflowForAdmission(item Item) ([]WorkflowStep, error
 	if w.workflowResolver == nil {
 		resolver, err := newWorkflowResolver()
 		if err != nil {
-			return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+			return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, workflowrepo.SafeReferenceForError(item.Workflow), err)
 		}
 		w.workflowResolver = resolver
 	}
 	ref, err := workflowrepo.ParseID(item.Workflow)
 	if err != nil {
-		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, workflowrepo.SafeReferenceForError(item.Workflow), err)
 	}
 	def, err := w.workflowResolver.Resolve(ref)
 	if err != nil {
-		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, workflowrepo.SafeReferenceForError(item.Workflow), err)
 	}
-	steps, err := factoryWorkflowSteps(def)
+	steps, err := factoryWorkflowSteps(def.ApplyContext())
 	if err != nil {
 		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
 	}
@@ -1251,10 +1406,33 @@ func appendLead(step, lead string) string {
 // and the change: the item alone fails, and the rest of the backlog goes on.
 // The caller holds the lock.
 func (w *WorkList) failLocked(item Item, why string) {
-	w.records[item.ID] = ItemState{
-		State: StateFailed, Why: why,
-		EndedAt: time.Now().UTC().Format(time.RFC3339),
+	now := time.Now().UTC().Format(time.RFC3339)
+	st := ItemState{State: StateFailed, Why: why, EndedAt: now}
+	if current, recorded := w.records[item.ID]; recorded {
+		// A validation/change failure is terminal for the item, but it must not
+		// erase the workflow history needed to diagnose or retry it. In
+		// particular ContextHash and completed steps survive a bad resolver or
+		// a changed context selection.
+		st.StartedAt = current.StartedAt
+		st.Steps = append([]StepState(nil), current.Steps...)
+		st.ContextHash = current.ContextHash
+		st.WorkspaceLocation = current.WorkspaceLocation
+		st.WorkspacePointer = current.WorkspacePointer
+		for i := range st.Steps {
+			if st.Steps[i].State == StepRunning {
+				st.Steps[i].State = StepFailed
+				st.Steps[i].Why = why
+				st.Steps[i].EndedAt = now
+			}
+		}
+		if len(st.Steps) == 0 {
+			st.Step = current.Step
+		}
 	}
+	if len(st.Steps) > 0 {
+		syncStep(&st)
+	}
+	w.records[item.ID] = st
 	w.log.Info("item failed",
 		slog.String("item", item.ID),
 		slog.String("error", why))
@@ -1415,7 +1593,25 @@ func (w *WorkList) finish(r result) {
 			return
 		}
 		// Synchronize the foreground record from the one validated durable
-		// record before applying its outcome.
+		// record before applying its outcome. Legacy progress without a context
+		// hash is not permission to mix a newly resolved version into recovery.
+		if err := validateRecoveredAttemptContext(*durableAttempt); err != nil {
+			w.retainFlightForRecoveryLocked(fl, err, true)
+			return
+		}
+		if fl.stepDef.Name != "" {
+			defs := w.workflows[w.workflowForAttempt(fl.item, *durableAttempt)]
+			if err := validateWorkflowContextProgress(&latest.State, defs); err != nil {
+				w.retainFlightForRecoveryLocked(fl, err, true)
+				return
+			}
+			if current, recorded := w.records[fl.item.ID]; recorded {
+				if err := validateWorkflowContextProgress(&current, defs); err != nil {
+					w.retainFlightForRecoveryLocked(fl, err, true)
+					return
+				}
+			}
+		}
 		w.syncRecoveredRecordLocked(fl.item, fl.stepDef, latest)
 		st, recorded := w.records[r.id]
 		if recorded && (st.AttemptID != fl.attempt.AttemptID || st.ClaimID != fl.attempt.ClaimID) {

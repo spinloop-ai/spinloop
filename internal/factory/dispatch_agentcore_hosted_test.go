@@ -632,6 +632,9 @@ func TestNewAgentcoreDispatcherFromEnvironmentUsesCDKIdentity(t *testing.T) {
 	if dispatcher == nil || dispatcher.launcher.deployment.RuntimeARN != hostedTestRuntimeARN {
 		t.Fatalf("dispatcher did not retain the CDK runtime identity: %+v", dispatcher)
 	}
+	if dispatcher.launcher.contextResolver == nil || dispatcher.attempts.contextResolver == nil {
+		t.Fatal("dispatcher did not attach the staged context resolver")
+	}
 }
 
 func TestHostedAgentcoreEnvironmentMetadataAndRequiredDispatcher(t *testing.T) {
@@ -649,6 +652,9 @@ func TestHostedAgentcoreEnvironmentMetadataAndRequiredDispatcher(t *testing.T) {
 	}
 	if deployment.Runtime != "strands" || deployment.RuntimeARN != hostedTestRuntimeARN || deployment.FactoryAPISecretArn != hostedTestSecretARN {
 		t.Fatalf("wrong environment identity: %+v", deployment)
+	}
+	if deployment.ScaffoldContractVersion != runtimecontract.LegacyScaffoldContractVersion {
+		t.Fatalf("environment-only contract = %d, want legacy fail-closed identity", deployment.ScaffoldContractVersion)
 	}
 	t.Setenv(AgentcoreFactoryAPISecretARNEnv, "")
 	if _, _, err := hostedAgentcoreDeploymentFromEnvironment(); err == nil {

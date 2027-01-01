@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -416,9 +418,10 @@ type agentcoreLauncher struct {
 	// crashed caller whose durable call lease has expired.
 	invocationCalls sync.Map
 
-	attempts      AttemptStore
-	factoryAPIURL string
-	workflows     map[string][]WorkflowStep
+	attempts        AttemptStore
+	factoryAPIURL   string
+	workflows       map[string][]WorkflowStep
+	contextResolver ContextResolver
 }
 
 func NewAgentcoreLauncher(h harness.Harness, gateway, token, project, runtimeName string, createItemDirs bool) *agentcoreLauncher {
@@ -478,6 +481,11 @@ func (l *agentcoreLauncher) WithWorkflows(workflows map[string][]WorkflowStep) *
 	return l
 }
 
+func (l *agentcoreLauncher) WithContextResolver(resolver ContextResolver) *agentcoreLauncher {
+	l.contextResolver = resolver
+	return l
+}
+
 func (l *agentcoreLauncher) WithBaseDir(dir string) *agentcoreLauncher {
 	l.baseDir = dir
 	return l
@@ -486,6 +494,55 @@ func (l *agentcoreLauncher) WithBaseDir(dir string) *agentcoreLauncher {
 // The custom runtime owns its S3 workspace and transcript writes.
 func (*agentcoreLauncher) sessionSyncedWorkspace() bool { return true }
 func (*agentcoreLauncher) AttemptCapable() bool         { return true }
+
+// canonicalAgentcoreAttemptItem binds an invocation to the effective launch
+// recorded by BeginAttempt. The supplied item may be the authored snapshot, but
+// it can never replace the recorded prompt or context. A supplied context which
+// disagrees with that record is a mismatch, not something to silently repair.
+func canonicalAgentcoreAttemptItem(item Item, attempt Attempt) (Item, error) {
+	if err := validateContextManifest(item.Context); err != nil {
+		return Item{}, &errInvalid{msg: fmt.Sprintf("supplied context manifest is invalid: %v", err)}
+	}
+	if attempt.Dispatch.Item.ID != "" && attempt.Dispatch.Item.ID != item.ID {
+		return Item{}, &errConflict{msg: fmt.Sprintf("attempt %s dispatch item %q does not match %q", attempt.AttemptID, attempt.Dispatch.Item.ID, item.ID)}
+	}
+	if attempt.Dispatch.Item.Context != nil {
+		return Item{}, &errConflict{msg: fmt.Sprintf("attempt %s carries context in its authored dispatch", attempt.AttemptID)}
+	}
+	if attempt.Dispatch.Launch == nil {
+		if attempt.Step != "" {
+			return Item{}, &errConflict{msg: fmt.Sprintf("attempt %s has no recorded effective workflow launch", attempt.AttemptID)}
+		}
+		if attempt.Dispatch.Item.ID == "" {
+			return item, nil
+		}
+		recorded := attempt.Dispatch.Item.item()
+		if recorded.ID != item.ID || attempt.ItemID != "" && attempt.ItemID != item.ID {
+			return Item{}, &errConflict{msg: fmt.Sprintf("attempt %s dispatch identity does not match item %q", attempt.AttemptID, item.ID)}
+		}
+		if item.Context != nil && !sameContextManifest(item.Context, recorded.Context) {
+			return Item{}, &errConflict{msg: fmt.Sprintf("attempt %s context does not match its recorded dispatch", attempt.AttemptID)}
+		}
+		return recorded, nil
+	}
+	recorded := attempt.Dispatch.Launch.item()
+	if recorded.ID == "" || recorded.ID != item.ID || attempt.ItemID != "" && attempt.ItemID != item.ID {
+		return Item{}, &errConflict{msg: fmt.Sprintf("attempt %s launch identity does not match item %q", attempt.AttemptID, item.ID)}
+	}
+	if err := validateContextManifest(recorded.Context); err != nil {
+		return Item{}, &errConflict{msg: fmt.Sprintf("attempt %s has an invalid recorded context manifest: %v", attempt.AttemptID, err)}
+	}
+	if item.Context != nil && !sameContextManifest(item.Context, recorded.Context) {
+		return Item{}, &errConflict{msg: fmt.Sprintf("attempt %s context does not match its recorded launch", attempt.AttemptID)}
+	}
+	if item.Context != nil && contextManifestHasAssets(item.Context) {
+		// A staged resolver may reattach process-local assets after the durable
+		// JSON manifest was recorded. The canonical items and hash are identical;
+		// only the delivery-local Asset references are refreshed.
+		recorded.Context = item.Context
+	}
+	return recorded, nil
+}
 
 // Launch is the direct Launcher form. WorkList normally calls LaunchAttempt
 // after BeginAttempt so the item record and claim are committed first.
@@ -504,7 +561,7 @@ func (l *agentcoreLauncher) Launch(item Item, logPath string) (Child, string, er
 	defer cancel()
 	attempt, err := l.attempts.BeginAttempt(ctx, AttemptRequest{
 		Item: item, Launch: item, SessionID: sessionID,
-		FactoryAPIURL: l.factoryAPIURL, Workflows: l.workflows,
+		FactoryAPIURL: l.factoryAPIURL, Workflows: l.workflows, ContextResolver: l.contextResolver,
 	})
 	if err != nil {
 		return nil, "", err
@@ -545,6 +602,13 @@ func (l *agentcoreLauncher) LaunchAttempt(item Item, logPath string, attempt Att
 			}
 		}
 	}()
+	canonicalItem, canonicalErr := canonicalAgentcoreAttemptItem(item, attempt)
+	if canonicalErr == nil {
+		item = canonicalItem
+	}
+	if canonicalErr != nil {
+		return nil, "", canonicalErr
+	}
 	invocation := normalizedAttemptInvocationState(attempt.AttemptRecord)
 	execution := normalizedAttemptExecutionState(attempt.AttemptRecord)
 	if IsAttemptTerminal(attempt.Status) || attempt.Reused && invocation != AttemptInvocationClaimed ||
@@ -822,6 +886,9 @@ type agentcoreRuntimeInput struct {
 	WorkspaceBucket         string    `json:"workspaceBucket,omitempty"`
 	WorkspacePrefix         string    `json:"workspacePrefix,omitempty"`
 	WorkspaceExcludes       *[]string `json:"workspaceExcludes,omitempty"`
+	ContextBundle           string    `json:"contextBundle,omitempty"`
+	ContextHash             string    `json:"contextHash,omitempty"`
+	ContextManifestHash     string    `json:"contextManifestHash,omitempty"`
 	LogBucket               string    `json:"logBucket,omitempty"`
 	LogPrefix               string    `json:"logPrefix,omitempty"`
 	MaxIterations           int       `json:"maxIterations,omitempty"`
@@ -831,6 +898,24 @@ type agentcoreRuntimeInput struct {
 }
 
 func (l *agentcoreLauncher) runtimePayload(item Item, attempt Attempt) ([]byte, error) {
+	canonicalItem, err := canonicalAgentcoreAttemptItem(item, attempt)
+	if err != nil {
+		return nil, err
+	}
+	item = canonicalItem
+	if err := validateContextManifest(item.Context); err != nil {
+		return nil, &errInvalid{msg: fmt.Sprintf("item %q has an invalid context manifest: %v", item.ID, err)}
+	}
+	if item.Context != nil {
+		// Durable JSON deliberately omits process-local Asset paths. Reattach
+		// them from the staged resolver before creating the bundle; otherwise a
+		// hosted invocation could fall back to a network Git clone.
+		resolved, err := reattachRecordedContextManifest(l.contextResolver, item.Context)
+		if err != nil {
+			return nil, fmt.Errorf("reattaching context for item %q: %w", item.ID, err)
+		}
+		item.Context = resolved
+	}
 	if item.Prompt != "" && item.Run != "" {
 		return nil, fmt.Errorf("item %q carries both prompt and run", item.ID)
 	}
@@ -987,6 +1072,30 @@ func (l *agentcoreLauncher) runtimePayload(item Item, attempt Attempt) ([]byte, 
 	if input.LogBucket == "" && input.WorkspaceBucket != "" {
 		input.LogBucket = input.WorkspaceBucket
 		input.LogPrefix = DefaultLogPrefix
+	}
+	if item.Context != nil && len(item.Context.Items) > 0 {
+		if deployment.ScaffoldContractVersion < contextBundleContractVersion {
+			return nil, fmt.Errorf("the custom runtime does not support context bundles; run `spinloop factory deploy` again before dispatching context-enabled work")
+		}
+		if input.WorkspaceBucket == "" || input.WorkspacePrefix == "" {
+			return nil, fmt.Errorf("the agentcore backend needs a workspace bucket and prefix for context bundles")
+		}
+		bundle, err := createContextBundle(item.Context)
+		if err != nil {
+			return nil, fmt.Errorf("creating the context bundle for item %q: %v", item.ID, err)
+		}
+		objects, err := newContextBundleObjects(payloadCtx, input.WorkspaceBucket, input.WorkspacePrefix, deployment.Region)
+		if err != nil {
+			return nil, fmt.Errorf("opening the context bundle store for item %q: %v", item.ID, err)
+		}
+		key := "attempts/" + url.PathEscape(attempt.AttemptID) + "/context.tar.gz"
+		if err := objects.put(payloadCtx, key, string(bundle)); err != nil {
+			return nil, fmt.Errorf("uploading the context bundle for item %q: %v", item.ID, err)
+		}
+		input.ContextBundle = "s3://" + input.WorkspaceBucket + "/" + strings.Trim(input.WorkspacePrefix, "/") + "/" + key
+		digest := sha256.Sum256(bundle)
+		input.ContextHash = hex.EncodeToString(digest[:])
+		input.ContextManifestHash = contextHash(item.Context)
 	}
 	return json.Marshal(input)
 }

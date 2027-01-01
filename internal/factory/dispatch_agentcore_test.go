@@ -25,7 +25,7 @@ func testCustomAgentcoreLauncher(t *testing.T) (*agentcoreLauncher, *MemoryAttem
 	store := NewMemoryAttemptStore()
 	launcher := NewAgentcoreLauncher(h, "http://gateway:4000", "token", t.TempDir(), "strands", false).
 		WithAttemptStore(store).WithFactoryAPIURL("http://factory.test")
-	launcher.contractVersion = 1
+	launcher.contractVersion = contextBundleContractVersion
 	launcher.resolve = func(context.Context) (string, string, error) {
 		return "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc", "us-east-1", nil
 	}
@@ -48,7 +48,7 @@ func TestAgentcoreDeploymentMetadataResolvesRuntimeV2(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(project, "agentcore"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	body := `{"scaffoldContractVersion":1,"runtime":"strands","runtimeArn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc","region":"us-east-1","state":"deployed"}`
+	body := `{"scaffoldContractVersion":2,"runtime":"strands","runtimeArn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc","region":"us-east-1","state":"deployed"}`
 	if err := os.WriteFile(filepath.Join(project, "agentcore", "spinloop-runtime.json"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestAgentcoreDeploymentRejectsCallerAccountMismatch(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(project, "agentcore"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	body := `{"scaffoldContractVersion":1,"runtime":"strands","runtimeArn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc","region":"us-east-1","account":"123456789012","factoryApiSecretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123","state":"deployed"}`
+	body := `{"scaffoldContractVersion":2,"runtime":"strands","runtimeArn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc","region":"us-east-1","account":"123456789012","factoryApiSecretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123","state":"deployed"}`
 	if err := os.WriteFile(filepath.Join(project, "agentcore", "spinloop-runtime.json"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

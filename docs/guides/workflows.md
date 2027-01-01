@@ -108,13 +108,78 @@ And the full SSH form:
   dir: ./ssh
 ```
 
-The factory fetches a missing workflow into spinloop's machine-local cache and
-then runs its steps like any other workflow item. You can prefetch it with
+Repository coordinates must not embed credentials or URL query and fragment
+components. Incomplete host-qualified coordinates are rejected rather than treated
+as local paths or GitHub shorthand. SCP coordinates use one `git` user and a valid
+host; file URLs cannot carry credentials or remote authorities. Non-GitHub hosts retain their identity,
+GitHub host aliases are matched case-insensitively, and explicit URL ports remain
+part of repository identity. The factory fetches a missing workflow into spinloop's machine-local
+cache and then runs its steps like any other workflow item. You can prefetch it with
 [`spinloop workflow pull`](../commands/workflow.md). These qualified IDs are
 item fields, not keys in `workflows.yaml`; the local `design-build` example
 above continues to work unchanged. See the
 [workflow command reference](../commands/workflow.md) for `--repo`, listing,
 showing, and removing cached workflows.
+
+When a hosted factory is deployed, qualified item and default workflows are
+resolved during deployment and staged in a sanitized `workflows-resolved.json`
+sidecar. Only workflows reachable from the authored items or default are
+included, and the staged authored YAML retains only local names. The hosted API,
+Fargate supervisors and AgentCore dispatcher consult that sidecar for every
+qualified reference instead of fetching from the operator's machine-local Git
+cache. Equivalent aliases must carry identical definitions, and resolving a
+qualified default does not discard item workflow definitions. A missing sidecar
+or qualified reference absent from the staged definitions fails closed and asks
+for a factory redeploy.
+
+## Context items for a workflow
+
+An operator can declare reusable context in `context.yaml`, beside `factory.yaml`
+(or beside the items file when no factory configuration is loaded). Each entry
+has a required `id` and `source`; IDs must be unique across both the `skills`
+and `repos` lists:
+
+```yaml
+# context.yaml
+skills:
+  - id: documentation
+    source: git@github.com:example/agent-skills
+repos:
+  - id: shared-library
+    source: git@github.com:example/shared-library
+```
+
+Sources accept the standard GitHub `owner/repo`, host-qualified, SSH and HTTPS
+forms, with an optional repository path. A repository entry with a path selects
+that subdirectory; an omitted path selects the repository root. A skill source
+without a path uses the repository's `skills/` directory and discovers its
+immediate child skills. An explicit path selects one agentskills.io skill
+directory. Selected repositories are cloned beneath `.spinloop/context/<id>/`
+in the item workspace, and selected skills are exposed beneath `.agents/skills/`.
+These factory-owned files are not synced back as user work.
+
+A workflow can select context items by ID using the object form of a local
+workflow definition. The existing list form remains valid:
+
+```yaml
+# workflows.yaml
+design-build:
+  steps:
+    - name: design
+      instructions: Design the thing; write the design to DESIGN.md.
+    - name: implement
+      instructions: Implement the design in DESIGN.md.
+  context:
+    - documentation
+    - shared-library
+```
+
+Repository-backed `workflow.yaml` files accept the same optional top-level
+`context` list alongside `name` and `steps`. Every step in the workflow receives
+the selected context. Context is declared on the workflow, not on an individual
+step; per-step `context` fields are rejected. Unknown or duplicate IDs fail
+before the workflow's first launch; changing the selection under recorded step
+progress fails the item rather than mixing context versions.
 
 ## A default workflow at dispatch
 

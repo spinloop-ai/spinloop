@@ -94,7 +94,7 @@ own job:
 | --- | --- | --- |
 | `spinloop factory deploy` | checks the bucket and workspace access; a known missing bucket is created only where `create-if-not-exists: true`; a `HeadBucket` 403 is unverifiable and requires object-level validation before runtime or secret resources | the bucket/workspace checks, plus `s3:CreateBucket` to honour the option |
 | `spinloop factory` | reads and writes item snapshots and mirrors durable logs | `s3:GetObject` and `s3:PutObject` on the relevant prefixes |
-| the custom AgentCore runtime execution role | reads the current snapshot pointer and writes only attempt-specific staging and transcript, result and log objects; calls the factory start, heartbeat and completion APIs | prefix-scoped S3 read, staging/log `PutObject` and `ListBucket` access and factory API access — no canonical snapshot write or direct DynamoDB state-table permission |
+| the custom AgentCore runtime execution role | reads the current snapshot pointer and the attempt-scoped context bundle, and writes only attempt-specific staging and transcript, result and log objects; calls the factory start, heartbeat and completion APIs | prefix-scoped S3 read (including `attempts/<attempt>/context.tar.gz`), staging/log `PutObject` and `ListBucket` access and factory API access — no canonical snapshot write or direct DynamoDB state-table permission |
 
 **Creation is the deploy's, alone.** The factory never creates a
 bucket; `create-if-not-exists` is its permission *alone*, and a

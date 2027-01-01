@@ -81,7 +81,7 @@ func TestAgentcoreStopUsesTargetAndBoundedContext(t *testing.T) {
 
 func testRecordedAgentcoreDeployment() agentcoreDeploymentMetadata {
 	return agentcoreDeploymentMetadata{
-		ScaffoldContractVersion: 1,
+		ScaffoldContractVersion: contextBundleContractVersion,
 		Runtime:                 "strands", RuntimeARN: "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc",
 		Region: "us-east-1", Account: "123456789012", Target: "prod", State: "deployed",
 		FactoryAPIURL:       "https://factory.test",

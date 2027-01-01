@@ -53,14 +53,14 @@ func (c *Cache) Pull(ref Reference) (string, error) {
 	err := withCheckout(ref.Repo, c.root, func(checkout string) error {
 		source, err := realSourceDirectory(checkout, ref.Path)
 		if err != nil {
-			return fmt.Errorf("workflow %q: %w", ref.ID(), err)
+			return fmt.Errorf("workflow %q: %w", SafeReferenceForError(ref.ID()), err)
 		}
 		if _, err := ReadDefinition(ref, source); err != nil {
 			return err
 		}
 		stage := filepath.Join(checkout, "..", "bundle")
 		if err := copyBundle(source, stage); err != nil {
-			return fmt.Errorf("workflow %q: copying bundle: %w", ref.ID(), err)
+			return fmt.Errorf("workflow %q: copying bundle: %w", SafeReferenceForError(ref.ID()), err)
 		}
 		repoDir, err := c.prepareRepo(ref.Repo)
 		if err != nil {
@@ -75,7 +75,7 @@ func (c *Cache) Pull(ref Reference) (string, error) {
 		}
 		backup := filepath.Join(checkout, "..", "previous")
 		if err := replaceBundle(stage, destination, backup); err != nil {
-			return fmt.Errorf("workflow %q: replacing cached bundle: %w", ref.ID(), err)
+			return fmt.Errorf("workflow %q: replacing cached bundle: %w", SafeReferenceForError(ref.ID()), err)
 		}
 		return nil
 	})
@@ -100,7 +100,7 @@ func (c *Cache) Show(ref Reference) ([]byte, error) {
 	}
 	data, err := os.ReadFile(filepath.Join(dir, DefinitionFile))
 	if err != nil {
-		return nil, fmt.Errorf("workflow %q: reading definition: %w", ref.ID(), err)
+		return nil, fmt.Errorf("workflow %q: reading definition: %w", SafeReferenceForError(ref.ID()), err)
 	}
 	return data, nil
 }
@@ -113,16 +113,16 @@ func (c *Cache) Remove(ref Reference) error {
 	}
 	info, err := os.Lstat(dir)
 	if os.IsNotExist(err) {
-		return fmt.Errorf("workflow %q is not cached; run spinloop workflow pull %q", ref.ID(), ref.ID())
+		return fmt.Errorf("workflow %q is not cached; run spinloop workflow pull %q", SafeReferenceForError(ref.ID()), SafeReferenceForError(ref.ID()))
 	}
 	if err != nil {
-		return fmt.Errorf("workflow %q: inspecting cache: %w", ref.ID(), err)
+		return fmt.Errorf("workflow %q: inspecting cache: %w", SafeReferenceForError(ref.ID()), err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return fmt.Errorf("workflow %q: cached path is not a real directory", ref.ID())
+		return fmt.Errorf("workflow %q: cached path is not a real directory", SafeReferenceForError(ref.ID()))
 	}
 	if err := os.RemoveAll(dir); err != nil {
-		return fmt.Errorf("workflow %q: removing cache: %w", ref.ID(), err)
+		return fmt.Errorf("workflow %q: removing cache: %w", SafeReferenceForError(ref.ID()), err)
 	}
 	return nil
 }
@@ -184,7 +184,7 @@ func (c *Cache) List(repo Repository) ([]WorkflowInfo, error) {
 		})
 	})
 	if err != nil {
-		return nil, fmt.Errorf("listing workflows in %q: %w", repo.Display, err)
+		return nil, fmt.Errorf("listing workflows in %q: %w", SafeReferenceForError(repo.Display), err)
 	}
 	sort.Slice(workflows, func(i, j int) bool {
 		return workflows[i].Reference.ID() < workflows[j].Reference.ID()
@@ -220,7 +220,7 @@ func (c *Cache) workflowDir(ref Reference) (string, error) {
 	dir := filepath.Join(repoDir, filepath.FromSlash(path))
 	rel, err := filepath.Rel(repoDir, dir)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return "", fmt.Errorf("workflow path %q escapes the repository cache", ref.Path)
+		return "", fmt.Errorf("workflow path %q escapes the repository cache", SafeReferenceForError(ref.Path))
 	}
 	return dir, nil
 }

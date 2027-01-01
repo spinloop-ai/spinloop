@@ -17,6 +17,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 )
 
 // The statuses the work list API answers with, named for the 404's sake:
@@ -318,7 +320,7 @@ func (h *Handler) handleAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Workflow != "" {
-		writeError(w, statusBadRequest, fmt.Errorf("an item naming the workflow %q enters through the items file: the add path carries plain items", body.Workflow))
+		writeError(w, statusBadRequest, fmt.Errorf("an item naming the workflow %q enters through the items file: the add path carries plain items", workflowrepo.SafeReferenceForError(body.Workflow)))
 		return
 	}
 	item := Item{

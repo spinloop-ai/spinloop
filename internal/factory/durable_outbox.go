@@ -19,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/smithy-go"
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 )
 
 // dynamoRowOutbox is the sort-key prefix for durable dispatch intents. The
@@ -76,6 +77,7 @@ type DispatchItem struct {
 	Model              string                      `json:"model"`
 	Tags               []string                    `json:"tags,omitempty"`
 	Priority           int                         `json:"priority,omitempty"`
+	Context            *ContextManifest            `json:"context,omitempty"`
 }
 
 // UnmarshalJSON refuses the pre-rename durable field instead of decoding an
@@ -212,7 +214,7 @@ func dispatchItemFromItem(item Item) DispatchItem {
 		ID: item.ID, Prompt: item.Prompt, Run: item.Run, Step: item.Step, StepIndex: item.StepIndex, StepCount: item.StepCount, Workflow: item.Workflow,
 		DefinitionSnapshot: cloneWorkflowDefinitionSnapshotPtr(item.DefinitionSnapshot),
 		Dir:                item.Dir, Model: item.Model, Tags: append([]string(nil), item.Tags...),
-		Priority: item.Priority,
+		Priority: item.Priority, Context: item.Context,
 	}
 	if item.Step != "" || item.Run != "" {
 		definition := WorkflowStep{Prompt: item.Prompt, Run: item.Run, promptSet: item.Prompt != "", runSet: item.Run != ""}
@@ -225,12 +227,20 @@ func dispatchItemFromItem(item Item) DispatchItem {
 	return dispatch
 }
 
+// authoredDispatchItemFromItem keeps resolved launch state out of the authored
+// durable snapshot. The effective launch is carried separately in Launch.
+func authoredDispatchItemFromItem(item Item) DispatchItem {
+	dispatch := dispatchItemFromItem(item)
+	dispatch.Context = nil
+	return dispatch
+}
+
 func (item DispatchItem) item() Item {
 	return Item{
 		ID: item.ID, Prompt: item.Prompt, Run: item.Run, Step: item.Step, StepIndex: item.StepIndex, StepCount: item.StepCount, Workflow: item.Workflow,
 		DefinitionSnapshot: cloneWorkflowDefinitionSnapshotPtr(item.DefinitionSnapshot),
 		Dir:                item.Dir, Model: item.Model, Tags: append([]string(nil), item.Tags...),
-		Priority: item.Priority,
+		Priority: item.Priority, Context: item.Context,
 	}
 }
 
@@ -240,6 +250,9 @@ func (item DispatchItem) item() Item {
 // default as a fallback for older intents.
 func (intent DispatchIntent) workflowItemWithDefault(defaultWorkflow string) Item {
 	item := intent.Item.item()
+	// Context belongs only to the effective Launch, never to the authored
+	// backlog snapshot, even if an old or hand-built intent contains it.
+	item.Context = nil
 	if item.Workflow == "" {
 		if intent.Launch != nil && intent.Launch.Workflow != "" {
 			item.Workflow = intent.Launch.Workflow
@@ -559,7 +572,7 @@ func durableIntentFromRow(row map[string]types.AttributeValue) (DispatchIntent, 
 		return intent, fmt.Errorf("the outbox intent for item %q launches item %q", intent.ItemID, intent.Launch.ID)
 	}
 	if intent.Launch != nil && intent.Item.Workflow != "" && intent.Launch.Workflow != "" && intent.Launch.Workflow != intent.Item.Workflow {
-		return intent, fmt.Errorf("the outbox intent for item %q mixes workflows %q and %q", intent.ItemID, intent.Item.Workflow, intent.Launch.Workflow)
+		return intent, fmt.Errorf("the outbox intent for item %q mixes workflows %q and %q", intent.ItemID, workflowrepo.SafeReferenceForError(intent.Item.Workflow), workflowrepo.SafeReferenceForError(intent.Launch.Workflow))
 	}
 	return intent, nil
 }

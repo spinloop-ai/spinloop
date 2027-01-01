@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/signal"
@@ -14,16 +15,21 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
 	"github.com/spf13/cobra"
 	"github.com/spinloop-ai/spinloop/internal/cloud"
 	"github.com/spinloop-ai/spinloop/internal/factory"
+	"github.com/spinloop-ai/spinloop/internal/factorycontext"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/harness"
 	"github.com/spinloop-ai/spinloop/internal/runtime"
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 	"github.com/spinloop-ai/spinloop/internal/workspace"
+	"github.com/spinloop-ai/spinloop/internal/yamlutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -68,6 +74,7 @@ const (
 	factoryStagedConfigDir            = "config"
 	factoryStagedItemsName            = "work.yaml"
 	factoryStagedWorkflowsName        = "workflows.yaml"
+	factoryStagedContextName          = "context.yaml"
 	factoryStagedMetadataName         = "metadata.json"
 	factoryStagedConfigName           = "factory.yaml"
 	factoryStagedRuntimeMetadata      = "agentcore/spinloop-runtime.json"
@@ -109,6 +116,9 @@ type factoryDeployOptions struct {
 	// Bootstrap is set internally by runFactoryBootstrap. It relaxes item and
 	// harness requirements without relaxing hosted state/workspace validation.
 	Bootstrap bool
+	// deferWorkflowResolution keeps dry-run and declined plans from fetching
+	// repository workflows. The real deploy resolves after confirmation.
+	deferWorkflowResolution bool
 
 	// Custom Runtime V2 flags are accepted by factory deploy so one command can
 	// deploy the runtime and the hosted dispatcher. The dispatch-agentcore-*
@@ -170,9 +180,19 @@ type factoryHostingInput struct {
 	WorkflowsPath   string
 	Workflows       map[string][]factory.WorkflowStep
 	WorkflowsExists bool
+	// ResolvedWorkflows contains only qualified repository definitions captured
+	// during deploy. It is staged separately from the authored local YAML.
+	ResolvedWorkflows       map[string][]factory.WorkflowStep
+	ResolvedWorkflowsExists bool
+	ContextPath             string
+	ContextExists           bool
+	ContextRegistry         factorycontext.Registry
 	// RuntimeDeployment is nil during bootstrap and for Fargate. AgentCore deploy
 	// fills it only after the existing runtime flow records its metadata.
 	RuntimeDeployment *runtime.Deployment
+	// RuntimeMetadataPath identifies an existing record which must be checked
+	// before a redeploy can reach the runtime phase.
+	RuntimeMetadataPath string
 }
 
 // factoryStateDetails contains only non-secret addressing information. It is
@@ -251,6 +271,8 @@ var (
 	factoryVerifyWorkspaceFn      = verifyWorkspaceStore
 	factoryVerifyLogBucketFn      = factory.VerifyHostedLogBucket
 	factoryCheckDockerFn          = factory.CheckDockerReachable
+	factoryStageContextAssetsFn   = factory.StageContextAssets
+	factoryResolveWorkflowsFn     = factory.ResolveWorkflowReferencesWithDefault
 	factoryEnsureSecretsFn        = cloud.EnsureFactorySecrets
 	factoryDeleteSecretsFn        = cloud.DeleteFactorySecrets
 	factoryDeleteSecretsCreatedFn = cloud.DeleteFactorySecretsCreated
@@ -492,6 +514,7 @@ func runFactoryHosting(opts factoryDeployOptions, mode factoryHostingMode) (retE
 	if mode == factoryHostingBootstrap {
 		opts.Bootstrap = true
 	}
+	opts.deferWorkflowResolution = true
 	in, err := loadFactoryDeployInput(opts)
 	if err != nil {
 		return err
@@ -574,7 +597,7 @@ func runFactoryHosting(opts factoryDeployOptions, mode factoryHostingMode) (retE
 	}
 
 	bootstrappedFactoryAPIURL := ""
-	runtimeMetadataPath := ""
+	runtimeMetadataPath := in.RuntimeMetadataPath
 	var agentcoreRuntimeFlags runtimeDeployFlags
 	if agentcore && mode == factoryHostingBootstrap && deployed {
 		// Keep the raw output here. A fresh infrastructure-only bootstrap does
@@ -729,10 +752,35 @@ func runFactoryHosting(opts factoryDeployOptions, mode factoryHostingMode) (retE
 		fmt.Fprintln(os.Stderr, "Aborted; nothing was created.")
 		return nil
 	}
+	if err := resolveFactoryDeployInputWorkflows(&in); err != nil {
+		return err
+	}
+
+	stageOpts := factoryStageOptions{
+		Input:               in,
+		Version:             version,
+		GatewayURL:          gatewayURL,
+		GatewayTokenEnv:     gatewayTokenEnv,
+		APIToken:            apiToken,
+		GatewayToken:        gatewayToken,
+		RuntimeMetadataPath: runtimeMetadataPath,
+	}
+	prepared, err := prepareFactoryAsset(ctx, stageOpts, factoryDownloadBinaryFn, factoryBuildBinaryFn)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if prepared != nil {
+			_ = os.RemoveAll(prepared.stagingDir)
+		}
+	}()
 
 	if agentcore && mode == factoryHostingDeploy {
 		deployment, metadataPath, err := runFactoryAgentcoreRuntimePhase(agentcoreRuntimeFlags)
 		if err != nil {
+			return err
+		}
+		if err := validateFactoryRuntimeMetadataSource(metadataPath, factoryStageSecretsForInput(stageOpts)); err != nil {
 			return err
 		}
 		if err := applyFactoryAgentcoreDeployment(&in, &deployment); err != nil {
@@ -758,18 +806,13 @@ func runFactoryHosting(opts factoryDeployOptions, mode factoryHostingMode) (retE
 		}
 	}
 
-	stagingDir, err := stageFactoryAsset(ctx, factoryStageOptions{
-		Input:               in,
-		Version:             version,
-		GatewayURL:          gatewayURL,
-		GatewayTokenEnv:     gatewayTokenEnv,
-		APIToken:            apiToken,
-		GatewayToken:        gatewayToken,
-		RuntimeMetadataPath: runtimeMetadataPath,
-	}, factoryDownloadBinaryFn, factoryBuildBinaryFn)
+	stageOpts.Input = in
+	stageOpts.RuntimeMetadataPath = runtimeMetadataPath
+	stagingDir, err := finishFactoryAsset(prepared, stageOpts)
 	if err != nil {
 		return err
 	}
+	prepared = nil
 	defer os.RemoveAll(stagingDir)
 	zipPath := filepath.Join(stagingDir, factoryStagedZipName)
 
@@ -1291,10 +1334,31 @@ func applyFactoryAgentcoreDeploymentWithModelChange(in *factoryHostingInput, dep
 	return validateFactoryHostedConfig(in.Config)
 }
 
+// factoryRuntimeMetadataSource checks the directory entry before ReadDeployment
+// follows it. A dangling link must not be mistaken for an absent deployment and
+// allowed to reach the runtime phase.
+func factoryRuntimeMetadataSource(project string) (string, bool, error) {
+	if project == "" {
+		return "", false, nil
+	}
+	path := runtime.MetadataPath(project)
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("reading the recorded AgentCore deployment metadata: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", false, fmt.Errorf("refusing to stage %s: runtime metadata must be a regular file", filepath.Base(path))
+	}
+	return path, true, nil
+}
+
 // recordedFactoryAgentcoreDeployment reads only the local non-secret record.
 // It lets a redeploy use the same destination/model fallback during a dry-run
 // and during infrastructure-only bootstrap, before any AWS mutation.
-func recordedFactoryAgentcoreDeployment(opts factoryDeployOptions, hc factory.FactoryConfig) (*runtime.Deployment, bool, error) {
+func recordedFactoryAgentcoreDeployment(opts factoryDeployOptions, hc factory.FactoryConfig) (*runtime.Deployment, string, bool, error) {
 	project := opts.DispatchProject
 	if project == "" {
 		project = opts.Project
@@ -1303,23 +1367,27 @@ func recordedFactoryAgentcoreDeployment(opts factoryDeployOptions, hc factory.Fa
 		project = hc.DispatchAgentcoreProject
 	}
 	if project == "" {
-		return nil, false, nil
+		return nil, "", false, nil
+	}
+	metadataPath, found, err := factoryRuntimeMetadataSource(project)
+	if err != nil || !found {
+		return nil, "", false, err
 	}
 	deployment, err := runtime.ReadDeployment(project)
 	if os.IsNotExist(err) {
-		return nil, false, nil
+		return nil, "", false, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("reading the recorded AgentCore deployment for hosted configuration: %w", err)
+		return nil, "", true, fmt.Errorf("reading the recorded AgentCore deployment for hosted configuration: %w", err)
 	}
 	deployment = runtime.NormalizeDeploymentIdentity(deployment)
 	if deployment.State != runtime.DeployedState {
-		return nil, false, fmt.Errorf("the recorded AgentCore deployment state is %q, not deployed", deployment.State)
+		return nil, metadataPath, true, fmt.Errorf("the recorded AgentCore deployment state is %q, not deployed", deployment.State)
 	}
 	if err := runtime.ValidateDeploymentIdentity(deployment); err != nil {
-		return nil, false, fmt.Errorf("the recorded AgentCore deployment is invalid: %w", err)
+		return nil, metadataPath, true, fmt.Errorf("the recorded AgentCore deployment is invalid: %w", err)
 	}
-	return &deployment, true, nil
+	return &deployment, metadataPath, true, nil
 }
 
 func loadFactoryDeployInput(opts factoryDeployOptions) (factoryHostingInput, error) {
@@ -1355,14 +1423,16 @@ func loadFactoryDeployInput(opts factoryDeployOptions) (factoryHostingInput, err
 		return factoryHostingInput{}, fmt.Errorf("invocation limits must be positive when supplied")
 	}
 	var recordedDeployment *runtime.Deployment
+	recordedDeploymentPath := ""
 	if hc.Dispatch == factory.DispatchAgentcore && !opts.Bootstrap {
-		deployment, found, err := recordedFactoryAgentcoreDeployment(opts, hc)
+		deployment, metadataPath, found, err := recordedFactoryAgentcoreDeployment(opts, hc)
 		if err != nil {
 			return factoryHostingInput{}, err
 		}
 		if found {
 			recordedDeployment = deployment
-			resolved := factoryHostingInput{Config: hc}
+			recordedDeploymentPath = metadataPath
+			resolved := factoryHostingInput{Config: hc, RuntimeMetadataPath: metadataPath}
 			if opts.DryRun {
 				if err := applyFactoryAgentcoreDeploymentWithModelChange(&resolved, deployment, true); err != nil {
 					return factoryHostingInput{}, err
@@ -1412,12 +1482,15 @@ func loadFactoryDeployInput(opts factoryDeployOptions) (factoryHostingInput, err
 	}
 	items := []factory.Item{}
 	itemsExists := true
-	if _, statErr := os.Stat(itemsPath); statErr != nil {
-		if os.IsNotExist(statErr) && opts.Bootstrap {
+	itemsInfo, itemsStatErr := os.Lstat(itemsPath)
+	if itemsStatErr != nil {
+		if os.IsNotExist(itemsStatErr) && opts.Bootstrap {
 			itemsExists = false
 		} else {
-			return factoryHostingInput{}, fmt.Errorf("reading work items file %s: %w", itemsPath, statErr)
+			return factoryHostingInput{}, fmt.Errorf("reading work items file %s: %w", itemsPath, itemsStatErr)
 		}
+	} else if !itemsInfo.Mode().IsRegular() {
+		return factoryHostingInput{}, fmt.Errorf("refusing to stage %s: configuration inputs must be regular files, not symlinks or special files", itemsPath)
 	}
 	if itemsExists {
 		items, err = factory.LoadItemsWithWorkflowDefault(itemsPath, hc.DefaultWorkflow())
@@ -1433,35 +1506,193 @@ func loadFactoryDeployInput(opts factoryDeployOptions) (factoryHostingInput, err
 	if workflowsPath == "" {
 		workflowsPath = filepath.Join(configDir, factory.WorkflowFile)
 	}
-	workflows, err := factory.LoadWorkflows(opts.WorkflowsPath, configDir)
+	workflowsExists := false
+	workflowsInfo, workflowsStatErr := os.Lstat(workflowsPath)
+	if workflowsStatErr == nil {
+		if !workflowsInfo.Mode().IsRegular() {
+			return factoryHostingInput{}, fmt.Errorf("refusing to stage %s: configuration inputs must be regular files, not symlinks or special files", workflowsPath)
+		}
+		workflowsExists = true
+	} else if !os.IsNotExist(workflowsStatErr) {
+		return factoryHostingInput{}, fmt.Errorf("reading workflows file %s: %w", workflowsPath, workflowsStatErr)
+	} else if opts.WorkflowsPath != "" {
+		return factoryHostingInput{}, fmt.Errorf("reading workflows file %s: %w", workflowsPath, workflowsStatErr)
+	}
+	var workflows map[string][]factory.WorkflowStep
+	if workflowsExists {
+		workflows, err = factory.LoadWorkflows(opts.WorkflowsPath, configDir)
+		if err != nil {
+			return factoryHostingInput{}, err
+		}
+	}
+	contextConfigPath := hc.Path
+	if contextConfigPath == "" {
+		contextConfigPath = configPath
+	}
+	contextCandidate := filepath.Join(filepath.Dir(contextConfigPath), factorycontext.FileName)
+	if contextInfo, contextStatErr := os.Lstat(contextCandidate); contextStatErr == nil {
+		if !contextInfo.Mode().IsRegular() {
+			return factoryHostingInput{}, fmt.Errorf("refusing to stage %s: configuration inputs must be regular files, not symlinks or special files", contextCandidate)
+		}
+	} else if !os.IsNotExist(contextStatErr) {
+		return factoryHostingInput{}, fmt.Errorf("reading context file %s: %w", contextCandidate, contextStatErr)
+	}
+	contextRegistry, err := factorycontext.Load("", contextConfigPath, itemsPath)
 	if err != nil {
 		return factoryHostingInput{}, err
 	}
-	workflowsExists := false
-	if _, err := os.Stat(workflowsPath); err == nil {
-		workflowsExists = true
-	} else if !os.IsNotExist(err) {
-		return factoryHostingInput{}, fmt.Errorf("reading workflows file %s: %w", workflowsPath, err)
-	} else if opts.WorkflowsPath != "" {
-		return factoryHostingInput{}, fmt.Errorf("reading workflows file %s: %w", workflowsPath, err)
+	contextPath := contextRegistry.Path
+	if contextPath == "" {
+		contextPath = filepath.Join(configDir, factoryStagedContextName)
 	}
-	if err := factory.ValidateWorkflows(workflows); err != nil {
+	contextExists := contextRegistry.Exists
+	in := factoryHostingInput{
+		Config:              hc,
+		RuntimeDeployment:   recordedDeployment,
+		ConfigPath:          configPath,
+		ItemsPath:           itemsPath,
+		Items:               items,
+		ItemsExists:         itemsExists,
+		WorkflowsPath:       workflowsPath,
+		Workflows:           workflows,
+		WorkflowsExists:     workflowsExists,
+		ContextPath:         contextPath,
+		ContextExists:       contextExists,
+		ContextRegistry:     contextRegistry,
+		RuntimeMetadataPath: recordedDeploymentPath,
+	}
+	if opts.deferWorkflowResolution || opts.DryRun {
+		if err := validateAuthoredFactoryDeployInput(&in); err != nil {
+			return factoryHostingInput{}, err
+		}
+		return in, nil
+	}
+	if err := resolveFactoryDeployInputWorkflows(&in); err != nil {
 		return factoryHostingInput{}, err
 	}
-	if err := factory.CheckItemsWorkflows(items, workflows); err != nil {
-		return factoryHostingInput{}, err
+	return in, nil
+}
+
+func validateFactoryWorkflowReference(value string) error {
+	if value == "" || !workflowrepo.IsQualified(value) {
+		return nil
 	}
-	return factoryHostingInput{
-		Config:            hc,
-		RuntimeDeployment: recordedDeployment,
-		ConfigPath:        configPath,
-		ItemsPath:         itemsPath,
-		Items:             items,
-		ItemsExists:       itemsExists,
-		WorkflowsPath:     workflowsPath,
-		Workflows:         workflows,
-		WorkflowsExists:   workflowsExists,
-	}, nil
+	if strings.ContainsAny(value, "?#") {
+		return fmt.Errorf("workflow reference contains query or fragment components")
+	}
+	if _, err := workflowrepo.ParseID(value); err != nil {
+		return fmt.Errorf("invalid workflow reference %q: %w", workflowrepo.SafeReferenceForError(value), err)
+	}
+	return nil
+}
+
+func validateFactoryWorkflowReferences(in *factoryHostingInput) error {
+	for name := range in.Workflows {
+		if err := validateFactoryWorkflowReference(name); err != nil {
+			return fmt.Errorf("workflow %q: %w", workflowrepo.SafeReferenceForError(name), err)
+		}
+	}
+	for _, item := range in.Items {
+		if err := validateFactoryWorkflowReference(item.Workflow); err != nil {
+			return fmt.Errorf("item %q: %w", item.ID, err)
+		}
+	}
+	if err := validateFactoryWorkflowReference(in.Config.DefaultWorkflow()); err != nil {
+		return fmt.Errorf("workflow.default %q: %w", workflowrepo.SafeReferenceForError(in.Config.DefaultWorkflow()), err)
+	}
+	return nil
+}
+
+func validateFactorySourceFiles(in *factoryHostingInput) error {
+	paths := []string{in.ConfigPath}
+	if in.ItemsExists {
+		paths = append(paths, in.ItemsPath)
+	}
+	if in.WorkflowsExists {
+		paths = append(paths, in.WorkflowsPath)
+	}
+	if in.ContextExists {
+		paths = append(paths, in.ContextPath)
+	}
+	for _, path := range paths {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return fmt.Errorf("validating staging input %s: %w", path, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("refusing to stage %s: configuration inputs must be regular files, not symlinks or special files", path)
+		}
+	}
+	return nil
+}
+
+func validateAuthoredFactoryDeployInput(in *factoryHostingInput) error {
+	if err := validateFactorySourceFiles(in); err != nil {
+		return err
+	}
+	if err := validateFactoryWorkflowReferences(in); err != nil {
+		return err
+	}
+	if err := factory.ValidateWorkflows(in.Workflows); err != nil {
+		return err
+	}
+	if err := factory.CheckItemsWorkflows(in.Items, in.Workflows); err != nil {
+		return err
+	}
+	if err := factory.ValidateWorkflowContexts(in.Workflows, in.ContextRegistry); err != nil {
+		return err
+	}
+	defaultWorkflow := in.Config.DefaultWorkflow()
+	if defaultWorkflow != "" && !workflowrepo.IsQualified(defaultWorkflow) {
+		if _, ok := in.Workflows[defaultWorkflow]; !ok {
+			return fmt.Errorf("workflow.default names the workflow %q, which workflows.yaml does not define", workflowrepo.SafeReferenceForError(defaultWorkflow))
+		}
+	}
+	return nil
+}
+
+func resolveFactoryDeployInputWorkflows(in *factoryHostingInput) error {
+	if err := validateAuthoredFactoryDeployInput(in); err != nil {
+		return err
+	}
+	workflows, _, err := factoryResolveWorkflowsFn(in.Items, in.Workflows, in.Config.DefaultWorkflow())
+	if err != nil {
+		return fmt.Errorf("resolving hosted factory workflows: %w", err)
+	}
+	in.Workflows = workflows
+	if err := factory.ValidateWorkflows(in.Workflows); err != nil {
+		return err
+	}
+	if err := factory.CheckItemsWorkflows(in.Items, in.Workflows); err != nil {
+		return err
+	}
+	if err := factory.ValidateWorkflowContexts(in.Workflows, in.ContextRegistry); err != nil {
+		return err
+	}
+	if err := validateFactoryWorkflowReferences(in); err != nil {
+		return err
+	}
+	// Stage only definitions reachable from the authored backlog or default.
+	// Unused qualified-looking YAML entries are not runtime inputs and must not
+	// be copied into a hosted artifact merely because their keys look remote.
+	required := make(map[string]bool)
+	for _, item := range in.Items {
+		if workflowrepo.IsQualified(item.Workflow) {
+			required[item.Workflow] = true
+		}
+	}
+	if workflowrepo.IsQualified(in.Config.DefaultWorkflow()) {
+		required[in.Config.DefaultWorkflow()] = true
+	}
+	resolvedWorkflows := make(map[string][]factory.WorkflowStep)
+	for name, steps := range in.Workflows {
+		if required[name] && workflowrepo.IsQualified(name) {
+			resolvedWorkflows[name] = steps
+		}
+	}
+	in.ResolvedWorkflows = resolvedWorkflows
+	in.ResolvedWorkflowsExists = len(resolvedWorkflows) > 0
+	return nil
 }
 
 // resolveFactoryGatewayForConfig lets the custom AgentCore runtime's gateway
@@ -1908,26 +2139,50 @@ type factoryStageOptions struct {
 	RuntimeMetadataPath string
 }
 
-// stageFactoryAsset builds the custom-runtime ZIP. The asset directory is
-// separate from the ZIP itself, so the existing writeZip helper cannot include
-// a recursive copy of factory.zip. Only the three named configuration files
-// and sanitized metadata are copied; .env, credential files and token files
-// are never walked into the asset.
-func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBinaryFn func(context.Context, string, string) error, buildBinaryFn func(context.Context, string, string) error) (string, error) {
+// preparedFactoryAsset owns the source-preparation directory. Context and
+// resolved workflow assets are fetched before any hosted side effect; the
+// finalizer reuses this tree instead of fetching them a second time.
+type preparedFactoryAsset struct {
+	stagingDir string
+	assetDir   string
+	configDir  string
+	binaryPath string
+}
+
+func prepareFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBinaryFn func(context.Context, string, string) error, buildBinaryFn func(context.Context, string, string) error) (*preparedFactoryAsset, error) {
 	stagingDir, err := os.MkdirTemp("", "spinloop-factory-")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	fail := func(err error) (string, error) {
+	fail := func(err error) (*preparedFactoryAsset, error) {
 		os.RemoveAll(stagingDir)
-		return "", err
+		return nil, err
 	}
 	assetDir := filepath.Join(stagingDir, "asset")
 	configDir := filepath.Join(assetDir, factoryStagedConfigDir)
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		return fail(err)
 	}
-
+	if opts.Input.ContextExists {
+		if _, err := factoryStageContextAssetsFn(opts.Input.ContextRegistry, configDir); err != nil {
+			return fail(fmt.Errorf("staging hosted context assets: %w", err))
+		}
+	}
+	secrets := factoryStageSecretsForInput(opts)
+	if opts.RuntimeMetadataPath != "" {
+		if err := validateFactoryRuntimeMetadataSource(opts.RuntimeMetadataPath, secrets); err != nil {
+			return fail(err)
+		}
+	}
+	if err := writeFactoryResolvedWorkflowSidecar(opts, configDir, secrets); err != nil {
+		return fail(err)
+	}
+	if _, err := writeFactoryTextFiles(opts, configDir, secrets); err != nil {
+		return fail(err)
+	}
+	if err := factoryAssertNoSecretsInTree(configDir, secrets); err != nil {
+		return fail(err)
+	}
 	binaryPath := filepath.Join(assetDir, factoryStagedBinaryName)
 	if cloud.IsCleanReleaseVersion(opts.Version) {
 		ref := cloud.ResolveRef(opts.Version, "")
@@ -1946,32 +2201,161 @@ func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBi
 	if err := os.Chmod(binaryPath, 0o755); err != nil {
 		return fail(err)
 	}
+	return &preparedFactoryAsset{stagingDir: stagingDir, assetDir: assetDir, configDir: configDir, binaryPath: binaryPath}, nil
+}
 
+func factoryStageSecretsForInput(opts factoryStageOptions) []string {
 	secrets := factorySecretValues(opts.Input.Config, opts.APIToken, opts.GatewayToken)
-	textFiles := []struct{ src, dst string }{
-		{opts.Input.ConfigPath, filepath.Join(configDir, factoryStagedConfigName)},
-	}
+	sourcePaths := []string{opts.Input.ConfigPath}
 	if opts.Input.ItemsExists {
-		textFiles = append(textFiles, struct{ src, dst string }{opts.Input.ItemsPath, filepath.Join(configDir, factoryStagedItemsName)})
+		sourcePaths = append(sourcePaths, opts.Input.ItemsPath)
 	}
 	if opts.Input.WorkflowsExists {
-		textFiles = append(textFiles, struct{ src, dst string }{opts.Input.WorkflowsPath, filepath.Join(configDir, factoryStagedWorkflowsName)})
+		sourcePaths = append(sourcePaths, opts.Input.WorkflowsPath)
 	}
-	sourcePaths := make([]string, 0, len(textFiles))
-	for _, file := range textFiles {
-		sourcePaths = append(sourcePaths, file.src)
+	if opts.Input.ContextExists {
+		sourcePaths = append(sourcePaths, opts.Input.ContextPath)
 	}
 	secrets = append(secrets, factoryYAMLSecretValues(sourcePaths...)...)
-	for _, file := range textFiles {
-		if file.dst == filepath.Join(configDir, factoryStagedConfigName) {
-			if err := writeFactorySanitizedYAMLWithConfig(file.src, file.dst, secrets, &opts.Input.Config); err != nil {
-				return fail(err)
+	return factorySecretsLongestFirst(secrets)
+}
+
+func factorySecretsLongestFirst(secrets []string) []string {
+	ordered := append([]string(nil), secrets...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if len(ordered[i]) == len(ordered[j]) {
+			return ordered[i] < ordered[j]
+		}
+		return len(ordered[i]) > len(ordered[j])
+	})
+	return ordered
+}
+
+func factoryContainsSecret(value string, secrets []string) bool {
+	for _, secret := range secrets {
+		if secret != "" && strings.Contains(value, secret) {
+			return true
+		}
+	}
+	return false
+}
+
+func redactFactoryString(value string, secrets []string) string {
+	for _, secret := range factorySecretsLongestFirst(secrets) {
+		if len(secret) >= 4 {
+			value = strings.ReplaceAll(value, secret, "[redacted]")
+		}
+	}
+	return value
+}
+
+func validateFactoryResolvedWorkflowSecrets(workflows map[string][]factory.WorkflowStep, secrets []string) error {
+	for name, steps := range workflows {
+		label := workflowrepo.SafeReferenceForError(name)
+		if factoryContainsSecret(name, secrets) {
+			return fmt.Errorf("resolved workflow reference %q contains a secret value", label)
+		}
+		for _, step := range steps {
+			values := []string{step.Name, step.Prompt, step.Run}
+			values = append(values, step.Tags...)
+			values = append(values, step.Context...)
+			for _, value := range values {
+				if factoryContainsSecret(value, secrets) {
+					return fmt.Errorf("resolved workflow %q contains a secret value", label)
+				}
 			}
-			continue
 		}
-		if err := writeFactorySanitizedYAML(file.src, file.dst, secrets); err != nil {
-			return fail(err)
+	}
+	return nil
+}
+
+func redactFactoryResolvedWorkflows(workflows map[string][]factory.WorkflowStep, secrets []string) (map[string][]factory.WorkflowStep, error) {
+	redacted := make(map[string][]factory.WorkflowStep, len(workflows))
+	for name, steps := range workflows {
+		label := workflowrepo.SafeReferenceForError(name)
+		if !workflowrepo.IsQualified(name) {
+			return nil, fmt.Errorf("resolved workflow %q is not a qualified repository reference", label)
 		}
+		if err := validateFactoryWorkflowReference(name); err != nil {
+			return nil, fmt.Errorf("invalid resolved workflow reference %q: %w", label, err)
+		}
+		if factoryContainsSecret(name, secrets) {
+			return nil, fmt.Errorf("resolved workflow reference %q contains a secret value", label)
+		}
+		cloned := append([]factory.WorkflowStep(nil), steps...)
+		for i := range cloned {
+			identityValues := []string{cloned[i].Name}
+			identityValues = append(identityValues, cloned[i].Tags...)
+			identityValues = append(identityValues, cloned[i].Context...)
+			for _, value := range identityValues {
+				if factoryContainsSecret(value, secrets) {
+					return nil, fmt.Errorf("resolved workflow %q contains a secret in a step identity field", label)
+				}
+			}
+			// Prompt text may be redacted, but names, tags and context IDs are
+			// executable identity and must be refused rather than rewritten.
+			cloned[i].Prompt = redactFactoryString(cloned[i].Prompt, secrets)
+			cloned[i].Run = redactFactoryString(cloned[i].Run, secrets)
+			cloned[i].Tags = append([]string(nil), steps[i].Tags...)
+			cloned[i].Context = append([]string(nil), steps[i].Context...)
+		}
+		redacted[name] = cloned
+	}
+	if err := validateFactoryResolvedWorkflowSecrets(redacted, secrets); err != nil {
+		return nil, err
+	}
+	return redacted, nil
+}
+
+func writeFactoryResolvedWorkflowSidecar(opts factoryStageOptions, configDir string, secrets []string) error {
+	if !opts.Input.ResolvedWorkflowsExists {
+		return nil
+	}
+	redacted, err := redactFactoryResolvedWorkflows(opts.Input.ResolvedWorkflows, secrets)
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(redacted, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encoding resolved workflows: %w", err)
+	}
+	data = append(data, '\n')
+	path := filepath.Join(configDir, factory.ResolvedWorkflowsFile)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return fmt.Errorf("writing resolved workflows: %w", err)
+	}
+	return factoryAssertNoSecrets(path, secrets)
+}
+
+// stageFactoryAsset builds the custom-runtime ZIP. The asset directory is
+// separate from the ZIP itself, so the existing writeZip helper cannot include
+// a recursive copy of factory.zip. Only named configuration files, sanitized
+// metadata and explicitly staged immutable context assets are copied; .env,
+// credential files and token files are never walked into the asset.
+func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBinaryFn func(context.Context, string, string) error, buildBinaryFn func(context.Context, string, string) error) (string, error) {
+	prepared, err := prepareFactoryAsset(ctx, opts, downloadBinaryFn, buildBinaryFn)
+	if err != nil {
+		return "", err
+	}
+	return finishFactoryAsset(prepared, opts)
+}
+
+func finishFactoryAsset(prepared *preparedFactoryAsset, opts factoryStageOptions) (string, error) {
+	stagingDir := prepared.stagingDir
+	assetDir := prepared.assetDir
+	configDir := prepared.configDir
+	fail := func(err error) (string, error) {
+		os.RemoveAll(stagingDir)
+		return "", err
+	}
+	binaryPath := prepared.binaryPath
+	secrets := factoryStageSecretsForInput(opts)
+	pathsToCheck, err := writeFactoryTextFiles(opts, configDir, secrets)
+	if err != nil {
+		return fail(err)
+	}
+	if err := writeFactoryResolvedWorkflowSidecar(opts, configDir, secrets); err != nil {
+		return fail(err)
 	}
 	if !opts.Input.ItemsExists {
 		// Bootstrap can provision an empty hosted backlog without requiring a
@@ -1991,8 +2375,15 @@ func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBi
 			return fail(err)
 		}
 	}
-	pathsToCheck := textFilesToPaths(textFiles)
+	if opts.Input.ContextExists {
+		if err := factoryAssertNoSecretsInTree(configDir, secrets); err != nil {
+			return fail(err)
+		}
+	}
 	pathsToCheck = append(pathsToCheck, metadataPath)
+	if opts.Input.ResolvedWorkflowsExists {
+		pathsToCheck = append(pathsToCheck, filepath.Join(configDir, factory.ResolvedWorkflowsFile))
+	}
 	if runtimeMetadataPath != "" {
 		pathsToCheck = append(pathsToCheck, runtimeMetadataPath)
 	} else if !opts.Input.ItemsExists {
@@ -2032,6 +2423,24 @@ func factoryValidateRuntimeMetadata(data []byte) error {
 		return fmt.Errorf("refusing to stage runtime metadata: %v", err)
 	}
 	return nil
+}
+
+func validateFactoryRuntimeMetadataSource(src string, secrets []string) error {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return fmt.Errorf("reading runtime metadata for staging: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing to stage %s: runtime metadata must be a regular file", filepath.Base(src))
+	}
+	if err := factoryAssertNoSecrets(src, secrets); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return fmt.Errorf("reading runtime metadata for staging: %w", err)
+	}
+	return factoryValidateRuntimeMetadata(data)
 }
 
 // stageFactoryRuntimeMetadata copies only the non-secret deployment record.
@@ -2077,7 +2486,20 @@ func writeFactorySupervisorContext(dir, binaryPath, configDir, version string) e
 	if err := os.Chmod(filepath.Join(dir, factoryStagedBinaryName), 0o755); err != nil {
 		return err
 	}
-	if err := copyPath(configDir, filepath.Join(dir, factoryStagedConfigDir)); err != nil {
+	supervisorConfigDir := filepath.Join(dir, factoryStagedConfigDir)
+	if err := copyPath(configDir, supervisorConfigDir); err != nil {
+		return err
+	}
+	// The ordinary copy keeps every configuration and secret file at 0644.
+	// Re-copy only the explicitly staged context assets with their modes so
+	// executable scripts survive into the Fargate image; do not make the rest
+	// of the configuration executable.
+	contextAssetsDir := filepath.Join(configDir, factory.ContextAssetsDirectory)
+	if _, err := os.Stat(contextAssetsDir); err == nil {
+		if err := copyPathPreservingMode(contextAssetsDir, filepath.Join(supervisorConfigDir, factory.ContextAssetsDirectory)); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
 		return err
 	}
 	dockerfile := fmt.Sprintf(`FROM %s
@@ -2088,7 +2510,8 @@ RUN chmod 0755 /usr/local/bin/spinloop \
     && mkdir -p /item/workspace /item/config \
     && chown -R agent:agent /item/workspace /item/config /var/task/config \
     && chown root:root /item \
-    && chmod 0755 /item
+    && chmod 0755 /item \
+    && chmod -R a-w /var/task/config
 # /item stays root-owned so the dropped child cannot replace its workspace
 # root. The supervisor retains root only to drop each child to agent; the
 # child cannot read this process's credentials through a same-UID /proc entry.
@@ -2108,6 +2531,42 @@ func textFilesToPaths(files []struct{ src, dst string }) []string {
 	return paths
 }
 
+// writeFactoryTextFiles sanitizes every authored text input into the staging
+// directory. It is used during preparation as well as finalization so symlink,
+// malformed-input and secret failures happen before hosted side effects.
+func writeFactoryTextFiles(opts factoryStageOptions, configDir string, secrets []string) ([]string, error) {
+	textFiles := []struct{ src, dst string }{
+		{opts.Input.ConfigPath, filepath.Join(configDir, factoryStagedConfigName)},
+	}
+	if opts.Input.ItemsExists {
+		textFiles = append(textFiles, struct{ src, dst string }{opts.Input.ItemsPath, filepath.Join(configDir, factoryStagedItemsName)})
+	}
+	if opts.Input.WorkflowsExists {
+		textFiles = append(textFiles, struct{ src, dst string }{opts.Input.WorkflowsPath, filepath.Join(configDir, factoryStagedWorkflowsName)})
+	}
+	if opts.Input.ContextExists {
+		textFiles = append(textFiles, struct{ src, dst string }{opts.Input.ContextPath, filepath.Join(configDir, factoryStagedContextName)})
+	}
+	for _, file := range textFiles {
+		if file.dst == filepath.Join(configDir, factoryStagedConfigName) {
+			if err := writeFactorySanitizedYAMLWithConfig(file.src, file.dst, secrets, &opts.Input.Config); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if file.dst == filepath.Join(configDir, factoryStagedWorkflowsName) {
+			if err := writeFactorySanitizedWorkflowsYAML(file.src, file.dst, secrets); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if err := writeFactorySanitizedYAML(file.src, file.dst, secrets); err != nil {
+			return nil, err
+		}
+	}
+	return textFilesToPaths(textFiles), nil
+}
+
 // writeFactorySanitizedYAML copies one YAML input after replacing env values
 // with environment references and redacting sensitive keys and known secret
 // values. Unknown non-sensitive fields are retained rather than dropping them
@@ -2121,6 +2580,14 @@ func writeFactorySanitizedYAML(src, dst string, secrets []string) error {
 // overrides and recorded deployment fallbacks: the staged API must not revert
 // to the original YAML after the CLI has resolved the deployment contract.
 func writeFactorySanitizedYAMLWithConfig(src, dst string, secrets []string, resolved *factory.FactoryConfig) error {
+	return writeFactorySanitizedYAMLWithOptions(src, dst, secrets, resolved, false)
+}
+
+func writeFactorySanitizedWorkflowsYAML(src, dst string, secrets []string) error {
+	return writeFactorySanitizedYAMLWithOptions(src, dst, secrets, nil, true)
+}
+
+func writeFactorySanitizedYAMLWithOptions(src, dst string, secrets []string, resolved *factory.FactoryConfig, localWorkflowsOnly bool) error {
 	info, err := os.Lstat(src)
 	if err != nil {
 		return fmt.Errorf("reading %s for staging: %w", src, err)
@@ -2132,21 +2599,41 @@ func writeFactorySanitizedYAMLWithConfig(src, dst string, secrets []string, reso
 	if err != nil {
 		return fmt.Errorf("reading %s for staging: %w", src, err)
 	}
+	if err := factory.ValidateYAMLDocument(data); err != nil {
+		return fmt.Errorf("parsing %s for staging: %w", src, err)
+	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return fmt.Errorf("parsing %s for staging: %w", src, err)
 	}
+	if localWorkflowsOnly && factoryYAMLHasAliasOrMerge(&doc) {
+		return fmt.Errorf("parsing %s for staging: YAML aliases and merge keys are not allowed in hosted workflows", src)
+	}
+	// Expand aliases before removing anchored or qualified nodes. Otherwise a
+	// sensitive replacement can leave an alias pointing at an anchor which no
+	// longer exists in the staged document.
+	expanded, err := cloneFactoryYAMLNode(&doc, make(map[*yaml.Node]bool))
+	if err != nil {
+		return fmt.Errorf("parsing %s for staging: %w", src, err)
+	}
+	doc = *expanded
 	if resolved != nil {
 		if err := overlayFactoryResolvedYAML(&doc, *resolved); err != nil {
 			return fmt.Errorf("resolving %s for staging: %w", src, err)
 		}
 	}
-	sanitizeFactoryYAMLNode(&doc)
+	if localWorkflowsOnly {
+		filterFactoryQualifiedWorkflows(&doc)
+	}
+	if err := validateFactoryAuthoredIdentitySecrets(&doc, secrets, factoryAuthoredInputKind(src, dst, resolved, localWorkflowsOnly)); err != nil {
+		return err
+	}
+	sanitizeFactoryYAMLNode(&doc, secrets)
+	stripFactoryYAMLComments(&doc, make(map[*yaml.Node]bool))
 	data, err = yaml.Marshal(&doc)
 	if err != nil {
 		return fmt.Errorf("sanitizing %s for staging: %w", src, err)
 	}
-	data = redactFactorySecrets(data, secrets)
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
@@ -2154,6 +2641,198 @@ func writeFactorySanitizedYAMLWithConfig(src, dst string, secrets []string, reso
 		return err
 	}
 	return nil
+}
+
+func factoryYAMLHasAliasOrMerge(node *yaml.Node) bool {
+	if node == nil {
+		return false
+	}
+	if node.Kind == yaml.AliasNode {
+		return true
+	}
+	if node.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			if node.Content[i].Value == "<<" {
+				return true
+			}
+		}
+	}
+	for _, child := range node.Content {
+		if factoryYAMLHasAliasOrMerge(child) {
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	factoryYAMLMaxCopyNodes   = 10000
+	factoryYAMLMaxCopyAliases = 1000
+	factoryYAMLMaxCopyBytes   = 4 << 20
+)
+
+type factoryYAMLCopyBudget struct {
+	nodes   int
+	aliases int
+	bytes   int
+}
+
+// cloneFactoryYAMLNode makes an independent staging tree with aliases expanded
+// and anchors removed. Cyclic aliases and expansion beyond a fixed budget are
+// rejected rather than risking recursion, exponential growth, or dangling aliases.
+func cloneFactoryYAMLNode(node *yaml.Node, active map[*yaml.Node]bool) (*yaml.Node, error) {
+	return cloneFactoryYAMLNodeWithBudget(node, active, &factoryYAMLCopyBudget{})
+}
+
+func cloneFactoryYAMLNodeWithBudget(node *yaml.Node, active map[*yaml.Node]bool, budget *factoryYAMLCopyBudget) (*yaml.Node, error) {
+	if node == nil {
+		return nil, nil
+	}
+	budget.nodes++
+	if budget.nodes > factoryYAMLMaxCopyNodes {
+		return nil, fmt.Errorf("YAML expansion exceeds the staging node limit")
+	}
+	if node.Kind == yaml.AliasNode {
+		budget.aliases++
+		if budget.aliases > factoryYAMLMaxCopyAliases {
+			return nil, fmt.Errorf("YAML expansion exceeds the staging alias limit")
+		}
+	}
+	budget.bytes += len(node.Value) + len(node.HeadComment) + len(node.LineComment) + len(node.FootComment)
+	if budget.bytes > factoryYAMLMaxCopyBytes {
+		return nil, fmt.Errorf("YAML expansion exceeds the staging size limit")
+	}
+	if active[node] {
+		return nil, fmt.Errorf("cyclic YAML alias")
+	}
+	active[node] = true
+	defer delete(active, node)
+	if node.Kind == yaml.AliasNode {
+		if node.Alias == nil {
+			return nil, fmt.Errorf("YAML alias has no target")
+		}
+		return cloneFactoryYAMLNodeWithBudget(node.Alias, active, budget)
+	}
+	cloned := *node
+	cloned.Anchor = ""
+	cloned.Alias = nil
+	cloned.Content = nil
+	for _, child := range node.Content {
+		clonedChild, err := cloneFactoryYAMLNodeWithBudget(child, active, budget)
+		if err != nil {
+			return nil, err
+		}
+		cloned.Content = append(cloned.Content, clonedChild)
+	}
+	return &cloned, nil
+}
+
+func factoryAuthoredInputKind(src, dst string, resolved *factory.FactoryConfig, localWorkflowsOnly bool) string {
+	if localWorkflowsOnly {
+		return "workflows"
+	}
+	if resolved != nil {
+		return "config"
+	}
+	for _, name := range []string{filepath.Base(src), filepath.Base(dst)} {
+		switch name {
+		case factoryStagedConfigName:
+			return "config"
+		case factoryStagedItemsName:
+			return "items"
+		case factoryStagedWorkflowsName:
+			return "workflows"
+		case factoryStagedContextName:
+			return "context"
+		}
+	}
+	return "generic"
+}
+
+func factoryYAMLIdentityField(key string) bool {
+	switch factoryNormalizeName(key) {
+	case "id", "workflow", "dir", "model", "tags", "context", "name", "source", "repo", "path", "dest", "destination",
+		"bucket", "table", "namespace", "prefix", "logsbucket", "logsprefix", "project", "runtime", "target", "harness", "region", "account",
+		"dispatch", "store", "url", "endpoint", "runtimearn", "factoryapiurl", "factoryapisecretarn", "secretarn",
+		"basedir", "startup", "shutdown", "dispatchagentcoreproject", "dispatchagentcoreruntime", "dispatchagentcorefactoryapiurl", "excludes",
+		"dispatchagentcoregateway", "dispatchagentcoregatewaytokenenv", "dispatchagentcoreregion", "dispatchagentcoretarget",
+		"tokenenv", "gatewaytokenenv", "apitokenenv", "worktokenenv":
+		return true
+	}
+	return false
+}
+
+func factoryStructuralYAMLKey(key string) bool {
+	switch factoryNormalizeName(key) {
+	case "id", "instructions", "workflow", "dir", "model", "tags", "priority", "name", "steps", "context", "env",
+		"workspace", "state", "store", "table", "namespace", "logsbucket", "logsprefix", "bucket", "prefix", "dispatch", "region", "account",
+		"harness", "skills", "repos", "source", "path", "dest", "destination", "project", "runtime", "target", "url",
+		"endpoint", "basedir", "startup", "shutdown", "dispatchagentcoreproject", "dispatchagentcoreruntime",
+		"dispatchagentcorefactoryapiurl", "dispatchagentcoregateway", "dispatchagentcoregatewaytokenenv", "dispatchagentcoreregion",
+		"dispatchagentcoretarget", "tokenenv", "gatewaytokenenv", "apitokenenv", "worktokenenv", "maxtokens", "maxiterations",
+		"timeoutseconds", "createifnotexists", "excludes", "version", "scaffoldcontractversion", "runtimearn",
+		"factoryapiurl", "factoryapisecretarn":
+		return true
+	}
+	return false
+}
+
+// validateFactoryAuthoredIdentitySecrets refuses to rewrite executable identity
+// through redaction. Prompt text and sensitive values may be redacted; IDs,
+// workflow names, step names, tags, context IDs, directories and source
+// coordinates must instead stop the deploy.
+func validateFactoryAuthoredIdentitySecrets(doc *yaml.Node, secrets []string, kind string) error {
+	if doc == nil {
+		return nil
+	}
+	var walk func(*yaml.Node, []string, bool, bool) error
+	walk = func(node *yaml.Node, path []string, allow, identity bool) error {
+		if node == nil {
+			return nil
+		}
+		if node.Kind == yaml.ScalarNode {
+			if identity && !allow && factoryContainsSecret(node.Value, secrets) {
+				return fmt.Errorf("refusing to stage %s: secret value in an executable identity field", kind)
+			}
+			return nil
+		}
+		if node.Kind == yaml.MappingNode {
+			for i := 0; i+1 < len(node.Content); i += 2 {
+				key, value := node.Content[i], node.Content[i+1]
+				childPath := append(append([]string(nil), path...), key.Value)
+				if factoryNormalizeName(key.Value) == "dispatchagentcoregatewaytokenenv" && (value.Kind != yaml.ScalarNode || !factoryValidEnvName(value.Value)) {
+					return fmt.Errorf("refusing to stage %s: gateway token field must name an environment variable", kind)
+				}
+				if !allow && factoryContainsSecret(key.Value, secrets) && !factorySensitiveConfigKey(key.Value) && !factoryStructuralYAMLKey(key.Value) {
+					return fmt.Errorf("refusing to stage %s: secret value in a YAML identity key", kind)
+				}
+				if kind == "workflows" && len(path) == 0 && factoryContainsSecret(key.Value, secrets) {
+					return fmt.Errorf("refusing to stage workflows: secret value in a workflow name")
+				}
+				if kind == "config" && len(path) == 1 && path[0] == "env" && factoryContainsSecret(key.Value, secrets) {
+					return fmt.Errorf("refusing to stage config: secret value in an environment variable name")
+				}
+				childAllow, childIdentity := allow, identity || factoryYAMLIdentityField(key.Value)
+				if key.Value == "instructions" || key.Value == "env" {
+					childAllow, childIdentity = true, false
+				}
+				if factorySensitiveConfigKey(key.Value) && !factoryYAMLIdentityField(key.Value) {
+					childAllow, childIdentity = true, false
+				}
+				if err := walk(value, childPath, childAllow, childIdentity); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		for _, child := range node.Content {
+			if err := walk(child, path, allow, identity); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return walk(doc, nil, false, false)
 }
 
 func factoryYAMLKeyExists(mapping *yaml.Node, key string) bool {
@@ -2262,13 +2941,46 @@ func overlayFactoryResolvedYAML(doc *yaml.Node, hc factory.FactoryConfig) error 
 	return nil
 }
 
-func sanitizeFactoryYAMLNode(node *yaml.Node) {
+func filterFactoryQualifiedWorkflows(doc *yaml.Node) {
+	if doc == nil {
+		return
+	}
+	root := doc
+	if doc.Kind == yaml.DocumentNode {
+		if len(doc.Content) != 1 {
+			return
+		}
+		root = doc.Content[0]
+	}
+	if root.Kind != yaml.MappingNode {
+		return
+	}
+	content := root.Content[:0]
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if workflowrepo.IsQualified(root.Content[i].Value) {
+			continue
+		}
+		content = append(content, root.Content[i], root.Content[i+1])
+	}
+	root.Content = content
+}
+
+func sanitizeFactoryYAMLNode(node *yaml.Node, secrets []string) {
 	if node == nil {
+		return
+	}
+	if node.Kind == yaml.ScalarNode {
+		// Redact values, never mapping keys or arbitrary serialized bytes. A
+		// short secret which happens to occur in a field name must cause the
+		// final refusal scan, not silently change the schema.
+		if node.Tag == "!!str" {
+			node.Value = redactFactoryString(node.Value, secrets)
+		}
 		return
 	}
 	if node.Kind == yaml.DocumentNode {
 		for _, child := range node.Content {
-			sanitizeFactoryYAMLNode(child)
+			sanitizeFactoryYAMLNode(child, secrets)
 		}
 		return
 	}
@@ -2283,17 +2995,31 @@ func sanitizeFactoryYAMLNode(node *yaml.Node) {
 				}
 				continue
 			}
-			if factorySensitiveConfigKey(key) {
+			if factorySensitiveConfigKey(key) && !factoryYAMLIdentityField(key) {
 				node.Content[i+1] = factoryYAMLScalar("[redacted]")
 				continue
 			}
-			sanitizeFactoryYAMLNode(value)
+			sanitizeFactoryYAMLNode(value, secrets)
 		}
 		return
 	}
 	for _, child := range node.Content {
-		sanitizeFactoryYAMLNode(child)
+		sanitizeFactoryYAMLNode(child, secrets)
 	}
+}
+
+func stripFactoryYAMLComments(node *yaml.Node, seen map[*yaml.Node]bool) {
+	if node == nil || seen[node] {
+		return
+	}
+	seen[node] = true
+	node.HeadComment = ""
+	node.LineComment = ""
+	node.FootComment = ""
+	for _, child := range node.Content {
+		stripFactoryYAMLComments(child, seen)
+	}
+	stripFactoryYAMLComments(node.Alias, seen)
 }
 
 func factoryYAMLScalar(value string) *yaml.Node {
@@ -2306,7 +3032,7 @@ func factorySensitiveConfigKey(key string) bool {
 	// a credential value. In particular, max-tokens must remain an integer in
 	// staged YAML rather than becoming the string "[redacted]".
 	switch normalized {
-	case "tokenenv", "gatewaytokenenv", "apitokenenv", "worktokenenv", "maxtokens":
+	case "tokenenv", "gatewaytokenenv", "apitokenenv", "worktokenenv", "dispatchagentcoregatewaytokenenv", "maxtokens":
 		return false
 	}
 	return factorySensitiveName(key)
@@ -2324,48 +3050,186 @@ func factorySensitiveName(name string) bool {
 
 func factoryNormalizeName(name string) string {
 	name = strings.ToLower(name)
-	return strings.NewReplacer("-", "", "_", "", ".", "").Replace(name)
+	return strings.Map(func(r rune) rune {
+		if r == '-' || r == '_' || r == '.' || unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, name)
 }
 
-// factoryYAMLSecretValues collects scalar values beneath sensitive YAML keys
-// before sanitization. This covers credentials written directly into a config
-// as well as the same value repeated in a non-sensitive field.
+func factoryAddCommentCandidate(add func(string), value string) {
+	raw := strings.TrimSpace(value)
+	if raw == "" {
+		return
+	}
+	add(raw)
+	candidate := strings.Trim(raw, "[]{}(),")
+	if len(candidate) >= 2 && ((candidate[0] == '"' && candidate[len(candidate)-1] == '"') || (candidate[0] == '\'' && candidate[len(candidate)-1] == '\'')) {
+		candidate = candidate[1 : len(candidate)-1]
+	}
+	if candidate == "" {
+		return
+	}
+	add(candidate)
+	add(factoryDecodeEscapedText(candidate))
+}
+
+// factoryCollectMalformedCommentSecrets collects tolerant scalar candidates
+// from every sensitive comment assignment. Valid YAML is handled by the normal
+// walker too; this extra pass ensures malformed trailing flow text cannot hide
+// a nested value from the final staged-file scan.
+func factoryCollectMalformedCommentSecrets(text string, add func(string)) {
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		line = strings.TrimSpace(strings.TrimLeft(line, "#"))
+		key, value, ok := strings.Cut(line, ":")
+		if !ok || !factorySensitiveConfigKey(strings.TrimSpace(key)) {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		factoryAddCommentCandidate(add, value)
+		runes := []rune(value)
+		var token strings.Builder
+		var quote rune
+		flush := func() {
+			if token.Len() > 0 {
+				factoryAddCommentCandidate(add, token.String())
+				token.Reset()
+			}
+		}
+		for i := 0; i < len(runes); i++ {
+			r := runes[i]
+			if quote != 0 {
+				token.WriteRune(r)
+				if r == '\\' && quote == '"' && i+1 < len(runes) {
+					i++
+					token.WriteRune(runes[i])
+					continue
+				}
+				if r == quote {
+					if quote == '\'' && i+1 < len(runes) && runes[i+1] == '\'' {
+						i++
+						token.WriteRune(runes[i])
+						continue
+					}
+					quote = 0
+					flush()
+				}
+				continue
+			}
+			if r == '"' || r == '\'' {
+				flush()
+				quote = r
+				token.WriteRune(r)
+				continue
+			}
+			if unicode.IsSpace(r) || strings.ContainsRune("[]{}(),:", r) {
+				flush()
+				continue
+			}
+			token.WriteRune(r)
+		}
+		flush()
+	}
+}
+
+// factoryYAMLSecretValues collects values beneath sensitive YAML keys before
+// sanitization. Nested sequences, mappings and aliases are included, and
+// sensitive assignments in comments are collected before comments are removed
+// from the staged document.
 func factoryYAMLSecretValues(paths ...string) []string {
-	seen := map[string]bool{}
+	seenValues := map[string]bool{}
 	var values []string
 	add := func(value string) {
-		if value != "" && !seen[value] {
-			seen[value] = true
+		if value != "" && !seenValues[value] {
+			seenValues[value] = true
 			values = append(values, value)
 		}
 	}
-	var walk func(*yaml.Node)
-	walk = func(node *yaml.Node) {
-		if node == nil {
+	var collectValues func(*yaml.Node, map[*yaml.Node]bool)
+	collectValues = func(node *yaml.Node, seen map[*yaml.Node]bool) {
+		if node == nil || seen[node] {
+			return
+		}
+		seen[node] = true
+		if node.Kind == yaml.ScalarNode {
+			add(node.Value)
 			return
 		}
 		if node.Kind == yaml.MappingNode {
-			for i := 0; i+1 < len(node.Content); i += 2 {
-				key, value := node.Content[i], node.Content[i+1]
-				if factorySensitiveConfigKey(key.Value) && value.Kind == yaml.ScalarNode {
-					add(value.Value)
-				}
-				walk(value)
+			// Credentials can be represented as a mapping whose keys, rather
+			// than only its values, contain the secret material.
+			for _, child := range node.Content {
+				collectValues(child, seen)
 			}
 			return
 		}
 		for _, child := range node.Content {
-			walk(child)
+			collectValues(child, seen)
 		}
+		collectValues(node.Alias, seen)
+	}
+	var walk func(*yaml.Node, map[*yaml.Node]bool, bool)
+	walk = func(node *yaml.Node, seen map[*yaml.Node]bool, parseComments bool) {
+		if node == nil || seen[node] {
+			return
+		}
+		seen[node] = true
+		if parseComments {
+			for _, comment := range []string{node.HeadComment, node.LineComment, node.FootComment} {
+				text := strings.TrimSpace(comment)
+				text = strings.TrimSpace(strings.TrimLeft(text, "#"))
+				if text == "" {
+					continue
+				}
+				factoryCollectMalformedCommentSecrets(text, add)
+				commentDecoder := yaml.NewDecoder(strings.NewReader(text))
+				for {
+					var commentDocument yaml.Node
+					err := commentDecoder.Decode(&commentDocument)
+					if errors.Is(err, io.EOF) {
+						break
+					}
+					if err != nil {
+						break
+					}
+					walk(&commentDocument, seen, false)
+				}
+			}
+		}
+		if node.Kind == yaml.MappingNode {
+			for i := 0; i+1 < len(node.Content); i += 2 {
+				key, value := node.Content[i], node.Content[i+1]
+				if factorySensitiveConfigKey(key.Value) {
+					collectValues(value, make(map[*yaml.Node]bool))
+				}
+				walk(key, seen, parseComments)
+				walk(value, seen, parseComments)
+			}
+			return
+		}
+		for _, child := range node.Content {
+			walk(child, seen, parseComments)
+		}
+		walk(node.Alias, seen, parseComments)
 	}
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			continue // the staging read below reports the actual input error
 		}
-		var doc yaml.Node
-		if yaml.Unmarshal(data, &doc) == nil {
-			walk(&doc)
+		decoder := yaml.NewDecoder(bytes.NewReader(data))
+		for {
+			var document yaml.Node
+			err := decoder.Decode(&document)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				break
+			}
+			walk(&document, make(map[*yaml.Node]bool), true)
 		}
 	}
 	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
@@ -2404,15 +3268,30 @@ func factorySecretValues(hc factory.FactoryConfig, extra ...string) []string {
 	return values
 }
 
-func redactFactorySecrets(data []byte, secrets []string) []byte {
-	for _, secret := range secrets {
-		// Very short values are left for the final refusal check rather than
-		// replacing every occurrence of a common character in the YAML.
-		if len(secret) >= 4 {
-			data = bytes.ReplaceAll(data, []byte(secret), []byte("[redacted]"))
+func factoryYAMLNodeHasDuplicateKeys(node *yaml.Node, seen map[*yaml.Node]bool) bool {
+	if node == nil || seen[node] {
+		return false
+	}
+	seen[node] = true
+	if node.Kind == yaml.MappingNode {
+		keys := make(map[string]bool)
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			identity, ok := yamlutil.MappingKeyIdentity(node.Content[i])
+			if !ok {
+				continue
+			}
+			if keys[identity] {
+				return true
+			}
+			keys[identity] = true
 		}
 	}
-	return data
+	for _, child := range node.Content {
+		if factoryYAMLNodeHasDuplicateKeys(child, seen) {
+			return true
+		}
+	}
+	return factoryYAMLNodeHasDuplicateKeys(node.Alias, seen)
 }
 
 func factoryAssertNoSecrets(path string, secrets []string) error {
@@ -2425,7 +3304,287 @@ func factoryAssertNoSecrets(path string, secrets []string) error {
 			return fmt.Errorf("refusing to stage %s: it contains a secret value", filepath.Base(path))
 		}
 	}
+	extension := strings.ToLower(filepath.Ext(path))
+	// Use encoding/json for valid JSON. go-yaml rejects some valid JSON escape
+	// forms and only decodes the first YAML document, so neither is a sufficient
+	// substitute for a structured secret scan.
+	if json.Valid(data) {
+		found, err := factoryJSONDataContainsSecret(data, secrets)
+		if err != nil {
+			return fmt.Errorf("refusing to stage %s: invalid JSON: %v", filepath.Base(path), err)
+		}
+		if found {
+			return fmt.Errorf("refusing to stage %s: it contains a secret value", filepath.Base(path))
+		}
+		return nil
+	}
+	if extension == ".json" {
+		return fmt.Errorf("refusing to stage %s: invalid JSON", filepath.Base(path))
+	}
+	if extension == ".yaml" || extension == ".yml" {
+		decoder := yaml.NewDecoder(bytes.NewReader(data))
+		for {
+			var document yaml.Node
+			err := decoder.Decode(&document)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				// A malformed structured input must not turn a failed decoded scan
+				// into success. Do not include the parser's source excerpt in the
+				// error because it may itself contain a credential.
+				return fmt.Errorf("refusing to stage %s: invalid YAML", filepath.Base(path))
+			}
+			if factoryYAMLNodeHasDuplicateKeys(&document, make(map[*yaml.Node]bool)) {
+				return fmt.Errorf("refusing to stage %s: duplicate YAML mapping key", filepath.Base(path))
+			}
+			if factoryYAMLNodeContainsSecret(&document, secrets) {
+				return fmt.Errorf("refusing to stage %s: it contains a secret value", filepath.Base(path))
+			}
+		}
+	}
 	return nil
+}
+
+// factoryJSONDataContainsSecret walks JSON tokens rather than decoding into a
+// map. Duplicate keys therefore cannot hide an earlier secret behind a later
+// safe value, and every key is scanned as well as every value.
+func factoryJSONDataContainsSecret(data []byte, secrets []string) (bool, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	var walk func() (bool, error)
+	walk = func() (bool, error) {
+		token, err := decoder.Token()
+		if err != nil {
+			return false, err
+		}
+		delim, ok := token.(json.Delim)
+		if !ok {
+			if text, ok := token.(string); ok && factoryContainsSecret(text, secrets) {
+				return true, nil
+			}
+			return false, nil
+		}
+		switch delim {
+		case '{':
+			seen := make(map[string]bool)
+			for decoder.More() {
+				keyToken, err := decoder.Token()
+				if err != nil {
+					return false, err
+				}
+				key, ok := keyToken.(string)
+				if !ok {
+					return false, fmt.Errorf("invalid JSON object key")
+				}
+				if factoryContainsSecret(key, secrets) {
+					return true, nil
+				}
+				if seen[key] {
+					return false, fmt.Errorf("duplicate JSON object field")
+				}
+				seen[key] = true
+				found, err := walk()
+				if err != nil || found {
+					return found, err
+				}
+			}
+			if _, err := decoder.Token(); err != nil {
+				return false, err
+			}
+			return false, nil
+		case '[':
+			for decoder.More() {
+				found, err := walk()
+				if err != nil || found {
+					return found, err
+				}
+			}
+			if _, err := decoder.Token(); err != nil {
+				return false, err
+			}
+			return false, nil
+		default:
+			return false, fmt.Errorf("invalid JSON delimiter")
+		}
+	}
+	found, err := walk()
+	if err != nil || found {
+		return found, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		if err == nil {
+			return false, fmt.Errorf("multiple JSON values")
+		}
+		return false, err
+	}
+	return false, nil
+}
+
+// factoryDecodeEscapedText decodes the common JSON/YAML backslash escapes in
+// a comment or other malformed structured fragment. It is used only for
+// detection; it never becomes staged content.
+func factoryDecodeEscapedText(text string) string {
+	var out strings.Builder
+	for i := 0; i < len(text); {
+		if text[i] != '\\' {
+			out.WriteByte(text[i])
+			i++
+			continue
+		}
+		if i+1 >= len(text) {
+			out.WriteByte('\\')
+			break
+		}
+		escape := text[i+1]
+		digits := 0
+		switch escape {
+		case 'u':
+			digits = 4
+		case 'U':
+			digits = 8
+		case 'x':
+			digits = 2
+		}
+		if digits > 0 && i+2+digits <= len(text) {
+			if value, err := strconv.ParseUint(text[i+2:i+2+digits], 16, 32); err == nil {
+				r := rune(value)
+				consumed := 2 + digits
+				if digits == 4 && utf16.IsSurrogate(r) && i+consumed+6 <= len(text) && text[i+consumed:i+consumed+2] == "\\u" {
+					if low, lowErr := strconv.ParseUint(text[i+consumed+2:i+consumed+6], 16, 32); lowErr == nil {
+						lowRune := rune(low)
+						if utf16.IsSurrogate(lowRune) {
+							r = utf16.DecodeRune(r, lowRune)
+							consumed += 6
+						}
+					}
+				}
+				out.WriteRune(r)
+				i += consumed
+				continue
+			}
+		}
+		switch escape {
+		case 'n':
+			out.WriteByte('\n')
+		case 'r':
+			out.WriteByte('\r')
+		case 't':
+			out.WriteByte('\t')
+		case 'b':
+			out.WriteByte('\b')
+		case 'f':
+			out.WriteByte('\f')
+		case '0':
+			out.WriteByte(0)
+		case 'a':
+			out.WriteByte('\a')
+		case 'v':
+			out.WriteByte('\v')
+		case 'e':
+			out.WriteByte(0x1b)
+		case 'N':
+			out.WriteRune('\u0085')
+		case '_':
+			out.WriteRune('\u00a0')
+		case 'L':
+			out.WriteRune('\u2028')
+		case 'P':
+			out.WriteRune('\u2029')
+		case ' ':
+			out.WriteByte(' ')
+		default:
+			// This covers \/, \\, \", \' and YAML's other escaped
+			// punctuation without interpreting the surrounding document.
+			out.WriteByte(escape)
+		}
+		i += 2
+	}
+	return out.String()
+}
+
+func factoryTextContainsSecret(text string, secrets []string) bool {
+	if factoryContainsSecret(text, secrets) {
+		return true
+	}
+	return factoryContainsSecret(factoryDecodeEscapedText(text), secrets)
+}
+
+func factoryYAMLCommentContainsSecret(comment string, secrets []string) bool {
+	text := strings.TrimSpace(comment)
+	text = strings.TrimSpace(strings.TrimLeft(text, "#"))
+	if text == "" {
+		return false
+	}
+	// Check the raw fragment as well as its decoded form before attempting a
+	// YAML parse. A malformed comment must not fail open.
+	if factoryTextContainsSecret(text, secrets) {
+		return true
+	}
+	decoder := yaml.NewDecoder(strings.NewReader(text))
+	for {
+		var document yaml.Node
+		err := decoder.Decode(&document)
+		if errors.Is(err, io.EOF) {
+			return false
+		}
+		if err != nil {
+			return false
+		}
+		if factoryYAMLNodeContainsSecret(&document, secrets) {
+			return true
+		}
+	}
+}
+
+func factoryYAMLNodeContainsSecret(node *yaml.Node, secrets []string) bool {
+	return factoryYAMLNodeContainsSecretSeen(node, secrets, make(map[*yaml.Node]bool))
+}
+
+func factoryYAMLNodeContainsSecretSeen(node *yaml.Node, secrets []string, seen map[*yaml.Node]bool) bool {
+	if node == nil || seen[node] {
+		return false
+	}
+	seen[node] = true
+	if node.Kind == yaml.ScalarNode && factoryContainsSecret(node.Value, secrets) {
+		return true
+	}
+	for _, comment := range []string{node.HeadComment, node.LineComment, node.FootComment} {
+		if factoryYAMLCommentContainsSecret(comment, secrets) {
+			return true
+		}
+	}
+	for _, child := range node.Content {
+		if factoryYAMLNodeContainsSecretSeen(child, secrets, seen) {
+			return true
+		}
+	}
+	return node.Alias != nil && factoryYAMLNodeContainsSecretSeen(node.Alias, secrets, seen)
+}
+
+// factoryAssertNoSecretsInTree applies the same scan to immutable context
+// assets. WalkDir does not follow symlinks; refuse them explicitly rather than
+// risking an external read or packaging a link that a hosted runtime could
+// resolve outside the attempt workspace.
+func factoryAssertNoSecretsInTree(root string, secrets []string) error {
+	return filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to stage %s: context assets may not contain symbolic links", path)
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("refusing to stage %s: context assets must be regular files", path)
+		}
+		return factoryAssertNoSecrets(path, secrets)
+	})
 }
 
 // writeFactoryMetadata writes the selected backend's non-secret runtime
@@ -2467,6 +3626,14 @@ func writeFactoryMetadata(path string, opts factoryStageOptions) error {
 	}
 	if opts.Input.WorkflowsExists {
 		metadata["workflows"] = factoryStagedWorkflowsName
+	}
+	if opts.Input.ResolvedWorkflowsExists {
+		metadata["workflowsResolved"] = factory.ResolvedWorkflowsFile
+	}
+	if opts.Input.ContextExists {
+		metadata["context"] = factoryStagedContextName
+		metadata["contextManifest"] = factory.ContextManifestFile
+		metadata["contextAssets"] = factory.ContextAssetsDirectory
 	}
 	data, err := json.MarshalIndent(metadata, "", "  ")
 	if err != nil {

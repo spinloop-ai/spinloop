@@ -81,6 +81,36 @@ var newLogObjectsReadOnly = func(ctx context.Context, bucket, prefix string) (lo
 	return openLogObjects(ctx, bucket, prefix, false)
 }
 
+// newContextBundleObjects opens a write-only context bundle destination without
+// the log mirror's read/write/delete probe. The dispatcher role is deliberately
+// granted only s3:PutObject on attempt context bundles, so construction must not
+// perform any other S3 operation. The recorded deployment region is carried in
+// the context to avoid silently uploading to an ambient region.
+var newContextBundleObjects = func(ctx context.Context, bucket, prefix, region string) (logObjectStore, error) {
+	if err := validateFactoryS3Bucket(bucket); err != nil {
+		return nil, err
+	}
+	normalizedPrefix, err := normalizeFactoryS3Prefix(prefix, DefaultLogPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("invalid context bundle prefix %q: %v", prefix, err)
+	}
+	cfg, err := loadFactoryAWSConfig(withAWSRegion(ctx, region))
+	if err != nil {
+		return nil, fmt.Errorf("resolving the AWS configuration for the context bundle bucket %s: %v", bucket, err)
+	}
+	if cfg.Region == "" {
+		cfg.Region = region
+	}
+	if cfg.Region == "" {
+		cfg.Region = "us-east-1"
+	}
+	return &s3LogStore{bucket: bucket, prefix: normalizedPrefix, client: s3.NewFromConfig(cfg, func(o *s3.Options) {
+		if cfg.BaseEndpoint != nil && *cfg.BaseEndpoint != "" {
+			o.UsePathStyle = true
+		}
+	})}, nil
+}
+
 // VerifyHostedLogBucket checks an existing hosted log bucket with the
 // supplied regional AWS configuration. It is used by deploy before an
 // existing bucket is imported; a missing bucket remains a stack create case.

@@ -1041,7 +1041,7 @@ func writeCustomRuntimeDeployment(t *testing.T, runtimeName string) {
 		t.Fatal(err)
 	}
 	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
-	body := `{"scaffoldContractVersion":1,"runtime":"` + runtimeName + `","runtimeArn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/` + runtimeName + `-abc","region":"us-east-1","account":"123456789012","target":"default","factoryApiUrl":"https://factory.example","factoryApiSecretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/` + runtimeName + `/factory-api-abc123","state":"deployed"}`
+	body := `{"scaffoldContractVersion":2,"runtime":"` + runtimeName + `","runtimeArn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/` + runtimeName + `-abc","region":"us-east-1","account":"123456789012","target":"default","factoryApiUrl":"https://factory.example","factoryApiSecretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/` + runtimeName + `/factory-api-abc123","state":"deployed"}`
 	mustWrite(t, "agentcore/spinloop-runtime.json", body)
 }
 
@@ -1055,7 +1055,7 @@ func TestCmdFactory_AgentcoreDeploymentAccountMismatchStopsBeforeResourceAccess(
 		t.Fatal(err)
 	}
 	mustWrite(t, "agentcore/agentcore.json", `{"name":"p"}`)
-	mustWrite(t, "agentcore/spinloop-runtime.json", `{"scaffoldContractVersion":1,"runtime":"strands","runtimeArn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc","region":"us-east-1","account":"123456789012","target":"default","factoryApiUrl":"https://factory.example","factoryApiSecretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123","state":"deployed"}`)
+	mustWrite(t, "agentcore/spinloop-runtime.json", `{"scaffoldContractVersion":2,"runtime":"strands","runtimeArn":"arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/strands-abc","region":"us-east-1","account":"123456789012","target":"default","factoryApiUrl":"https://factory.example","factoryApiSecretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:spinloop/runtime/strands/factory-api-abc123","state":"deployed"}`)
 
 	originalCheck := verifyAgentcoreDeploymentAccount
 	originalProbe := verifyWorkspaceStore
