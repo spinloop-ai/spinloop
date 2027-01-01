@@ -4,15 +4,27 @@
 
 ### Requirement: Dispatch starts item supervisors
 
-DynamoDB outbox changes SHALL flow through DynamoDB Streams and an EventBridge Pipe to start an ECS Fargate supervisor for the item or workflow step. The pipe SHALL pass only the attempt ID and the supervisor SHALL read the full durable row from DynamoDB. Each supervisor SHALL own the step's agent or shell stdout/stderr, S3 workspace mirror-in/sync-back and conditional state updates. The API Lambda SHALL NOT run the foreground loop or launch local subprocesses.
+DynamoDB outbox changes SHALL flow through DynamoDB Streams and an EventBridge Pipe to start the selected ECS Fargate or AgentCore dispatcher. The pipe SHALL pass only the attempt ID; each dispatcher SHALL read the full durable row. Fargate supervisors SHALL own the step's agent or shell output, workspace mirror-in/sync-back and conditional state updates. The API Lambda SHALL NOT run the foreground loop or launch local subprocesses.
 
 #### Scenario: One dispatch starts one supervisor
 - **WHEN** an outbox record names an eligible item or step
 - **THEN** the pipe starts an ECS Fargate supervisor and the API does not start a loop or local agent
 
+#### Scenario: One AgentCore dispatch starts one dispatcher
+- **WHEN** an outbox record names an eligible AgentCore attempt
+- **THEN** the pipe starts one AgentCore dispatcher and the API does not start a loop or local agent
+
 #### Scenario: A second attempt is refused by fencing
 - **WHEN** another attempt holds the item's dispatch claim when a supervisor opens
 - **THEN** the supervisor fails naming the holder and works no item
+
+#### Scenario: Duplicate AgentCore delivery is fenced
+- **WHEN** two dispatcher deliveries name the same AgentCore attempt
+- **THEN** only the delivery that wins the conditional invocation claim calls `InvokeAgentRuntime`
+
+#### Scenario: AgentCore abort control is dispatched
+- **WHEN** a pending async abort-control row names an AgentCore attempt
+- **THEN** the pipe starts the dispatcher for exact-session stop and durable confirmation
 
 #### Scenario: A clean workflow step dispatches the next step
 - **WHEN** a supervisor finishes a workflow step successfully

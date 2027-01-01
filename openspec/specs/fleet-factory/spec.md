@@ -271,14 +271,16 @@ log at its default level, not only in the caller's reply.
 
 The backlog a run works SHALL declare a list of items — by default in
 a work items file, or in a shared state's rows — under one grammar
-wherever it stands. Each item SHALL carry a unique `id`, instructions or
+wherever it stands. Each item SHALL carry a unique `id`, `prompt` or
 a `workflow`, a directory, and a `model`; it MAY carry tags and a
 numeric priority, higher first, defaulting to last among equals by
 backlog order. A duplicate id SHALL be an error naming the collision.
+The old item-level `instructions` field SHALL NOT be accepted as an alias
+for `prompt`.
 
 #### Scenario: A minimal item
 
-- **WHEN** the backlog lists an item with an id, instructions, a
+- **WHEN** the backlog lists an item with an id, a prompt, a
   working directory, a model, and nothing else
 - **THEN** the item enters the backlog at the lowest priority, counting
   only against the total limit
@@ -286,9 +288,14 @@ backlog order. A duplicate id SHALL be an error naming the collision.
 #### Scenario: An item naming a workflow
 
 - **WHEN** the backlog lists an item with an id, a `workflow` naming a
-  defined workflow, a working directory, a model, and no instructions
+  defined workflow, a working directory, a model, and no prompt
 - **THEN** the item enters the backlog, and the factory runs its steps the
   way the work-workflows capability requires
+
+#### Scenario: The old item field is refused
+
+- **WHEN** the backlog lists an item carrying `instructions` instead of `prompt`
+- **THEN** the command fails naming the item and the old field, and works no item
 
 #### Scenario: An item's model is what it runs against
 
@@ -309,18 +316,17 @@ backlog order. A duplicate id SHALL be an error naming the collision.
 
 ### Requirement: An item whose instructions or working directory
 
-An item carrying neither `instructions` nor `workflow` without a configured
-`workflow.default`, or one whose working directory is missing, SHALL be an
-error naming the item. An item naming no model is the run's to resolve; one
-neither it nor the run can name is refused naming the item and both places
-the operator can set it.
-An item that names no tags counts only against the total limit. A file
-the factory cannot parse SHALL stop the command naming the file, working
-no item.
+An item carrying neither `prompt` nor `workflow`, or with no working
+directory, SHALL be an error naming the item. A missing model SHALL be
+resolved by the run or refused naming both sources. Untagged items count
+only against the total. An unparseable file SHALL stop the command naming
+the file. An item brief SHALL reach the first subsequent agent step and SHALL
+be refused where no such step exists. The old `instructions` field SHALL NOT
+satisfy the prompt requirement.
 
 #### Scenario: An item with no model is refused
 
-- **WHEN** an items file lists an item with an id, instructions, and a
+- **WHEN** an items file lists an item with an id, a prompt, and a
   working directory and no model, and the run's factory.yaml sets no
   default
 - **THEN** the command fails, naming the item, its item field, and
@@ -335,10 +341,21 @@ no item.
 
 #### Scenario: An item carrying both runs with its brief on the first step
 
-- **WHEN** an item carries `instructions` and `workflow` at once
+- **WHEN** an item carries `prompt` and `workflow` at once
 - **THEN** the item runs the workflow: the first step's agent is given
-  the step's own instructions with the item's appended, and every later
-  step is given its own alone
+  the step's own prompt with the item's appended, and every later
+  agent step is given its own alone
+
+#### Scenario: An item brief skips a leading shell step
+
+- **WHEN** an item carries `prompt` and its workflow starts with `run`
+- **THEN** the shell step runs unchanged and the next agent receives the
+  item's prompt appended to its own
+
+#### Scenario: The old field does not satisfy validation
+
+- **WHEN** an item carries `instructions` and no `prompt` or `workflow`
+- **THEN** the command fails naming the item and the old field
 
 ### Requirement: Admitting items under the limits
 
@@ -394,13 +411,12 @@ the next pass.
 
 ### Requirement: Running an item
 
-An admitted item SHALL run as a one-shot agent: the active harness, in
-its non-interactive single-task form, given the item's or the step's
-instructions, working in a `workspace` subdirectory of the item's
-directory, inference pointed at the gateway and the item's model. A
-workflow item SHALL run one step at a time. Output SHALL be kept where
-the state keeps logs, per item or per step. Where a launch names a
-session, the record saved with the launch SHALL carry it.
+Plain items and agent workflow steps SHALL run one-shot through the active
+harness with the item's or step's `prompt`, in the item's `workspace`, with
+gateway and model inference. A step with `run` SHALL execute its multiline
+shell command in that same workspace and dispatch environment without a
+harness. Workflow steps SHALL run one at a time; output SHALL be kept per item
+or step, and session IDs SHALL be recorded where launches name them.
 
 #### Scenario: An admitted item runs against the gateway
 
@@ -416,9 +432,15 @@ session, the record saved with the launch SHALL carry it.
 
 #### Scenario: A workflow item's step runs against the gateway
 
-- **WHEN** the factory admits a workflow item's step
+- **WHEN** the factory admits a workflow item's agent step
 - **THEN** the step's agent runs in the item's `workspace` subdirectory,
   one-shot, with its inference pointed at the gateway and the item's model
+
+#### Scenario: A workflow item's shell step runs in the same environment
+
+- **WHEN** the factory admits a workflow step carrying `run`
+- **THEN** the shell command runs in the item's workspace through the selected
+  dispatch backend, and its output is kept with the step
 
 #### Scenario: The session is durable before the next thing that can fail
 
@@ -720,11 +742,10 @@ sort reads it wherever the item is backlog again.
 
 While working an item, every state change the factory makes SHALL be
 appended to the item's kept log as a timestamped `spinloop: ` line,
-interleaved with the agent's own output. The noted changes SHALL
-include: launched, with the model; failed to launch, with the cause;
-ended, with its reason; aborted, retried, or back in the backlog; a
-restart's recovery; and a workflow step's launch and end. The note SHALL
-go through the store, so a mirrored log carries it.
+interleaved with the step's output. Notes SHALL include launch, launch
+failure, end, abort, retry, backlog return, restart recovery, and workflow
+step launch and end. Agent launches note the model; shell launches note the
+step and command without claiming model use. Notes SHALL go through the store.
 
 #### Scenario: A launched item's log notes the launch
 
@@ -772,6 +793,12 @@ go through the store, so a mirrored log carries it.
 - **WHEN** a workflow item's step is admitted and its agent launched
 - **THEN** the item's log carries a `spinloop: ` line naming the step, and
   the model it runs against
+
+#### Scenario: A shell workflow launch does not claim a model
+
+- **WHEN** a workflow item's shell step is admitted
+- **THEN** the launch note names the step and command without saying the
+  step runs against a model
 
 #### Scenario: A workflow item's step end is noted with the step
 
@@ -954,9 +981,9 @@ Where an item's agent ends in error while the run is in the degraded state,
 the item SHALL return to the backlog rather than be recorded failed: the
 outage is the environment's fault, not the item's. The return SHALL be
 noted in the item's log naming the gateway outage, and the item SHALL be
-eligible for admission the way any backlog item is once the gateway
-answers again. An item whose agent ends in error while the gateway is
-answering SHALL be recorded failed exactly as before.
+eligible for admission the way any backlog item is once the gateway answers
+again. This SHALL NOT apply to a shell step: a `run` command's non-zero exit
+SHALL fail the item even while the gateway is down.
 
 #### Scenario: A gateway-blamed failure is not the item's
 
@@ -971,6 +998,12 @@ answering SHALL be recorded failed exactly as before.
 - **THEN** the item is back in the backlog at that step, its completed
   steps stand done, and the recovered run resumes it at the step it died on
 
+#### Scenario: A shell failure is not blamed on the gateway
+
+- **WHEN** the gateway is down and a workflow shell command exits non-zero
+- **THEN** the item is recorded failed at that step rather than returned to
+  the backlog as a gateway outage
+
 #### Scenario: An ordinary failure still stands failed
 
 - **WHEN** an item's agent ends in error while the gateway answers its
@@ -980,9 +1013,10 @@ answering SHALL be recorded failed exactly as before.
 ### Requirement: An added item carries its instructions
 
 The work list API's add path SHALL carry plain items: an item added through
-the API carries its instructions, or may inherit `workflow.default` when one
-is configured. A request naming a workflow SHALL be refused as a bad request,
-naming that an item naming a workflow enters through the items file.
+the API carries its `prompt`. A request naming a workflow SHALL be
+refused as a bad request, naming that an item naming a workflow enters
+through the items file. The old JSON `instructions` field SHALL NOT be accepted
+as an alias for `prompt`.
 
 #### Scenario: A request naming a workflow is refused
 
@@ -992,8 +1026,13 @@ naming that an item naming a workflow enters through the items file.
 
 #### Scenario: A plain item is added as before
 
-- **WHEN** a request posts an item carrying its instructions
+- **WHEN** a request posts an item carrying its prompt
 - **THEN** the item is added the way the add path has always added it
+
+#### Scenario: The old JSON field is refused
+
+- **WHEN** a request posts a plain item carrying `instructions` instead of `prompt`
+- **THEN** the API refuses it as a bad request naming the old field, and no item is added
 
 ### Requirement: The run's model default
 
@@ -1061,4 +1100,3 @@ The `workflow.default` value in `factory.yaml` SHALL be read as workflow configu
 
 - **WHEN** a durable backlog contains an item with neither instructions nor a workflow and no default is configured
 - **THEN** loading the backlog retains the existing validation error
-

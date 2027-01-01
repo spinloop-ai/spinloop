@@ -69,9 +69,9 @@ selected card's neighbourhood rather than drop cards silently.
 
 ### Requirement: The card tells the item's situation
 
-Each card SHALL show its item's id and its instructions, clipped to the
+Each card SHALL show its item's id and its `prompt`, clipped to the
 card's width rather than wrapped, and its priority where it has one. An item
-naming a workflow SHALL show its current step in place of instructions: its
+naming a workflow SHALL show its current step in place of the prompt: its
 name and position among the steps. A running card SHALL also show the model
 it runs against and the time since it started. A card's state SHALL be told
 by the colour that reports it — amber for running, green for done, red for
@@ -79,8 +79,8 @@ failed — never the brand accent.
 
 #### Scenario: Long instructions are clipped, not wrapped
 
-- **WHEN** an item's instructions are longer than its card is wide
-- **THEN** the card shows their beginning, clipped, and the card keeps its
+- **WHEN** an item's prompt is longer than its card is wide
+- **THEN** the card shows its beginning, clipped, and the card keeps its
   shape
 
 #### Scenario: A running card counts up
@@ -101,7 +101,7 @@ failed — never the brand accent.
 - **WHEN** the board draws a card for an item naming a workflow, running its
   second step of three
 - **THEN** the card shows the second step's name and its position among the
-  item's steps, in place of instructions
+  item's steps, in place of the prompt
 
 #### Scenario: A workflow card between steps shows the next step
 
@@ -114,22 +114,22 @@ failed — never the brand accent.
 The operator SHALL move the selection between cards with the arrow keys —
 between columns sideways, within a column up and down — and the board SHALL
 mark the selected card with the brand accent alone. Enter SHALL open that
-item's detail: its instructions, directory, tags, every time its record
+item's detail: its `prompt`, directory, tags, every time its record
 carries, and, where it failed, the reason — each wrapped to the frame's
 width. Where the item names a workflow, the detail SHALL show its steps
 instead: each step's name, state and times, in order.
 
 #### Scenario: The detail shows the whole item
 
-- **WHEN** the operator opens the detail of a failed item with long
-  instructions
-- **THEN** the full instructions, its directory, tags, timings and failure
+- **WHEN** the operator opens the detail of a failed item with a long
+  prompt
+- **THEN** the full prompt, its directory, tags, timings and failure
   reason are all shown, each wrapped to the frame where it is wider than
   the frame is wide
 
 #### Scenario: A record taller than the terminal is truncated honestly
 
-- **WHEN** the operator opens the detail of an item whose instructions fill
+- **WHEN** the operator opens the detail of an item whose prompt fills
   more rows than the terminal has
 - **THEN** the frame closes inside the terminal with its keys on screen,
   what does not fit is replaced by a note counting its rows, and nothing
@@ -139,7 +139,7 @@ instead: each step's name, state and times, in order.
 
 - **WHEN** the operator opens the detail of an item naming a workflow
 - **THEN** the detail shows each step's name, state and timings, in
-  the workflow's order, in place of a single set of instructions
+  the workflow's order, in place of a single prompt
 
 ### Requirement: The detail SHALL keep its frame inside
 
@@ -264,7 +264,7 @@ card that is not running, and set the priority of any card.
 
 The operator SHALL be able to add an item without leaving the board: a key
 opens a form over the board showing the item's six fields — id,
-instructions, working directory, model, tags, priority — marking the three
+`prompt`, working directory, model, tags, priority — marking the three
 it cannot do without, the model the run's to default, and keeping the
 field that takes keystrokes visibly the selected one. The form SHALL not
 pause the board behind it: reads keep their cadence, and the selection
