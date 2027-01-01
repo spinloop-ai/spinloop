@@ -1254,7 +1254,7 @@ admissionItem:
 // record — or there is no step left to run. The caller holds the lock.
 func (w *WorkList) workflowStepForAdmission(item Item) (prompt string, tags []string, stepDef WorkflowStep, steps []StepState, idx int, ok bool) {
 	defs, defined := w.workflows[item.Workflow]
-	if !defined && isQualifiedWorkflow(item.Workflow) {
+	if isQualifiedWorkflow(item.Workflow) && (!defined || w.workflowResolver == nil || hasStagedWorkflowResolver(w.workflowResolver)) {
 		var err error
 		defs, err = w.resolveWorkflowForAdmission(item)
 		if err != nil {
@@ -1267,7 +1267,7 @@ func (w *WorkList) workflowStepForAdmission(item Item) (prompt string, tags []st
 		// An unknown workflow fails the item alone, naming the item and
 		// the name: the run goes on with the rest of the backlog. Preserve
 		// any recorded steps so retry cannot discard their snapshot binding.
-		why := fmt.Sprintf("item %q names the workflow %q, which factory.yaml does not define", item.ID, item.Workflow)
+		why := fmt.Sprintf("item %q names the workflow %q, which factory.yaml does not define", item.ID, workflowrepo.SafeReferenceForError(item.Workflow))
 		if st, recorded := w.records[item.ID]; recorded && len(st.Steps) > 0 {
 			w.failWorkflowProgressLocked(item, why)
 		} else {
@@ -1368,17 +1368,17 @@ func (w *WorkList) resolveWorkflowForAdmission(item Item) ([]WorkflowStep, error
 	if w.workflowResolver == nil {
 		resolver, err := newWorkflowResolver()
 		if err != nil {
-			return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+			return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, workflowrepo.SafeReferenceForError(item.Workflow), err)
 		}
 		w.workflowResolver = resolver
 	}
 	ref, err := workflowrepo.ParseID(item.Workflow)
 	if err != nil {
-		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, workflowrepo.SafeReferenceForError(item.Workflow), err)
 	}
 	def, err := w.workflowResolver.Resolve(ref)
 	if err != nil {
-		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, workflowrepo.SafeReferenceForError(item.Workflow), err)
 	}
 	steps, err := factoryWorkflowSteps(def.ApplyContext())
 	if err != nil {

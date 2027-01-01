@@ -1467,7 +1467,10 @@ func (s *DynamoDurableState) durableWorkflowLaunch(item Item, state *ItemState) 
 	s.workflowMu.Lock()
 	defer s.workflowMu.Unlock()
 	defs, ok := s.workflows[item.Workflow]
-	if !ok && isQualifiedWorkflow(item.Workflow) {
+	if isQualifiedWorkflow(item.Workflow) && (!ok || s.workflowResolver == nil || hasStagedWorkflowResolver(s.workflowResolver)) {
+		// A staged hosted resolver must always be consulted, even when an
+		// authored or previously overlaid map entry exists. A nil resolver also
+		// cannot make an unresolved qualified map entry authoritative.
 		var err error
 		defs, err = s.resolveWorkflowLocked(item)
 		if err != nil {
@@ -1476,7 +1479,7 @@ func (s *DynamoDurableState) durableWorkflowLaunch(item Item, state *ItemState) 
 		ok = true
 	}
 	if !ok {
-		return DispatchItem{}, "", -1, nil, &errInvalid{msg: fmt.Sprintf("item %q names the workflow %q, which workflows.yaml does not define", item.ID, item.Workflow)}
+		return DispatchItem{}, "", -1, nil, &errInvalid{msg: fmt.Sprintf("item %q names the workflow %q, which workflows.yaml does not define", item.ID, workflowrepo.SafeReferenceForError(item.Workflow))}
 	}
 	if s.tbl != nil && !s.workflowInputsLoaded && !s.workflowInputsDirty {
 		inputs, generations, err := loadDynamoWorkflowInputState(context.Background(), s.tbl, s.ns, item.ID)
@@ -1614,17 +1617,17 @@ func (s *DynamoDurableState) resolveWorkflowLocked(item Item) ([]WorkflowStep, e
 	if s.workflowResolver == nil {
 		resolver, err := newWorkflowResolver()
 		if err != nil {
-			return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+			return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, workflowrepo.SafeReferenceForError(item.Workflow), err)
 		}
 		s.workflowResolver = resolver
 	}
 	ref, err := workflowrepo.ParseID(item.Workflow)
 	if err != nil {
-		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, workflowrepo.SafeReferenceForError(item.Workflow), err)
 	}
 	def, err := s.workflowResolver.Resolve(ref)
 	if err != nil {
-		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, workflowrepo.SafeReferenceForError(item.Workflow), err)
 	}
 	steps, err := factoryWorkflowSteps(def.ApplyContext())
 	if err != nil {

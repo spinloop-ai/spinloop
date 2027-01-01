@@ -174,6 +174,39 @@ func TestParseIDRejectsQueryAndFragmentCoordinates(t *testing.T) {
 	}
 }
 
+func TestCredentialCoordinatesAreRejectedWithoutEchoingSecrets(t *testing.T) {
+	for _, value := range []string{
+		"token@github.com:owner/repo/path",
+		"user@github.com:owner/repo/path",
+		"user:secret@github.com:owner/repo/path",
+		"owner/repo/path?token=secret",
+		"https://user:secret@github.com/owner",
+	} {
+		_, err := ParseID(value)
+		if err == nil {
+			t.Errorf("ParseID(%q) accepted a credential-bearing coordinate", value)
+			continue
+		}
+		if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "token@") {
+			t.Errorf("ParseID(%q) leaked the coordinate in error %q", value, err)
+		}
+	}
+	for _, value := range []string{
+		"owner/repo?token=secret",
+		"file:///tmp/repo?token=secret",
+		"https://user:secret@github.com/owner",
+	} {
+		_, err := ParseRepository(value)
+		if err == nil {
+			t.Errorf("ParseRepository(%q) accepted a credential-bearing coordinate", value)
+			continue
+		}
+		if strings.Contains(err.Error(), "secret") {
+			t.Errorf("ParseRepository(%q) leaked the coordinate in error %q", value, err)
+		}
+	}
+}
+
 func TestCleanPath(t *testing.T) {
 	for _, value := range []string{"workflow", "team/workflow"} {
 		if got, err := CleanPath(value); err != nil || got != value {

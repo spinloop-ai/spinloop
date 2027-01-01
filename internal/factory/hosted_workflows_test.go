@@ -85,7 +85,7 @@ func TestLoadHostedWorkflowsWithoutSidecarFailsClosedForLateReference(t *testing
 
 func TestStagedWorkflowResolverAcceptsEquivalentAlias(t *testing.T) {
 	resolver := stagedWorkflowResolver{workflows: map[string][]WorkflowStep{
-		"github.com/owner/repo/path": {{Name: "remote", Instructions: "staged"}},
+		"github.com/owner/repo/path": {{Name: "remote", Prompt: "staged"}},
 	}}
 	ref, err := workflowrepo.ParseID("owner/repo/path")
 	if err != nil {
@@ -95,7 +95,7 @@ func TestStagedWorkflowResolverAcceptsEquivalentAlias(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(def.Steps) != 1 || def.Steps[0].Instructions != "staged" {
+	if len(def.Steps) != 1 || def.Steps[0].Prompt != "staged" {
 		t.Fatalf("alias resolution = %+v", def)
 	}
 }
@@ -103,7 +103,7 @@ func TestStagedWorkflowResolverAcceptsEquivalentAlias(t *testing.T) {
 func TestResolveWorkflowReferencesWithDefaultPreservesAuthoredMap(t *testing.T) {
 	const id = "owner/repo/path"
 	workflows := map[string][]WorkflowStep{
-		"local": {{Name: "local", Instructions: "local instructions"}},
+		"local": {{Name: "local", Prompt: "local instructions"}},
 	}
 	fake := &fakeWorkflowResolver{defs: map[string]workflow.Definition{
 		id: fakeWorkflowDefinition("remote", "remote"),
@@ -112,11 +112,122 @@ func TestResolveWorkflowReferencesWithDefaultPreservesAuthoredMap(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := resolved["local"][0].Instructions; got != "local instructions" {
+	if got := resolved["local"][0].Prompt; got != "local instructions" {
 		t.Fatalf("authored local workflow was discarded: %+v", resolved)
 	}
-	if got := resolved[id][0].Instructions; got != "remote design" {
+	if got := resolved[id][0].Prompt; got != "remote design" {
 		t.Fatalf("qualified default was not resolved: %+v", resolved)
+	}
+}
+
+func TestHostedLoadingDropsAuthoredQualifiedDefinitions(t *testing.T) {
+	dir := t.TempDir()
+	body := `local:
+  - name: local
+    prompt: local instructions
+owner/repo/unused:
+  - name: unused
+    prompt: authored remote instructions
+`
+	if err := os.WriteFile(filepath.Join(dir, WorkflowFile), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workflows, resolver, err := LoadHostedWorkflows("", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := workflows["owner/repo/unused"]; ok {
+		t.Fatal("authored qualified definition survived hosted loading")
+	}
+	state := NewDynamoDurableState(nil, "ns", nil, DurableStateOptions{Workflows: workflows, WorkflowResolver: resolver})
+	_, _, _, _, err = state.durableWorkflowLaunch(Item{ID: "late", Workflow: "owner/repo/unused", Dir: "./late", Model: "org/m"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "redeploy") {
+		t.Fatalf("unused authored qualified definition was executable: %v", err)
+	}
+}
+
+func TestQualifiedDefaultDoesNotUseAuthoredDefinition(t *testing.T) {
+	const id = "owner/repo/path"
+	workflows := map[string][]WorkflowStep{
+		"local": {{Name: "local", Prompt: "local instructions"}},
+		id:      {{Name: "authored", Prompt: "authored remote"}},
+	}
+	fake := &fakeWorkflowResolver{defs: map[string]workflow.Definition{
+		id: fakeWorkflowDefinition("remote", "resolved"),
+	}}
+	resolved, _, err := ResolveWorkflowReferencesWithDefault(nil, workflows, id, fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resolved[id][0].Prompt; got != "resolved design" {
+		t.Fatalf("qualified default used authored definition: %+v", resolved[id])
+	}
+	if fake.calls != 1 {
+		t.Fatalf("qualified default resolver calls = %d", fake.calls)
+	}
+	if got := resolved["local"][0].Prompt; got != "local instructions" {
+		t.Fatalf("local definition was lost: %+v", resolved)
+	}
+}
+
+func TestStagedWorkflowResolverRejectsConflictingAliases(t *testing.T) {
+	resolver := stagedWorkflowResolver{workflows: map[string][]WorkflowStep{
+		"owner/repo/path":            {{Name: "one", Prompt: "short"}},
+		"github.com/owner/repo/path": {{Name: "one", Prompt: "host"}},
+	}}
+	ref, err := workflowrepo.ParseID("owner/repo/path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolver.Resolve(ref); err == nil || !strings.Contains(err.Error(), "conflicting staged aliases") {
+		t.Fatalf("conflicting aliases error = %v", err)
+	}
+}
+
+func TestStagedWorkflowResolverMatchesSSHAlias(t *testing.T) {
+	resolver := stagedWorkflowResolver{workflows: map[string][]WorkflowStep{
+		"git@github.com:owner/repo/path": {{Name: "one", Prompt: "ssh"}},
+	}}
+	ref, err := workflowrepo.ParseID("owner/repo/path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, err := resolver.Resolve(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(def.Steps) != 1 || def.Steps[0].Prompt != "ssh" {
+		t.Fatalf("SSH alias resolution = %+v", def)
+	}
+}
+
+func TestStagedResolverIsConsultedDespiteMapEntry(t *testing.T) {
+	const id = "owner/repo/path"
+	state := NewDynamoDurableState(nil, "ns", nil, DurableStateOptions{
+		Workflows: map[string][]WorkflowStep{id: {{Name: "authored", Prompt: "authored"}}},
+		WorkflowResolver: stagedWorkflowResolver{workflows: map[string][]WorkflowStep{
+			id: {{Name: "staged", Prompt: "staged"}},
+		}},
+	})
+	launch, _, _, _, err := state.durableWorkflowLaunch(Item{ID: "item", Workflow: id, Dir: "./item", Model: "org/m"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if launch.Prompt != "staged" {
+		t.Fatalf("map entry bypassed staged resolver: %+v", launch)
+	}
+}
+
+func TestDurableCredentialReferenceErrorDoesNotEchoSecret(t *testing.T) {
+	state := NewDynamoDurableState(nil, "ns", nil, DurableStateOptions{
+		WorkflowResolver: stagedWorkflowResolver{workflows: map[string][]WorkflowStep{}},
+	})
+	_, _, _, _, err := state.durableWorkflowLaunch(Item{ID: "item", Workflow: "owner/repo/path?token=secret", Dir: "./item", Model: "org/m"}, nil)
+	if err == nil {
+		t.Fatal("credential-bearing durable workflow reference was accepted")
+	}
+	if strings.Contains(err.Error(), "secret") {
+		t.Fatalf("durable error leaked the credential: %v", err)
 	}
 }
 

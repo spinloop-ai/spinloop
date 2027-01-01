@@ -39,6 +39,9 @@ func ParseRepository(value string) (Repository, error) {
 	if value == "" {
 		return Repository{}, fmt.Errorf("repository cannot be empty")
 	}
+	if strings.ContainsAny(value, "?#") {
+		return Repository{}, fmt.Errorf("repository reference must not contain query or fragment components")
+	}
 	if isLocalRepository(value) {
 		return localRepository(value)
 	}
@@ -65,7 +68,7 @@ func ParseID(value string) (Reference, error) {
 		return Reference{}, fmt.Errorf("workflow ID cannot be empty")
 	}
 	if strings.ContainsAny(value, "?#") {
-		return Reference{}, fmt.Errorf("workflow ID %q must not contain query or fragment components", value)
+		return Reference{}, fmt.Errorf("workflow ID must not contain query or fragment components")
 	}
 	if isSCPRepository(value) {
 		return parseSCPRepository(value, true)
@@ -139,6 +142,27 @@ func ParseReference(arg, repo string, repoSet bool) (Reference, error) {
 	return Reference{Repo: selected, Path: path}, nil
 }
 
+// SafeReferenceForError returns a diagnostic label without echoing
+// credential-bearing or query/fragment coordinates.
+func SafeReferenceForError(value string) string {
+	if value == "" {
+		return value
+	}
+	if strings.ContainsAny(value, "?#") {
+		return "<invalid>"
+	}
+	if strings.Contains(value, "://") {
+		if u, err := url.Parse(value); err == nil && u.User != nil {
+			return "<invalid>"
+		}
+		return value
+	}
+	if at := strings.Index(value, "@"); at > 0 && value[:at] != "git" {
+		return "<invalid>"
+	}
+	return value
+}
+
 // IsQualified reports whether a factory workflow value has the repository/path
 // form rather than being a local workflows.yaml name. Malformed qualified
 // values still return true so the resolver can report the fault.
@@ -182,9 +206,11 @@ func isFullGitReference(value string) bool {
 }
 
 func isSCPRepository(value string) bool {
+	if strings.Contains(value, "://") {
+		return false
+	}
 	at := strings.Index(value, "@")
-	colon := strings.Index(value, ":")
-	return at > 0 && colon > at
+	return at > 0 && strings.Contains(value[at+1:], ":")
 }
 
 func isHostName(value string) bool {
@@ -223,7 +249,11 @@ func localRepository(value string) (Repository, error) {
 }
 
 func parseSCPRepository(value string, withPath bool) (Reference, error) {
+	at := strings.Index(value, "@")
 	colon := strings.Index(value, ":")
+	if at <= 0 || colon <= at || value[:at] != "git" {
+		return Reference{}, fmt.Errorf("repository reference must not contain credentials")
+	}
 	prefix := value[:colon+1]
 	parts := strings.Split(value[colon+1:], "/")
 	need := 2
@@ -245,9 +275,13 @@ func parseSCPRepository(value string, withPath bool) (Reference, error) {
 }
 
 func parseSCPRepositoryOnly(value string) (Repository, error) {
+	at := strings.Index(value, "@")
 	colon := strings.Index(value, ":")
+	if at <= 0 || colon <= at || value[:at] != "git" {
+		return Repository{}, fmt.Errorf("repository reference must not contain credentials")
+	}
 	if colon < 0 {
-		return Repository{}, fmt.Errorf("invalid Git repository %q", value)
+		return Repository{}, fmt.Errorf("invalid Git repository")
 	}
 	prefix := value[:colon+1]
 	parts := strings.Split(value[colon+1:], "/")
@@ -270,17 +304,17 @@ func parseSCPRepositoryOnly(value string) (Repository, error) {
 func parseURLRepository(value string, withPath bool) (Reference, error) {
 	u, err := url.Parse(value)
 	if err != nil || u.Host == "" {
-		return Reference{}, fmt.Errorf("invalid Git repository URL %q", value)
+		return Reference{}, fmt.Errorf("invalid Git repository URL")
 	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return Reference{}, fmt.Errorf("repository URL %q must not contain query or fragment components", value)
+	if u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || strings.ContainsAny(u.Path, "?#") {
+		return Reference{}, fmt.Errorf("repository URL must not contain query or fragment components")
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
-		return Reference{}, fmt.Errorf("invalid Git repository URL %q", value)
+		return Reference{}, fmt.Errorf("invalid Git repository URL")
 	}
 	if withPath && len(parts) < 3 {
-		return Reference{}, fmt.Errorf("workflow ID %q must name a repository and path", value)
+		return Reference{}, fmt.Errorf("workflow ID must name a repository and path")
 	}
 	repoValue := *u
 	repoValue.Path = "/" + strings.Join(parts[:2], "/")
@@ -309,11 +343,11 @@ func repositoryFromURL(u url.URL) (Repository, error) {
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if len(parts) != 2 {
-		return Repository{}, fmt.Errorf("invalid Git repository URL %q", u.String())
+		return Repository{}, fmt.Errorf("invalid Git repository URL")
 	}
 	repoName := strings.TrimSuffix(parts[1], ".git")
 	if repoName == "" {
-		return Repository{}, fmt.Errorf("invalid Git repository URL %q", u.String())
+		return Repository{}, fmt.Errorf("invalid Git repository URL")
 	}
 	u.Path = "/" + parts[0] + "/" + repoName
 	display := u.String()
@@ -333,6 +367,9 @@ func repositoryFromURL(u url.URL) (Repository, error) {
 }
 
 func parseShortRepository(value string) (Repository, error) {
+	if strings.ContainsAny(value, "@:") {
+		return Repository{}, fmt.Errorf("repository reference must not contain credentials")
+	}
 	parts := strings.Split(value, "/")
 	if isHostName(parts[0]) && (len(parts) >= 3 || parts[0] == "github.com" || parts[0] == "www.github.com") {
 		if len(parts) != 3 {

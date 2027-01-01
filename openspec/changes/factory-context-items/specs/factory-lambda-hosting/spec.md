@@ -13,6 +13,10 @@
 - **WHEN** a required context asset cannot be staged or fetched
 - **THEN** deployment fails before runtime deployment, workspace/log probes, secret creation or CDK changes, naming the context ID and source
 
+#### Scenario: A staging input or binary is invalid
+- **WHEN** an input is a dangling or non-regular link, an existing runtime metadata record is invalid, or the bootstrap binary cannot be prepared
+- **THEN** deployment fails before runtime deployment, probes, secret creation or CDK changes
+
 #### Scenario: A cold hosted start needs no local Git cache
 - **WHEN** a hosted supervisor starts on a fresh host without the operator's Git cache
 - **THEN** it uses the staged or immutable remote context source
@@ -35,6 +39,21 @@
 #### Scenario: A deploy plan is dry-run or declined
 - **WHEN** a plan contains a qualified repository workflow
 - **THEN** planning and declining do not resolve it or write a machine-local Git cache
+
+### Requirement: Hosted workflow resolution never trusts authored qualified entries
+Hosted loading SHALL exclude authored qualified keys from the local definition map and SHALL consult the staged resolver for every qualified reference, including defaults and late durable references. Equivalent aliases SHALL carry identical definitions; conflicting aliases SHALL fail closed.
+
+#### Scenario: An unused authored qualified key is present
+- **WHEN** a later durable item names a qualified key omitted from the sidecar
+- **THEN** the authored definition is not used and admission fails with redeployment guidance
+
+#### Scenario: A qualified default has an authored key
+- **WHEN** the default names a qualified repository workflow
+- **THEN** the resolver supplies the definition rather than trusting the authored key
+
+#### Scenario: Equivalent staged aliases disagree
+- **WHEN** short, host-qualified, HTTPS, or SSH forms name the same workflow with different definitions
+- **THEN** staged resolution fails closed
 
 ### Requirement: Hosted AgentCore dispatch uses staged context without probing
 
@@ -72,6 +91,14 @@ Hosted context staging SHALL NOT include factory or gateway tokens, AWS credenti
 - **WHEN** hosted deployment stages context while factory and gateway tokens are supplied through the environment
 - **THEN** neither token value appears in the ZIP, context assets, or synthesized template
 
+#### Scenario: Structured content uses escapes or multiple documents
+- **WHEN** a staged JSON or YAML value represents a known secret using JSON escapes, YAML escapes, aliases, or a later document
+- **THEN** decoded secret scanning refuses the artifact
+
+#### Scenario: Sensitive YAML uses nested values or comments
+- **WHEN** a sensitive YAML key contains a sequence, mapping, alias, or comment assignment
+- **THEN** its values are collected for redaction and comments are not staged
+
 #### Scenario: A credential-bearing context source is refused
 - **WHEN** a context source embeds a credential
 - **THEN** deployment fails before staging or provisioning, naming the context ID and source
@@ -79,6 +106,10 @@ Hosted context staging SHALL NOT include factory or gateway tokens, AWS credenti
 #### Scenario: A workflow reference contains URL credentials or query data
 - **WHEN** a qualified workflow reference embeds credentials, a query, or a fragment
 - **THEN** deployment refuses it before the reference can be copied into a staged artifact
+
+#### Scenario: A credential-bearing reference is rejected
+- **WHEN** validation or durable resolution rejects a credential-bearing reference
+- **THEN** the error does not echo the credential or query value
 
 ### Requirement: Supervisor launch references have object-scoped read access
 The supervisor task role SHALL be granted `s3:GetObject` only on `<workspace-prefix>/attempts/*/launch.json` for staged foreground launch documents. It SHALL NOT receive bucket-wide `s3:ListBucket` or launch-object write permission; the foreground host's upload identity needs the corresponding object-scoped `s3:PutObject` grant.

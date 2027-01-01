@@ -120,10 +120,12 @@ showing, and removing cached workflows.
 When a hosted factory is deployed, qualified item and default workflows are
 resolved during deployment and staged in a sanitized `workflows-resolved.json`
 sidecar. Only workflows reachable from the authored items or default are
-included. The hosted API, Fargate supervisors and AgentCore dispatcher use that
-sidecar instead of fetching from the operator's machine-local Git cache. A
-missing sidecar or qualified reference absent from the staged definitions fails
-closed and asks for a factory redeploy.
+included, and the staged authored YAML retains only local names. The hosted API,
+Fargate supervisors and AgentCore dispatcher consult that sidecar for every
+qualified reference instead of fetching from the operator's machine-local Git
+cache. Equivalent aliases must carry identical definitions. A missing sidecar or
+qualified reference absent from the staged definitions fails closed and asks for
+a factory redeploy.
 
 ## Context items for a workflow
 

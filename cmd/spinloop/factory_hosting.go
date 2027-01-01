@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/signal"
@@ -758,7 +759,7 @@ func runFactoryHosting(opts factoryDeployOptions, mode factoryHostingMode) (retE
 		GatewayToken:        gatewayToken,
 		RuntimeMetadataPath: runtimeMetadataPath,
 	}
-	prepared, err := prepareFactoryAsset(stageOpts)
+	prepared, err := prepareFactoryAsset(ctx, stageOpts, factoryDownloadBinaryFn, factoryBuildBinaryFn)
 	if err != nil {
 		return err
 	}
@@ -771,6 +772,9 @@ func runFactoryHosting(opts factoryDeployOptions, mode factoryHostingMode) (retE
 	if agentcore && mode == factoryHostingDeploy {
 		deployment, metadataPath, err := runFactoryAgentcoreRuntimePhase(agentcoreRuntimeFlags)
 		if err != nil {
+			return err
+		}
+		if err := validateFactoryRuntimeMetadataSource(metadataPath, factoryStageSecretsForInput(stageOpts)); err != nil {
 			return err
 		}
 		if err := applyFactoryAgentcoreDeployment(&in, &deployment); err != nil {
@@ -798,7 +802,7 @@ func runFactoryHosting(opts factoryDeployOptions, mode factoryHostingMode) (retE
 
 	stageOpts.Input = in
 	stageOpts.RuntimeMetadataPath = runtimeMetadataPath
-	stagingDir, err := finishFactoryAsset(ctx, prepared, stageOpts, factoryDownloadBinaryFn, factoryBuildBinaryFn)
+	stagingDir, err := finishFactoryAsset(prepared, stageOpts)
 	if err != nil {
 		return err
 	}
@@ -1445,12 +1449,15 @@ func loadFactoryDeployInput(opts factoryDeployOptions) (factoryHostingInput, err
 	}
 	items := []factory.Item{}
 	itemsExists := true
-	if _, statErr := os.Stat(itemsPath); statErr != nil {
-		if os.IsNotExist(statErr) && opts.Bootstrap {
+	itemsInfo, itemsStatErr := os.Lstat(itemsPath)
+	if itemsStatErr != nil {
+		if os.IsNotExist(itemsStatErr) && opts.Bootstrap {
 			itemsExists = false
 		} else {
-			return factoryHostingInput{}, fmt.Errorf("reading work items file %s: %w", itemsPath, statErr)
+			return factoryHostingInput{}, fmt.Errorf("reading work items file %s: %w", itemsPath, itemsStatErr)
 		}
+	} else if !itemsInfo.Mode().IsRegular() {
+		return factoryHostingInput{}, fmt.Errorf("refusing to stage %s: configuration inputs must be regular files, not symlinks or special files", itemsPath)
 	}
 	if itemsExists {
 		items, err = factory.LoadItemsWithWorkflowDefault(itemsPath, hc.DefaultWorkflow())
@@ -1466,21 +1473,36 @@ func loadFactoryDeployInput(opts factoryDeployOptions) (factoryHostingInput, err
 	if workflowsPath == "" {
 		workflowsPath = filepath.Join(configDir, factory.WorkflowFile)
 	}
-	workflows, err := factory.LoadWorkflows(opts.WorkflowsPath, configDir)
-	if err != nil {
-		return factoryHostingInput{}, err
-	}
 	workflowsExists := false
-	if _, err := os.Stat(workflowsPath); err == nil {
+	workflowsInfo, workflowsStatErr := os.Lstat(workflowsPath)
+	if workflowsStatErr == nil {
+		if !workflowsInfo.Mode().IsRegular() {
+			return factoryHostingInput{}, fmt.Errorf("refusing to stage %s: configuration inputs must be regular files, not symlinks or special files", workflowsPath)
+		}
 		workflowsExists = true
-	} else if !os.IsNotExist(err) {
-		return factoryHostingInput{}, fmt.Errorf("reading workflows file %s: %w", workflowsPath, err)
+	} else if !os.IsNotExist(workflowsStatErr) {
+		return factoryHostingInput{}, fmt.Errorf("reading workflows file %s: %w", workflowsPath, workflowsStatErr)
 	} else if opts.WorkflowsPath != "" {
-		return factoryHostingInput{}, fmt.Errorf("reading workflows file %s: %w", workflowsPath, err)
+		return factoryHostingInput{}, fmt.Errorf("reading workflows file %s: %w", workflowsPath, workflowsStatErr)
+	}
+	var workflows map[string][]factory.WorkflowStep
+	if workflowsExists {
+		workflows, err = factory.LoadWorkflows(opts.WorkflowsPath, configDir)
+		if err != nil {
+			return factoryHostingInput{}, err
+		}
 	}
 	contextConfigPath := hc.Path
 	if contextConfigPath == "" {
 		contextConfigPath = configPath
+	}
+	contextCandidate := filepath.Join(filepath.Dir(contextConfigPath), factorycontext.FileName)
+	if contextInfo, contextStatErr := os.Lstat(contextCandidate); contextStatErr == nil {
+		if !contextInfo.Mode().IsRegular() {
+			return factoryHostingInput{}, fmt.Errorf("refusing to stage %s: configuration inputs must be regular files, not symlinks or special files", contextCandidate)
+		}
+	} else if !os.IsNotExist(contextStatErr) {
+		return factoryHostingInput{}, fmt.Errorf("reading context file %s: %w", contextCandidate, contextStatErr)
 	}
 	contextRegistry, err := factorycontext.Load("", contextConfigPath, itemsPath)
 	if err != nil {
@@ -1522,10 +1544,10 @@ func validateFactoryWorkflowReference(value string) error {
 		return nil
 	}
 	if strings.ContainsAny(value, "?#") {
-		return fmt.Errorf("workflow reference %q contains query or fragment components", value)
+		return fmt.Errorf("workflow reference contains query or fragment components")
 	}
 	if _, err := workflowrepo.ParseID(value); err != nil {
-		return err
+		return fmt.Errorf("invalid workflow reference %q: %w", workflowrepo.SafeReferenceForError(value), err)
 	}
 	return nil
 }
@@ -1533,7 +1555,7 @@ func validateFactoryWorkflowReference(value string) error {
 func validateFactoryWorkflowReferences(in *factoryHostingInput) error {
 	for name := range in.Workflows {
 		if err := validateFactoryWorkflowReference(name); err != nil {
-			return fmt.Errorf("workflow %q: %w", name, err)
+			return fmt.Errorf("workflow %q: %w", workflowrepo.SafeReferenceForError(name), err)
 		}
 	}
 	for _, item := range in.Items {
@@ -1542,7 +1564,7 @@ func validateFactoryWorkflowReferences(in *factoryHostingInput) error {
 		}
 	}
 	if err := validateFactoryWorkflowReference(in.Config.DefaultWorkflow()); err != nil {
-		return fmt.Errorf("workflow.default: %w", err)
+		return fmt.Errorf("workflow.default %q: %w", workflowrepo.SafeReferenceForError(in.Config.DefaultWorkflow()), err)
 	}
 	return nil
 }
@@ -2090,9 +2112,10 @@ type preparedFactoryAsset struct {
 	stagingDir string
 	assetDir   string
 	configDir  string
+	binaryPath string
 }
 
-func prepareFactoryAsset(opts factoryStageOptions) (*preparedFactoryAsset, error) {
+func prepareFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBinaryFn func(context.Context, string, string) error, buildBinaryFn func(context.Context, string, string) error) (*preparedFactoryAsset, error) {
 	stagingDir, err := os.MkdirTemp("", "spinloop-factory-")
 	if err != nil {
 		return nil, err
@@ -2112,6 +2135,11 @@ func prepareFactoryAsset(opts factoryStageOptions) (*preparedFactoryAsset, error
 		}
 	}
 	secrets := factoryStageSecretsForInput(opts)
+	if opts.RuntimeMetadataPath != "" {
+		if err := validateFactoryRuntimeMetadataSource(opts.RuntimeMetadataPath, secrets); err != nil {
+			return fail(err)
+		}
+	}
 	if err := writeFactoryResolvedWorkflowSidecar(opts, configDir, secrets); err != nil {
 		return fail(err)
 	}
@@ -2121,7 +2149,25 @@ func prepareFactoryAsset(opts factoryStageOptions) (*preparedFactoryAsset, error
 	if err := factoryAssertNoSecretsInTree(configDir, secrets); err != nil {
 		return fail(err)
 	}
-	return &preparedFactoryAsset{stagingDir: stagingDir, assetDir: assetDir, configDir: configDir}, nil
+	binaryPath := filepath.Join(assetDir, factoryStagedBinaryName)
+	if cloud.IsCleanReleaseVersion(opts.Version) {
+		ref := cloud.ResolveRef(opts.Version, "")
+		if err := downloadBinaryFn(ctx, ref, binaryPath); err != nil {
+			return fail(err)
+		}
+	} else {
+		repoDir, err := sourceTreeDir(".")
+		if err != nil {
+			return fail(err)
+		}
+		if err := buildBinaryFn(ctx, repoDir, binaryPath); err != nil {
+			return fail(err)
+		}
+	}
+	if err := os.Chmod(binaryPath, 0o755); err != nil {
+		return fail(err)
+	}
+	return &preparedFactoryAsset{stagingDir: stagingDir, assetDir: assetDir, configDir: configDir, binaryPath: binaryPath}, nil
 }
 
 func factoryStageSecretsForInput(opts factoryStageOptions) []string {
@@ -2159,8 +2205,9 @@ func redactFactoryString(value string, secrets []string) string {
 
 func validateFactoryResolvedWorkflowSecrets(workflows map[string][]factory.WorkflowStep, secrets []string) error {
 	for name, steps := range workflows {
+		label := workflowrepo.SafeReferenceForError(name)
 		if factoryContainsSecret(name, secrets) {
-			return fmt.Errorf("resolved workflow reference %q contains a secret value", name)
+			return fmt.Errorf("resolved workflow reference %q contains a secret value", label)
 		}
 		for _, step := range steps {
 			values := []string{step.Name, step.Instructions}
@@ -2168,7 +2215,7 @@ func validateFactoryResolvedWorkflowSecrets(workflows map[string][]factory.Workf
 			values = append(values, step.Context...)
 			for _, value := range values {
 				if factoryContainsSecret(value, secrets) {
-					return fmt.Errorf("resolved workflow %q contains a secret value", name)
+					return fmt.Errorf("resolved workflow %q contains a secret value", label)
 				}
 			}
 		}
@@ -2179,27 +2226,31 @@ func validateFactoryResolvedWorkflowSecrets(workflows map[string][]factory.Workf
 func redactFactoryResolvedWorkflows(workflows map[string][]factory.WorkflowStep, secrets []string) (map[string][]factory.WorkflowStep, error) {
 	redacted := make(map[string][]factory.WorkflowStep, len(workflows))
 	for name, steps := range workflows {
+		label := workflowrepo.SafeReferenceForError(name)
 		if !workflowrepo.IsQualified(name) {
-			return nil, fmt.Errorf("resolved workflow %q is not a qualified repository reference", name)
+			return nil, fmt.Errorf("resolved workflow %q is not a qualified repository reference", label)
 		}
 		if err := validateFactoryWorkflowReference(name); err != nil {
-			return nil, fmt.Errorf("invalid resolved workflow reference %q: %w", name, err)
+			return nil, fmt.Errorf("invalid resolved workflow reference %q: %w", label, err)
 		}
 		if factoryContainsSecret(name, secrets) {
-			return nil, fmt.Errorf("resolved workflow reference %q contains a secret value", name)
+			return nil, fmt.Errorf("resolved workflow reference %q contains a secret value", label)
 		}
 		cloned := append([]factory.WorkflowStep(nil), steps...)
 		for i := range cloned {
-			cloned[i].Name = redactFactoryString(cloned[i].Name, secrets)
+			identityValues := []string{cloned[i].Name}
+			identityValues = append(identityValues, cloned[i].Tags...)
+			identityValues = append(identityValues, cloned[i].Context...)
+			for _, value := range identityValues {
+				if factoryContainsSecret(value, secrets) {
+					return nil, fmt.Errorf("resolved workflow %q contains a secret in a step identity field", label)
+				}
+			}
+			// Prompt text may be redacted, but names, tags and context IDs are
+			// executable identity and must be refused rather than rewritten.
 			cloned[i].Instructions = redactFactoryString(cloned[i].Instructions, secrets)
 			cloned[i].Tags = append([]string(nil), steps[i].Tags...)
-			for j := range cloned[i].Tags {
-				cloned[i].Tags[j] = redactFactoryString(cloned[i].Tags[j], secrets)
-			}
 			cloned[i].Context = append([]string(nil), steps[i].Context...)
-			for j := range cloned[i].Context {
-				cloned[i].Context[j] = redactFactoryString(cloned[i].Context[j], secrets)
-			}
 		}
 		redacted[name] = cloned
 	}
@@ -2235,14 +2286,14 @@ func writeFactoryResolvedWorkflowSidecar(opts factoryStageOptions, configDir str
 // metadata and explicitly staged immutable context assets are copied; .env,
 // credential files and token files are never walked into the asset.
 func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBinaryFn func(context.Context, string, string) error, buildBinaryFn func(context.Context, string, string) error) (string, error) {
-	prepared, err := prepareFactoryAsset(opts)
+	prepared, err := prepareFactoryAsset(ctx, opts, downloadBinaryFn, buildBinaryFn)
 	if err != nil {
 		return "", err
 	}
-	return finishFactoryAsset(ctx, prepared, opts, downloadBinaryFn, buildBinaryFn)
+	return finishFactoryAsset(prepared, opts)
 }
 
-func finishFactoryAsset(ctx context.Context, prepared *preparedFactoryAsset, opts factoryStageOptions, downloadBinaryFn func(context.Context, string, string) error, buildBinaryFn func(context.Context, string, string) error) (string, error) {
+func finishFactoryAsset(prepared *preparedFactoryAsset, opts factoryStageOptions) (string, error) {
 	stagingDir := prepared.stagingDir
 	assetDir := prepared.assetDir
 	configDir := prepared.configDir
@@ -2250,25 +2301,7 @@ func finishFactoryAsset(ctx context.Context, prepared *preparedFactoryAsset, opt
 		os.RemoveAll(stagingDir)
 		return "", err
 	}
-	binaryPath := filepath.Join(assetDir, factoryStagedBinaryName)
-	if cloud.IsCleanReleaseVersion(opts.Version) {
-		ref := cloud.ResolveRef(opts.Version, "")
-		if err := downloadBinaryFn(ctx, ref, binaryPath); err != nil {
-			return fail(err)
-		}
-	} else {
-		repoDir, err := sourceTreeDir(".")
-		if err != nil {
-			return fail(err)
-		}
-		if err := buildBinaryFn(ctx, repoDir, binaryPath); err != nil {
-			return fail(err)
-		}
-	}
-	if err := os.Chmod(binaryPath, 0o755); err != nil {
-		return fail(err)
-	}
-
+	binaryPath := prepared.binaryPath
 	secrets := factoryStageSecretsForInput(opts)
 	pathsToCheck, err := writeFactoryTextFiles(opts, configDir, secrets)
 	if err != nil {
@@ -2343,6 +2376,24 @@ func factoryValidateRuntimeMetadata(data []byte) error {
 		return fmt.Errorf("refusing to stage runtime metadata: %v", err)
 	}
 	return nil
+}
+
+func validateFactoryRuntimeMetadataSource(src string, secrets []string) error {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return fmt.Errorf("reading runtime metadata for staging: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing to stage %s: runtime metadata must be a regular file", filepath.Base(src))
+	}
+	if err := factoryAssertNoSecrets(src, secrets); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return fmt.Errorf("reading runtime metadata for staging: %w", err)
+	}
+	return factoryValidateRuntimeMetadata(data)
 }
 
 // stageFactoryRuntimeMetadata copies only the non-secret deployment record.
@@ -2456,6 +2507,12 @@ func writeFactoryTextFiles(opts factoryStageOptions, configDir string, secrets [
 			}
 			continue
 		}
+		if file.dst == filepath.Join(configDir, factoryStagedWorkflowsName) {
+			if err := writeFactorySanitizedWorkflowsYAML(file.src, file.dst, secrets); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if err := writeFactorySanitizedYAML(file.src, file.dst, secrets); err != nil {
 			return nil, err
 		}
@@ -2476,6 +2533,14 @@ func writeFactorySanitizedYAML(src, dst string, secrets []string) error {
 // overrides and recorded deployment fallbacks: the staged API must not revert
 // to the original YAML after the CLI has resolved the deployment contract.
 func writeFactorySanitizedYAMLWithConfig(src, dst string, secrets []string, resolved *factory.FactoryConfig) error {
+	return writeFactorySanitizedYAMLWithOptions(src, dst, secrets, resolved, false)
+}
+
+func writeFactorySanitizedWorkflowsYAML(src, dst string, secrets []string) error {
+	return writeFactorySanitizedYAMLWithOptions(src, dst, secrets, nil, true)
+}
+
+func writeFactorySanitizedYAMLWithOptions(src, dst string, secrets []string, resolved *factory.FactoryConfig, localWorkflowsOnly bool) error {
 	info, err := os.Lstat(src)
 	if err != nil {
 		return fmt.Errorf("reading %s for staging: %w", src, err)
@@ -2496,7 +2561,11 @@ func writeFactorySanitizedYAMLWithConfig(src, dst string, secrets []string, reso
 			return fmt.Errorf("resolving %s for staging: %w", src, err)
 		}
 	}
+	if localWorkflowsOnly {
+		filterFactoryQualifiedWorkflows(&doc)
+	}
 	sanitizeFactoryYAMLNode(&doc)
+	stripFactoryYAMLComments(&doc, make(map[*yaml.Node]bool))
 	data, err = yaml.Marshal(&doc)
 	if err != nil {
 		return fmt.Errorf("sanitizing %s for staging: %w", src, err)
@@ -2617,6 +2686,30 @@ func overlayFactoryResolvedYAML(doc *yaml.Node, hc factory.FactoryConfig) error 
 	return nil
 }
 
+func filterFactoryQualifiedWorkflows(doc *yaml.Node) {
+	if doc == nil {
+		return
+	}
+	root := doc
+	if doc.Kind == yaml.DocumentNode {
+		if len(doc.Content) != 1 {
+			return
+		}
+		root = doc.Content[0]
+	}
+	if root.Kind != yaml.MappingNode {
+		return
+	}
+	content := root.Content[:0]
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if workflowrepo.IsQualified(root.Content[i].Value) {
+			continue
+		}
+		content = append(content, root.Content[i], root.Content[i+1])
+	}
+	root.Content = content
+}
+
 func sanitizeFactoryYAMLNode(node *yaml.Node) {
 	if node == nil {
 		return
@@ -2651,6 +2744,20 @@ func sanitizeFactoryYAMLNode(node *yaml.Node) {
 	}
 }
 
+func stripFactoryYAMLComments(node *yaml.Node, seen map[*yaml.Node]bool) {
+	if node == nil || seen[node] {
+		return
+	}
+	seen[node] = true
+	node.HeadComment = ""
+	node.LineComment = ""
+	node.FootComment = ""
+	for _, child := range node.Content {
+		stripFactoryYAMLComments(child, seen)
+	}
+	stripFactoryYAMLComments(node.Alias, seen)
+}
+
 func factoryYAMLScalar(value string) *yaml.Node {
 	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
 }
@@ -2682,45 +2789,99 @@ func factoryNormalizeName(name string) string {
 	return strings.NewReplacer("-", "", "_", "", ".", "").Replace(name)
 }
 
-// factoryYAMLSecretValues collects scalar values beneath sensitive YAML keys
-// before sanitization. This covers credentials written directly into a config
-// as well as the same value repeated in a non-sensitive field.
+// factoryYAMLSecretValues collects values beneath sensitive YAML keys before
+// sanitization. Nested sequences, mappings and aliases are included, and
+// sensitive assignments in comments are collected before comments are removed
+// from the staged document.
 func factoryYAMLSecretValues(paths ...string) []string {
-	seen := map[string]bool{}
+	seenValues := map[string]bool{}
 	var values []string
 	add := func(value string) {
-		if value != "" && !seen[value] {
-			seen[value] = true
+		if value != "" && !seenValues[value] {
+			seenValues[value] = true
 			values = append(values, value)
 		}
 	}
-	var walk func(*yaml.Node)
-	walk = func(node *yaml.Node) {
-		if node == nil {
+	var collectValues func(*yaml.Node, map[*yaml.Node]bool)
+	collectValues = func(node *yaml.Node, seen map[*yaml.Node]bool) {
+		if node == nil || seen[node] {
+			return
+		}
+		seen[node] = true
+		if node.Kind == yaml.ScalarNode {
+			add(node.Value)
 			return
 		}
 		if node.Kind == yaml.MappingNode {
-			for i := 0; i+1 < len(node.Content); i += 2 {
-				key, value := node.Content[i], node.Content[i+1]
-				if factorySensitiveConfigKey(key.Value) && value.Kind == yaml.ScalarNode {
-					add(value.Value)
-				}
-				walk(value)
+			for i := 1; i < len(node.Content); i += 2 {
+				collectValues(node.Content[i], seen)
 			}
 			return
 		}
 		for _, child := range node.Content {
-			walk(child)
+			collectValues(child, seen)
 		}
+		collectValues(node.Alias, seen)
+	}
+	var walk func(*yaml.Node, map[*yaml.Node]bool, bool)
+	walk = func(node *yaml.Node, seen map[*yaml.Node]bool, parseComments bool) {
+		if node == nil || seen[node] {
+			return
+		}
+		seen[node] = true
+		if parseComments {
+			for _, comment := range []string{node.HeadComment, node.LineComment, node.FootComment} {
+				text := strings.TrimSpace(comment)
+				text = strings.TrimSpace(strings.TrimLeft(text, "#"))
+				if text == "" {
+					continue
+				}
+				commentDecoder := yaml.NewDecoder(strings.NewReader(text))
+				for {
+					var commentDocument yaml.Node
+					err := commentDecoder.Decode(&commentDocument)
+					if errors.Is(err, io.EOF) {
+						break
+					}
+					if err != nil {
+						break
+					}
+					walk(&commentDocument, seen, false)
+				}
+			}
+		}
+		if node.Kind == yaml.MappingNode {
+			for i := 0; i+1 < len(node.Content); i += 2 {
+				key, value := node.Content[i], node.Content[i+1]
+				if factorySensitiveConfigKey(key.Value) {
+					collectValues(value, make(map[*yaml.Node]bool))
+				}
+				walk(key, seen, parseComments)
+				walk(value, seen, parseComments)
+			}
+			return
+		}
+		for _, child := range node.Content {
+			walk(child, seen, parseComments)
+		}
+		walk(node.Alias, seen, parseComments)
 	}
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			continue // the staging read below reports the actual input error
 		}
-		var doc yaml.Node
-		if yaml.Unmarshal(data, &doc) == nil {
-			walk(&doc)
+		decoder := yaml.NewDecoder(bytes.NewReader(data))
+		for {
+			var document yaml.Node
+			err := decoder.Decode(&document)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				break
+			}
+			walk(&document, make(map[*yaml.Node]bool), true)
 		}
 	}
 	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
@@ -2780,35 +2941,113 @@ func factoryAssertNoSecrets(path string, secrets []string) error {
 			return fmt.Errorf("refusing to stage %s: it contains a secret value", filepath.Base(path))
 		}
 	}
-	// JSON and YAML can represent the same string with escapes (notably
-	// \u0026 for '&'). Check decoded scalar values too, so escaping cannot
-	// bypass the final scan after a structured value has been serialised.
-	// Restrict parsing to structured inputs (or valid JSON with another
-	// extension) so arbitrary context binaries are never parsed as YAML.
-	extension := strings.ToLower(filepath.Ext(path))
-	structured := extension == ".json" || extension == ".yaml" || extension == ".yml" || json.Valid(data)
-	if structured {
-		var document yaml.Node
-		if yaml.Unmarshal(data, &document) == nil && factoryYAMLNodeContainsSecret(&document, secrets) {
+	// Use encoding/json for valid JSON. go-yaml rejects some valid JSON escape
+	// forms and only decodes the first YAML document, so neither is a sufficient
+	// substitute for a structured secret scan.
+	if json.Valid(data) {
+		var value any
+		if err := json.Unmarshal(data, &value); err != nil {
+			return fmt.Errorf("refusing to stage %s: invalid JSON: %w", filepath.Base(path), err)
+		}
+		if factoryJSONContainsSecret(value, secrets) {
 			return fmt.Errorf("refusing to stage %s: it contains a secret value", filepath.Base(path))
+		}
+		return nil
+	}
+	extension := strings.ToLower(filepath.Ext(path))
+	if extension == ".yaml" || extension == ".yml" {
+		decoder := yaml.NewDecoder(bytes.NewReader(data))
+		for {
+			var document yaml.Node
+			err := decoder.Decode(&document)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				// Authored configuration is parsed before staging. For arbitrary
+				// repository assets, retain the raw-byte scan rather than rejecting
+				// unrelated non-YAML content solely because it has this suffix.
+				break
+			}
+			if factoryYAMLNodeContainsSecret(&document, secrets) {
+				return fmt.Errorf("refusing to stage %s: it contains a secret value", filepath.Base(path))
+			}
 		}
 	}
 	return nil
 }
 
-func factoryYAMLNodeContainsSecret(node *yaml.Node, secrets []string) bool {
-	if node == nil {
-		return false
-	}
-	if node.Kind == yaml.ScalarNode && factoryContainsSecret(node.Value, secrets) {
-		return true
-	}
-	for _, child := range node.Content {
-		if factoryYAMLNodeContainsSecret(child, secrets) {
-			return true
+func factoryJSONContainsSecret(value any, secrets []string) bool {
+	switch value := value.(type) {
+	case string:
+		return factoryContainsSecret(value, secrets)
+	case []any:
+		for _, child := range value {
+			if factoryJSONContainsSecret(child, secrets) {
+				return true
+			}
+		}
+	case map[string]any:
+		for key, child := range value {
+			if factoryContainsSecret(key, secrets) || factoryJSONContainsSecret(child, secrets) {
+				return true
+			}
+		}
+	case map[interface{}]interface{}:
+		for key, child := range value {
+			if factoryJSONContainsSecret(key, secrets) || factoryJSONContainsSecret(child, secrets) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func factoryYAMLCommentContainsSecret(comment string, secrets []string) bool {
+	text := strings.TrimSpace(comment)
+	text = strings.TrimSpace(strings.TrimLeft(text, "#"))
+	if text == "" {
+		return false
+	}
+	decoder := yaml.NewDecoder(strings.NewReader(text))
+	for {
+		var value any
+		err := decoder.Decode(&value)
+		if errors.Is(err, io.EOF) {
+			return false
+		}
+		if err != nil {
+			return false
+		}
+		if factoryJSONContainsSecret(value, secrets) {
+			return true
+		}
+	}
+}
+
+func factoryYAMLNodeContainsSecret(node *yaml.Node, secrets []string) bool {
+	return factoryYAMLNodeContainsSecretSeen(node, secrets, make(map[*yaml.Node]bool))
+}
+
+func factoryYAMLNodeContainsSecretSeen(node *yaml.Node, secrets []string, seen map[*yaml.Node]bool) bool {
+	if node == nil || seen[node] {
+		return false
+	}
+	seen[node] = true
+	if node.Kind == yaml.ScalarNode && factoryContainsSecret(node.Value, secrets) {
+		return true
+	}
+	for _, comment := range []string{node.HeadComment, node.LineComment, node.FootComment} {
+		if factoryYAMLCommentContainsSecret(comment, secrets) {
+			return true
+		}
+	}
+	for _, child := range node.Content {
+		if factoryYAMLNodeContainsSecretSeen(child, secrets, seen) {
+			return true
+		}
+	}
+	return node.Alias != nil && factoryYAMLNodeContainsSecretSeen(node.Alias, secrets, seen)
 }
 
 // factoryAssertNoSecretsInTree applies the same scan to immutable context

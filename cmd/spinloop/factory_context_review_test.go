@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -342,15 +343,164 @@ https://github.com/owner/repo/unused:
 	if in.ResolvedWorkflowsExists || len(in.ResolvedWorkflows) != 0 {
 		t.Fatalf("unused qualified workflow was staged: %+v", in.ResolvedWorkflows)
 	}
+	staged := filepath.Join(t.TempDir(), "workflows.yaml")
+	if err := writeFactorySanitizedWorkflowsYAML(workflowsPath, staged, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "github.com/owner/repo/unused") || !strings.Contains(string(data), "design:") {
+		t.Fatalf("staged authored workflows did not retain only local definitions: %s", data)
+	}
 }
 
 func TestFactorySecretScanDecodesJSONEscapes(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "metadata.json")
-	if err := os.WriteFile(path, []byte(`{"instructions":"abc\u0026def"}`), 0o600); err != nil {
+	for _, test := range []struct {
+		name   string
+		body   string
+		secret string
+	}{
+		{name: "unicode escape", body: `{"instructions":"abc\u0026def"}`, secret: "abc&def"},
+		{name: "escaped slash", body: `{"instructions":"abc\/def"}`, secret: "abc/def"},
+		{name: "surrogate pair", body: `{"instructions":"\ud83d\ude00"}`, secret: "😀"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "metadata.json")
+			if err := os.WriteFile(path, []byte(test.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := factoryAssertNoSecrets(path, []string{test.secret}); err == nil {
+				t.Fatal("JSON-escaped secret bypassed the staged-file scan")
+			}
+		})
+	}
+}
+
+func TestFactorySecretScanDecodesEveryYAMLDocument(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := "first: ok\n---\nsecond: \"abc\\u0026def\"\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := factoryAssertNoSecrets(path, []string{"abc&def"}); err == nil {
-		t.Fatal("JSON-escaped secret bypassed the staged-file scan")
+		t.Fatal("secret in a later YAML document bypassed the scan")
+	}
+}
+
+func TestFactorySecretScanDecodesYAMLComments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := "instructions: ok\n# apiToken: \"abc\\u0026def\"\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := factoryAssertNoSecrets(path, []string{"abc&def"}); err == nil {
+		t.Fatal("escaped secret in a YAML comment bypassed the scan")
+	}
+}
+
+func TestFactoryYAMLSecretValuesIncludesNestedAndComments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "work.yaml")
+	body := "token: &credentials [supersecret]\ncopy: *credentials\ninstructions: supersecret\n# apiToken: commentsecret\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secrets := factoryYAMLSecretValues(path)
+	for _, want := range []string{"supersecret", "commentsecret"} {
+		found := false
+		for _, value := range secrets {
+			if value == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("secret values %q do not include %q", secrets, want)
+		}
+	}
+	staged := filepath.Join(t.TempDir(), "work.yaml")
+	if err := writeFactorySanitizedYAML(path, staged, secrets); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "supersecret") || strings.Contains(string(data), "commentsecret") || strings.Contains(string(data), "# apiToken") {
+		t.Fatalf("staged YAML retained a secret or sensitive comment: %s", data)
+	}
+}
+
+func TestFactoryResolvedWorkflowRefusesIdentitySecrets(t *testing.T) {
+	workflows := map[string][]factory.WorkflowStep{
+		"owner/repo/path": {{Name: "supersecret", Instructions: "instructions"}},
+	}
+	if _, err := redactFactoryResolvedWorkflows(workflows, []string{"supersecret"}); err == nil {
+		t.Fatal("secret in a workflow step name was silently rewritten")
+	}
+	if workflows["owner/repo/path"][0].Name != "supersecret" {
+		t.Fatal("redaction mutated the authored workflow")
+	}
+}
+
+func TestFactoryBinaryFailurePrecedesAgentcoreRuntimeAndProbes(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "gateway-token-secret")
+	project := runtimeProject(t)
+	_, configPath, itemsPath, workflowsPath := writeAgentcoreHostedFiles(t, project)
+	steps := stubFactoryHostingSeams(t)
+	stubRuntimeSeams(t)
+	preserveFactoryRuntimeDeploy(t)
+	runtimeCalled := false
+	runFactoryRuntimeDeployFn = func(runtimeDeployFlags) error {
+		runtimeCalled = true
+		return nil
+	}
+	factoryDownloadBinaryFn = func(context.Context, string, string) error {
+		return errors.New("binary failed")
+	}
+	workspaceCalled := false
+	factoryVerifyWorkspaceFn = func(workspace.Store) error {
+		workspaceCalled = true
+		return nil
+	}
+	var err error
+	captureStderr(t, func() {
+		_ = captureStdout(t, func() {
+			err = execCmd(factoryDeployCmd(), factoryDeployArgs(configPath, itemsPath, workflowsPath, t.TempDir(), "--yes", "--gateway", "https://gateway.example/v1"))
+		})
+	})
+	if err == nil || !strings.Contains(err.Error(), "binary failed") {
+		t.Fatalf("binary failure error = %v", err)
+	}
+	if runtimeCalled || workspaceCalled || len(*steps) != 0 {
+		t.Fatalf("runtime or probes ran after binary preflight failure: runtime=%v workspace=%v steps=%v", runtimeCalled, workspaceCalled, *steps)
+	}
+}
+
+func TestFactoryBootstrapRejectsDanglingItemsSymlink(t *testing.T) {
+	isolateConfig(t)
+	project := filepath.Join(t.TempDir(), "not-created")
+	dir, configPath, itemsPath, workflowsPath := writeAgentcoreHostedFiles(t, project)
+	if err := os.Remove(itemsPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "missing-work.yaml"), itemsPath); err != nil {
+		t.Fatal(err)
+	}
+	steps := stubFactoryHostingSeams(t)
+	var err error
+	captureStderr(t, func() {
+		_ = captureStdout(t, func() {
+			err = execCmd(factoryBootstrapCmd(), factoryDeployArgs(configPath, itemsPath, workflowsPath, t.TempDir(), "--dry-run", "--gateway", "https://gateway.example/v1"))
+		})
+	})
+	if err == nil || !strings.Contains(err.Error(), "regular files") {
+		t.Fatalf("dangling items symlink error = %v", err)
+	}
+	if len(*steps) != 0 {
+		t.Fatalf("dangling symlink reached CDK: %v", *steps)
 	}
 }
 
@@ -360,5 +510,8 @@ func TestFactoryResolvedWorkflowRejectsCredentialReference(t *testing.T) {
 	}, []string{"secret"})
 	if err == nil || !strings.Contains(err.Error(), "query or fragment") {
 		t.Fatalf("credential-bearing workflow reference error = %v", err)
+	}
+	if strings.Contains(err.Error(), "secret") {
+		t.Fatalf("credential-bearing reference leaked in error: %v", err)
 	}
 }

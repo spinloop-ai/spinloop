@@ -54,6 +54,10 @@ func LoadHostedWorkflows(flagPath, defaultDir string) (map[string][]WorkflowStep
 	if err != nil {
 		return nil, nil, err
 	}
+	// Authored qualified-looking keys are not hosted definitions. Only local
+	// names survive the authored overlay; qualified entries must come from the
+	// resolved sidecar and be resolved through its fail-closed resolver.
+	workflows = cloneLocalWorkflowDefinitions(workflows)
 	path := flagPath
 	if path == "" {
 		path = filepath.Join(defaultDir, WorkflowFile)
@@ -76,19 +80,19 @@ func LoadHostedWorkflows(flagPath, defaultDir string) (map[string][]WorkflowStep
 	if err := json.Unmarshal(data, &resolved); err != nil {
 		return nil, nil, fmt.Errorf("parsing staged resolved workflows: %w", err)
 	}
-	if err := ValidateWorkflows(resolved); err != nil {
-		return nil, nil, fmt.Errorf("validating staged resolved workflows: %w", err)
-	}
 	for name, steps := range resolved {
 		if !isQualifiedWorkflow(name) {
-			return nil, nil, fmt.Errorf("staged resolved workflow %q is not a qualified repository reference", name)
+			return nil, nil, fmt.Errorf("staged resolved workflow %q is not a qualified repository reference", workflowrepo.SafeReferenceForError(name))
 		}
 		if _, err := workflowrepo.ParseID(name); err != nil {
-			return nil, nil, fmt.Errorf("invalid staged workflow reference %q: %w", name, err)
+			return nil, nil, fmt.Errorf("invalid staged workflow reference %q: %w", workflowrepo.SafeReferenceForError(name), err)
 		}
 		if err := validateResolvedWorkflowSteps(name, steps); err != nil {
 			return nil, nil, err
 		}
+	}
+	if err := ValidateWorkflows(resolved); err != nil {
+		return nil, nil, fmt.Errorf("validating staged resolved workflows: %w", err)
 	}
 	if workflows == nil {
 		workflows = make(map[string][]WorkflowStep, len(resolved))
@@ -118,18 +122,23 @@ type stagedWorkflowResolver struct {
 	workflows map[string][]WorkflowStep
 }
 
+func (stagedWorkflowResolver) stagedWorkflowResolver() {}
+
+func hasStagedWorkflowResolver(resolver WorkflowResolver) bool {
+	_, ok := resolver.(interface{ stagedWorkflowResolver() })
+	return ok
+}
+
 func (r stagedWorkflowResolver) Resolve(ref workflowrepo.Reference) (workflow.Definition, error) {
-	// Prefer an exact staged key. Equivalent short and host-qualified aliases
-	// are allowed when they carry identical definitions; conflicting aliases
-	// remain ambiguous and fail closed.
-	if steps, ok := r.workflows[ref.ID()]; ok {
-		return resolvedWorkflowDefinition(steps)
-	}
-	var selected []WorkflowStep
+	// Compare canonical repository identity, not display spelling: short,
+	// host-qualified, HTTPS and SSH GitHub forms can name the same workflow.
+	// Conflicting aliases fail closed even when one key is an exact match.
+	var selected, exact []WorkflowStep
 	matches := 0
+	hasExact := false
 	for name, steps := range r.workflows {
 		parsed, err := workflowrepo.ParseID(name)
-		if err != nil || parsed.ID() != ref.ID() {
+		if err != nil || parsed.Repo.Canonical != ref.Repo.Canonical || parsed.Path != ref.Path {
 			continue
 		}
 		if matches > 0 && !reflect.DeepEqual(selected, steps) {
@@ -137,9 +146,16 @@ func (r stagedWorkflowResolver) Resolve(ref workflowrepo.Reference) (workflow.De
 		}
 		selected = steps
 		matches++
+		if name == ref.ID() {
+			exact = steps
+			hasExact = true
+		}
 	}
 	if matches == 0 {
 		return workflow.Definition{}, fmt.Errorf("workflow %q is not present in the staged resolved workflows; redeploy the factory", ref.ID())
+	}
+	if hasExact {
+		selected = exact
 	}
 	def, err := resolvedWorkflowDefinition(selected)
 	if err != nil {
@@ -179,6 +195,7 @@ func ResolveWorkflowReferences(items []Item, workflows map[string][]WorkflowStep
 }
 
 func resolveWorkflowReferences(items []Item, workflows map[string][]WorkflowStep, resolver WorkflowResolver) (map[string][]WorkflowStep, WorkflowResolver, error) {
+	localWorkflows := cloneLocalWorkflowDefinitions(workflows)
 	var resolved map[string][]WorkflowStep
 	for _, item := range items {
 		if item.Workflow == "" || !isQualifiedWorkflow(item.Workflow) {
@@ -188,28 +205,28 @@ func resolveWorkflowReferences(items []Item, workflows map[string][]WorkflowStep
 			var err error
 			resolver, err = newWorkflowResolver()
 			if err != nil {
-				return nil, nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+				return nil, nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, workflowrepo.SafeReferenceForError(item.Workflow), err)
 			}
 		}
 		ref, err := workflowrepo.ParseID(item.Workflow)
 		if err != nil {
-			return nil, nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+			return nil, nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, workflowrepo.SafeReferenceForError(item.Workflow), err)
 		}
 		def, err := resolver.Resolve(ref)
 		if err != nil {
-			return nil, nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
+			return nil, nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, workflowrepo.SafeReferenceForError(item.Workflow), err)
 		}
 		steps, err := factoryWorkflowSteps(def.ApplyContext())
 		if err != nil {
 			return nil, nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
 		}
 		if resolved == nil {
-			resolved = cloneWorkflowDefinitions(workflows)
+			resolved = cloneWorkflowDefinitions(localWorkflows)
 		}
 		resolved[item.Workflow] = steps
 	}
 	if resolved == nil {
-		return workflows, resolver, nil
+		return localWorkflows, resolver, nil
 	}
 	return resolved, resolver, nil
 }
@@ -232,8 +249,8 @@ func resolveWorkflowReferencesWithDefault(items []Item, workflows map[string][]W
 	}
 	if resolved == nil {
 		// No item required resolution, but the default still needs the complete
-		// authored and sidecar-overlaid map rather than a nil map.
-		resolved = cloneWorkflowDefinitions(workflows)
+		// local and sidecar-overlaid map rather than a nil map.
+		resolved = cloneLocalWorkflowDefinitions(workflows)
 	}
 	if isQualifiedWorkflow(defaultWorkflow) {
 		if _, ok := resolved[defaultWorkflow]; ok {
@@ -269,6 +286,19 @@ func cloneWorkflowDefinitions(workflows map[string][]WorkflowStep) map[string][]
 	cloned := make(map[string][]WorkflowStep, len(workflows)+1)
 	for name, steps := range workflows {
 		cloned[name] = steps
+	}
+	return cloned
+}
+
+// cloneLocalWorkflowDefinitions keeps authored local names while removing
+// qualified keys. Qualified definitions are resolver results, never trusted
+// authored hosted input.
+func cloneLocalWorkflowDefinitions(workflows map[string][]WorkflowStep) map[string][]WorkflowStep {
+	cloned := make(map[string][]WorkflowStep, len(workflows))
+	for name, steps := range workflows {
+		if !isQualifiedWorkflow(name) {
+			cloned[name] = steps
+		}
 	}
 	return cloned
 }

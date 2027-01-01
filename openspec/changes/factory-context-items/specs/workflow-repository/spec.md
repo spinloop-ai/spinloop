@@ -18,7 +18,7 @@ A repository `workflow.yaml` SHALL allow an optional top-level `context` list of
 - **THEN** the workflow fails before its first launch, naming the workflow and context ID
 
 ### Requirement: Repository workflow coordinates exclude credentials and URL query data
-A qualified repository workflow reference SHALL use a valid repository/path coordinate without embedded credentials, URL query components, or fragments. Malformed or credential-bearing references SHALL be rejected before resolution or hosted staging.
+A qualified repository workflow reference SHALL use a valid repository/path coordinate without embedded credentials, URL query components, or fragments. SCP coordinates SHALL use the `git` user. Malformed or credential-bearing references SHALL be rejected before resolution or hosted staging, and errors SHALL NOT echo their credential or query values.
 
 #### Scenario: A workflow reference contains a token query
 - **WHEN** a qualified workflow reference contains a query such as `?token=...`
