@@ -17,9 +17,9 @@ The root `main.ts` is a thin compatibility entrypoint for AgentCore CodeZip,
 which requires that path. It imports the implementation in `src/main.ts`; the
 implementation does not move back to the repository root.
 
-Only production files are included. The `src/__test__` fixtures and their
-support files are read from the source tree by Go tests; they are not downloaded
-into generated applications.
+Only production files are included. The `src/__test__` fixtures, support files,
+and npm test runner are read from the source tree by the repository's `npm test`
+command; they are not downloaded into generated applications.
 
 ## Configuration
 
@@ -30,6 +30,11 @@ the application directory. Explicit `SPINLOOP_*` environment values take
 precedence over file values; legacy invocation fields are used only when both
 deployment sources omit an optional setting. Per-attempt limits retain
 payload-first precedence, with environment and then file defaults.
+
+## Tests
+
+From the spinloop repository root, run `npm test`. The test-only runner uses a
+temporary application and does not require test fixtures in a generated app.
 
 ## Use
 
