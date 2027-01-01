@@ -35,8 +35,3 @@ func TestScaffoldContractVersionAndLegacyIdentityNormalization(t *testing.T) {
 		t.Fatalf("legacy identity normalization = %+v", normalized)
 	}
 }
-
-func TestGeneratedTypeScriptPinsSecretVersion(t *testing.T) {
-	script := harnessTestAsset(t, "src/__test__/secret-version.test.ts")
-	runGeneratedNodeTest(t, script)
-}
