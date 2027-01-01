@@ -22,7 +22,10 @@ does not delete deployed AWS resources. The old `--force` flag is not accepted.
 The generated configuration selects `dispatch: agentcore` and carries the
 project, runtime name, model, gateway, workspace and invocation settings. It does
 not create a managed harness, `harness.yaml` or a managed credential provider.
-The custom runtime requires an S3 workspace and durable DynamoDB state for
+The boilerplate includes commented context registry guidance in `factory.yaml`
+and a commented context-enabled workflow example in `workflows.yaml`; `init`
+does not create `context.yaml` or enable context implicitly. The custom runtime
+requires an S3 workspace and durable DynamoDB state for
 hosted attempts. `factory bootstrap` creates the hosted table and log resources;
 `workspace.create-if-not-exists: true` remains the explicit permission for the
 custom runtime deployment flow to create a missing workspace bucket.

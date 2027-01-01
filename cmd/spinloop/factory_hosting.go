@@ -2256,7 +2256,7 @@ func validateFactoryResolvedWorkflowSecrets(workflows map[string][]factory.Workf
 			return fmt.Errorf("resolved workflow reference %q contains a secret value", label)
 		}
 		for _, step := range steps {
-			values := []string{step.Name, step.Instructions}
+			values := []string{step.Name, step.Prompt, step.Run}
 			values = append(values, step.Tags...)
 			values = append(values, step.Context...)
 			for _, value := range values {
@@ -2294,7 +2294,8 @@ func redactFactoryResolvedWorkflows(workflows map[string][]factory.WorkflowStep,
 			}
 			// Prompt text may be redacted, but names, tags and context IDs are
 			// executable identity and must be refused rather than rewritten.
-			cloned[i].Instructions = redactFactoryString(cloned[i].Instructions, secrets)
+			cloned[i].Prompt = redactFactoryString(cloned[i].Prompt, secrets)
+			cloned[i].Run = redactFactoryString(cloned[i].Run, secrets)
 			cloned[i].Tags = append([]string(nil), steps[i].Tags...)
 			cloned[i].Context = append([]string(nil), steps[i].Context...)
 		}

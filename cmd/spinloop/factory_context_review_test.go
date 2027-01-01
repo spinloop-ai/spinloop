@@ -30,7 +30,7 @@ func TestFactoryStageZipIncludesResolvedQualifiedWorkflows(t *testing.T) {
 	oldResolve := factoryResolveWorkflowsFn
 	factoryResolveWorkflowsFn = func(_ []factory.Item, _ map[string][]factory.WorkflowStep, _ string, _ ...factory.WorkflowResolver) (map[string][]factory.WorkflowStep, factory.WorkflowResolver, error) {
 		return map[string][]factory.WorkflowStep{
-			"owner/repo/path": {{Name: "remote", Instructions: "remote instructions"}},
+			"owner/repo/path": {{Name: "remote", Prompt: "remote instructions"}},
 		}, nil, nil
 	}
 	t.Cleanup(func() { factoryResolveWorkflowsFn = oldResolve })
@@ -76,7 +76,7 @@ func TestFactoryStageZipIncludesResolvedQualifiedWorkflows(t *testing.T) {
 	if err := json.Unmarshal([]byte(contents["config/"+factory.ResolvedWorkflowsFile]), &resolved); err != nil {
 		t.Fatalf("resolved workflow sidecar: %v\n%s", err, contents["config/"+factory.ResolvedWorkflowsFile])
 	}
-	if got := resolved["owner/repo/path"][0].Instructions; got != "remote instructions" {
+	if got := resolved["owner/repo/path"][0].Prompt; got != "remote instructions" {
 		t.Fatalf("staged qualified workflow = %+v", resolved)
 	}
 	if !strings.Contains(contents["config/metadata.json"], "workflowsResolved") {
@@ -106,7 +106,7 @@ func TestFactoryStageZipIncludesResolvedQualifiedWorkflows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := workflows["owner/repo/path"][0].Instructions; got != "remote instructions" {
+	if got := workflows["owner/repo/path"][0].Prompt; got != "remote instructions" {
 		t.Fatalf("cold hosted workflow = %+v", workflows)
 	}
 }
@@ -328,10 +328,10 @@ func TestFactorySidecarExcludesUnusedQualifiedWorkflow(t *testing.T) {
 	_, configPath, itemsPath, workflowsPath := writeHostedFactoryFiles(t)
 	mustWrite(t, workflowsPath, `design:
   - name: implement
-    instructions: local instructions
+    prompt: local instructions
 https://github.com/owner/repo/unused:
   - name: unused
-    instructions: unused instructions
+    prompt: unused instructions
 `)
 	oldResolve := factoryResolveWorkflowsFn
 	factoryResolveWorkflowsFn = func(_ []factory.Item, workflows map[string][]factory.WorkflowStep, _ string, _ ...factory.WorkflowResolver) (map[string][]factory.WorkflowStep, factory.WorkflowResolver, error) {
@@ -361,7 +361,7 @@ https://github.com/owner/repo/unused:
 func TestFactorySanitizedWorkflowsRejectAliasBypass(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "workflows.yaml")
-	body := "owner/repo/path: &remote\n  - name: remote\n    instructions: remote\nlocal: *remote\n"
+	body := "owner/repo/path: &remote\n  - name: remote\n    prompt: remote\nlocal: *remote\n"
 	if err := os.WriteFile(src, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -572,9 +572,9 @@ func TestFactorySanitizedYAMLRefusesExecutableIdentitySecrets(t *testing.T) {
 		name, source, body string
 		workflows          bool
 	}{
-		{name: "item id", source: "work.yaml", body: "- id: supersecret\n  instructions: ok\n"},
-		{name: "item directory", source: "work.yaml", body: "- id: item\n  dir: supersecret\n  instructions: ok\n"},
-		{name: "step name", source: "workflows.yaml", body: "design:\n  - name: supersecret\n    instructions: ok\n", workflows: true},
+		{name: "item id", source: "work.yaml", body: "- id: supersecret\n  prompt: ok\n"},
+		{name: "item directory", source: "work.yaml", body: "- id: item\n  dir: supersecret\n  prompt: ok\n"},
+		{name: "step name", source: "workflows.yaml", body: "design:\n  - name: supersecret\n    prompt: ok\n", workflows: true},
 		{name: "context id", source: "context.yaml", body: "repos:\n  - id: supersecret\n    source: owner/repo\n"},
 		{name: "default workflow", source: "factory.yaml", body: "workflow:\n  default: supersecret\n"},
 		{name: "startup script", source: "factory.yaml", body: "startup: supersecret\n"},
@@ -607,7 +607,7 @@ func TestFactorySanitizedYAMLRefusesExecutableIdentitySecrets(t *testing.T) {
 
 func TestFactoryResolvedWorkflowRefusesIdentitySecrets(t *testing.T) {
 	workflows := map[string][]factory.WorkflowStep{
-		"owner/repo/path": {{Name: "supersecret", Instructions: "instructions"}},
+		"owner/repo/path": {{Name: "supersecret", Prompt: "instructions"}},
 	}
 	if _, err := redactFactoryResolvedWorkflows(workflows, []string{"supersecret"}); err == nil {
 		t.Fatal("secret in a workflow step name was silently rewritten")
@@ -702,7 +702,7 @@ func TestFactoryBootstrapRejectsDanglingItemsSymlink(t *testing.T) {
 
 func TestFactoryResolvedWorkflowRejectsCredentialReference(t *testing.T) {
 	_, err := redactFactoryResolvedWorkflows(map[string][]factory.WorkflowStep{
-		"https://github.com/owner/repo/path?token=secret": {{Name: "one", Instructions: "instructions"}},
+		"https://github.com/owner/repo/path?token=secret": {{Name: "one", Prompt: "instructions"}},
 	}, []string{"secret"})
 	if err == nil || !strings.Contains(err.Error(), "query or fragment") {
 		t.Fatalf("credential-bearing workflow reference error = %v", err)

@@ -12,7 +12,7 @@ func TestReadDefinitionAppliesWorkflowContext(t *testing.T) {
 	body := `name: example
 steps:
   - name: one
-    instructions: do work
+    prompt: do work
 context:
   - shared-repo
   - docs-skill
@@ -38,7 +38,7 @@ func TestReadDefinitionRejectsPerStepContext(t *testing.T) {
 	body := `name: example
 steps:
   - name: one
-    instructions: do work
+    prompt: do work
     context: [shared-repo]
 `
 	if err := os.WriteFile(filepath.Join(dir, DefinitionFile), []byte(body), 0o600); err != nil {

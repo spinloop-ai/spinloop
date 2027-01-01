@@ -28,7 +28,7 @@ The design must preserve no-context launches, prevent symlink/path escape, keep 
 
 `context.yaml` contains `skills` and `repos` lists of `{id, source}` entries. IDs are safe single path components and are validated in one registry across both types. The context parser reuses the workflow repository's canonical repository and safe-path rules, but has its own optional-path grammar because workflow IDs require an explicit path while context sources do not.
 
-Local `workflows.yaml` accepts both the legacy list form and an object form with `steps` and optional `context`. Repository `workflow.yaml` adds the same optional top-level `context`. An omitted skill path treats `skills/` as a bundle root and discovers its immediate child skill directories; an explicit path selects one skill directory. Every discovered skill is validated as an agentskills.io `SKILL.md` bundle before use.
+Local `workflows.yaml` accepts both the legacy list form and an object form with `steps` and optional `context`. Repository `workflow.yaml` adds the same optional top-level `context`. The `factory init` boilerplate includes commented registry and workflow examples, but does not create `context.yaml` or enable context implicitly. An omitted skill path treats `skills/` as a bundle root and discovers its immediate child skill directories; an explicit path selects one skill directory. Every discovered skill is validated as an agentskills.io `SKILL.md` bundle before use.
 
 **Alternatives considered:** replacing the legacy local schema outright was rejected because it would break existing workflows. Per-step context lists were rejected because the requested selection is workflow-level.
 

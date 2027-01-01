@@ -602,15 +602,36 @@ func TestRuntimeInit_CreatesCustomConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	for _, want := range []string{"dispatch: agentcore", "dispatch-agentcore-project: ./myproject", "dispatch-agentcore-runtime:", "model:", "workspace:", "store: s3", "logs-bucket: my-factory-logs", "logs-prefix: logs"} {
+	for _, want := range []string{"dispatch: agentcore", "dispatch-agentcore-project: ./myproject", "dispatch-agentcore-runtime:", "model:", "workspace:", "store: s3", "logs-bucket: my-factory-logs", "logs-prefix: logs", "context.yaml", "# skills:", "# repos:", "#   - id: documentation", "#   - id: shared-library"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("factory.yaml missing %q:\n%s", want, text)
 		}
 	}
-	for _, forbidden := range []string{"dispatch-agentcore-harness", "harness.yaml", "memory:", "skills:"} {
-		if strings.Contains(text, forbidden) {
-			t.Errorf("managed configuration remains in factory.yaml: %q", forbidden)
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
 		}
+		for _, forbidden := range []string{"dispatch-agentcore-harness", "harness.yaml", "memory:", "skills:"} {
+			if strings.Contains(line, forbidden) {
+				t.Errorf("managed configuration remains in factory.yaml: %q", line)
+			}
+		}
+	}
+	workflowData, err := os.ReadFile("workflows.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflowText := string(workflowData)
+	for _, want := range []string{"design-with-context:", "#   context:", "#     - documentation", "#     - shared-library"} {
+		if !strings.Contains(workflowText, want) {
+			t.Errorf("workflows.yaml missing %q:\n%s", want, workflowText)
+		}
+	}
+	if _, err := os.Stat("context.yaml"); !os.IsNotExist(err) {
+		t.Errorf("init created context.yaml implicitly: %v", err)
+	}
+	if workflows, err := factory.LoadWorkflows("workflows.yaml", "."); err != nil || len(workflows) != 0 {
+		t.Errorf("commented workflow examples should remain inert: workflows=%v, err=%v", workflows, err)
 	}
 	hc, err := factory.LoadFactoryConfig("factory.yaml", "")
 	if err != nil {
@@ -709,11 +730,11 @@ func TestRuntimeInit_OverwriteReplacesProjectAndConfiguration(t *testing.T) {
 		t.Fatalf("runtime init --overwrite: %v", err)
 	}
 	factoryData, err := os.ReadFile("factory.yaml")
-	if err != nil || !strings.Contains(string(factoryData), "dispatch: agentcore") {
+	if err != nil || !strings.Contains(string(factoryData), "dispatch: agentcore") || !strings.Contains(string(factoryData), "# repos:") {
 		t.Fatalf("overwritten factory = %q, %v", factoryData, err)
 	}
 	workflowData, err := os.ReadFile("workflows.yaml")
-	if err != nil || string(workflowData) == "old workflows\n" {
+	if err != nil || string(workflowData) == "old workflows\n" || !strings.Contains(string(workflowData), "#   context:") {
 		t.Fatalf("overwritten workflows = %q, %v", workflowData, err)
 	}
 	projectData, err := os.ReadFile(filepath.Join("myproject", "agentcore", "agentcore.json"))

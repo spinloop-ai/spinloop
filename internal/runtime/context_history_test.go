@@ -35,7 +35,7 @@ func writePreviousV1Scaffold(t *testing.T, project string, opts DeployOptions, f
 	for _, asset := range []string{"src/types.ts", "src/workspace.ts", "src/agent.ts", "src/main.ts"} {
 		body := previousV1Asset(t, asset)
 		if asset == "src/agent.ts" {
-			body = strings.ReplaceAll(body, "__SYSTEM_PROMPT__", jsString(WorkspaceContract(opts.Instructions)))
+			body = strings.ReplaceAll(body, "__SYSTEM_PROMPT__", jsString(WorkspaceContract(opts.Prompt)))
 		}
 		path := filepath.Join(dir, filepath.FromSlash(asset))
 		if flat {

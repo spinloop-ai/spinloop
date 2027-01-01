@@ -46,3 +46,7 @@
 
 - [x] 6.1 Add an integration fixture combining a workflow, context repository, and skill across local dispatch and the AgentCore contract; verify the relevant integration tests pass.
 - [x] 6.2 Run `gofmt`, `go vet ./...`, `go test ./... -cover`, TypeScript tests/build, CDK tests, and the docs build; verify all commands pass and total Go coverage remains at least 80%.
+
+## 7. Init boilerplate
+
+- [x] 7.1 Add commented context registry and workflow examples to the `factory init` boilerplate without creating or enabling `context.yaml` implicitly; verify both generated files, overwrite behaviour, and the full Go suite.

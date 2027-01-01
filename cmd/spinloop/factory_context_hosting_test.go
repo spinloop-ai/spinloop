@@ -23,7 +23,7 @@ func TestFactoryStageZipIncludesImmutableContextAssets(t *testing.T) {
 	mustWrite(t, workflowsPath, `design:
   steps:
     - name: implement
-      instructions: implement the parser fix
+      prompt: implement the parser fix
   context: [docs]
 `)
 	in, err := loadFactoryDeployInput(factoryDeployOptions{ConfigPath: configPath, ItemsPath: itemsPath, WorkflowsPath: workflowsPath})

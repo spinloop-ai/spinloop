@@ -43,8 +43,9 @@ func factoryInitCmd() *cobra.Command {
 		Long: `creates an empty AgentCore project named <project-name> and writes
 factory.yaml and workflows.yaml in the working directory. The files select the
 custom agentcore runtime backend and carry the project, runtime, model, gateway,
-workspace and invocation settings shared by deploy and factory. An existing
-project or configuration file is refused unless --overwrite is supplied.
+workspace and invocation settings shared by deploy and factory. The boilerplate
+includes commented context examples; context.yaml is not created implicitly. An
+existing project or configuration file is refused unless --overwrite is supplied.
 Nothing is deployed and no deployed AWS resource is removed.`,
 		Args:              cobra.ExactArgs(1),
 		SilenceErrors:     true,
@@ -87,6 +88,16 @@ dispatch-agentcore-runtime: strands
 
 # The model alias the custom Strands agent asks the fleet gateway for.
 model: qwen3.6-27b
+
+# Optional reusable context is declared in a separate context.yaml beside this
+# file. Create it with skills and repositories, then select their IDs from a
+# workflow in workflows.yaml. Example context.yaml:
+# skills:
+#   - id: documentation
+#     source: git@github.com:example/agent-skills
+# repos:
+#   - id: shared-library
+#     source: git@github.com:example/shared-library
 
 # Optional endpoint and token-variable overrides. With no endpoint, deploy
 # reads the gateway section from --fleet (default ./fleet.yaml).
@@ -155,6 +166,18 @@ const workflowsConfigTemplate = `# workflows.yaml — workflow definitions read 
 #   - name: review
 #     prompt: >
 #       Review the changes against PLAN.md
+#
+# Optional context: declare matching IDs in context.yaml beside factory.yaml,
+# then select them at workflow level using the object form:
+#
+# design-with-context:
+#   steps:
+#     - name: design
+#       instructions: >
+#         Plan the work using the documentation and shared-library context.
+#   context:
+#     - documentation
+#     - shared-library
 `
 
 var agentcoreProjectNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)

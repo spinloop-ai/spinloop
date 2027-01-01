@@ -46,3 +46,10 @@ Context SHALL be delivered through an attempt-scoped workspace bundle. The invoc
 #### Scenario: An older runtime is not silently used for context
 - **WHEN** a context-enabled attempt is sent to a runtime without context-bundle support
 - **THEN** dispatch fails with redeployment guidance before invocation
+
+### Requirement: Factory init boilerplate includes context examples
+`spinloop factory init <project-name>` SHALL include commented context registry guidance in the generated `factory.yaml` and a commented context-enabled object-form example in the generated `workflows.yaml`. The examples SHALL remain inert, and init SHALL NOT create `context.yaml` or enable context implicitly.
+
+#### Scenario: Init shows context without enabling it
+- **WHEN** the operator runs `spinloop factory init myproject` in a directory with no configuration files
+- **THEN** both generated files contain context examples, no `context.yaml` is created, and the generated configuration still parses with no active workflows or context selection
