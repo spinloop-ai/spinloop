@@ -103,6 +103,9 @@ func readScaffoldFiles(files []generatedFile, assets fs.FS, packageName, systemP
 			if err != nil {
 				return nil, fmt.Errorf("reading harness asset %s: %v", files[i].asset, err)
 			}
+			if strings.TrimSpace(string(data)) == "" {
+				return nil, fmt.Errorf("harness asset %s is empty", files[i].asset)
+			}
 			files[i].body = string(data)
 			switch files[i].asset {
 			case "src/agent.ts":
@@ -312,11 +315,21 @@ func legacyScaffoldBodyMatches(asset, actual, expected string) bool {
 // Instructions are deployment-owned and may change between redeploys. Normalize
 // only that generated assignment when recognising a pristine legacy agent.ts.
 func normalizeLegacyAgentPrompt(body string) string {
+	const prefix = "const SYSTEM_PROMPT = "
 	lines := strings.Split(body, "\n")
 	for i, line := range lines {
-		if strings.HasPrefix(line, "const SYSTEM_PROMPT = ") && strings.HasSuffix(line, ";") {
-			lines[i] = "const SYSTEM_PROMPT = __SYSTEM_PROMPT__;"
+		if !strings.HasPrefix(line, prefix) || !strings.HasSuffix(line, ";") {
+			continue
 		}
+		literal := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, prefix), ";"))
+		var value any
+		if err := json.Unmarshal([]byte(literal), &value); err != nil {
+			continue
+		}
+		if _, ok := value.(string); !ok {
+			continue
+		}
+		lines[i] = prefix + "__SYSTEM_PROMPT__;"
 	}
 	return strings.Join(lines, "\n")
 }

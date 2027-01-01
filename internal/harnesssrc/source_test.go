@@ -5,13 +5,15 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/spinloop-ai/spinloop/internal/scaffoldcontract"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -52,7 +54,7 @@ func requiredHarnessFiles() map[string]string {
 	for _, name := range ProductionFiles() {
 		files["spinloop-main/harness/"+name] = "production asset"
 	}
-	files["spinloop-main/harness/package.json"] = `{"name":"spinloop-runtime","scaffoldContractVersion":1}`
+	files["spinloop-main/harness/package.json"] = fmt.Sprintf(`{"name":"spinloop-runtime","scaffoldContractVersion":%d}`, scaffoldcontract.Version)
 	return files
 }
 
@@ -170,7 +172,7 @@ func TestValidateSourceRejectsInvalidCachedManifest(t *testing.T) {
 		}
 		body := "production asset"
 		if name == "package.json" {
-			body = `{"name":"spinloop-runtime","scaffoldContractVersion":1}`
+			body = fmt.Sprintf(`{"name":"spinloop-runtime","scaffoldContractVersion":%d}`, scaffoldcontract.Version)
 		}
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -184,7 +186,48 @@ func TestValidateSourceRejectsInvalidCachedManifest(t *testing.T) {
 	}
 }
 
-func TestSourceDirUsesSeparateEscapedCacheKeys(t *testing.T) {
+func TestDownloadRejectsIncompatibleManifest(t *testing.T) {
+	files := requiredHarnessFiles()
+	files["spinloop-main/harness/package.json"] = fmt.Sprintf(`{"name":"spinloop-runtime","scaffoldContractVersion":%d}`, scaffoldcontract.Version+1)
+	archive := harnessArchive(t, files)
+	stubHarnessTransport(t, func(_ *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(archive)), Header: make(http.Header)}, nil
+	})
+	err := Download(context.Background(), "v1.13.0", filepath.Join(t.TempDir(), "cache"))
+	if err == nil || !strings.Contains(err.Error(), "contract") {
+		t.Fatalf("incompatible manifest error = %v", err)
+	}
+}
+
+func TestDownloadRejectsEmptyProductionAsset(t *testing.T) {
+	files := requiredHarnessFiles()
+	files["spinloop-main/harness/src/agent.ts"] = ""
+	archive := harnessArchive(t, files)
+	stubHarnessTransport(t, func(_ *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(archive)), Header: make(http.Header)}, nil
+	})
+	err := Download(context.Background(), "v1.13.0", filepath.Join(t.TempDir(), "cache"))
+	if err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Fatalf("empty asset error = %v", err)
+	}
+}
+
+func TestDownloadEscapesRefSegments(t *testing.T) {
+	archive := harnessArchive(t, requiredHarnessFiles())
+	var gotURL string
+	stubHarnessTransport(t, func(req *http.Request) (*http.Response, error) {
+		gotURL = req.URL.String()
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(archive)), Header: make(http.Header)}, nil
+	})
+	if err := Download(context.Background(), "feature/%2Fharness", filepath.Join(t.TempDir(), "cache")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(gotURL, "/tar.gz/feature/%252Fharness") {
+		t.Fatalf("download URL = %q", gotURL)
+	}
+}
+
+func TestSourceDirUsesCaseSafeDistinctCacheKeys(t *testing.T) {
 	t.Setenv("SPINLOOP_CONFIG_DIR", t.TempDir())
 	root, err := SourceRoot()
 	if err != nil {
@@ -197,8 +240,19 @@ func TestSourceDirUsesSeparateEscapedCacheKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(root, url.PathEscape("feature/harness")); dir != want {
+	if want := filepath.Join(root, sourceCacheKey("feature/harness")); dir != want {
 		t.Fatalf("SourceDir = %q, want %q", dir, want)
+	}
+	lower, err := SourceDir("main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upper, err := SourceDir("MAIN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lower == upper {
+		t.Fatal("refs that differ only by case share a cache directory")
 	}
 	if _, err := SourceDir("../escape"); err == nil {
 		t.Fatal("expected an escaping ref to be refused")

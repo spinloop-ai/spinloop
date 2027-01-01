@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 )
@@ -13,6 +14,7 @@ func TestRenderPackageManifestRejectsInvalidRequiredFields(t *testing.T) {
 		`{"name":"","scaffoldContractVersion":1}`,
 		`{"name":"spinloop-runtime","scaffoldContractVersion":0}`,
 		`{"name":123,"scaffoldContractVersion":1}`,
+		fmt.Sprintf(`{"name":"spinloop-runtime","scaffoldContractVersion":%d}`, ScaffoldContractVersion+1),
 	} {
 		if _, err := renderPackageManifest([]byte(body), "strands"); err == nil {
 			t.Errorf("invalid manifest %s was accepted", body)

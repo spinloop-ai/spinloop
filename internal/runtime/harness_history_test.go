@@ -70,6 +70,45 @@ func TestWriteScaffoldRefusesModifiedHistoricalModelLoad(t *testing.T) {
 	}
 }
 
+func TestWriteScaffoldNormalizesOnlyHistoricalPromptAssignment(t *testing.T) {
+	legacy := harnessTestAsset(t, "src/__test__/support/legacy-agent.ts")
+	for _, tc := range []struct {
+		name        string
+		replacement string
+		wantRefusal bool
+	}{
+		{name: "pristine prompt change", replacement: `"Updated prompt"`},
+		{name: "trailing code is a local edit", replacement: `"prompt"; malicious();`, wantRefusal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := t.TempDir()
+			opts := testRuntimeOptions(project)
+			if err := WriteScaffold(project, opts); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(project, "app", "strands", "src", "agent.ts")
+			body := strings.Replace(legacy, "__SYSTEM_PROMPT__", tc.replacement, 1)
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := WriteScaffold(project, opts)
+			if tc.wantRefusal {
+				if err == nil {
+					t.Fatal("trailing code on the prompt assignment was overwritten")
+				}
+				after, readErr := os.ReadFile(path)
+				if readErr != nil || string(after) != body {
+					t.Fatalf("modified prompt assignment was changed: %q, %v", after, readErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("pristine historical prompt was refused: %v", err)
+			}
+		})
+	}
+}
+
 func TestWriteScaffoldAcceptsHistoricalPackageManifest(t *testing.T) {
 	project := t.TempDir()
 	opts := testRuntimeOptions(project)

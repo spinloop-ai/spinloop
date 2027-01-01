@@ -7,6 +7,8 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	"github.com/spinloop-ai/spinloop/internal/config"
+	"github.com/spinloop-ai/spinloop/internal/scaffoldcontract"
 )
 
 const repositoryArchive = "https://codeload.github.com/spinloop-ai/spinloop/tar.gz/"
@@ -65,8 +68,8 @@ func SourceRoot() (string, error) {
 	return filepath.Join(dir, "harness"), nil
 }
 
-// SourceDir returns the cache directory for ref. Ref slashes are escaped so a
-// branch name cannot escape the cache root.
+// SourceDir returns the cache directory for ref. The ref is hashed so distinct
+// refs cannot alias on case-insensitive filesystems or escape the cache root.
 func SourceDir(ref string) (string, error) {
 	if err := validateRef(ref); err != nil {
 		return "", err
@@ -75,7 +78,12 @@ func SourceDir(ref string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(root, url.PathEscape(ref)), nil
+	return filepath.Join(root, sourceCacheKey(ref)), nil
+}
+
+func sourceCacheKey(ref string) string {
+	sum := sha256.Sum256([]byte(ref))
+	return hex.EncodeToString(sum[:])
 }
 
 func validateRef(ref string) error {
@@ -88,6 +96,14 @@ func validateRef(ref string) error {
 		}
 	}
 	return nil
+}
+
+func harnessArchiveURL(ref string) string {
+	segments := strings.Split(ref, "/")
+	for i := range segments {
+		segments[i] = url.PathEscape(segments[i])
+	}
+	return repositoryArchive + strings.Join(segments, "/")
 }
 
 // Download fetches the production harness at ref into destDir. A complete
@@ -112,7 +128,7 @@ func Download(ctx context.Context, ref, destDir string) error {
 		return fmt.Errorf("creating temporary harness cache: %w", err)
 	}
 	defer os.RemoveAll(temporary)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, repositoryArchive+ref, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, harnessArchiveURL(ref), nil)
 	if err != nil {
 		return fmt.Errorf("creating harness source request at %s: %w", ref, err)
 	}
@@ -145,12 +161,20 @@ func sourceComplete(dir string) bool {
 
 func validateSource(dir string) error {
 	for _, name := range ProductionFiles() {
-		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(name)))
+		filePath := filepath.Join(dir, filepath.FromSlash(name))
+		info, err := os.Lstat(filePath)
 		if err != nil {
 			return fmt.Errorf("required file %s is missing: %w", name, err)
 		}
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("required file %s is not a regular file", name)
+		}
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			return fmt.Errorf("reading required file %s: %w", name, err)
+		}
+		if strings.TrimSpace(string(data)) == "" {
+			return fmt.Errorf("required file %s is empty", name)
 		}
 	}
 	return validatePackageManifest(dir)
@@ -175,6 +199,9 @@ func validatePackageManifest(dir string) error {
 	var contract int
 	if err := json.Unmarshal(manifest["scaffoldContractVersion"], &contract); err != nil || contract <= 0 {
 		return fmt.Errorf("package manifest has no valid scaffoldContractVersion")
+	}
+	if contract != scaffoldcontract.Version {
+		return fmt.Errorf("package manifest scaffold contract %d does not match required contract %d", contract, scaffoldcontract.Version)
 	}
 	return nil
 }
