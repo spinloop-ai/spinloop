@@ -24,6 +24,7 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/harness"
 	"github.com/spinloop-ai/spinloop/internal/runtime"
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 	"github.com/spinloop-ai/spinloop/internal/workspace"
 	"gopkg.in/yaml.v3"
 )
@@ -172,9 +173,13 @@ type factoryHostingInput struct {
 	WorkflowsPath   string
 	Workflows       map[string][]factory.WorkflowStep
 	WorkflowsExists bool
-	ContextPath     string
-	ContextExists   bool
-	ContextRegistry factorycontext.Registry
+	// ResolvedWorkflows contains only qualified repository definitions captured
+	// during deploy. It is staged separately from the authored local YAML.
+	ResolvedWorkflows       map[string][]factory.WorkflowStep
+	ResolvedWorkflowsExists bool
+	ContextPath             string
+	ContextExists           bool
+	ContextRegistry         factorycontext.Registry
 	// RuntimeDeployment is nil during bootstrap and for Fargate. AgentCore deploy
 	// fills it only after the existing runtime flow records its metadata.
 	RuntimeDeployment *runtime.Deployment
@@ -257,6 +262,7 @@ var (
 	factoryVerifyLogBucketFn      = factory.VerifyHostedLogBucket
 	factoryCheckDockerFn          = factory.CheckDockerReachable
 	factoryStageContextAssetsFn   = factory.StageContextAssets
+	factoryResolveWorkflowsFn     = factory.ResolveWorkflowReferencesWithDefault
 	factoryEnsureSecretsFn        = cloud.EnsureFactorySecrets
 	factoryDeleteSecretsFn        = cloud.DeleteFactorySecrets
 	factoryDeleteSecretsCreatedFn = cloud.DeleteFactorySecretsCreated
@@ -736,6 +742,25 @@ func runFactoryHosting(opts factoryDeployOptions, mode factoryHostingMode) (retE
 		return nil
 	}
 
+	stageOpts := factoryStageOptions{
+		Input:               in,
+		Version:             version,
+		GatewayURL:          gatewayURL,
+		GatewayTokenEnv:     gatewayTokenEnv,
+		APIToken:            apiToken,
+		GatewayToken:        gatewayToken,
+		RuntimeMetadataPath: runtimeMetadataPath,
+	}
+	prepared, err := prepareFactoryAsset(stageOpts)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if prepared != nil {
+			_ = os.RemoveAll(prepared.stagingDir)
+		}
+	}()
+
 	if agentcore && mode == factoryHostingDeploy {
 		deployment, metadataPath, err := runFactoryAgentcoreRuntimePhase(agentcoreRuntimeFlags)
 		if err != nil {
@@ -764,18 +789,13 @@ func runFactoryHosting(opts factoryDeployOptions, mode factoryHostingMode) (retE
 		}
 	}
 
-	stagingDir, err := stageFactoryAsset(ctx, factoryStageOptions{
-		Input:               in,
-		Version:             version,
-		GatewayURL:          gatewayURL,
-		GatewayTokenEnv:     gatewayTokenEnv,
-		APIToken:            apiToken,
-		GatewayToken:        gatewayToken,
-		RuntimeMetadataPath: runtimeMetadataPath,
-	}, factoryDownloadBinaryFn, factoryBuildBinaryFn)
+	stageOpts.Input = in
+	stageOpts.RuntimeMetadataPath = runtimeMetadataPath
+	stagingDir, err := finishFactoryAsset(ctx, prepared, stageOpts, factoryDownloadBinaryFn, factoryBuildBinaryFn)
 	if err != nil {
 		return err
 	}
+	prepared = nil
 	defer os.RemoveAll(stagingDir)
 	zipPath := filepath.Join(stagingDir, factoryStagedZipName)
 
@@ -1467,7 +1487,7 @@ func loadFactoryDeployInput(opts factoryDeployOptions) (factoryHostingInput, err
 	// Resolve repository and default workflows for deploy preflight as well as
 	// for the hosted supervisor. Their context IDs must be checked before any
 	// resource or secret is changed.
-	workflows, _, err = factory.ResolveWorkflowReferencesWithDefault(items, workflows, hc.DefaultWorkflow())
+	workflows, _, err = factoryResolveWorkflowsFn(items, workflows, hc.DefaultWorkflow())
 	if err != nil {
 		return factoryHostingInput{}, fmt.Errorf("resolving hosted factory workflows: %w", err)
 	}
@@ -1480,19 +1500,27 @@ func loadFactoryDeployInput(opts factoryDeployOptions) (factoryHostingInput, err
 	if err := factory.ValidateWorkflowContexts(workflows, contextRegistry); err != nil {
 		return factoryHostingInput{}, err
 	}
+	resolvedWorkflows := make(map[string][]factory.WorkflowStep)
+	for name, steps := range workflows {
+		if workflowrepo.IsQualified(name) {
+			resolvedWorkflows[name] = steps
+		}
+	}
 	return factoryHostingInput{
-		Config:            hc,
-		RuntimeDeployment: recordedDeployment,
-		ConfigPath:        configPath,
-		ItemsPath:         itemsPath,
-		Items:             items,
-		ItemsExists:       itemsExists,
-		WorkflowsPath:     workflowsPath,
-		Workflows:         workflows,
-		WorkflowsExists:   workflowsExists,
-		ContextPath:       contextPath,
-		ContextExists:     contextExists,
-		ContextRegistry:   contextRegistry,
+		Config:                  hc,
+		RuntimeDeployment:       recordedDeployment,
+		ConfigPath:              configPath,
+		ItemsPath:               itemsPath,
+		Items:                   items,
+		ItemsExists:             itemsExists,
+		WorkflowsPath:           workflowsPath,
+		Workflows:               workflows,
+		WorkflowsExists:         workflowsExists,
+		ResolvedWorkflows:       resolvedWorkflows,
+		ResolvedWorkflowsExists: len(resolvedWorkflows) > 0,
+		ContextPath:             contextPath,
+		ContextExists:           contextExists,
+		ContextRegistry:         contextRegistry,
 	}, nil
 }
 
@@ -1940,34 +1968,93 @@ type factoryStageOptions struct {
 	RuntimeMetadataPath string
 }
 
-// stageFactoryAsset builds the custom-runtime ZIP. The asset directory is
-// separate from the ZIP itself, so the existing writeZip helper cannot include
-// a recursive copy of factory.zip. Only named configuration files, sanitized
-// metadata and explicitly staged immutable context assets are copied; .env,
-// credential files and token files are never walked into the asset.
-func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBinaryFn func(context.Context, string, string) error, buildBinaryFn func(context.Context, string, string) error) (string, error) {
+// preparedFactoryAsset owns the source-preparation directory. Context and
+// resolved workflow assets are fetched before any hosted side effect; the
+// finalizer reuses this tree instead of fetching them a second time.
+type preparedFactoryAsset struct {
+	stagingDir string
+	assetDir   string
+	configDir  string
+}
+
+func prepareFactoryAsset(opts factoryStageOptions) (*preparedFactoryAsset, error) {
 	stagingDir, err := os.MkdirTemp("", "spinloop-factory-")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	fail := func(err error) (string, error) {
+	fail := func(err error) (*preparedFactoryAsset, error) {
 		os.RemoveAll(stagingDir)
-		return "", err
+		return nil, err
 	}
 	assetDir := filepath.Join(stagingDir, "asset")
 	configDir := filepath.Join(assetDir, factoryStagedConfigDir)
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		return fail(err)
 	}
-	// Resolve and stage context before downloading or building the binary.
-	// A missing or invalid source is a preflight refusal, not a late launch
-	// failure after hosted resources or access probes have been touched.
 	if opts.Input.ContextExists {
 		if _, err := factoryStageContextAssetsFn(opts.Input.ContextRegistry, configDir); err != nil {
 			return fail(fmt.Errorf("staging hosted context assets: %w", err))
 		}
 	}
+	if err := writeFactoryResolvedWorkflowSidecar(opts, configDir, factoryStageSecretsForInput(opts)); err != nil {
+		return fail(err)
+	}
+	return &preparedFactoryAsset{stagingDir: stagingDir, assetDir: assetDir, configDir: configDir}, nil
+}
 
+func factoryStageSecretsForInput(opts factoryStageOptions) []string {
+	secrets := factorySecretValues(opts.Input.Config, opts.APIToken, opts.GatewayToken)
+	sourcePaths := []string{opts.Input.ConfigPath}
+	if opts.Input.ItemsExists {
+		sourcePaths = append(sourcePaths, opts.Input.ItemsPath)
+	}
+	if opts.Input.WorkflowsExists {
+		sourcePaths = append(sourcePaths, opts.Input.WorkflowsPath)
+	}
+	if opts.Input.ContextExists {
+		sourcePaths = append(sourcePaths, opts.Input.ContextPath)
+	}
+	return append(secrets, factoryYAMLSecretValues(sourcePaths...)...)
+}
+
+func writeFactoryResolvedWorkflowSidecar(opts factoryStageOptions, configDir string, secrets []string) error {
+	if !opts.Input.ResolvedWorkflowsExists {
+		return nil
+	}
+	data, err := json.MarshalIndent(opts.Input.ResolvedWorkflows, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encoding resolved workflows: %w", err)
+	}
+	data = append(data, '\n')
+	data = redactFactorySecrets(data, secrets)
+	path := filepath.Join(configDir, factory.ResolvedWorkflowsFile)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return fmt.Errorf("writing resolved workflows: %w", err)
+	}
+	return factoryAssertNoSecrets(path, secrets)
+}
+
+// stageFactoryAsset builds the custom-runtime ZIP. The asset directory is
+// separate from the ZIP itself, so the existing writeZip helper cannot include
+// a recursive copy of factory.zip. Only named configuration files, sanitized
+// metadata and explicitly staged immutable context assets are copied; .env,
+// credential files and token files are never walked into the asset.
+func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBinaryFn func(context.Context, string, string) error, buildBinaryFn func(context.Context, string, string) error) (string, error) {
+	prepared, err := prepareFactoryAsset(opts)
+	if err != nil {
+		return "", err
+	}
+	return finishFactoryAsset(ctx, prepared, opts, downloadBinaryFn, buildBinaryFn)
+}
+
+func finishFactoryAsset(ctx context.Context, prepared *preparedFactoryAsset, opts factoryStageOptions, downloadBinaryFn func(context.Context, string, string) error, buildBinaryFn func(context.Context, string, string) error) (string, error) {
+	stagingDir := prepared.stagingDir
+	assetDir := prepared.assetDir
+	configDir := prepared.configDir
+	fail := func(err error) (string, error) {
+		os.RemoveAll(stagingDir)
+		return "", err
+	}
 	binaryPath := filepath.Join(assetDir, factoryStagedBinaryName)
 	if cloud.IsCleanReleaseVersion(opts.Version) {
 		ref := cloud.ResolveRef(opts.Version, "")
@@ -1987,7 +2074,7 @@ func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBi
 		return fail(err)
 	}
 
-	secrets := factorySecretValues(opts.Input.Config, opts.APIToken, opts.GatewayToken)
+	secrets := factoryStageSecretsForInput(opts)
 	textFiles := []struct{ src, dst string }{
 		{opts.Input.ConfigPath, filepath.Join(configDir, factoryStagedConfigName)},
 	}
@@ -2000,11 +2087,6 @@ func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBi
 	if opts.Input.ContextExists {
 		textFiles = append(textFiles, struct{ src, dst string }{opts.Input.ContextPath, filepath.Join(configDir, factoryStagedContextName)})
 	}
-	sourcePaths := make([]string, 0, len(textFiles))
-	for _, file := range textFiles {
-		sourcePaths = append(sourcePaths, file.src)
-	}
-	secrets = append(secrets, factoryYAMLSecretValues(sourcePaths...)...)
 	for _, file := range textFiles {
 		if file.dst == filepath.Join(configDir, factoryStagedConfigName) {
 			if err := writeFactorySanitizedYAMLWithConfig(file.src, file.dst, secrets, &opts.Input.Config); err != nil {
@@ -2015,6 +2097,9 @@ func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBi
 		if err := writeFactorySanitizedYAML(file.src, file.dst, secrets); err != nil {
 			return fail(err)
 		}
+	}
+	if err := writeFactoryResolvedWorkflowSidecar(opts, configDir, secrets); err != nil {
+		return fail(err)
 	}
 	if !opts.Input.ItemsExists {
 		// Bootstrap can provision an empty hosted backlog without requiring a
@@ -2041,6 +2126,9 @@ func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBi
 	}
 	pathsToCheck := textFilesToPaths(textFiles)
 	pathsToCheck = append(pathsToCheck, metadataPath)
+	if opts.Input.ResolvedWorkflowsExists {
+		pathsToCheck = append(pathsToCheck, filepath.Join(configDir, factory.ResolvedWorkflowsFile))
+	}
 	if runtimeMetadataPath != "" {
 		pathsToCheck = append(pathsToCheck, runtimeMetadataPath)
 	} else if !opts.Input.ItemsExists {
@@ -2555,6 +2643,9 @@ func writeFactoryMetadata(path string, opts factoryStageOptions) error {
 	}
 	if opts.Input.WorkflowsExists {
 		metadata["workflows"] = factoryStagedWorkflowsName
+	}
+	if opts.Input.ResolvedWorkflowsExists {
+		metadata["workflowsResolved"] = factory.ResolvedWorkflowsFile
 	}
 	if opts.Input.ContextExists {
 		metadata["context"] = factoryStagedContextName

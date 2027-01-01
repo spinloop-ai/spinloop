@@ -79,11 +79,11 @@ func NewHostedHandlerFromEnvironment() (http.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading staged factory items %s: %v", itemsPath, err)
 	}
-	workflows, err := LoadWorkflows(workflowsPath, filepath.Dir(configPath))
+	workflows, workflowResolver, err := LoadHostedWorkflows(workflowsPath, filepath.Dir(configPath))
 	if err != nil {
 		return nil, fmt.Errorf("reading staged factory workflows: %v", err)
 	}
-	workflows, workflowResolver, err := ResolveWorkflowReferencesWithDefault(items, workflows, hc.DefaultWorkflow())
+	workflows, workflowResolver, err = ResolveWorkflowReferencesWithDefault(items, workflows, hc.DefaultWorkflow(), workflowResolver)
 	if err != nil {
 		return nil, fmt.Errorf("resolving staged factory workflows: %v", err)
 	}

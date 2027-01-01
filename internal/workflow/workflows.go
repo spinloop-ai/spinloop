@@ -16,10 +16,12 @@ import (
 // step on named limits. Context carries workflow-level context-item IDs on the
 // effective step; authored YAML declares it on the workflow, not per step.
 type Step struct {
-	Name    string   `yaml:"name" json:"name"`
-	Prompt  string   `yaml:"prompt" json:"prompt,omitempty"`
-	Run     string   `yaml:"run" json:"run,omitempty"`
-	Tags    []string `yaml:"tags" json:"tags,omitempty"`
+	Name   string   `yaml:"name" json:"name"`
+	Prompt string   `yaml:"prompt" json:"prompt,omitempty"`
+	Run    string   `yaml:"run" json:"run,omitempty"`
+	Tags   []string `yaml:"tags" json:"tags,omitempty"`
+	// Context carries the workflow-level context-item IDs on the effective
+	// step. JSON is used for the deploy-time resolved-workflow sidecar.
 	Context []string `yaml:"context" json:"context,omitempty"`
 
 	promptSet bool

@@ -22,6 +22,7 @@
 - [x] 3.3 Wire the same materialisation and sync exclusions into Fargate and hosted supervisor launch paths; verify Fargate specification and hosted supervisor tests.
 - [x] 3.4 Implement opencode and Pi skill discovery or launch-scoped adapters; verify tests prove each harness receives the selected skill rather than only a prompt reference.
 - [x] 3.5 Implement the Strands skill adapter; verify tests prove the generated agent receives the selected skill and no-context launches remain unchanged.
+- [x] 3.6 Wire Strands skill discovery through foreground and hosted Fargate launch environments; verify real builder tests for both paths.
 
 ## 4. Custom AgentCore context bundle
 
@@ -36,6 +37,7 @@
 - [x] 5.1 Extend hosted configuration loading and `factory deploy` staging for `context.yaml` and immutable context assets, with secret scanning and preflight failure; verify hosting tests inspect the ZIP and missing-source refusal.
 - [x] 5.2 Update Lambda/Fargate supervisor configuration and CDK assets/IAM for context access and materialisation; verify hosted supervisor tests and the `remote` TypeScript/CDK test suite.
 - [x] 5.3 Document hosted context staging and runtime redeployment requirements; verify the documentation builds with `mkdocs build --strict`.
+- [x] 5.4 Prepare context and resolved qualified workflows before hosted side effects; verify command ordering, sidecar staging and cold no-Git loading.
 
 ## 6. Integration and verification
 

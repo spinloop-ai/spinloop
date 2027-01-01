@@ -32,6 +32,10 @@ Each supported one-shot harness SHALL load the selected agentskills.io skills fr
 - **WHEN** a Strands launch selects a skill context item
 - **THEN** the launch makes that skill available to the generated Strands agent
 
+#### Scenario: Strands on Fargate receives skills
+- **WHEN** a foreground or hosted Fargate Strands launch selects a skill context item
+- **THEN** the launch supplies the workspace skill-discovery directory so the generated agent loads the selected skill
+
 ### Requirement: AgentCore receives context through its attempt workspace
 AgentCore dispatch SHALL provide selected context as an attempt-scoped workspace bundle that the runtime extracts into its attempt workspace and SHALL NOT depend on the factory host's local Git cache. Hosted dispatch SHALL reattach staged assets during replay and invocation, and SHALL preserve that context through workflow recovery. The runtime SHALL load selected skills before invoking the agent.
 

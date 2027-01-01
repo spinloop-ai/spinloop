@@ -802,25 +802,32 @@ func hostedWorkflowLaunch(ds *DynamoDurableState, intent DispatchIntent, state *
 // fargateOptionalDependencies accepts both the mainline table dependency and
 // the context resolver used by context-enabled launches. Callers may supply
 // either, both, or neither; invalid dependency types fail before launch.
-func fargateOptionalDependencies(args ...any) (dynamoTable, ContextResolver, error) {
+func fargateOptionalDependencies(args ...any) (dynamoTable, ContextResolver, WorkflowResolver, error) {
 	var tbl dynamoTable
-	var resolver ContextResolver
+	var contextResolver ContextResolver
+	var workflowResolver WorkflowResolver
 	for _, arg := range args {
 		switch value := arg.(type) {
 		case nil:
 		case dynamoTable:
 			tbl = value
 		case ContextResolver:
-			resolver = value
+			contextResolver = value
+		case WorkflowResolver:
+			workflowResolver = value
 		default:
-			return nil, nil, fmt.Errorf("unsupported fargate dependency %T", arg)
+			return nil, nil, nil, fmt.Errorf("unsupported fargate dependency %T", arg)
 		}
 	}
-	return tbl, resolver, nil
+	return tbl, contextResolver, workflowResolver, nil
+}
+
+func fargateSpecForIntentWithWorkflowResolver(hc FactoryConfig, workflows map[string][]WorkflowStep, intent DispatchIntent, contextResolver ContextResolver, workflowResolver WorkflowResolver) (fargateLaunchSpec, error) {
+	return fargateSpecForIntent(hc, workflows, intent, contextResolver, workflowResolver)
 }
 
 func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep, intent DispatchIntent, args ...any) (fargateLaunchSpec, error) {
-	tbl, contextResolver, err := fargateOptionalDependencies(args...)
+	tbl, contextResolver, workflowResolver, err := fargateOptionalDependencies(args...)
 	if err != nil {
 		return fargateLaunchSpec{}, err
 	}
@@ -844,7 +851,7 @@ func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep,
 		// not bypass the next-step and step-input checks. Fresh hosted intents
 		// retain their durable resolved launch; recorded progress is fenced
 		// against the staged definition and snapshot.
-		ds := NewDynamoDurableState(tbl, intent.Namespace, nil, DurableStateOptions{Workflows: workflows, ContextResolver: contextResolver, DefaultWorkflow: hc.DefaultWorkflow()})
+		ds := NewDynamoDurableState(tbl, intent.Namespace, nil, DurableStateOptions{Workflows: workflows, WorkflowResolver: workflowResolver, ContextResolver: contextResolver, DefaultWorkflow: hc.DefaultWorkflow()})
 		recorded := hasRecordedWorkflowProgress(intent.State)
 		launchItem, stepName, index, _, err := hostedWorkflowLaunch(ds, intent, intent.State, intent.State != nil)
 		if err != nil {
@@ -965,6 +972,9 @@ func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep,
 		logKey = hostedFargateStepLogKey(item.ID, workflowStep, intent.AttemptID)
 		latestLogKey = item.ID + "/" + workflowStep + ".log"
 	}
+	environment := append(cfg.providerEnv(plan), wrapEnv...)
+	environment = append(environment, fargateRedirectEnv(h.Name(), configRoot)...)
+	environment = append(environment, contextSkillEnvironment(h.Name(), item.Context)...)
 	spec := fargateLaunchSpec{
 		Version: 1, Kind: fargateLaunchKindAgent, ItemID: item.ID, AttemptID: intent.AttemptID,
 		SessionID: plan.sessionID, Harness: h.Name(), Model: item.Model,
@@ -974,7 +984,7 @@ func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep,
 		Config: string(rendered), LogKey: logKey, LatestLogKey: latestLogKey, LogBucket: logBucket, LogPrefix: logPrefix,
 		LogGroup:    os.Getenv("SPINLOOP_FACTORY_LOG_GROUP"),
 		Command:     append([]string{bin}, runArgs...),
-		Environment: append(append(cfg.providerEnv(plan), wrapEnv...), fargateRedirectEnv(h.Name(), configRoot)...),
+		Environment: environment,
 	}
 	if hc.Workspace != nil {
 		spec.WorkspaceStore = hc.Workspace.StoreName()
@@ -1018,7 +1028,7 @@ func runHostedFargateAttemptFromEnvironment(attemptID string) error {
 }
 
 func runHostedFargateAttemptFromEnvironmentContext(ctx context.Context, attemptID string) error {
-	hc, _, _, err := loadHostedSupervisorConfig()
+	hc, _, _, _, err := loadHostedSupervisorConfig()
 	if err != nil {
 		return err
 	}
@@ -1047,7 +1057,7 @@ func runHostedFargateIntent(ctx context.Context, intent DispatchIntent) error {
 		// semantics and needs no AWS client.
 		return nil
 	}
-	hc, workflows, contextResolver, err := loadHostedSupervisorConfig()
+	hc, workflows, workflowResolver, contextResolver, err := loadHostedSupervisorConfig()
 	if err != nil {
 		return err
 	}
@@ -1106,7 +1116,7 @@ func runHostedFargateIntent(ctx context.Context, intent DispatchIntent) error {
 		// Priority is durable audit intent, not work for a supervisor.
 		return nil
 	case OutboxOperationAbort:
-		return runHostedFargateAbort(ctx, hc, workflows, intent, contextResolver)
+		return runHostedFargateAbortWithWorkflowResolver(ctx, hc, workflows, intent, contextResolver, workflowResolver)
 	case OutboxOperationDispatch:
 		if !intent.Dispatch {
 			return &errInvalid{msg: fmt.Sprintf("dispatch attempt %s is not marked dispatch", intent.AttemptID)}
@@ -1125,7 +1135,7 @@ func runHostedFargateIntent(ctx context.Context, intent DispatchIntent) error {
 	if err := validateFargateIntentIdentity(hc, intent); err != nil {
 		return err
 	}
-	spec, err := fargateSpecForIntent(hc, workflows, intent, tbl, contextResolver)
+	spec, err := fargateSpecForIntent(hc, workflows, intent, tbl, contextResolver, workflowResolver)
 	if err != nil {
 		if hostedFargateStaleError(err) {
 			if failErr := failHostedFargateIntent(ctx, tx, tbl, hc.State.Namespace, intent, err); failErr != nil {
@@ -1148,7 +1158,7 @@ func runHostedFargateIntent(ctx context.Context, intent DispatchIntent) error {
 		return fmt.Errorf("registering the fargate task for item %q: invalid ECS task ARN %q", intent.ItemID, taskARN)
 	}
 	intent.TaskARN = taskARN
-	run, err := beginHostedFargateRunWithDefault(ctx, tx, tbl, hc.State.Namespace, intent, spec, workflows, hc.DefaultWorkflow(), contextResolver)
+	run, err := beginHostedFargateRunWithDefaultAndWorkflowResolver(ctx, tx, tbl, hc.State.Namespace, intent, spec, workflows, hc.DefaultWorkflow(), contextResolver, workflowResolver)
 	if err != nil {
 		if fenced, fenceErr := hostedRemovalFenceExists(ctx, tbl, hc.State.Namespace, intent.ItemID); fenceErr != nil {
 			return errors.Join(err, fenceErr)
@@ -1353,17 +1363,18 @@ func markHostedFargateIntentRunning(ctx context.Context, tx dynamoTransactor, tb
 }
 
 type hostedFargateRun struct {
-	intent          DispatchIntent
-	spec            fargateLaunchSpec
-	claimID         string
-	state           ItemState
-	stateRow        map[string]types.AttributeValue
-	hasState        bool
-	stepIndex       int
-	startedAt       string
-	workflows       map[string][]WorkflowStep
-	workflow        string
-	contextResolver ContextResolver
+	intent           DispatchIntent
+	spec             fargateLaunchSpec
+	claimID          string
+	state            ItemState
+	stateRow         map[string]types.AttributeValue
+	hasState         bool
+	stepIndex        int
+	startedAt        string
+	workflows        map[string][]WorkflowStep
+	workflow         string
+	workflowResolver WorkflowResolver
+	contextResolver  ContextResolver
 
 	// attemptRecord is non-nil only for a custom asynchronous runtime attempt.
 	// Hosted Fargate runs leave it nil and retain their original transaction.
@@ -1391,12 +1402,16 @@ func hostedNextDispatch(ns string, item Item, state *ItemState, workflows map[st
 // hostedNextDispatchForWorkflow builds the next intent from an authored item
 // and its effective workflow. The authored workflow remains in Item; the
 // effective one is carried by the step Launch.
+func hostedNextDispatchForWorkflowWithResolver(ns string, item Item, state *ItemState, workflows map[string][]WorkflowStep, defaultWorkflow string, contextResolver ContextResolver, workflowResolver WorkflowResolver) (*DispatchIntent, error) {
+	return hostedNextDispatchForWorkflow(ns, item, state, workflows, defaultWorkflow, contextResolver, workflowResolver)
+}
+
 func hostedNextDispatchForWorkflow(ns string, item Item, state *ItemState, workflows map[string][]WorkflowStep, defaultWorkflow string, args ...any) (*DispatchIntent, error) {
-	tbl, contextResolver, err := fargateOptionalDependencies(args...)
+	tbl, contextResolver, workflowResolver, err := fargateOptionalDependencies(args...)
 	if err != nil {
 		return nil, err
 	}
-	ds := NewDynamoDurableState(tbl, ns, nil, DurableStateOptions{Workflows: workflows, ContextResolver: contextResolver, DefaultWorkflow: defaultWorkflow})
+	ds := NewDynamoDurableState(tbl, ns, nil, DurableStateOptions{Workflows: workflows, WorkflowResolver: workflowResolver, ContextResolver: contextResolver, DefaultWorkflow: defaultWorkflow})
 	ds.now = hostedFargateClock
 	ds.attemptID = hostedFargateAttemptID
 	effective := withWorkflowDefault(item, defaultWorkflow)
@@ -1480,6 +1495,10 @@ func beginHostedFargateRunWithDefault(ctx context.Context, tx dynamoTransactor, 
 	if len(resolvers) > 0 {
 		contextResolver = resolvers[0]
 	}
+	return beginHostedFargateRunWithDefaultAndWorkflowResolver(ctx, tx, tbl, ns, intent, spec, workflows, defaultWorkflow, contextResolver, nil)
+}
+
+func beginHostedFargateRunWithDefaultAndWorkflowResolver(ctx context.Context, tx dynamoTransactor, tbl dynamoTable, ns string, intent DispatchIntent, spec fargateLaunchSpec, workflows map[string][]WorkflowStep, defaultWorkflow string, contextResolver ContextResolver, workflowResolver WorkflowResolver) (*hostedFargateRun, error) {
 	hc := FactoryConfig{State: &StateConfig{Namespace: ns}}
 	if err := validateFargateIntentIdentity(hc, intent); err != nil {
 		return nil, err
@@ -1532,7 +1551,7 @@ func beginHostedFargateRunWithDefault(ctx context.Context, tx dynamoTransactor, 
 		}
 		st = cloneItemState(*spec.retryState)
 	}
-	run := &hostedFargateRun{intent: intent, spec: spec, state: st, stateRow: stateRow, hasState: hasState, stepIndex: -1, startedAt: now, workflows: workflows, workflow: workflowItem.Workflow, contextResolver: contextResolver}
+	run := &hostedFargateRun{intent: intent, spec: spec, state: st, stateRow: stateRow, hasState: hasState, stepIndex: -1, startedAt: now, workflows: workflows, workflow: workflowItem.Workflow, workflowResolver: workflowResolver, contextResolver: contextResolver}
 	currentAttempt := attrStr(stateRow, "attemptId")
 	if hasState {
 		switch {
@@ -1571,7 +1590,7 @@ func beginHostedFargateRunWithDefault(ctx context.Context, tx dynamoTransactor, 
 		if _, ok := workflows[workflowItem.Workflow]; !ok && !isQualifiedWorkflow(workflowItem.Workflow) {
 			return nil, &errInvalid{msg: fmt.Sprintf("item %q names the workflow %q, which is not staged", intent.ItemID, workflowItem.Workflow)}
 		}
-		ds := NewDynamoDurableState(tbl, ns, nil, DurableStateOptions{Workflows: workflows, ContextResolver: contextResolver, DefaultWorkflow: defaultWorkflow})
+		ds := NewDynamoDurableState(tbl, ns, nil, DurableStateOptions{Workflows: workflows, WorkflowResolver: workflowResolver, ContextResolver: contextResolver, DefaultWorkflow: defaultWorkflow})
 		recorded := hasRecordedWorkflowProgress(&st)
 		launchItem, stepName, index, steps, err := hostedWorkflowLaunch(ds, intent, &st, hasState)
 		if err != nil {
@@ -1819,10 +1838,10 @@ func finishHostedFargateRun(ctx context.Context, tx dynamoTransactor, run *hoste
 		if table, ok := tx.(dynamoTable); ok {
 			tbl = table
 		}
-		next, nextErr = hostedNextDispatchForWorkflow(run.intent.Namespace, nextItem, statePointer(st, true), run.workflows, run.workflow, tbl, run.contextResolver)
+		next, nextErr = hostedNextDispatchForWorkflow(run.intent.Namespace, nextItem, statePointer(st, true), run.workflows, run.workflow, tbl, run.contextResolver, run.workflowResolver)
 		if nextErr != nil && isTransientContextResolutionError(nextErr) && run.intent.Launch != nil && run.intent.Launch.Context != nil {
 			var fallback *DispatchIntent
-			fallback, nextErr = hostedNextDispatchForWorkflow(run.intent.Namespace, nextItem, statePointer(st, true), run.workflows, run.workflow, tbl, nil)
+			fallback, nextErr = hostedNextDispatchForWorkflow(run.intent.Namespace, nextItem, statePointer(st, true), run.workflows, run.workflow, tbl, nil, run.workflowResolver)
 			if nextErr == nil {
 				next = fallback
 			}
@@ -1975,6 +1994,10 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 	if len(resolvers) > 0 {
 		contextResolver = resolvers[0]
 	}
+	return runHostedFargateAbortWithWorkflowResolver(ctx, hc, workflows, intent, contextResolver, nil)
+}
+
+func runHostedFargateAbortWithWorkflowResolver(ctx context.Context, hc FactoryConfig, workflows map[string][]WorkflowStep, intent DispatchIntent, contextResolver ContextResolver, workflowResolver WorkflowResolver) error {
 	if hc.State == nil {
 		return fmt.Errorf("the hosted fargate supervisor needs DynamoDB state")
 	}
@@ -2104,7 +2127,7 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 			workflow = hc.DefaultWorkflow()
 		}
 	}
-	ds := NewDynamoDurableState(tbl, hc.State.Namespace, nil, DurableStateOptions{Workflows: workflows, ContextResolver: contextResolver, DefaultWorkflow: hc.DefaultWorkflow()})
+	ds := NewDynamoDurableState(tbl, hc.State.Namespace, nil, DurableStateOptions{Workflows: workflows, WorkflowResolver: workflowResolver, ContextResolver: contextResolver, DefaultWorkflow: hc.DefaultWorkflow()})
 	live, err := ds.liveDispatchIntents(ctx, intent.ItemID)
 	if err != nil {
 		return err
@@ -2182,7 +2205,7 @@ func runHostedFargateAbort(ctx context.Context, hc FactoryConfig, workflows map[
 		} else if intent.Launch != nil {
 			nextItem.Context = intent.Launch.Context
 		}
-		next, err = hostedNextDispatchForWorkflow(hc.State.Namespace, nextItem, currentState, workflows, workflow, tbl, contextResolver)
+		next, err = hostedNextDispatchForWorkflow(hc.State.Namespace, nextItem, currentState, workflows, workflow, tbl, contextResolver, workflowResolver)
 		if err != nil {
 			if hostedFargateStaleError(err) {
 				return validationError(err)
@@ -2447,54 +2470,54 @@ func durableAbortMarkerGuard(kind string, row map[string]types.AttributeValue, f
 	return write
 }
 
-func loadHostedSupervisorConfig() (FactoryConfig, map[string][]WorkflowStep, ContextResolver, error) {
+func loadHostedSupervisorConfig() (FactoryConfig, map[string][]WorkflowStep, WorkflowResolver, ContextResolver, error) {
 	if err := loadHostedRuntimeEnvironment(); err != nil {
-		return FactoryConfig{}, nil, nil, err
+		return FactoryConfig{}, nil, nil, nil, err
 	}
 	_, configPath, itemsPath, workflowsPath := hostedConfigPaths()
 	hc, err := LoadFactoryConfig(configPath, itemsPath)
 	if err != nil {
-		return FactoryConfig{}, nil, nil, err
+		return FactoryConfig{}, nil, nil, nil, err
 	}
 	if err := ValidateHostedEnvReferences(hc); err != nil {
-		return FactoryConfig{}, nil, nil, err
+		return FactoryConfig{}, nil, nil, nil, err
 	}
 	applyHostedEnvironment(&hc)
 	if err := ValidateHostedConfig(hc); err != nil {
-		return FactoryConfig{}, nil, nil, err
+		return FactoryConfig{}, nil, nil, nil, err
 	}
 	if err := CheckFactoryEnvCollision(hc.Env); err != nil {
-		return FactoryConfig{}, nil, nil, fmt.Errorf("validating staged factory environment: %v", err)
+		return FactoryConfig{}, nil, nil, nil, fmt.Errorf("validating staged factory environment: %v", err)
 	}
 	items, err := LoadItemsWithWorkflowDefault(itemsPath, hc.DefaultWorkflow())
 	if err != nil {
-		return FactoryConfig{}, nil, nil, fmt.Errorf("reading staged factory items: %v", err)
+		return FactoryConfig{}, nil, nil, nil, fmt.Errorf("reading staged factory items: %v", err)
 	}
 	if err := ValidateHostedModelsWithRules(items, ModelRules{Default: hc.Model, IgnoresItemModels: hc.Dispatch == DispatchAgentcore}); err != nil {
-		return FactoryConfig{}, nil, nil, err
+		return FactoryConfig{}, nil, nil, nil, err
 	}
-	workflows, err := LoadWorkflows(workflowsPath, filepath.Dir(configPath))
+	workflows, workflowResolver, err := LoadHostedWorkflows(workflowsPath, filepath.Dir(configPath))
 	if err != nil {
-		return FactoryConfig{}, nil, nil, err
+		return FactoryConfig{}, nil, nil, nil, err
 	}
-	workflows, _, err = ResolveWorkflowReferencesWithDefault(items, workflows, hc.DefaultWorkflow())
+	workflows, workflowResolver, err = ResolveWorkflowReferencesWithDefault(items, workflows, hc.DefaultWorkflow(), workflowResolver)
 	if err != nil {
-		return FactoryConfig{}, nil, nil, fmt.Errorf("resolving staged factory workflows: %v", err)
+		return FactoryConfig{}, nil, nil, nil, fmt.Errorf("resolving staged factory workflows: %v", err)
 	}
 	if err := ValidateWorkflows(workflows); err != nil {
-		return FactoryConfig{}, nil, nil, fmt.Errorf("validating staged factory workflows: %v", err)
+		return FactoryConfig{}, nil, nil, nil, fmt.Errorf("validating staged factory workflows: %v", err)
 	}
 	if err := CheckItemsWorkflows(items, workflows); err != nil {
-		return FactoryConfig{}, nil, nil, fmt.Errorf("validating staged factory items: %v", err)
+		return FactoryConfig{}, nil, nil, nil, fmt.Errorf("validating staged factory items: %v", err)
 	}
 	contextRegistry, contextResolver, err := loadHostedContext(configPath, itemsPath)
 	if err != nil {
-		return FactoryConfig{}, nil, nil, fmt.Errorf("loading staged factory context: %v", err)
+		return FactoryConfig{}, nil, nil, nil, fmt.Errorf("loading staged factory context: %v", err)
 	}
 	if err := ValidateWorkflowContexts(workflows, contextRegistry); err != nil {
-		return FactoryConfig{}, nil, nil, fmt.Errorf("validating staged factory workflow context: %v", err)
+		return FactoryConfig{}, nil, nil, nil, fmt.Errorf("validating staged factory workflow context: %v", err)
 	}
-	return hc, workflows, contextResolver, nil
+	return hc, workflows, workflowResolver, contextResolver, nil
 }
 
 // fargateTaskARNFromMetadata reads the task identity exposed by ECS's container

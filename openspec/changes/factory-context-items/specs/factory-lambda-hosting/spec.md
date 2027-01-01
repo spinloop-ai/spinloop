@@ -11,11 +11,22 @@
 
 #### Scenario: A missing context source stops deployment
 - **WHEN** a required context asset cannot be staged or fetched
-- **THEN** deployment fails before changing hosted resources, naming the context ID and source
+- **THEN** deployment fails before runtime deployment, workspace/log probes, secret creation or CDK changes, naming the context ID and source
 
 #### Scenario: A cold hosted start needs no local Git cache
 - **WHEN** a hosted supervisor starts on a fresh host without the operator's Git cache
 - **THEN** it uses the staged or immutable remote context source
+
+### Requirement: Hosted deployment stages resolved qualified workflows
+`spinloop factory deploy` SHALL stage a sanitized resolved-workflow sidecar for every qualified item or default workflow, including deployments with no authored `workflows.yaml`. Hosted loading SHALL overlay those definitions on the authored local workflows and SHALL use a staged resolver that never falls back to Git. A qualified reference missing from the sidecar SHALL fail closed with redeployment guidance.
+
+#### Scenario: A qualified workflow is staged without authored local YAML
+- **WHEN** a hosted item or default names a qualified repository workflow and no local workflows file exists
+- **THEN** the resolved definition is staged and available to the hosted API, supervisors and dispatcher
+
+#### Scenario: A late qualified reference is absent from the sidecar
+- **WHEN** durable state later encounters a qualified workflow not present in the staged sidecar
+- **THEN** admission fails rather than creating a machine-local Git cache or fetching the repository
 
 ### Requirement: Hosted AgentCore dispatch uses staged context without probing
 

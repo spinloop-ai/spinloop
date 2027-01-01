@@ -460,15 +460,17 @@ workspace:
 
 Deployment validates this shape before changing AWS, prints a plan, and stages
 the API binary, items, workflows and sanitized configuration without secret
-values. When `context.yaml` is present, deploy also stages a resolved
-`context-manifest.json` and immutable per-item working-tree assets beneath
-`config/context-assets/`; hosted API, Fargate supervisors and the AgentCore
-dispatcher use those assets, not the operator's Git cache or ambient repository
-credentials. The supervisor image keeps `/var/task/config` root-owned and
-read-only. Missing sources and
-invalid selected paths fail staging before workspace/log access probes, secret
-creation or CDK changes. `state.logs-bucket` is required so retained logs keep a
-stable name.
+values. Qualified item and default workflows are captured in a sanitized
+`workflows-resolved.json` sidecar; hosted loading uses those definitions without
+fetching Git on a cold start. When `context.yaml` is present, deploy also stages
+a resolved `context-manifest.json` and immutable per-item working-tree assets
+beneath `config/context-assets/`; hosted API, Fargate supervisors and the
+AgentCore dispatcher use those assets, not the operator's Git cache or ambient
+repository credentials. Context and resolved-workflow preparation finishes
+before runtime deployment or workspace/log access probes. The supervisor image
+keeps `/var/task/config` root-owned and read-only. Missing sources and invalid
+selected paths fail before runtime deployment, probes, secret creation or CDK
+changes. `state.logs-bucket` is required so retained logs keep a stable name.
 A real deploy also needs a remotely reachable `--gateway` and its token (through
 `--gateway-token` or `--token-env`); loopback gateways are refused because a
 hosted dispatcher cannot use the factory host's loopback. The CDK account must

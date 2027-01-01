@@ -1,11 +1,20 @@
 package factory
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 
 	"github.com/spinloop-ai/spinloop/internal/workflow"
 	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 )
+
+// ResolvedWorkflowsFile is the deploy-time sidecar containing only qualified
+// repository workflow definitions. The authored workflows.yaml remains beside
+// it and retains its original fields and comments.
+const ResolvedWorkflowsFile = "workflows-resolved.json"
 
 // WorkflowResolver resolves a repository/path workflow reference. The
 // workflowrepo resolver implements it; the interface keeps factory tests
@@ -34,6 +43,116 @@ func factoryWorkflowSteps(def workflow.Definition) ([]WorkflowStep, error) {
 		steps[i].runSet = step.HasRun()
 	}
 	return steps, nil
+}
+
+// LoadHostedWorkflows loads authored local workflows and overlays the optional
+// deploy-time resolved sidecar. A sidecar returns a resolver backed only by
+// those staged definitions; it never constructs the machine-local Git cache.
+func LoadHostedWorkflows(flagPath, defaultDir string) (map[string][]WorkflowStep, WorkflowResolver, error) {
+	workflows, err := LoadWorkflows(flagPath, defaultDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	path := flagPath
+	if path == "" {
+		path = filepath.Join(defaultDir, WorkflowFile)
+	}
+	configDir := defaultDir
+	if configDir == "" {
+		configDir = filepath.Dir(path)
+	}
+	data, err := os.ReadFile(filepath.Join(configDir, ResolvedWorkflowsFile))
+	if os.IsNotExist(err) {
+		return workflows, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading staged resolved workflows: %w", err)
+	}
+	var resolved map[string][]WorkflowStep
+	if err := json.Unmarshal(data, &resolved); err != nil {
+		return nil, nil, fmt.Errorf("parsing staged resolved workflows: %w", err)
+	}
+	if err := ValidateWorkflows(resolved); err != nil {
+		return nil, nil, fmt.Errorf("validating staged resolved workflows: %w", err)
+	}
+	for name, steps := range resolved {
+		if err := validateResolvedWorkflowSteps(name, steps); err != nil {
+			return nil, nil, err
+		}
+	}
+	if workflows == nil {
+		workflows = make(map[string][]WorkflowStep, len(resolved))
+	}
+	for name, steps := range resolved {
+		workflows[name] = steps
+	}
+	return workflows, stagedWorkflowResolver{workflows: resolved}, nil
+}
+
+func validateResolvedWorkflowSteps(name string, steps []WorkflowStep) error {
+	if len(steps) == 0 {
+		return nil
+	}
+	context := steps[0].Context
+	for i := 1; i < len(steps); i++ {
+		if !slices.Equal(context, steps[i].Context) {
+			return fmt.Errorf("staged workflow %q has inconsistent per-step context; redeploy the factory", name)
+		}
+	}
+	return nil
+}
+
+// stagedWorkflowResolver resolves only definitions captured at deploy time.
+// Missing entries are an error, never a reason to fetch from Git.
+type stagedWorkflowResolver struct {
+	workflows map[string][]WorkflowStep
+}
+
+func (r stagedWorkflowResolver) Resolve(ref workflowrepo.Reference) (workflow.Definition, error) {
+	var selected []WorkflowStep
+	matches := 0
+	for name, steps := range r.workflows {
+		matched := name == ref.ID()
+		if !matched {
+			parsed, err := workflowrepo.ParseID(name)
+			matched = err == nil && parsed.ID() == ref.ID()
+		}
+		if matched {
+			matches++
+			selected = steps
+		}
+	}
+	if matches != 1 {
+		return workflow.Definition{}, fmt.Errorf("workflow %q is not present exactly once in the staged resolved workflows; redeploy the factory", ref.ID())
+	}
+	def, err := resolvedWorkflowDefinition(selected)
+	if err != nil {
+		return workflow.Definition{}, err
+	}
+	def.Name = ref.ID()
+	return def, nil
+}
+
+func resolvedWorkflowDefinition(steps []WorkflowStep) (workflow.Definition, error) {
+	data, err := json.Marshal(steps)
+	if err != nil {
+		return workflow.Definition{}, fmt.Errorf("converting staged workflow steps: %w", err)
+	}
+	var shared []workflow.Step
+	if err := json.Unmarshal(data, &shared); err != nil {
+		return workflow.Definition{}, fmt.Errorf("converting staged workflow steps: %w", err)
+	}
+	def := workflow.Definition{Steps: shared}
+	if len(steps) > 0 {
+		def.Context = append([]string(nil), steps[0].Context...)
+	}
+	for i := range def.Steps {
+		if !slices.Equal(def.Context, def.Steps[i].Context) {
+			return workflow.Definition{}, fmt.Errorf("staged workflow has inconsistent per-step context")
+		}
+		def.Steps[i].Context = nil
+	}
+	return def, nil
 }
 
 // ResolveWorkflowReferences resolves every qualified workflow ID in items and
@@ -82,8 +201,12 @@ func resolveWorkflowReferences(items []Item, workflows map[string][]WorkflowStep
 // ResolveWorkflowReferencesWithDefault resolves explicit item references and
 // the run's default workflow into one definition map. The default is resolved
 // as configuration, not added to any authored item.
-func ResolveWorkflowReferencesWithDefault(items []Item, workflows map[string][]WorkflowStep, defaultWorkflow string) (map[string][]WorkflowStep, WorkflowResolver, error) {
-	return resolveWorkflowReferencesWithDefault(items, workflows, defaultWorkflow, nil)
+func ResolveWorkflowReferencesWithDefault(items []Item, workflows map[string][]WorkflowStep, defaultWorkflow string, resolvers ...WorkflowResolver) (map[string][]WorkflowStep, WorkflowResolver, error) {
+	var resolver WorkflowResolver
+	if len(resolvers) > 0 {
+		resolver = resolvers[0]
+	}
+	return resolveWorkflowReferencesWithDefault(items, workflows, defaultWorkflow, resolver)
 }
 
 func resolveWorkflowReferencesWithDefault(items []Item, workflows map[string][]WorkflowStep, defaultWorkflow string, resolver WorkflowResolver) (map[string][]WorkflowStep, WorkflowResolver, error) {

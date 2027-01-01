@@ -116,6 +116,13 @@ above continues to work unchanged. See the
 [workflow command reference](../commands/workflow.md) for `--repo`, listing,
 showing, and removing cached workflows.
 
+When a hosted factory is deployed, qualified item and default workflows are
+resolved during deployment and staged in a sanitized `workflows-resolved.json`
+sidecar. The hosted API, Fargate supervisors and AgentCore dispatcher use that
+sidecar instead of fetching from the operator's machine-local Git cache. A
+qualified reference missing from the staged definitions fails closed and asks
+for a factory redeploy.
+
 ## Context items for a workflow
 
 An operator can declare reusable context in `context.yaml`, beside `factory.yaml`

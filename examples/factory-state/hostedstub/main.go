@@ -36,7 +36,7 @@ func main() {
 	if err := factory.ValidateHostedConfig(hc); err != nil {
 		log.Fatal(err)
 	}
-	workflows, err := factory.LoadWorkflows("", *configDir)
+	workflows, workflowResolver, err := factory.LoadHostedWorkflows("", *configDir)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	workflows, _, err = factory.ResolveWorkflowReferencesWithDefault(items, workflows, hc.DefaultWorkflow())
+	workflows, workflowResolver, err = factory.ResolveWorkflowReferencesWithDefault(items, workflows, hc.DefaultWorkflow(), workflowResolver)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func main() {
 		log.Fatal(err)
 	}
 	state, err := factory.OpenDurableState(ctx, hc.State, factory.DurableStateOptions{
-		ModelRules: factory.ModelRules{Default: hc.Model}, Workflows: workflows, DefaultWorkflow: hc.DefaultWorkflow(), BaseDir: hc.BaseDir,
+		ModelRules: factory.ModelRules{Default: hc.Model}, Workflows: workflows, WorkflowResolver: workflowResolver, DefaultWorkflow: hc.DefaultWorkflow(), BaseDir: hc.BaseDir,
 	})
 	if err != nil {
 		log.Fatal(err)

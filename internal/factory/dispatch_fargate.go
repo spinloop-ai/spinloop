@@ -397,7 +397,7 @@ func (l *fargateLauncher) launch(item Item, logPath, attemptID string) (Child, s
 	if err != nil {
 		return nil, "", fmt.Errorf("item %q: encoding the fargate launch: %v", item.ID, err)
 	}
-	env := fargateEnvironment(spec, launchJSON, l.providerEnv(plan), wrapEnv, fargateRedirectEnv(l.h.Name(), dockerConfigRoot))
+	env := fargateEnvironment(spec, launchJSON, l.providerEnv(plan), wrapEnv, fargateRedirectEnv(l.h.Name(), dockerConfigRoot), contextSkillEnvironment(l.h.Name(), item.Context))
 	input, err := l.runTaskInput(spec, env)
 	if err != nil {
 		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
