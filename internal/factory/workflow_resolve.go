@@ -110,7 +110,7 @@ func validateResolvedWorkflowSteps(name string, steps []WorkflowStep) error {
 	context := steps[0].Context
 	for i := 1; i < len(steps); i++ {
 		if !slices.Equal(context, steps[i].Context) {
-			return fmt.Errorf("staged workflow %q has inconsistent per-step context; redeploy the factory", name)
+			return fmt.Errorf("staged workflow %q has inconsistent per-step context; redeploy the factory", workflowrepo.SafeReferenceForError(name))
 		}
 	}
 	return nil
@@ -142,7 +142,7 @@ func (r stagedWorkflowResolver) Resolve(ref workflowrepo.Reference) (workflow.De
 			continue
 		}
 		if matches > 0 && !reflect.DeepEqual(selected, steps) {
-			return workflow.Definition{}, fmt.Errorf("workflow %q has conflicting staged aliases; redeploy the factory", ref.ID())
+			return workflow.Definition{}, fmt.Errorf("workflow %q has conflicting staged aliases; redeploy the factory", workflowrepo.SafeReferenceForError(ref.ID()))
 		}
 		selected = steps
 		matches++
@@ -152,7 +152,7 @@ func (r stagedWorkflowResolver) Resolve(ref workflowrepo.Reference) (workflow.De
 		}
 	}
 	if matches == 0 {
-		return workflow.Definition{}, fmt.Errorf("workflow %q is not present in the staged resolved workflows; redeploy the factory", ref.ID())
+		return workflow.Definition{}, fmt.Errorf("workflow %q is not present in the staged resolved workflows; redeploy the factory", workflowrepo.SafeReferenceForError(ref.ID()))
 	}
 	if hasExact {
 		selected = exact
@@ -281,7 +281,7 @@ func resolveWorkflowReferencesWithDefault(items []Item, workflows map[string][]W
 		return resolved, resolver, nil
 	}
 	if _, ok := resolved[defaultWorkflow]; !ok {
-		return nil, nil, fmt.Errorf("workflow.default names the workflow %q, which workflows.yaml does not define", defaultWorkflow)
+		return nil, nil, fmt.Errorf("workflow.default names the workflow %q, which workflows.yaml does not define", workflowrepo.SafeReferenceForError(defaultWorkflow))
 	}
 	return resolved, resolver, nil
 }

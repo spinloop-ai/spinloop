@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 )
 
 // attemptRecordRow serialises the durable attempt identity and its completion
@@ -708,7 +709,7 @@ func (s *DynamoAttemptStore) BeginAttempt(ctx context.Context, req AttemptReques
 			return Attempt{}, &errInvalid{msg: fmt.Sprintf("launch item %q does not match authored item %q", launch.ID, req.Item.ID)}
 		}
 		if launch.Workflow != "" && launch.Workflow != req.Item.Workflow {
-			return Attempt{}, &errInvalid{msg: fmt.Sprintf("launch workflow %q does not match authored item %q", launch.Workflow, req.Item.Workflow)}
+			return Attempt{}, &errInvalid{msg: fmt.Sprintf("launch workflow %q does not match authored item %q", workflowrepo.SafeReferenceForError(launch.Workflow), workflowrepo.SafeReferenceForError(req.Item.Workflow))}
 		}
 		// Keep the authored item as the stale-intent fence. The effective
 		// launch (including an AgentCore model override) is carried separately

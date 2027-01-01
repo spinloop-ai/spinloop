@@ -189,7 +189,7 @@ func IsQualified(value string) bool {
 	}
 	parts := strings.Split(value, "/")
 	if isHostName(parts[0]) {
-		return len(parts) >= 3
+		return len(parts) >= 2
 	}
 	return len(parts) >= 3
 }
@@ -421,7 +421,7 @@ func parseShortRepository(value string) (Repository, error) {
 	}
 	parts := strings.Split(value, "/")
 	host := ""
-	if isHostName(parts[0]) && (len(parts) >= 3 || parts[0] == "github.com" || parts[0] == "www.github.com" || parts[0] == "localhost") {
+	if isHostName(parts[0]) && len(parts) >= 2 {
 		if len(parts) != 3 {
 			return Repository{}, fmt.Errorf("repository %q must name a host, owner, and repository", SafeReferenceForError(value))
 		}

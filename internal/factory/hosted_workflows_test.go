@@ -255,6 +255,22 @@ func TestDurableCredentialReferenceErrorDoesNotEchoSecret(t *testing.T) {
 	}
 }
 
+func TestDefaultWorkflowCredentialErrorDoesNotEchoSecret(t *testing.T) {
+	_, _, err := ResolveWorkflowReferencesWithDefault(nil, map[string][]WorkflowStep{}, "owner/repo:secret", &fakeWorkflowResolver{})
+	if err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("default workflow error leaked credential: %v", err)
+	}
+	resolver := stagedWorkflowResolver{workflows: map[string][]WorkflowStep{}}
+	ref, parseErr := workflowrepo.ParseID("owner/repo/path")
+	if parseErr != nil {
+		t.Fatal(parseErr)
+	}
+	ref.Path = "path:user:secret"
+	if _, err := resolver.Resolve(ref); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("staged resolver error leaked credential: %v", err)
+	}
+}
+
 func TestResolvedWorkflowDefinitionRestoresWorkflowContext(t *testing.T) {
 	def, err := resolvedWorkflowDefinition([]WorkflowStep{
 		{Name: "one", Prompt: "first", Context: []string{"repo", "skills"}},

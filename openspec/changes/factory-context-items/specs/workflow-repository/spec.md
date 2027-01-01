@@ -33,8 +33,8 @@ A qualified repository workflow reference SHALL use a valid repository/path coor
 - **THEN** path validation rejects it without printing the credential-bearing value
 
 #### Scenario: A host-qualified ID or URL has incomplete or distinct endpoint identity
-- **WHEN** a non-GitHub host-qualified ID omits its workflow path, a file URL has a remote authority, or URLs use different ports
-- **THEN** parsing rejects incomplete/file references and preserves each explicit port in canonical identity and clone source
+- **WHEN** a non-GitHub host-qualified ID omits its workflow path, a host-qualified repository omits its owner/repository components, a file URL has a remote authority, or URLs use different ports
+- **THEN** parsing rejects incomplete/file references instead of treating them as local paths or GitHub shorthand, and preserves each explicit port in canonical identity and clone source
 
 ### Requirement: Repository workflow aliases preserve canonical identity
 Equivalent short, host-qualified, HTTPS, and SSH references SHALL share a canonical repository identity without rewriting non-GitHub hosts to GitHub. GitHub host casing SHALL be normalized.

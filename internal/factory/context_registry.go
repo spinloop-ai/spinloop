@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spinloop-ai/spinloop/internal/factorycontext"
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 )
 
 var registryCloneContextRepository = cloneContextRepository
@@ -90,7 +91,7 @@ func ValidateWorkflowContexts(workflows map[string][]WorkflowStep, registry fact
 		for _, step := range steps {
 			for _, id := range step.Context {
 				if _, ok := registry.ByID(id); !ok {
-					return fmt.Errorf("workflow %q names context item %q, which %s does not define", name, id, registry.Path)
+					return fmt.Errorf("workflow %q names context item %q, which %s does not define", workflowrepo.SafeReferenceForError(name), id, registry.Path)
 				}
 			}
 		}

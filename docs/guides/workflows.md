@@ -109,8 +109,9 @@ And the full SSH form:
 ```
 
 Repository coordinates must not embed credentials or URL query and fragment
-components. SCP coordinates use one `git` user and a valid host; file URLs cannot
-carry credentials or remote authorities. Non-GitHub hosts retain their identity,
+components. Incomplete host-qualified coordinates are rejected rather than treated
+as local paths or GitHub shorthand. SCP coordinates use one `git` user and a valid
+host; file URLs cannot carry credentials or remote authorities. Non-GitHub hosts retain their identity,
 GitHub host aliases are matched case-insensitively, and explicit URL ports remain
 part of repository identity. The factory fetches a missing workflow into spinloop's machine-local
 cache and then runs its steps like any other workflow item. You can prefetch it with

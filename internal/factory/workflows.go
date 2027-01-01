@@ -133,14 +133,14 @@ func LoadWorkflows(flagPath, defaultDir string) (map[string][]WorkflowStep, erro
 		if node.Kind == yaml.SequenceNode {
 			var steps []WorkflowStep
 			if err := node.Decode(&steps); err != nil {
-				return nil, fmt.Errorf("parsing %s: workflow %q: %v", path, name, err)
+				return nil, fmt.Errorf("parsing %s: workflow %q: %v", path, workflowrepo.SafeReferenceForError(name), err)
 			}
 			workflows[name] = steps
 			continue
 		}
 		var def workflow.Definition
 		if err := node.Decode(&def); err != nil {
-			return nil, fmt.Errorf("parsing %s: workflow %q: %v", path, name, err)
+			return nil, fmt.Errorf("parsing %s: workflow %q: %v", path, workflowrepo.SafeReferenceForError(name), err)
 		}
 		// In the map-of-workflows form the key is the definition name; the
 		// optional name field inside the object is not required.

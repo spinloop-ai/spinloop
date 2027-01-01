@@ -19,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/smithy-go"
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 )
 
 // dynamoRowOutbox is the sort-key prefix for durable dispatch intents. The
@@ -571,7 +572,7 @@ func durableIntentFromRow(row map[string]types.AttributeValue) (DispatchIntent, 
 		return intent, fmt.Errorf("the outbox intent for item %q launches item %q", intent.ItemID, intent.Launch.ID)
 	}
 	if intent.Launch != nil && intent.Item.Workflow != "" && intent.Launch.Workflow != "" && intent.Launch.Workflow != intent.Item.Workflow {
-		return intent, fmt.Errorf("the outbox intent for item %q mixes workflows %q and %q", intent.ItemID, intent.Item.Workflow, intent.Launch.Workflow)
+		return intent, fmt.Errorf("the outbox intent for item %q mixes workflows %q and %q", intent.ItemID, workflowrepo.SafeReferenceForError(intent.Item.Workflow), workflowrepo.SafeReferenceForError(intent.Launch.Workflow))
 	}
 	return intent, nil
 }

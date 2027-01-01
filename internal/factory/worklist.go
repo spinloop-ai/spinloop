@@ -1283,7 +1283,7 @@ func (w *WorkList) workflowStepForAdmission(item Item) (prompt string, tags []st
 			// changed across a restart. Fail it, naming the change: the run
 			// works the steps the record holds until the record is gone, and a
 			// record that no longer stands is a fresh start.
-			w.failWorkflowProgressLocked(item, fmt.Sprintf("the item's workflow %q no longer matches the steps its record holds", item.Workflow))
+			w.failWorkflowProgressLocked(item, fmt.Sprintf("the item's workflow %q no longer matches the steps its record holds", workflowrepo.SafeReferenceForError(item.Workflow)))
 			return "", nil, WorkflowStep{}, nil, -1, false
 		}
 		snapshot, hasSnapshot := w.workflowInputs[item.ID]

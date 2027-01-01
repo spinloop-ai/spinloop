@@ -16,6 +16,7 @@ func TestValidateDocument(t *testing.T) {
 		{name: "duplicate key", body: "a: 1\na: 2\n", want: "duplicate YAML mapping key", wantErr: true},
 		{name: "nested duplicate key", body: "a:\n  b: 1\n  b: 2\n", want: "duplicate YAML mapping key", wantErr: true},
 		{name: "aliased duplicate key", body: "&key a: 1\n*key: 2\n", want: "duplicate YAML mapping key", wantErr: true},
+		{name: "numeric and string key collision", body: "1: first\n!!str 1: second\n", want: "duplicate YAML mapping key", wantErr: true},
 		{name: "malformed", body: "a: [\n", wantErr: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -1660,7 +1660,7 @@ func (s *DynamoDurableState) Add(ctx context.Context, item Item) error {
 		return &errInvalid{msg: err.Error()}
 	}
 	if item.Workflow != "" {
-		return &errInvalid{msg: fmt.Sprintf("an item naming the workflow %q enters through the items file: the add path carries plain items", item.Workflow)}
+		return &errInvalid{msg: fmt.Sprintf("an item naming the workflow %q enters through the items file: the add path carries plain items", workflowrepo.SafeReferenceForError(item.Workflow))}
 	}
 	snap, err := s.snapshot(ctx)
 	if err != nil {
@@ -1921,7 +1921,7 @@ func (s *DynamoDurableState) EnsureBacklog(ctx context.Context, items []Item) er
 	}
 	if s.defaultWorkflow != "" && !isQualifiedWorkflow(s.defaultWorkflow) {
 		if _, ok := s.workflows[s.defaultWorkflow]; !ok {
-			return fmt.Errorf("workflow.default names the workflow %q, which workflows.yaml does not define", s.defaultWorkflow)
+			return fmt.Errorf("workflow.default names the workflow %q, which workflows.yaml does not define", workflowrepo.SafeReferenceForError(s.defaultWorkflow))
 		}
 	}
 	if err := CheckItemsWorkflows(items, s.workflows); err != nil {

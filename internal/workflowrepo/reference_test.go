@@ -80,7 +80,7 @@ func TestIsQualified(t *testing.T) {
 			t.Errorf("%q should remain a local workflow name", value)
 		}
 	}
-	for _, value := range []string{"spinloop-ai/spinloop-workflows/openspec", "git@github.com:another-org/some-workflows/openspec", "owner/repo/", "github.com/owner/repo", "gitlab.com/owner/repo"} {
+	for _, value := range []string{"spinloop-ai/spinloop-workflows/openspec", "git@github.com:another-org/some-workflows/openspec", "owner/repo/", "github.com/owner/repo", "gitlab.com/owner/repo", "gitlab.com/owner"} {
 		if !IsQualified(value) {
 			t.Errorf("%q should be recognised as qualified", value)
 		}
@@ -151,6 +151,15 @@ func TestParseIDRejectsMissingRepositoryOrPath(t *testing.T) {
 		if _, err := ParseID(value); err == nil {
 			t.Errorf("ParseID(%q) should fail", value)
 		}
+	}
+}
+
+func TestParseRepositoryRejectsIncompleteHostCoordinate(t *testing.T) {
+	if _, err := ParseRepository("gitlab.com/owner"); err == nil {
+		t.Fatal("incomplete non-GitHub host coordinate was accepted as GitHub shorthand")
+	}
+	if _, err := ParseReference("gitlab.com/owner", "", false); err == nil {
+		t.Fatal("incomplete host ID was treated as a local workflow path")
 	}
 }
 

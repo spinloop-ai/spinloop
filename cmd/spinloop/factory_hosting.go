@@ -1645,7 +1645,7 @@ func validateAuthoredFactoryDeployInput(in *factoryHostingInput) error {
 	defaultWorkflow := in.Config.DefaultWorkflow()
 	if defaultWorkflow != "" && !workflowrepo.IsQualified(defaultWorkflow) {
 		if _, ok := in.Workflows[defaultWorkflow]; !ok {
-			return fmt.Errorf("workflow.default names the workflow %q, which workflows.yaml does not define", defaultWorkflow)
+			return fmt.Errorf("workflow.default names the workflow %q, which workflows.yaml does not define", workflowrepo.SafeReferenceForError(defaultWorkflow))
 		}
 	}
 	return nil
@@ -2751,7 +2751,7 @@ func factoryAuthoredInputKind(src, dst string, resolved *factory.FactoryConfig, 
 func factoryYAMLIdentityField(key string) bool {
 	switch factoryNormalizeName(key) {
 	case "id", "workflow", "dir", "model", "tags", "context", "name", "source", "repo", "path", "dest", "destination",
-		"bucket", "table", "namespace", "prefix", "logsbucket", "logsprefix", "project", "runtime", "target", "harness",
+		"bucket", "table", "namespace", "prefix", "logsbucket", "logsprefix", "project", "runtime", "target", "harness", "region", "account",
 		"dispatch", "store", "url", "endpoint", "runtimearn", "factoryapiurl", "factoryapisecretarn", "secretarn",
 		"basedir", "startup", "shutdown", "dispatchagentcoreproject", "dispatchagentcoreruntime", "dispatchagentcorefactoryapiurl", "excludes",
 		"dispatchagentcoregateway", "dispatchagentcoregatewaytokenenv", "dispatchagentcoreregion", "dispatchagentcoretarget",
@@ -2764,7 +2764,7 @@ func factoryYAMLIdentityField(key string) bool {
 func factoryStructuralYAMLKey(key string) bool {
 	switch factoryNormalizeName(key) {
 	case "id", "instructions", "workflow", "dir", "model", "tags", "priority", "name", "steps", "context", "env",
-		"workspace", "state", "store", "table", "namespace", "logsbucket", "logsprefix", "bucket", "prefix", "dispatch",
+		"workspace", "state", "store", "table", "namespace", "logsbucket", "logsprefix", "bucket", "prefix", "dispatch", "region", "account",
 		"harness", "skills", "repos", "source", "path", "dest", "destination", "project", "runtime", "target", "url",
 		"endpoint", "basedir", "startup", "shutdown", "dispatchagentcoreproject", "dispatchagentcoreruntime",
 		"dispatchagentcorefactoryapiurl", "dispatchagentcoregateway", "dispatchagentcoregatewaytokenenv", "dispatchagentcoreregion",

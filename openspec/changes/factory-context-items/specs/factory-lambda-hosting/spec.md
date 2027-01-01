@@ -108,7 +108,7 @@ Hosted context staging SHALL NOT include factory or gateway tokens, AWS credenti
 - **THEN** its nested values are collected for redaction and comments are not staged
 
 #### Scenario: Structured input is malformed or ambiguous
-- **WHEN** staged JSON or YAML is malformed, has duplicate keys, uses normalized identity aliases, or an authored file contains multiple YAML documents
+- **WHEN** staged JSON or YAML is malformed, has duplicate keys (including aliased or numeric/string key collisions), uses normalized identity aliases, or an authored file contains multiple YAML documents
 - **THEN** staging or loading refuses the input instead of selecting a last value or dropping content
 
 #### Scenario: YAML aliases expand excessively
@@ -136,7 +136,7 @@ Hosted context staging SHALL NOT include factory or gateway tokens, AWS credenti
 - **THEN** deployment refuses it before the reference can be copied into a staged artifact
 
 #### Scenario: A credential-bearing reference is rejected
-- **WHEN** validation or durable resolution rejects a credential-bearing reference, including a local-looking query reference or malformed SCP/file coordinate
+- **WHEN** validation, durable resolution, staged resolution, API validation, or outbox validation rejects a credential-bearing reference, including a local-looking query reference or malformed SCP/file coordinate
 - **THEN** the error does not echo the credential or query value
 
 ### Requirement: Supervisor launch references have object-scoped read access

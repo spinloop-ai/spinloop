@@ -36,10 +36,11 @@ func ValidateDocument(data []byte) error {
 	return fmt.Errorf("multiple YAML documents are not allowed")
 }
 
-// MappingKeyIdentity returns a stable identity for scalar mapping keys,
-// following aliases so an anchored key and its alias cannot evade duplicate
-// detection. Non-scalar keys return false; authored config loaders require
-// scalar string keys in any case.
+// MappingKeyIdentity returns the string identity used by authored config
+// loaders for scalar mapping keys, following aliases so an anchored key and its
+// alias cannot evade duplicate detection. The tag is deliberately excluded:
+// string-keyed loaders can decode numeric and explicitly string keys to the
+// same Go map key. Non-scalar keys return false.
 func MappingKeyIdentity(key *yaml.Node) (string, bool) {
 	seen := make(map[*yaml.Node]bool)
 	for key != nil && key.Kind == yaml.AliasNode {
@@ -52,7 +53,7 @@ func MappingKeyIdentity(key *yaml.Node) (string, bool) {
 	if key == nil || key.Kind != yaml.ScalarNode {
 		return "", false
 	}
-	return key.Tag + "\x00" + key.Value, true
+	return key.Value, true
 }
 
 func validateNoDuplicateKeys(node *yaml.Node, seen map[*yaml.Node]bool) error {

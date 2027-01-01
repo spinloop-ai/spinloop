@@ -507,7 +507,7 @@ func TestFactoryYAMLSecretValuesCollectsMappingKeysAndSpacedNames(t *testing.T) 
 }
 
 func TestFactorySecretScanRejectsDuplicateYAMLKeys(t *testing.T) {
-	for _, body := range []string{"first: one\nfirst: two\n", "&key first: one\n*key: two\n"} {
+	for _, body := range []string{"first: one\nfirst: two\n", "&key first: one\n*key: two\n", "1: one\n!!str 1: two\n"} {
 		path := filepath.Join(t.TempDir(), "config.yaml")
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -582,6 +582,8 @@ func TestFactorySanitizedYAMLRefusesExecutableIdentitySecrets(t *testing.T) {
 		{name: "AgentCore gateway", source: "factory.yaml", body: "dispatch-agentcore-gateway: supersecret\n"},
 		{name: "AgentCore region", source: "factory.yaml", body: "dispatch-agentcore-region: supersecret\n"},
 		{name: "AgentCore target", source: "factory.yaml", body: "dispatch-agentcore-target: supersecret\n"},
+		{name: "state region", source: "factory.yaml", body: "state:\n  region: supersecret\n"},
+		{name: "workspace region", source: "factory.yaml", body: "workspace:\n  region: supersecret\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()

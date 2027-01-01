@@ -23,6 +23,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/spinloop-ai/spinloop/internal/harness"
 	"github.com/spinloop-ai/spinloop/internal/strands"
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 	"github.com/spinloop-ai/spinloop/internal/workspace"
 )
 
@@ -1588,7 +1589,7 @@ func beginHostedFargateRunWithDefaultAndWorkflowResolver(ctx context.Context, tx
 	}
 	if workflowItem.Workflow != "" {
 		if _, ok := workflows[workflowItem.Workflow]; !ok && !isQualifiedWorkflow(workflowItem.Workflow) {
-			return nil, &errInvalid{msg: fmt.Sprintf("item %q names the workflow %q, which is not staged", intent.ItemID, workflowItem.Workflow)}
+			return nil, &errInvalid{msg: fmt.Sprintf("item %q names the workflow %q, which is not staged", intent.ItemID, workflowrepo.SafeReferenceForError(workflowItem.Workflow))}
 		}
 		ds := NewDynamoDurableState(tbl, ns, nil, DurableStateOptions{Workflows: workflows, WorkflowResolver: workflowResolver, ContextResolver: contextResolver, DefaultWorkflow: defaultWorkflow})
 		recorded := hasRecordedWorkflowProgress(&st)

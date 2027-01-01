@@ -468,8 +468,8 @@ qualified reference without fetching Git on a cold start, and equivalent aliases
 must agree. A missing sidecar or late reference fails closed with redeployment
 guidance. Dry-run and declined plans do not resolve or fetch repository
 workflows. Credential-bearing workflow coordinates and URL query or fragment
-components are refused without echoing their values. When
-`context.yaml` is present, deploy also stages
+components are refused without echoing their values, including errors from durable,
+staged, API, and outbox validation. When `context.yaml` is present, deploy also stages
 a resolved `context-manifest.json` and immutable per-item working-tree assets
 beneath `config/context-assets/`; hosted API, Fargate supervisors and the
 AgentCore dispatcher use those assets, not the operator's Git cache or ambient
@@ -478,8 +478,8 @@ and decoded-secret validation and resolved-workflow preparation finish before
 runtime deployment or workspace/log access probes. Dangling or non-regular input
 links are refused. YAML aliases are expanded where safe within fixed budgets,
 hosted workflow aliases and merge keys are rejected, multiple authored YAML
-documents and duplicate keys are refused, and malformed or normalized-alias
-structured input is rejected. Secrets in executable identity fields stop
+documents and duplicate keys (including aliased and numeric/string collisions) are
+refused, and malformed or normalized-alias structured input is rejected. Secrets in executable identity fields stop
 deployment rather than being rewritten. The supervisor image
 keeps `/var/task/config` root-owned and read-only. Missing sources and invalid
 selected paths fail before runtime deployment, probes, secret creation or CDK

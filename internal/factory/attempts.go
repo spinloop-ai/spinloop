@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 )
 
 // Attempt statuses are deliberately separate from ItemState. An attempt is
@@ -618,7 +620,7 @@ func (s *MemoryAttemptStore) prepareAttemptLaunch(req AttemptRequest, launch Ite
 	}
 	defs, hasDefs := req.Workflows[workflow]
 	if hasDefs && req.Step == "" && workflowContextSelected(defs) {
-		return Item{}, &errInvalid{msg: fmt.Sprintf("workflow %q context requires an explicit step", workflow)}
+		return Item{}, &errInvalid{msg: fmt.Sprintf("workflow %q context requires an explicit step", workflowrepo.SafeReferenceForError(workflow))}
 	}
 	var stepDef WorkflowStep
 	if req.Step != "" && hasDefs {
@@ -630,7 +632,7 @@ func (s *MemoryAttemptStore) prepareAttemptLaunch(req AttemptRequest, launch Ite
 			}
 		}
 		if !found {
-			return Item{}, &errInvalid{msg: fmt.Sprintf("workflow %q has no step %q", workflow, req.Step)}
+			return Item{}, &errInvalid{msg: fmt.Sprintf("workflow %q has no step %q", workflowrepo.SafeReferenceForError(workflow), req.Step)}
 		}
 	}
 
