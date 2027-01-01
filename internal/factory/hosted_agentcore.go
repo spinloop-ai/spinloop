@@ -1,13 +1,16 @@
 package factory
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode"
 
 	awsarn "github.com/aws/aws-sdk-go-v2/aws/arn"
 	runtimecontract "github.com/spinloop-ai/spinloop/internal/runtime"
@@ -144,53 +147,114 @@ func ValidateAgentcoreMetadataFields(data []byte) error {
 
 func validateHostedAgentcoreMetadataFields(data []byte, filePath string) error {
 	normalize := func(name string) string {
-		return strings.NewReplacer("-", "", "_", "", ".", "").Replace(strings.ToLower(name))
+		return strings.Map(func(r rune) rune {
+			if r == '-' || r == '_' || r == '.' || unicode.IsSpace(r) {
+				return -1
+			}
+			return r
+		}, strings.ToLower(name))
 	}
-	var walk func(json.RawMessage, string) error
-	walk = func(raw json.RawMessage, prefix string) error {
-		var object map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &object); err == nil {
-			for name, child := range object {
+	canonicalFields := map[string]string{
+		"version": "version", "scaffoldcontractversion": "scaffoldContractVersion", "project": "project",
+		"runtime": "runtime", "runtimearn": "runtimeArn", "region": "region", "target": "target",
+		"account": "account", "state": "state", "model": "model", "endpoint": "endpoint",
+		"factoryapiurl": "factoryApiUrl", "factoryapisecretarn": "factoryApiSecretArn",
+		"maxiterations": "maxIterations", "maxtokens": "maxTokens", "timeoutseconds": "timeoutSeconds",
+		"workspace": "workspace", "bucket": "bucket", "prefix": "prefix", "logsbucket": "logsBucket",
+		"logsprefix": "logsPrefix", "excludes": "excludes",
+	}
+	invalid := func() error {
+		return fmt.Errorf("staged AgentCore runtime metadata %s: invalid JSON", filePath)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	var walk func(string) error
+	walk = func(prefix string) error {
+		token, err := decoder.Token()
+		if err != nil {
+			return invalid()
+		}
+		delim, ok := token.(json.Delim)
+		if !ok {
+			return nil
+		}
+		switch delim {
+		case '{':
+			seen := make(map[string]bool)
+			for decoder.More() {
+				keyToken, err := decoder.Token()
+				if err != nil {
+					return invalid()
+				}
+				name, ok := keyToken.(string)
+				if !ok {
+					return fmt.Errorf("staged AgentCore runtime metadata %s contains a duplicate or invalid field", filePath)
+				}
 				normalized := normalize(name)
+				if seen[normalized] {
+					return fmt.Errorf("staged AgentCore runtime metadata %s contains a duplicate or invalid field", filePath)
+				}
+				if canonical, known := canonicalFields[normalized]; known && name != canonical {
+					return fmt.Errorf("staged AgentCore runtime metadata %s contains a non-canonical identity field", filePath)
+				}
+				seen[normalized] = true
 				isReference := strings.HasSuffix(normalized, "arn")
 				isLimit := normalized == "maxtokens"
 				sensitive := strings.Contains(normalized, "secret") || strings.Contains(normalized, "token") ||
 					strings.Contains(normalized, "credential") || strings.Contains(normalized, "password") ||
 					strings.Contains(normalized, "apikey") || strings.Contains(normalized, "accesskey") ||
 					strings.Contains(normalized, "privatekey")
+				fieldPath := prefix + name
 				if isReference {
-					var reference string
-					if err := json.Unmarshal(child, &reference); err != nil {
-						return fmt.Errorf("staged AgentCore runtime metadata %s field %q is not an ARN reference", filePath, prefix+name)
+					child, err := decoder.Token()
+					if err != nil {
+						return invalid()
+					}
+					reference, isString := child.(string)
+					if child != nil && !isString {
+						return fmt.Errorf("staged AgentCore runtime metadata %s field %q is not an ARN reference", filePath, fieldPath)
 					}
 					if reference != "" {
 						if strings.ContainsAny(reference, "*?") {
-							return fmt.Errorf("staged AgentCore runtime metadata %s field %q is not an exact ARN", filePath, prefix+name)
+							return fmt.Errorf("staged AgentCore runtime metadata %s field %q is not an exact ARN", filePath, fieldPath)
 						}
 						if _, err := awsarn.Parse(reference); err != nil {
-							return fmt.Errorf("staged AgentCore runtime metadata %s field %q is not an ARN reference", filePath, prefix+name)
+							return fmt.Errorf("staged AgentCore runtime metadata %s field %q is not an ARN reference", filePath, fieldPath)
 						}
 					}
-				} else if sensitive && !isLimit {
-					return fmt.Errorf("staged AgentCore runtime metadata %s contains a credential field %q; stage only secret references", filePath, prefix+name)
+					continue
 				}
-				if err := walk(child, prefix+name+"."); err != nil {
+				if sensitive && !isLimit {
+					return fmt.Errorf("staged AgentCore runtime metadata %s contains a credential field %q; stage only secret references", filePath, fieldPath)
+				}
+				if err := walk(fieldPath + "."); err != nil {
 					return err
 				}
+			}
+			if _, err := decoder.Token(); err != nil {
+				return invalid()
 			}
 			return nil
-		}
-		var array []json.RawMessage
-		if err := json.Unmarshal(raw, &array); err == nil {
-			for i, child := range array {
-				if err := walk(child, fmt.Sprintf("%s%d.", prefix, i)); err != nil {
+		case '[':
+			for i := 0; decoder.More(); i++ {
+				if err := walk(fmt.Sprintf("%s%d.", prefix, i)); err != nil {
 					return err
 				}
 			}
+			if _, err := decoder.Token(); err != nil {
+				return invalid()
+			}
+			return nil
+		default:
+			return invalid()
 		}
-		return nil
 	}
-	return walk(data, "")
+	if err := walk(""); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return invalid()
+	}
+	return nil
 }
 
 // agentcoreRuntimeNameFromSecretReference derives the runtime name encoded by

@@ -51,9 +51,17 @@ Hosted loading SHALL exclude authored qualified keys from the local definition m
 - **WHEN** the default names a qualified repository workflow
 - **THEN** the resolver supplies the definition rather than trusting the authored key
 
+#### Scenario: A qualified default and item use different repositories
+- **WHEN** an item workflow is resolved before a distinct qualified default workflow
+- **THEN** the item definition remains in the effective map and staged sidecar
+
 #### Scenario: Equivalent staged aliases disagree
 - **WHEN** short, host-qualified, HTTPS, or SSH forms name the same workflow with different definitions
 - **THEN** staged resolution fails closed
+
+#### Scenario: Aliases use different hosts or host casing
+- **WHEN** non-GitHub hosts or differently cased GitHub hosts are accepted as aliases
+- **THEN** their canonical repository identities are preserved or normalized without rewriting one host to another
 
 ### Requirement: Hosted AgentCore dispatch uses staged context without probing
 
@@ -92,12 +100,32 @@ Hosted context staging SHALL NOT include factory or gateway tokens, AWS credenti
 - **THEN** neither token value appears in the ZIP, context assets, or synthesized template
 
 #### Scenario: Structured content uses escapes or multiple documents
-- **WHEN** a staged JSON or YAML value represents a known secret using JSON escapes, YAML escapes, aliases, or a later document
-- **THEN** decoded secret scanning refuses the artifact
+- **WHEN** a staged JSON or YAML value represents a known secret using JSON escapes, YAML escapes, aliases, duplicate keys, malformed comments, or a later document
+- **THEN** decoded secret scanning refuses the artifact or rejects the ambiguous structured input
 
 #### Scenario: Sensitive YAML uses nested values or comments
-- **WHEN** a sensitive YAML key contains a sequence, mapping, alias, or comment assignment
-- **THEN** its values are collected for redaction and comments are not staged
+- **WHEN** a sensitive YAML key contains a sequence, mapping, alias, mapping key, whitespace variant, malformed flow fragment, or comment assignment
+- **THEN** its nested values are collected for redaction and comments are not staged
+
+#### Scenario: Structured input is malformed or ambiguous
+- **WHEN** staged JSON or YAML is malformed, has duplicate keys, uses normalized identity aliases, or an authored file contains multiple YAML documents
+- **THEN** staging or loading refuses the input instead of selecting a last value or dropping content
+
+#### Scenario: YAML aliases expand excessively
+- **WHEN** nested aliases would exceed the staging node, alias, or byte budget
+- **THEN** staging fails with a bounded-expansion error
+
+#### Scenario: AgentCore gateway settings are staged
+- **WHEN** `dispatch-agentcore-gateway-token-env` names a variable and related gateway, region, or target fields are present
+- **THEN** the variable name is preserved and known secrets in executable fields are refused rather than rewritten
+
+#### Scenario: Authored identity contains a known secret
+- **WHEN** an item ID, workflow or step name, tag, context ID, directory, source coordinate, or other executable identity contains a known secret
+- **THEN** staging refuses it instead of rewriting the identity through redaction
+
+#### Scenario: YAML aliases cross a sensitive or filtered node
+- **WHEN** an anchored value is redacted or a qualified workflow is removed while another node aliases it
+- **THEN** staging expands or rejects the alias so no dangling anchor or malformed YAML is emitted
 
 #### Scenario: A credential-bearing context source is refused
 - **WHEN** a context source embeds a credential
@@ -108,7 +136,7 @@ Hosted context staging SHALL NOT include factory or gateway tokens, AWS credenti
 - **THEN** deployment refuses it before the reference can be copied into a staged artifact
 
 #### Scenario: A credential-bearing reference is rejected
-- **WHEN** validation or durable resolution rejects a credential-bearing reference
+- **WHEN** validation or durable resolution rejects a credential-bearing reference, including a local-looking query reference or malformed SCP/file coordinate
 - **THEN** the error does not echo the credential or query value
 
 ### Requirement: Supervisor launch references have object-scoped read access

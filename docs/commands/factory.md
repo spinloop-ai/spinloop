@@ -473,10 +473,14 @@ components are refused without echoing their values. When
 a resolved `context-manifest.json` and immutable per-item working-tree assets
 beneath `config/context-assets/`; hosted API, Fargate supervisors and the
 AgentCore dispatcher use those assets, not the operator's Git cache or ambient
-repository credentials. Binary, context, source-file, and decoded-secret
-validation and resolved-workflow preparation finish before runtime deployment or
-workspace/log access probes. Dangling or non-regular input links are refused.
-The supervisor image
+repository credentials. Binary, existing runtime metadata, context, source-file,
+and decoded-secret validation and resolved-workflow preparation finish before
+runtime deployment or workspace/log access probes. Dangling or non-regular input
+links are refused. YAML aliases are expanded where safe within fixed budgets,
+hosted workflow aliases and merge keys are rejected, multiple authored YAML
+documents and duplicate keys are refused, and malformed or normalized-alias
+structured input is rejected. Secrets in executable identity fields stop
+deployment rather than being rewritten. The supervisor image
 keeps `/var/task/config` root-owned and read-only. Missing sources and invalid
 selected paths fail before runtime deployment, probes, secret creation or CDK
 changes. `state.logs-bucket` is required so retained logs keep a stable name.

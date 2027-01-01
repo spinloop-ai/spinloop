@@ -80,7 +80,7 @@ func TestIsQualified(t *testing.T) {
 			t.Errorf("%q should remain a local workflow name", value)
 		}
 	}
-	for _, value := range []string{"spinloop-ai/spinloop-workflows/openspec", "git@github.com:another-org/some-workflows/openspec", "owner/repo/"} {
+	for _, value := range []string{"spinloop-ai/spinloop-workflows/openspec", "git@github.com:another-org/some-workflows/openspec", "owner/repo/", "github.com/owner/repo", "gitlab.com/owner/repo"} {
 		if !IsQualified(value) {
 			t.Errorf("%q should be recognised as qualified", value)
 		}
@@ -147,7 +147,7 @@ func TestParseRepositoryRelativeAndHomePaths(t *testing.T) {
 }
 
 func TestParseIDRejectsMissingRepositoryOrPath(t *testing.T) {
-	for _, value := range []string{"owner/repo", "https://github.com/owner/repo", "git@github.com:owner/repo"} {
+	for _, value := range []string{"owner/repo", "https://github.com/owner/repo", "git@github.com:owner/repo", "github.com/owner/repo", "gitlab.com/owner/repo"} {
 		if _, err := ParseID(value); err == nil {
 			t.Errorf("ParseID(%q) should fail", value)
 		}
@@ -207,13 +207,96 @@ func TestCredentialCoordinatesAreRejectedWithoutEchoingSecrets(t *testing.T) {
 	}
 }
 
+func TestRepositoryCoordinatesPreserveHostIdentity(t *testing.T) {
+	short, err := ParseID("owner/repo/path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := ParseID("gitlab.com/owner/repo/path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	https, err := ParseID("https://gitlab.com/owner/repo/path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if short.Repo.Canonical == host.Repo.Canonical {
+		t.Fatal("a non-GitHub host was rewritten to the GitHub identity")
+	}
+	if host.Repo.Canonical != "gitlab.com/owner/repo" || https.Repo.Canonical != host.Repo.Canonical {
+		t.Fatalf("GitLab aliases do not share an identity: %+v %+v", host.Repo, https.Repo)
+	}
+	upperSSH, err := ParseID("git@GitHub.com:owner/repo/path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upperSSH.Repo.Canonical != short.Repo.Canonical {
+		t.Fatalf("SCP host case did not canonicalize: %+v", upperSSH.Repo)
+	}
+}
+
+func TestRepositoryURLPortsRemainInIdentityAndSource(t *testing.T) {
+	plain, err := ParseID("https://gitlab.com/owner/repo/path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withPort, err := ParseID("https://gitlab.com:8443/owner/repo/path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Repo.Canonical == withPort.Repo.Canonical || !strings.Contains(withPort.Repo.Source, ":8443") {
+		t.Fatalf("URL port was lost: plain=%+v port=%+v", plain.Repo, withPort.Repo)
+	}
+	githubPort, err := ParseID("https://github.com:8443/owner/repo/path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if githubPort.Repo.Canonical != "github.com:8443/owner/repo" || !strings.Contains(githubPort.Repo.Source, ":8443") {
+		t.Fatalf("GitHub port was rewritten: %+v", githubPort.Repo)
+	}
+}
+
+func TestRepositoryCoordinatesRejectMalformedCredentials(t *testing.T) {
+	for _, value := range []string{
+		"git@:owner/repo/path",
+		"git@github.com@evil:owner/repo/path",
+		"git@github.com%40evil.com:owner/repo/path",
+		"file://user:secret@host/tmp/repo",
+		"file://example.com/tmp/repo/path",
+		"https://user:secret@github.com/owner/repo/path%zz",
+	} {
+		_, err := ParseID(value)
+		if err == nil {
+			t.Errorf("ParseID(%q) accepted an invalid coordinate", value)
+			continue
+		}
+		if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "evil") {
+			t.Errorf("ParseID(%q) leaked coordinate material: %v", value, err)
+		}
+	}
+	if !IsQualified("owner/repo?token=secret") {
+		t.Fatal("a query-bearing two-component value was treated as a local workflow")
+	}
+}
+
+func TestExplicitRepositoryPathRejectsQueryAndDiagnosticsRedactCoordinates(t *testing.T) {
+	if _, err := ParseReference("team/workflow?token=secret", "owner/repo", true); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("explicit repository path accepted or echoed a query: %v", err)
+	}
+	for _, value := range []string{"https://github.com/owner/repo:secret", "owner/repo:secret", "owner/repo@secret", "owner/repo secret"} {
+		if got := SafeReferenceForError(value); strings.Contains(got, "secret") {
+			t.Errorf("SafeReferenceForError(%q) = %q", value, got)
+		}
+	}
+}
+
 func TestCleanPath(t *testing.T) {
 	for _, value := range []string{"workflow", "team/workflow"} {
 		if got, err := CleanPath(value); err != nil || got != value {
 			t.Errorf("CleanPath(%q) = %q, %v", value, got, err)
 		}
 	}
-	for _, value := range []string{"", "/tmp/workflow", "../workflow", "a/../workflow", "a//workflow", "a/./workflow", `a\workflow`, "C:/workflow"} {
+	for _, value := range []string{"", "/tmp/workflow", "../workflow", "a/../workflow", "a//workflow", "a/./workflow", `a\workflow`, "C:/workflow", "team/workflow?token=secret", "team/workflow#fragment", "team/workflow:secret", "team/workflow@secret", "team/workflow%secret", "team/workflow secret"} {
 		if _, err := CleanPath(value); err == nil {
 			t.Errorf("CleanPath(%q) should fail", value)
 		}

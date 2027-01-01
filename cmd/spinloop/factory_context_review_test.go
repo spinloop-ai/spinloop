@@ -15,7 +15,9 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/cloud"
 	"github.com/spinloop-ai/spinloop/internal/factory"
 	"github.com/spinloop-ai/spinloop/internal/factorycontext"
+	"github.com/spinloop-ai/spinloop/internal/runtime"
 	"github.com/spinloop-ai/spinloop/internal/workspace"
+	"gopkg.in/yaml.v3"
 )
 
 func TestFactoryStageZipIncludesResolvedQualifiedWorkflows(t *testing.T) {
@@ -356,6 +358,18 @@ https://github.com/owner/repo/unused:
 	}
 }
 
+func TestFactorySanitizedWorkflowsRejectAliasBypass(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "workflows.yaml")
+	body := "owner/repo/path: &remote\n  - name: remote\n    instructions: remote\nlocal: *remote\n"
+	if err := os.WriteFile(src, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFactorySanitizedWorkflowsYAML(src, filepath.Join(dir, "staged.yaml"), nil); err == nil {
+		t.Fatal("an alias reintroduced a filtered qualified workflow")
+	}
+}
+
 func TestFactorySecretScanDecodesJSONEscapes(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -430,6 +444,163 @@ func TestFactoryYAMLSecretValuesIncludesNestedAndComments(t *testing.T) {
 	if strings.Contains(string(data), "supersecret") || strings.Contains(string(data), "commentsecret") || strings.Contains(string(data), "# apiToken") {
 		t.Fatalf("staged YAML retained a secret or sensitive comment: %s", data)
 	}
+	var stagedDocument yaml.Node
+	if err := yaml.Unmarshal(data, &stagedDocument); err != nil {
+		t.Fatalf("staged YAML is malformed after alias sanitization: %v\n%s", err, data)
+	}
+	if strings.Contains(string(data), "*credentials") || strings.Contains(string(data), "&credentials") {
+		t.Fatalf("staged YAML retained a dangling alias or anchor: %s", data)
+	}
+}
+
+func TestFactorySecretScanRejectsDuplicateJSONKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "metadata.json")
+	body := `{"instructions":"abc\u0026def","instructions":"safe"}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := factoryAssertNoSecrets(path, []string{"abc&def"}); err == nil {
+		t.Fatal("a duplicate JSON key hid an escaped secret")
+	}
+}
+
+func TestFactorySecretScanRejectsMalformedJSON(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "asset.json")
+	body := `{"instructions":"abc\u0026def",}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := factoryAssertNoSecrets(path, []string{"abc&def"}); err == nil {
+		t.Fatal("malformed JSON bypassed the decoded-secret scan")
+	}
+}
+
+func TestFactorySecretScanRejectsMalformedYAMLCommentEscape(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := "instructions: ok\n# apiToken: \"abc\\u0026def\" [\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := factoryAssertNoSecrets(path, []string{"abc&def"}); err == nil {
+		t.Fatal("a malformed comment hid an escaped secret")
+	}
+}
+
+func TestFactoryYAMLSecretValuesCollectsMappingKeysAndSpacedNames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "work.yaml")
+	body := "credentials: {supersecret: value}\napi key: othersecret\ninstructions: supersecret\n# apiToken: safe\n# apiToken: \"commentsecret\" [\n# apiToken: [nestedsecret] [\n# apiToken: safe [nestedsecret\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secrets := factoryYAMLSecretValues(path)
+	for _, want := range []string{"supersecret", "othersecret", "commentsecret", "nestedsecret"} {
+		found := false
+		for _, value := range secrets {
+			if value == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("secret values %q do not include %q", secrets, want)
+		}
+	}
+}
+
+func TestFactorySecretScanRejectsDuplicateYAMLKeys(t *testing.T) {
+	for _, body := range []string{"first: one\nfirst: two\n", "&key first: one\n*key: two\n"} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := factoryAssertNoSecrets(path, nil); err == nil {
+			t.Fatal("duplicate YAML keys were accepted")
+		}
+	}
+}
+
+func TestFactoryYAMLAliasExpansionHasBudget(t *testing.T) {
+	var previous *yaml.Node
+	for i := 0; i < 30; i++ {
+		node := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Anchor: "a"}
+		if previous == nil {
+			node.Content = []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!str", Value: "x"}}
+		} else {
+			node.Content = []*yaml.Node{{Kind: yaml.AliasNode, Alias: previous}, {Kind: yaml.AliasNode, Alias: previous}}
+		}
+		previous = node
+	}
+	document := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{previous}}
+	if _, err := cloneFactoryYAMLNode(document, make(map[*yaml.Node]bool)); err == nil {
+		t.Fatal("exponential YAML alias expansion was not bounded")
+	}
+}
+
+func TestFactorySanitizedYAMLPreservesAgentCoreGatewayTokenEnv(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "factory.yaml")
+	if err := os.WriteFile(src, []byte("dispatch-agentcore-gateway-token-env: FLEET_GATEWAY_TOKEN\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "staged.yaml")
+	if err := writeFactorySanitizedYAML(src, dst, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "FLEET_GATEWAY_TOKEN") || strings.Contains(string(data), "[redacted]") {
+		t.Fatalf("gateway token variable was corrupted: %s", data)
+	}
+	badSrc := filepath.Join(dir, "bad-factory.yaml")
+	if err := os.WriteFile(badSrc, []byte("dispatch-agentcore-gateway-token-env: NOT A VARIABLE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFactorySanitizedYAML(badSrc, filepath.Join(dir, "bad-staged.yaml"), nil); err == nil {
+		t.Fatal("invalid gateway token variable name was staged")
+	}
+}
+
+func TestFactoryRedactionUsesLongestSecretFirst(t *testing.T) {
+	if got := redactFactoryString("abcdefgh", []string{"abcd", "abcdefgh"}); got != "[redacted]" {
+		t.Fatalf("redaction left a secret suffix: %q", got)
+	}
+}
+
+func TestFactorySanitizedYAMLRefusesExecutableIdentitySecrets(t *testing.T) {
+	for _, test := range []struct {
+		name, source, body string
+		workflows          bool
+	}{
+		{name: "item id", source: "work.yaml", body: "- id: supersecret\n  instructions: ok\n"},
+		{name: "item directory", source: "work.yaml", body: "- id: item\n  dir: supersecret\n  instructions: ok\n"},
+		{name: "step name", source: "workflows.yaml", body: "design:\n  - name: supersecret\n    instructions: ok\n", workflows: true},
+		{name: "context id", source: "context.yaml", body: "repos:\n  - id: supersecret\n    source: owner/repo\n"},
+		{name: "default workflow", source: "factory.yaml", body: "workflow:\n  default: supersecret\n"},
+		{name: "startup script", source: "factory.yaml", body: "startup: supersecret\n"},
+		{name: "workspace excludes", source: "factory.yaml", body: "workspace:\n  excludes: [supersecret]\n"},
+		{name: "AgentCore gateway", source: "factory.yaml", body: "dispatch-agentcore-gateway: supersecret\n"},
+		{name: "AgentCore region", source: "factory.yaml", body: "dispatch-agentcore-region: supersecret\n"},
+		{name: "AgentCore target", source: "factory.yaml", body: "dispatch-agentcore-target: supersecret\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			src := filepath.Join(dir, test.source)
+			if err := os.WriteFile(src, []byte(test.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			dst := filepath.Join(dir, "staged.yaml")
+			var err error
+			if test.workflows {
+				err = writeFactorySanitizedWorkflowsYAML(src, dst, []string{"supersecret"})
+			} else {
+				err = writeFactorySanitizedYAML(src, dst, []string{"supersecret"})
+			}
+			if err == nil {
+				t.Fatal("secret in an executable identity field was silently redacted")
+			}
+		})
+	}
 }
 
 func TestFactoryResolvedWorkflowRefusesIdentitySecrets(t *testing.T) {
@@ -441,6 +612,29 @@ func TestFactoryResolvedWorkflowRefusesIdentitySecrets(t *testing.T) {
 	}
 	if workflows["owner/repo/path"][0].Name != "supersecret" {
 		t.Fatal("redaction mutated the authored workflow")
+	}
+}
+
+func TestFactoryRuntimeMetadataPreflightRejectsCredentialsAndDanglingLinks(t *testing.T) {
+	dir := t.TempDir()
+	metadata := filepath.Join(dir, "runtime.json")
+	if err := os.WriteFile(metadata, []byte(`{"workspace":{"access_key":"raw-secret"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateFactoryRuntimeMetadataSource(metadata, nil); err == nil || !strings.Contains(err.Error(), "credential field") {
+		t.Fatalf("runtime metadata credential preflight error = %v", err)
+	}
+
+	project := filepath.Join(dir, "project")
+	path := runtime.MetadataPath(project)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "missing.json"), path); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := recordedFactoryAgentcoreDeployment(factoryDeployOptions{Project: project}, factory.FactoryConfig{}); err == nil || !strings.Contains(err.Error(), "regular file") {
+		t.Fatalf("dangling runtime metadata was not rejected before reading: %v", err)
 	}
 }
 

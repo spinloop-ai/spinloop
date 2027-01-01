@@ -182,6 +182,13 @@ func factoryExistingRuntimeDeployment(opts factoryDeployOptions, in factoryHosti
 	if project == "" {
 		return runtime.Deployment{}, "", false, nil
 	}
+	metadataPath, found, err := factoryRuntimeMetadataSource(project)
+	if err != nil {
+		return runtime.Deployment{}, "", found, err
+	}
+	if !found {
+		return runtime.Deployment{}, "", false, nil
+	}
 	deployment, err := runtime.ReadDeployment(project)
 	if os.IsNotExist(err) {
 		return runtime.Deployment{}, "", false, nil
@@ -270,7 +277,7 @@ func factoryExistingRuntimeDeployment(opts factoryDeployOptions, in factoryHosti
 	if err := validateRuntimeRedeploy(&deployment, resolved); err != nil {
 		return runtime.Deployment{}, "", true, fmt.Errorf("the existing custom runtime deployment cannot be preserved during bootstrap: %w", err)
 	}
-	return deployment, runtime.MetadataPath(project), true, nil
+	return deployment, metadataPath, true, nil
 }
 
 // factoryRuntimeQualifier maps the recorded AgentCore target to the qualifier

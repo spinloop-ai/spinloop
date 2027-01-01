@@ -23,6 +23,7 @@ import (
 
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/workflow"
+	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
 )
 
 // WorkflowFile is the name the definitions file carries where the run
@@ -116,6 +117,9 @@ func LoadWorkflows(flagPath, defaultDir string) (map[string][]WorkflowStep, erro
 			return nil, nil
 		}
 		return nil, fmt.Errorf("reading %s: %v", path, err)
+	}
+	if err := ValidateYAMLDocument(data); err != nil {
+		return nil, fmt.Errorf("parsing %s: %v", path, err)
 	}
 	var raw map[string]yaml.Node
 	if err := yaml.Unmarshal(data, &raw); err != nil {
@@ -361,7 +365,7 @@ func CheckItemsWorkflows(items []Item, workflows map[string][]WorkflowStep) erro
 		}
 		defs, ok := workflows[it.Workflow]
 		if !ok {
-			return fmt.Errorf("item %q names the workflow %q, which workflows.yaml does not define", it.ID, it.Workflow)
+			return fmt.Errorf("item %q names the workflow %q, which workflows.yaml does not define", it.ID, workflowrepo.SafeReferenceForError(it.Workflow))
 		}
 		if it.Prompt != "" && firstAgentStepIndex(defs) < 0 {
 			return fmt.Errorf("item %q prompt has no subsequent agent step", it.ID)

@@ -256,12 +256,28 @@ func resolveWorkflowReferencesWithDefault(items []Item, workflows map[string][]W
 		if _, ok := resolved[defaultWorkflow]; ok {
 			return resolved, resolver, nil
 		}
-		// Resolve the default through the same path as an item reference,
-		// without manufacturing an authored backlog item.
-		resolved, resolver, err = resolveWorkflowReferences([]Item{{ID: "workflow.default", Workflow: defaultWorkflow}}, resolved, resolver)
-		if err != nil {
-			return nil, nil, fmt.Errorf("workflow.default: %w", err)
+		// Resolve the default into the existing map directly. Calling
+		// resolveWorkflowReferences again would clone only local authored names
+		// and discard qualified definitions already resolved for items.
+		if resolver == nil {
+			resolver, err = newWorkflowResolver()
+			if err != nil {
+				return nil, nil, fmt.Errorf("workflow.default: %w", err)
+			}
 		}
+		ref, err := workflowrepo.ParseID(defaultWorkflow)
+		if err != nil {
+			return nil, nil, fmt.Errorf("workflow.default names workflow %q: %w", workflowrepo.SafeReferenceForError(defaultWorkflow), err)
+		}
+		def, err := resolver.Resolve(ref)
+		if err != nil {
+			return nil, nil, fmt.Errorf("workflow.default names workflow %q: %w", workflowrepo.SafeReferenceForError(defaultWorkflow), err)
+		}
+		steps, err := factoryWorkflowSteps(def.ApplyContext())
+		if err != nil {
+			return nil, nil, fmt.Errorf("workflow.default names workflow %q: %w", workflowrepo.SafeReferenceForError(defaultWorkflow), err)
+		}
+		resolved[defaultWorkflow] = steps
 		return resolved, resolver, nil
 	}
 	if _, ok := resolved[defaultWorkflow]; !ok {

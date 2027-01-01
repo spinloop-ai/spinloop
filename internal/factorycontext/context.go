@@ -9,6 +9,8 @@ import (
 	"unicode"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/spinloop-ai/spinloop/internal/yamlutil"
 )
 
 // FileName is the default context registry filename.
@@ -102,6 +104,9 @@ func Load(flagPath, factoryPath, itemsPath string) (Registry, error) {
 		return Registry{}, fmt.Errorf("reading %s: %w", path, err)
 	}
 
+	if err := yamlutil.ValidateDocument(data); err != nil {
+		return Registry{}, fmt.Errorf("parsing %s: %w", path, err)
+	}
 	registry := Registry{Path: path, Exists: true}
 	decoder := yaml.NewDecoder(strings.NewReader(string(data)))
 	decoder.KnownFields(true)

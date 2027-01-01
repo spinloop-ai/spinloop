@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"unicode"
 )
 
 // contextSourceForError removes userinfo and query/fragment material before a
@@ -13,9 +14,14 @@ func contextSourceForError(value string) string {
 	if value == "" {
 		return value
 	}
+	if strings.ContainsAny(value, "?#") || strings.Contains(value, "%") || strings.IndexFunc(value, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) >= 0 {
+		return "[redacted]"
+	}
 	if strings.Contains(value, "://") {
 		u, err := url.Parse(value)
-		if err != nil {
+		if err != nil || strings.ContainsAny(u.Path, "@:") {
 			return "[redacted URL]"
 		}
 		if u.User != nil {
@@ -26,7 +32,7 @@ func contextSourceForError(value string) string {
 		u.Fragment = ""
 		return u.String()
 	}
-	if at := strings.LastIndex(value, "@"); at >= 0 && strings.Contains(value[:at], ":") {
+	if strings.ContainsAny(value, "@:") {
 		return "[redacted]"
 	}
 	return value

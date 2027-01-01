@@ -96,6 +96,7 @@ func TestParseSourceRejectsUnsafeSources(t *testing.T) {
 		"https://github.com/owner/repo/%2e%2e/escape",
 		"https://github.com/owner/repo/%2Fescape",
 		"git@github.com:owner/repo/../escape",
+		"git@github.com%40evil.com:owner/repo",
 		"owner/repo/.git",
 		"owner/repo/.git/config",
 		"owner/.git/repo",
@@ -109,6 +110,14 @@ func TestParseSourceRejectsUnsafeSources(t *testing.T) {
 				t.Fatalf("ParseSource(%q) unexpectedly succeeded", value)
 			}
 		})
+	}
+}
+
+func TestParseSourceDiagnosticsRedactCredentialLikeCoordinates(t *testing.T) {
+	for _, value := range []string{"owner/repo:secret", "owner/repo@secret", "https://github.com/owner/repo:secret", "owner/repo secret"} {
+		if got := contextSourceForError(value); strings.Contains(got, "secret") {
+			t.Errorf("contextSourceForError(%q) = %q", value, got)
+		}
 	}
 }
 

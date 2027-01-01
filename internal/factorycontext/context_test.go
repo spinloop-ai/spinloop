@@ -100,6 +100,13 @@ func TestLoadEmptyFileIsEmpty(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsDuplicateYAMLKeys(t *testing.T) {
+	path := writeContextFile(t, t.TempDir(), "repos: []\nrepos: []\n")
+	if _, err := Load(path, "", ""); err == nil || !strings.Contains(err.Error(), "duplicate YAML mapping key") {
+		t.Fatalf("duplicate context key error = %v", err)
+	}
+}
+
 func TestLoadRequiresIDAndSource(t *testing.T) {
 	for _, test := range []struct {
 		name string

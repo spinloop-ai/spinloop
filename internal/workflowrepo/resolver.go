@@ -33,7 +33,8 @@ func (r *Resolver) Resolve(ref Reference) (workflow.Definition, error) {
 		return def, nil
 	}
 	if err := r.cache.ensure(ref); err != nil {
-		return workflow.Definition{}, fmt.Errorf("resolving workflow %q: %w; run spinloop workflow pull %q", ref.ID(), err, ref.ID())
+		label := SafeReferenceForError(ref.ID())
+		return workflow.Definition{}, fmt.Errorf("resolving workflow %q: %w; run spinloop workflow pull %q", label, err, label)
 	}
 	dir, err := r.cache.workflowDir(ref)
 	if err != nil {
@@ -41,7 +42,8 @@ func (r *Resolver) Resolve(ref Reference) (workflow.Definition, error) {
 	}
 	def, err := ReadDefinition(ref, dir)
 	if err != nil {
-		return workflow.Definition{}, fmt.Errorf("resolving workflow %q: %w; run spinloop workflow pull %q", ref.ID(), err, ref.ID())
+		label := SafeReferenceForError(ref.ID())
+		return workflow.Definition{}, fmt.Errorf("resolving workflow %q: %w; run spinloop workflow pull %q", label, err, label)
 	}
 	r.definitions[key] = def
 	return def, nil

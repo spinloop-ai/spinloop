@@ -40,6 +40,7 @@
 - [x] 5.4 Prepare context and resolved qualified workflows before hosted side effects; verify command ordering, sidecar staging and cold no-Git loading.
 - [x] 5.5 Harden hosted workflow staging against missing sidecars, credential/query references, escaped secrets, aliases, and dry-run or declined Git resolution; verify focused regressions and the full Go suite.
 - [x] 5.6 Exclude authored qualified definitions from hosted execution and staged YAML, canonicalize aliases, sanitize credential diagnostics, recursively scan structured secrets, and reject dangling inputs; verify the affected Go suites and ordering regressions.
+- [x] 5.7 Preserve item workflows during default resolution, preflight existing AgentCore metadata, bound YAML alias expansion, reject ambiguous structured input and streams, normalize metadata identities fail-closed, and refuse executable identity redaction; verify the follow-up review regressions and full suites.
 
 ## 6. Integration and verification
 

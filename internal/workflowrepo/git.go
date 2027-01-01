@@ -25,11 +25,14 @@ func withCheckout(repo Repository, root string, fn func(string) error) error {
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		message := strings.TrimSpace(string(output))
-		message = strings.ReplaceAll(message, repo.Source, repo.Display)
+		label := SafeReferenceForError(repo.Display)
+		message = strings.ReplaceAll(message, repo.Source, label)
+		message = strings.ReplaceAll(message, repo.Display, label)
 		if message == "" {
-			message = err.Error()
+			message = strings.ReplaceAll(err.Error(), repo.Source, label)
+			message = strings.ReplaceAll(message, repo.Display, label)
 		}
-		return fmt.Errorf("fetching repository %q: %s", repo.Display, message)
+		return fmt.Errorf("fetching repository %q: %s", label, message)
 	}
 	return fn(checkout)
 }

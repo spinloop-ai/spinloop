@@ -147,6 +147,9 @@ func ParseItems(data []byte) ([]Item, error) {
 }
 
 func parseItems(data []byte, defaultWorkflow string) ([]Item, error) {
+	if err := ValidateYAMLDocument(data); err != nil {
+		return nil, fmt.Errorf("not a list of items: %v", err)
+	}
 	var file []fileItem
 	if err := yaml.Unmarshal(data, &file); err != nil {
 		return nil, fmt.Errorf("not a list of items: %v", err)

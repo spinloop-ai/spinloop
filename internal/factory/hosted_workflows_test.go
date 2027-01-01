@@ -120,6 +120,30 @@ func TestResolveWorkflowReferencesWithDefaultPreservesAuthoredMap(t *testing.T) 
 	}
 }
 
+func TestResolveWorkflowReferencesWithDefaultRetainsItemDefinitions(t *testing.T) {
+	const itemWorkflow = "owner/repo/item"
+	const defaultWorkflow = "owner/repo/default"
+	fake := &fakeWorkflowResolver{defs: map[string]workflow.Definition{
+		itemWorkflow:    fakeWorkflowDefinition("item", "item"),
+		defaultWorkflow: fakeWorkflowDefinition("default", "default"),
+	}}
+	resolved, _, err := ResolveWorkflowReferencesWithDefault(
+		[]Item{{ID: "item", Workflow: itemWorkflow}},
+		map[string][]WorkflowStep{},
+		defaultWorkflow,
+		fake,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resolved[itemWorkflow][0].Prompt; got != "item design" {
+		t.Fatalf("item workflow was discarded while resolving the default: %+v", resolved)
+	}
+	if got := resolved[defaultWorkflow][0].Prompt; got != "default design" {
+		t.Fatalf("default workflow was not resolved: %+v", resolved)
+	}
+}
+
 func TestHostedLoadingDropsAuthoredQualifiedDefinitions(t *testing.T) {
 	dir := t.TempDir()
 	body := `local:

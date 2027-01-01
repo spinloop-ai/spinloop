@@ -34,6 +34,12 @@ func ParseSource(value string) (Source, error) {
 	if err != nil {
 		return Source{}, err
 	}
+	// Context manifests historically use the URL/SCP display form as the
+	// canonical label for non-GitHub repositories. Keep that public contract at
+	// this boundary; workflow resolution uses workflowrepo's normalized identity.
+	if repo.Canonical != "" && !strings.HasPrefix(repo.Canonical, "github.com/") && repo.Display != "" {
+		repo.Canonical = repo.Display
+	}
 	return Source{Repo: repo, Path: path}, nil
 }
 
@@ -133,7 +139,7 @@ func parseSCPCoordinate(value string) (Repository, string, error) {
 		return Repository{}, "", contextSourceErrorf("context source must not contain credentials")
 	}
 	host := value[at+1 : colon]
-	if host == "" || strings.ContainsAny(host, `/\\@?:#`) {
+	if host == "" || strings.ContainsAny(host, `/\\@?:#%`) {
 		return Repository{}, "", contextSourceErrorf("context source %q has an unsafe Git host", value)
 	}
 	parts := strings.Split(value[colon+1:], "/")

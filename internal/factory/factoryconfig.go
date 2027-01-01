@@ -434,6 +434,9 @@ func loadFactoryConfig(flagPath, itemsPath string, allowAgentcoreDestinationFall
 		}
 		return FactoryConfig{}, fmt.Errorf("reading %s: %v", path, err)
 	}
+	if err := ValidateYAMLDocument(data); err != nil {
+		return FactoryConfig{}, fmt.Errorf("parsing %s: %v", path, err)
+	}
 	// Inspect the effective mapping before decoding into FactoryConfig. Unknown
 	// fields are otherwise tolerated, which would make the old name vanish
 	// without an actionable migration error. Include YAML merge keys and aliases
