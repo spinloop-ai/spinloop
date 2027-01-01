@@ -3,6 +3,7 @@ package factory
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -61,6 +62,49 @@ func TestAgentcoreRuntimePayloadFallsBackToWorkspaceLogBucket(t *testing.T) {
 	}
 	if input.LogBucket != "workspace-bucket" || input.LogPrefix != DefaultLogPrefix {
 		t.Fatalf("payload log destination = %+v", input)
+	}
+}
+
+func TestAgentcoreRuntimePayloadPreservesWorkspaceExcludesPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		excludes []string
+		present  bool
+	}{
+		{name: "omitted", excludes: nil, present: false},
+		{name: "explicit empty", excludes: []string{}, present: true},
+		{name: "configured", excludes: []string{"secrets"}, present: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			launcher, _ := testCustomAgentcoreLauncher(t)
+			launcher.WithFactoryConfig(FactoryConfig{Workspace: &WorkspaceConfig{
+				Store: "s3", Bucket: "workspace-bucket", Excludes: tc.excludes,
+			}})
+			data, err := launcher.runtimePayload(Item{ID: "a", Instructions: "do"}, Attempt{
+				AttemptRecord: AttemptRecord{AttemptID: "att_a", ClaimID: "claim_a", CredentialRef: "memory://factory-api"}, Credential: "secret",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var document map[string]json.RawMessage
+			if err := json.Unmarshal(data, &document); err != nil {
+				t.Fatal(err)
+			}
+			raw, present := document["workspaceExcludes"]
+			if present != tc.present {
+				t.Fatalf("workspaceExcludes presence = %v, want %v; payload %s", present, tc.present, data)
+			}
+			if !present {
+				return
+			}
+			var got []string
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.excludes) {
+				t.Fatalf("workspaceExcludes = %#v, want %#v", got, tc.excludes)
+			}
+		})
 	}
 }
 

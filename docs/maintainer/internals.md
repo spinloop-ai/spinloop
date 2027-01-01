@@ -109,7 +109,9 @@ Behavior (panel contents, refresh cadence, start/stop/abort semantics, the detai
 
 ## Harness TypeScript coverage
 
-`TestGeneratedTypeScriptCoverage` renders a real scaffold, installs the existing AWS stubs, and runs the TypeScript behaviour suites with Node's test runner and V8 coverage. It enforces 85% line, 70% branch and 95% function coverage for the production modules loaded by those suites; test fixtures are excluded. Node 22.8 or newer is required for the threshold flags, and CI uses Node 22.
+`TestGeneratedTypeScriptCoverage` renders a real scaffold, installs the existing AWS and test-only `zod` stubs, and runs the TypeScript behaviour suites with Node's test runner and V8 coverage. It enforces 85% line, 70% branch and 95% function coverage for the production modules loaded by those suites, including `src/config.ts`; test fixtures are excluded. Node 22.8 or newer is required for the threshold flags, and CI uses Node 22.
+
+The generated `spinloop.config.json` is deploy-time data, not a source template. Deployment downloads the production harness at the CLI-matched ref (or `--ref`) before AWS provisioning. At runtime, explicit `SPINLOOP_*` environment values override file values, legacy invocation fields are fallbacks only when both deployment sources omit an optional setting, and per-attempt limits retain payload-first precedence with environment and then file defaults.
 
 Run the report locally with:
 

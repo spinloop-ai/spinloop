@@ -226,6 +226,23 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 			t.Errorf("package.json missing %q", want)
 		}
 	}
+	var manifest map[string]any
+	if err := json.Unmarshal(pkg, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest["name"] != "strands" || manifest["scaffoldContractVersion"] != float64(ScaffoldContractVersion) {
+		t.Errorf("package metadata was not rendered from deployment options: %+v", manifest)
+	}
+	if strings.Contains(string(pkg), "%s") || strings.Contains(string(pkg), "%d") {
+		t.Error("package.json still contains formatting placeholders")
+	}
+	agent, err := os.ReadFile(filepath.Join(dir, "src", "agent.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(agent), "__SYSTEM_PROMPT__") {
+		t.Error("agent.ts still contains an inline prompt placeholder")
+	}
 	tsconfig, err := os.ReadFile(filepath.Join(dir, "tsconfig.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -347,12 +364,19 @@ func TestWriteScaffold_MigratesCompleteLegacyFlatLayout(t *testing.T) {
 	if !strings.Contains(string(root), "import './src/main.js';") {
 		t.Error("legacy root implementation was not replaced by the CodeZip shim")
 	}
+	config, err := os.ReadFile(filepath.Join(dir, "spinloop.config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(config), "Updated deployment prompt.") {
+		t.Error("migration did not apply the updated deployment prompt")
+	}
 	agent, err := os.ReadFile(filepath.Join(dir, "src", "agent.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(agent), "Updated deployment prompt.") {
-		t.Error("migration did not apply the updated deployment prompt")
+	if strings.Contains(string(agent), "__SYSTEM_PROMPT__") {
+		t.Error("generated agent still contains an inline prompt placeholder")
 	}
 }
 
@@ -413,7 +437,7 @@ func TestWriteScaffold_UpdatesDeploymentPrompt(t *testing.T) {
 	if err := WriteScaffold(project, opts); err != nil {
 		t.Fatalf("updating the deployment-owned prompt: %v", err)
 	}
-	data, err := os.ReadFile(filepath.Join(project, "app", "strands", "src", "agent.ts"))
+	data, err := os.ReadFile(filepath.Join(project, "app", "strands", "spinloop.config.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

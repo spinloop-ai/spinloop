@@ -52,8 +52,8 @@ assert.throws(() => effectiveTimeoutSeconds({}));
 delete process.env.SPINLOOP_TIMEOUT_SECONDS;
 
 clearEnv();
-// Trusted control-plane payloads remain compatible with older deployments.
-assert.equal(factoryAPIBase({ ...input, factoryApiUrl: 'https://factory.test/v1/' }), 'https://factory.test/v1');
+// The generated deployment file is authoritative over invocation fallbacks.
+assert.equal(factoryAPIBase({ ...input, factoryApiUrl: 'https://factory.test/v1/' }), 'https://factory.example');
 assert.equal(factorySecretArn(input), arn);
 
 clearEnv();
@@ -73,7 +73,9 @@ const first = await factoryApiCredential(input);
 assert.equal(first, __EXPECTED_CREDENTIAL__);
 assert.equal(await factoryApiCredential(input), first);
 assert.equal(secretReads, 1);
+process.env.SPINLOOP_FACTORY_API_SECRET_ARN = rotatedArn;
 await factoryApiCredential({ ...input, factoryApiSecretArn: rotatedArn });
+delete process.env.SPINLOOP_FACTORY_API_SECRET_ARN;
 assert.equal(secretReads, 2, 'a rotated reference must not reuse the old promise');
 clearFactoryApiCredential(input.attemptId);
 await factoryApiCredential(input);

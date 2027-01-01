@@ -1,4 +1,5 @@
 // spinloop-managed by spinloop runtime deploy.
+import { workspaceConfig } from './config.js';
 import type { AttemptInput } from './types.js';
 
 // Go's net/url.PathEscape uses encodePathSegment semantics. In particular it
@@ -56,16 +57,19 @@ export function joinS3Key(prefix: string, relative: string): string {
 // The control plane is trusted. Deployment values win; payload values are
 // compatibility fallbacks for older deployments, not a second security policy.
 export function workspaceBucketAndPrefix(input: AttemptInput): { bucket: string; prefix: string } {
-  const bucket = process.env.SPINLOOP_WORKSPACE_BUCKET || input.workspaceBucket || '';
+  const configured = workspaceConfig();
+  const bucket = process.env.SPINLOOP_WORKSPACE_BUCKET || configured.bucket || input.workspaceBucket || '';
   if (!bucket) throw new Error('no S3 workspace bucket is configured');
-  const prefix = normalizeS3Prefix(process.env.SPINLOOP_WORKSPACE_PREFIX || input.workspacePrefix || '', 'workspaces');
+  const prefix = normalizeS3Prefix(process.env.SPINLOOP_WORKSPACE_PREFIX || configured.prefix || input.workspacePrefix || '', 'workspaces');
   return { bucket, prefix };
 }
 
 export function logBucketAndPrefix(input: AttemptInput): { bucket: string; prefix: string } {
-  const bucket = process.env.SPINLOOP_LOG_BUCKET || input.logBucket || input.workspaceBucket || process.env.SPINLOOP_WORKSPACE_BUCKET || '';
+  const configured = workspaceConfig();
+  const bucket = process.env.SPINLOOP_LOG_BUCKET || configured.logsBucket || input.logBucket ||
+    process.env.SPINLOOP_WORKSPACE_BUCKET || configured.bucket || input.workspaceBucket || '';
   if (!bucket) throw new Error('no S3 log bucket is configured');
-  const prefix = normalizeS3Prefix(process.env.SPINLOOP_LOG_PREFIX || input.logPrefix || '', 'logs');
+  const prefix = normalizeS3Prefix(process.env.SPINLOOP_LOG_PREFIX || configured.logsPrefix || input.logPrefix || '', 'logs');
   return { bucket, prefix };
 }
 

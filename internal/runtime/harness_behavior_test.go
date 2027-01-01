@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,7 +34,12 @@ func requireNodeTypeStripping(t *testing.T) string {
 
 func writeNodeStub(t *testing.T, dir, name, body string) {
 	t.Helper()
-	path := filepath.Join(dir, "node_modules", "@aws-sdk", name)
+	writeNodeModuleStub(t, dir, filepath.Join("node_modules", "@aws-sdk", name), body)
+}
+
+func writeNodeModuleStub(t *testing.T, dir, modulePath, body string) {
+	t.Helper()
+	path := filepath.Join(dir, modulePath)
 	if err := os.MkdirAll(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -62,8 +68,12 @@ func runGeneratedNodeCoverageTest(t *testing.T, files []generatedNodeTestFile) {
 
 func runGeneratedNodeTests(t *testing.T, files []generatedNodeTestFile, coverage bool) {
 	t.Helper()
+	runGeneratedNodeTestsInDir(t, writeReviewScaffold(t), files, coverage)
+}
+
+func runGeneratedNodeTestsInDir(t *testing.T, dir string, files []generatedNodeTestFile, coverage bool) {
+	t.Helper()
 	node := requireNodeTypeStripping(t)
-	dir := writeReviewScaffold(t)
 	testDir := filepath.Join(dir, "src", "__test__")
 	supportDir := filepath.Join(testDir, "support")
 	if err := os.MkdirAll(supportDir, 0o755); err != nil {
@@ -71,6 +81,7 @@ func runGeneratedNodeTests(t *testing.T, files []generatedNodeTestFile, coverage
 	}
 	writeNodeStub(t, dir, "client-secrets-manager", harnessTestAsset(t, "src/__test__/support/secrets-manager-stub.js"))
 	writeNodeStub(t, dir, "client-s3", harnessTestAsset(t, "src/__test__/support/s3-stub.js"))
+	writeNodeModuleStub(t, dir, filepath.Join("node_modules", "zod"), harnessTestAsset(t, "src/__test__/support/zod-stub.js"))
 	loader := filepath.Join(supportDir, "loader.mjs")
 	if err := os.WriteFile(loader, []byte(harnessTestAsset(t, "src/__test__/support/node-loader.mjs")), 0o600); err != nil {
 		t.Fatal(err)
@@ -132,11 +143,71 @@ func additionalTestFiles(t *testing.T) []generatedNodeTestFile {
 		{name: "signal.test.ts", body: harnessTestAsset(t, "src/__test__/signal.test.ts")},
 		{name: "api.test.ts", body: harnessTestAsset(t, "src/__test__/api.test.ts")},
 		{name: "keys.test.ts", body: harnessTestAsset(t, "src/__test__/keys.test.ts")},
+		{name: "config.test.ts", body: harnessTestAsset(t, "src/__test__/config.test.ts")},
 	}
 }
 
 func TestGeneratedTypeScriptAdditionalPaths(t *testing.T) {
 	runGeneratedNodeTests(t, additionalTestFiles(t), false)
+}
+
+func TestGeneratedTypeScriptConfigRejectsMalformedFile(t *testing.T) {
+	dir := writeReviewScaffold(t)
+	if err := os.WriteFile(filepath.Join(dir, "spinloop.config.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGeneratedNodeTestsInDir(t, dir, []generatedNodeTestFile{
+		{name: "config-malformed.test.ts", body: harnessTestAsset(t, "src/__test__/config-malformed.test.ts")},
+	}, false)
+}
+
+func TestGeneratedTypeScriptInvocationCompatibilityFallback(t *testing.T) {
+	dir := writeReviewScaffold(t)
+	path := filepath.Join(dir, "spinloop.config.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	delete(document, "factoryApiUrl")
+	delete(document, "factoryApiSecretArn")
+	data, err = json.MarshalIndent(document, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGeneratedNodeTestsInDir(t, dir, []generatedNodeTestFile{
+		{name: "config-fallback.test.ts", body: harnessTestAsset(t, "src/__test__/config-fallback.test.ts")},
+	}, false)
+}
+
+func TestGeneratedTypeScriptWorkspaceExcludesFromConfig(t *testing.T) {
+	cases := []struct {
+		name     string
+		excludes []string
+		script   string
+	}{
+		{name: "configured", excludes: []string{"secrets"}, script: "workspace-excludes.test.ts"},
+		{name: "explicit empty", excludes: []string{}, script: "workspace-excludes-empty.test.ts"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			project := t.TempDir()
+			opts := testRuntimeOptions(project)
+			opts.Workspace.Excludes = tc.excludes
+			if err := WriteScaffold(project, opts); err != nil {
+				t.Fatal(err)
+			}
+			runGeneratedNodeTestsInDir(t, filepath.Join(project, "app", "strands"), []generatedNodeTestFile{
+				{name: tc.script, body: harnessTestAsset(t, "src/__test__/"+tc.script)},
+			}, false)
+		})
+	}
 }
 
 func TestGeneratedTypeScriptCoverage(t *testing.T) {

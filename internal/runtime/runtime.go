@@ -27,6 +27,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
+	"github.com/spinloop-ai/spinloop/internal/scaffoldcontract"
 )
 
 const (
@@ -36,7 +37,7 @@ const (
 	// ScaffoldContractVersion identifies the generated runtime's durable
 	// attempt execution, completion and evidence contract. Older scaffolds did
 	// not carry this marker and must be redeployed rather than dispatched blindly.
-	ScaffoldContractVersion = 1
+	ScaffoldContractVersion = scaffoldcontract.Version
 	// DefaultWorkspacePrefix is the S3 prefix used when factory.yaml omits one.
 	DefaultWorkspacePrefix = "workspaces"
 	// DefaultLogPrefix is the S3 prefix used for attempt transcripts/results.

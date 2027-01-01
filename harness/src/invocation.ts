@@ -1,5 +1,6 @@
 // spinloop-managed by spinloop runtime deploy.
 import { randomUUID } from 'node:crypto';
+import { configNumberStrict, configString } from './config.js';
 import type { AttemptInput } from './types.js';
 
 // Runtime V2 snapshots can reuse a process-wide entropy cache. Ask for OS
@@ -109,13 +110,12 @@ export function canonicalOutcome(result: string, transcript: string): { result: 
 }
 
 export function effectiveTimeoutSeconds(input: Pick<AttemptInput, 'timeoutSeconds'>): number | undefined {
-  const configured = input.timeoutSeconds ?? process.env.SPINLOOP_TIMEOUT_SECONDS;
-  if (configured === undefined || configured === '') return undefined;
-  const seconds = Number(configured);
-  if (!Number.isFinite(seconds) || seconds <= 0) {
+  const configured = input.timeoutSeconds ?? configNumberStrict('SPINLOOP_TIMEOUT_SECONDS', 'timeoutSeconds');
+  if (configured === undefined) return undefined;
+  if (!Number.isFinite(configured) || configured <= 0) {
     throw new Error('SPINLOOP_TIMEOUT_SECONDS must be a positive number');
   }
-  return seconds;
+  return configured;
 }
 
 export function invocationTimeoutSignal(input: Pick<AttemptInput, 'timeoutSeconds'>): AbortSignal | undefined {
@@ -130,25 +130,27 @@ export function invocationTimeoutSignal(input: Pick<AttemptInput, 'timeoutSecond
 // The control plane is trusted. Deployment environment values are authoritative;
 // invocation fields remain as compatibility fallbacks for existing deployments.
 export function factoryAPIBase(input: AttemptInput): string {
-  const base = process.env.SPINLOOP_FACTORY_API_URL || input.factoryApiUrl || '';
+  const base = configString('SPINLOOP_FACTORY_API_URL', 'factoryApiUrl') || input.factoryApiUrl || '';
   if (!base) throw new Error('no factory API URL is configured');
   return base.replace(/\/+$/, '');
 }
 
 export function deploymentGatewayURL(): string {
-  const raw = process.env.SPINLOOP_GATEWAY_URL || '';
+  const raw = configString('SPINLOOP_GATEWAY_URL', 'gatewayUrl') || '';
   if (!raw) throw new Error('no deployment-owned gateway URL is configured');
   return raw.replace(/\/+$/, '');
 }
 
 export function factorySecretArn(input: AttemptInput): string {
-  const arn = process.env.SPINLOOP_FACTORY_API_SECRET_ARN || input.factoryApiSecretArn || '';
+  const arn = configString('SPINLOOP_FACTORY_API_SECRET_ARN', 'factoryApiSecretArn') || input.factoryApiSecretArn || '';
   if (!arn) throw new Error('no factory API secret ARN is configured');
   return arn;
 }
 
 export function deploymentSecretArn(kind: 'gateway' | 'factory-api'): string {
-  const raw = kind === 'gateway' ? process.env.SPINLOOP_GATEWAY_SECRET_ARN || '' : process.env.SPINLOOP_FACTORY_API_SECRET_ARN || '';
+  const environment = kind === 'gateway' ? 'SPINLOOP_GATEWAY_SECRET_ARN' : 'SPINLOOP_FACTORY_API_SECRET_ARN';
+  const key = kind === 'gateway' ? 'gatewaySecretArn' : 'factoryApiSecretArn';
+  const raw = configString(environment, key) || '';
   if (!raw) throw new Error('no deployment-owned ' + kind + ' secret ARN is configured');
   return raw;
 }

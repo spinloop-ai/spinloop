@@ -1,6 +1,7 @@
 // spinloop-managed by spinloop runtime deploy.
 import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { OpenAIModel } from '@strands-agents/sdk/models/openai';
+import { configString } from '../config.js';
 import { deploymentGatewayURL, deploymentSecretArn, registerCredential } from '../invocation.js';
 import { withinSignal } from '../signal.js';
 
@@ -35,7 +36,7 @@ async function gatewayToken(signal?: AbortSignal): Promise<string> {
 }
 
 function makeModel(signal?: AbortSignal): OpenAIModel {
-  const modelId = process.env.SPINLOOP_MODEL;
+  const modelId = configString('SPINLOOP_MODEL', 'model');
   const baseURL = deploymentGatewayURL();
   if (!modelId) throw new Error('the runtime model is not configured');
   const options = {
