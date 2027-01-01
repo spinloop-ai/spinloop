@@ -460,14 +460,20 @@ workspace:
 
 Deployment validates this shape before changing AWS, prints a plan, and stages
 the API binary, items, workflows and sanitized configuration without secret
-values. Qualified item and default workflows are captured in a sanitized
-`workflows-resolved.json` sidecar; hosted loading uses those definitions without
-fetching Git on a cold start. When `context.yaml` is present, deploy also stages
+values. Qualified item and default workflows reachable from the authored backlog
+are captured in a sanitized `workflows-resolved.json` sidecar; unused
+qualified-looking YAML entries are not staged. Hosted loading uses those
+definitions without fetching Git on a cold start, and a missing sidecar or late
+reference fails closed with redeployment guidance. Dry-run and declined plans
+do not resolve or fetch repository workflows. Credential-bearing workflow
+coordinates and URL query or fragment components are refused. When
+`context.yaml` is present, deploy also stages
 a resolved `context-manifest.json` and immutable per-item working-tree assets
 beneath `config/context-assets/`; hosted API, Fargate supervisors and the
 AgentCore dispatcher use those assets, not the operator's Git cache or ambient
-repository credentials. Context and resolved-workflow preparation finishes
-before runtime deployment or workspace/log access probes. The supervisor image
+repository credentials. Context, source-file, and decoded-secret validation and
+resolved-workflow preparation finish before runtime deployment or workspace/log
+access probes. The supervisor image
 keeps `/var/task/config` root-owned and read-only. Missing sources and invalid
 selected paths fail before runtime deployment, probes, secret creation or CDK
 changes. `state.logs-bucket` is required so retained logs keep a stable name.

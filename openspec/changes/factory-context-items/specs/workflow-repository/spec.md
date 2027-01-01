@@ -16,3 +16,10 @@ A repository `workflow.yaml` SHALL allow an optional top-level `context` list of
 #### Scenario: A repository workflow names an unknown context ID
 - **WHEN** a repository workflow's context list names an ID absent from the factory's context.yaml
 - **THEN** the workflow fails before its first launch, naming the workflow and context ID
+
+### Requirement: Repository workflow coordinates exclude credentials and URL query data
+A qualified repository workflow reference SHALL use a valid repository/path coordinate without embedded credentials, URL query components, or fragments. Malformed or credential-bearing references SHALL be rejected before resolution or hosted staging.
+
+#### Scenario: A workflow reference contains a token query
+- **WHEN** a qualified workflow reference contains a query such as `?token=...`
+- **THEN** parsing and deploy validation fail rather than stripping or staging the credential-bearing coordinate

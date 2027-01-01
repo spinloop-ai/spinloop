@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 
 	"github.com/spinloop-ai/spinloop/internal/workflow"
@@ -63,7 +64,10 @@ func LoadHostedWorkflows(flagPath, defaultDir string) (map[string][]WorkflowStep
 	}
 	data, err := os.ReadFile(filepath.Join(configDir, ResolvedWorkflowsFile))
 	if os.IsNotExist(err) {
-		return workflows, nil, nil
+		// Hosted deployments must never silently fetch a qualified workflow
+		// from the operator's cache. An empty staged resolver preserves
+		// legacy local-only workflows while failing closed for remote ones.
+		return workflows, stagedWorkflowResolver{workflows: map[string][]WorkflowStep{}}, nil
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("reading staged resolved workflows: %w", err)
@@ -76,6 +80,12 @@ func LoadHostedWorkflows(flagPath, defaultDir string) (map[string][]WorkflowStep
 		return nil, nil, fmt.Errorf("validating staged resolved workflows: %w", err)
 	}
 	for name, steps := range resolved {
+		if !isQualifiedWorkflow(name) {
+			return nil, nil, fmt.Errorf("staged resolved workflow %q is not a qualified repository reference", name)
+		}
+		if _, err := workflowrepo.ParseID(name); err != nil {
+			return nil, nil, fmt.Errorf("invalid staged workflow reference %q: %w", name, err)
+		}
 		if err := validateResolvedWorkflowSteps(name, steps); err != nil {
 			return nil, nil, err
 		}
@@ -109,21 +119,27 @@ type stagedWorkflowResolver struct {
 }
 
 func (r stagedWorkflowResolver) Resolve(ref workflowrepo.Reference) (workflow.Definition, error) {
+	// Prefer an exact staged key. Equivalent short and host-qualified aliases
+	// are allowed when they carry identical definitions; conflicting aliases
+	// remain ambiguous and fail closed.
+	if steps, ok := r.workflows[ref.ID()]; ok {
+		return resolvedWorkflowDefinition(steps)
+	}
 	var selected []WorkflowStep
 	matches := 0
 	for name, steps := range r.workflows {
-		matched := name == ref.ID()
-		if !matched {
-			parsed, err := workflowrepo.ParseID(name)
-			matched = err == nil && parsed.ID() == ref.ID()
+		parsed, err := workflowrepo.ParseID(name)
+		if err != nil || parsed.ID() != ref.ID() {
+			continue
 		}
-		if matched {
-			matches++
-			selected = steps
+		if matches > 0 && !reflect.DeepEqual(selected, steps) {
+			return workflow.Definition{}, fmt.Errorf("workflow %q has conflicting staged aliases; redeploy the factory", ref.ID())
 		}
+		selected = steps
+		matches++
 	}
-	if matches != 1 {
-		return workflow.Definition{}, fmt.Errorf("workflow %q is not present exactly once in the staged resolved workflows; redeploy the factory", ref.ID())
+	if matches == 0 {
+		return workflow.Definition{}, fmt.Errorf("workflow %q is not present in the staged resolved workflows; redeploy the factory", ref.ID())
 	}
 	def, err := resolvedWorkflowDefinition(selected)
 	if err != nil {
@@ -213,6 +229,11 @@ func resolveWorkflowReferencesWithDefault(items []Item, workflows map[string][]W
 	resolved, resolver, err := resolveWorkflowReferences(items, workflows, resolver)
 	if err != nil || defaultWorkflow == "" {
 		return resolved, resolver, err
+	}
+	if resolved == nil {
+		// No item required resolution, but the default still needs the complete
+		// authored and sidecar-overlaid map rather than a nil map.
+		resolved = cloneWorkflowDefinitions(workflows)
 	}
 	if isQualifiedWorkflow(defaultWorkflow) {
 		if _, ok := resolved[defaultWorkflow]; ok {

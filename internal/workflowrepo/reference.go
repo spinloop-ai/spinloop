@@ -64,6 +64,9 @@ func ParseID(value string) (Reference, error) {
 	if value == "" {
 		return Reference{}, fmt.Errorf("workflow ID cannot be empty")
 	}
+	if strings.ContainsAny(value, "?#") {
+		return Reference{}, fmt.Errorf("workflow ID %q must not contain query or fragment components", value)
+	}
 	if isSCPRepository(value) {
 		return parseSCPRepository(value, true)
 	}
@@ -268,6 +271,9 @@ func parseURLRepository(value string, withPath bool) (Reference, error) {
 	u, err := url.Parse(value)
 	if err != nil || u.Host == "" {
 		return Reference{}, fmt.Errorf("invalid Git repository URL %q", value)
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return Reference{}, fmt.Errorf("repository URL %q must not contain query or fragment components", value)
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {

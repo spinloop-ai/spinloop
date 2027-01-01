@@ -112,6 +112,9 @@ type factoryDeployOptions struct {
 	// Bootstrap is set internally by runFactoryBootstrap. It relaxes item and
 	// harness requirements without relaxing hosted state/workspace validation.
 	Bootstrap bool
+	// deferWorkflowResolution keeps dry-run and declined plans from fetching
+	// repository workflows. The real deploy resolves after confirmation.
+	deferWorkflowResolution bool
 
 	// Custom Runtime V2 flags are accepted by factory deploy so one command can
 	// deploy the runtime and the hosted dispatcher. The dispatch-agentcore-*
@@ -504,6 +507,7 @@ func runFactoryHosting(opts factoryDeployOptions, mode factoryHostingMode) (retE
 	if mode == factoryHostingBootstrap {
 		opts.Bootstrap = true
 	}
+	opts.deferWorkflowResolution = true
 	in, err := loadFactoryDeployInput(opts)
 	if err != nil {
 		return err
@@ -740,6 +744,9 @@ func runFactoryHosting(opts factoryDeployOptions, mode factoryHostingMode) (retE
 	if !opts.AssumeYes && !confirmProceed() {
 		fmt.Fprintln(os.Stderr, "Aborted; nothing was created.")
 		return nil
+	}
+	if err := resolveFactoryDeployInputWorkflows(&in); err != nil {
+		return err
 	}
 
 	stageOpts := factoryStageOptions{
@@ -1484,44 +1491,152 @@ func loadFactoryDeployInput(opts factoryDeployOptions) (factoryHostingInput, err
 		contextPath = filepath.Join(configDir, factoryStagedContextName)
 	}
 	contextExists := contextRegistry.Exists
-	// Resolve repository and default workflows for deploy preflight as well as
-	// for the hosted supervisor. Their context IDs must be checked before any
-	// resource or secret is changed.
-	workflows, _, err = factoryResolveWorkflowsFn(items, workflows, hc.DefaultWorkflow())
+	in := factoryHostingInput{
+		Config:            hc,
+		RuntimeDeployment: recordedDeployment,
+		ConfigPath:        configPath,
+		ItemsPath:         itemsPath,
+		Items:             items,
+		ItemsExists:       itemsExists,
+		WorkflowsPath:     workflowsPath,
+		Workflows:         workflows,
+		WorkflowsExists:   workflowsExists,
+		ContextPath:       contextPath,
+		ContextExists:     contextExists,
+		ContextRegistry:   contextRegistry,
+	}
+	if opts.deferWorkflowResolution || opts.DryRun {
+		if err := validateAuthoredFactoryDeployInput(&in); err != nil {
+			return factoryHostingInput{}, err
+		}
+		return in, nil
+	}
+	if err := resolveFactoryDeployInputWorkflows(&in); err != nil {
+		return factoryHostingInput{}, err
+	}
+	return in, nil
+}
+
+func validateFactoryWorkflowReference(value string) error {
+	if value == "" || !workflowrepo.IsQualified(value) {
+		return nil
+	}
+	if strings.ContainsAny(value, "?#") {
+		return fmt.Errorf("workflow reference %q contains query or fragment components", value)
+	}
+	if _, err := workflowrepo.ParseID(value); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateFactoryWorkflowReferences(in *factoryHostingInput) error {
+	for name := range in.Workflows {
+		if err := validateFactoryWorkflowReference(name); err != nil {
+			return fmt.Errorf("workflow %q: %w", name, err)
+		}
+	}
+	for _, item := range in.Items {
+		if err := validateFactoryWorkflowReference(item.Workflow); err != nil {
+			return fmt.Errorf("item %q: %w", item.ID, err)
+		}
+	}
+	if err := validateFactoryWorkflowReference(in.Config.DefaultWorkflow()); err != nil {
+		return fmt.Errorf("workflow.default: %w", err)
+	}
+	return nil
+}
+
+func validateFactorySourceFiles(in *factoryHostingInput) error {
+	paths := []string{in.ConfigPath}
+	if in.ItemsExists {
+		paths = append(paths, in.ItemsPath)
+	}
+	if in.WorkflowsExists {
+		paths = append(paths, in.WorkflowsPath)
+	}
+	if in.ContextExists {
+		paths = append(paths, in.ContextPath)
+	}
+	for _, path := range paths {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return fmt.Errorf("validating staging input %s: %w", path, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("refusing to stage %s: configuration inputs must be regular files, not symlinks or special files", path)
+		}
+	}
+	return nil
+}
+
+func validateAuthoredFactoryDeployInput(in *factoryHostingInput) error {
+	if err := validateFactorySourceFiles(in); err != nil {
+		return err
+	}
+	if err := validateFactoryWorkflowReferences(in); err != nil {
+		return err
+	}
+	if err := factory.ValidateWorkflows(in.Workflows); err != nil {
+		return err
+	}
+	if err := factory.CheckItemsWorkflows(in.Items, in.Workflows); err != nil {
+		return err
+	}
+	if err := factory.ValidateWorkflowContexts(in.Workflows, in.ContextRegistry); err != nil {
+		return err
+	}
+	defaultWorkflow := in.Config.DefaultWorkflow()
+	if defaultWorkflow != "" && !workflowrepo.IsQualified(defaultWorkflow) {
+		if _, ok := in.Workflows[defaultWorkflow]; !ok {
+			return fmt.Errorf("workflow.default names the workflow %q, which workflows.yaml does not define", defaultWorkflow)
+		}
+	}
+	return nil
+}
+
+func resolveFactoryDeployInputWorkflows(in *factoryHostingInput) error {
+	if err := validateAuthoredFactoryDeployInput(in); err != nil {
+		return err
+	}
+	workflows, _, err := factoryResolveWorkflowsFn(in.Items, in.Workflows, in.Config.DefaultWorkflow())
 	if err != nil {
-		return factoryHostingInput{}, fmt.Errorf("resolving hosted factory workflows: %w", err)
+		return fmt.Errorf("resolving hosted factory workflows: %w", err)
 	}
-	if err := factory.ValidateWorkflows(workflows); err != nil {
-		return factoryHostingInput{}, err
+	in.Workflows = workflows
+	if err := factory.ValidateWorkflows(in.Workflows); err != nil {
+		return err
 	}
-	if err := factory.CheckItemsWorkflows(items, workflows); err != nil {
-		return factoryHostingInput{}, err
+	if err := factory.CheckItemsWorkflows(in.Items, in.Workflows); err != nil {
+		return err
 	}
-	if err := factory.ValidateWorkflowContexts(workflows, contextRegistry); err != nil {
-		return factoryHostingInput{}, err
+	if err := factory.ValidateWorkflowContexts(in.Workflows, in.ContextRegistry); err != nil {
+		return err
+	}
+	if err := validateFactoryWorkflowReferences(in); err != nil {
+		return err
+	}
+	// Stage only definitions reachable from the authored backlog or default.
+	// Unused qualified-looking YAML entries are not runtime inputs and must not
+	// be copied into a hosted artifact merely because their keys look remote.
+	required := make(map[string]bool)
+	for _, item := range in.Items {
+		if workflowrepo.IsQualified(item.Workflow) {
+			required[item.Workflow] = true
+		}
+	}
+	if workflowrepo.IsQualified(in.Config.DefaultWorkflow()) {
+		required[in.Config.DefaultWorkflow()] = true
 	}
 	resolvedWorkflows := make(map[string][]factory.WorkflowStep)
-	for name, steps := range workflows {
-		if workflowrepo.IsQualified(name) {
+	for name, steps := range in.Workflows {
+		if required[name] && workflowrepo.IsQualified(name) {
 			resolvedWorkflows[name] = steps
 		}
 	}
-	return factoryHostingInput{
-		Config:                  hc,
-		RuntimeDeployment:       recordedDeployment,
-		ConfigPath:              configPath,
-		ItemsPath:               itemsPath,
-		Items:                   items,
-		ItemsExists:             itemsExists,
-		WorkflowsPath:           workflowsPath,
-		Workflows:               workflows,
-		WorkflowsExists:         workflowsExists,
-		ResolvedWorkflows:       resolvedWorkflows,
-		ResolvedWorkflowsExists: len(resolvedWorkflows) > 0,
-		ContextPath:             contextPath,
-		ContextExists:           contextExists,
-		ContextRegistry:         contextRegistry,
-	}, nil
+	in.ResolvedWorkflows = resolvedWorkflows
+	in.ResolvedWorkflowsExists = len(resolvedWorkflows) > 0
+	return nil
 }
 
 // resolveFactoryGatewayForConfig lets the custom AgentCore runtime's gateway
@@ -1996,7 +2111,14 @@ func prepareFactoryAsset(opts factoryStageOptions) (*preparedFactoryAsset, error
 			return fail(fmt.Errorf("staging hosted context assets: %w", err))
 		}
 	}
-	if err := writeFactoryResolvedWorkflowSidecar(opts, configDir, factoryStageSecretsForInput(opts)); err != nil {
+	secrets := factoryStageSecretsForInput(opts)
+	if err := writeFactoryResolvedWorkflowSidecar(opts, configDir, secrets); err != nil {
+		return fail(err)
+	}
+	if _, err := writeFactoryTextFiles(opts, configDir, secrets); err != nil {
+		return fail(err)
+	}
+	if err := factoryAssertNoSecretsInTree(configDir, secrets); err != nil {
 		return fail(err)
 	}
 	return &preparedFactoryAsset{stagingDir: stagingDir, assetDir: assetDir, configDir: configDir}, nil
@@ -2017,16 +2139,89 @@ func factoryStageSecretsForInput(opts factoryStageOptions) []string {
 	return append(secrets, factoryYAMLSecretValues(sourcePaths...)...)
 }
 
+func factoryContainsSecret(value string, secrets []string) bool {
+	for _, secret := range secrets {
+		if secret != "" && strings.Contains(value, secret) {
+			return true
+		}
+	}
+	return false
+}
+
+func redactFactoryString(value string, secrets []string) string {
+	for _, secret := range secrets {
+		if len(secret) >= 4 {
+			value = strings.ReplaceAll(value, secret, "[redacted]")
+		}
+	}
+	return value
+}
+
+func validateFactoryResolvedWorkflowSecrets(workflows map[string][]factory.WorkflowStep, secrets []string) error {
+	for name, steps := range workflows {
+		if factoryContainsSecret(name, secrets) {
+			return fmt.Errorf("resolved workflow reference %q contains a secret value", name)
+		}
+		for _, step := range steps {
+			values := []string{step.Name, step.Instructions}
+			values = append(values, step.Tags...)
+			values = append(values, step.Context...)
+			for _, value := range values {
+				if factoryContainsSecret(value, secrets) {
+					return fmt.Errorf("resolved workflow %q contains a secret value", name)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func redactFactoryResolvedWorkflows(workflows map[string][]factory.WorkflowStep, secrets []string) (map[string][]factory.WorkflowStep, error) {
+	redacted := make(map[string][]factory.WorkflowStep, len(workflows))
+	for name, steps := range workflows {
+		if !workflowrepo.IsQualified(name) {
+			return nil, fmt.Errorf("resolved workflow %q is not a qualified repository reference", name)
+		}
+		if err := validateFactoryWorkflowReference(name); err != nil {
+			return nil, fmt.Errorf("invalid resolved workflow reference %q: %w", name, err)
+		}
+		if factoryContainsSecret(name, secrets) {
+			return nil, fmt.Errorf("resolved workflow reference %q contains a secret value", name)
+		}
+		cloned := append([]factory.WorkflowStep(nil), steps...)
+		for i := range cloned {
+			cloned[i].Name = redactFactoryString(cloned[i].Name, secrets)
+			cloned[i].Instructions = redactFactoryString(cloned[i].Instructions, secrets)
+			cloned[i].Tags = append([]string(nil), steps[i].Tags...)
+			for j := range cloned[i].Tags {
+				cloned[i].Tags[j] = redactFactoryString(cloned[i].Tags[j], secrets)
+			}
+			cloned[i].Context = append([]string(nil), steps[i].Context...)
+			for j := range cloned[i].Context {
+				cloned[i].Context[j] = redactFactoryString(cloned[i].Context[j], secrets)
+			}
+		}
+		redacted[name] = cloned
+	}
+	if err := validateFactoryResolvedWorkflowSecrets(redacted, secrets); err != nil {
+		return nil, err
+	}
+	return redacted, nil
+}
+
 func writeFactoryResolvedWorkflowSidecar(opts factoryStageOptions, configDir string, secrets []string) error {
 	if !opts.Input.ResolvedWorkflowsExists {
 		return nil
 	}
-	data, err := json.MarshalIndent(opts.Input.ResolvedWorkflows, "", "  ")
+	redacted, err := redactFactoryResolvedWorkflows(opts.Input.ResolvedWorkflows, secrets)
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(redacted, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encoding resolved workflows: %w", err)
 	}
 	data = append(data, '\n')
-	data = redactFactorySecrets(data, secrets)
 	path := filepath.Join(configDir, factory.ResolvedWorkflowsFile)
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return fmt.Errorf("writing resolved workflows: %w", err)
@@ -2075,28 +2270,9 @@ func finishFactoryAsset(ctx context.Context, prepared *preparedFactoryAsset, opt
 	}
 
 	secrets := factoryStageSecretsForInput(opts)
-	textFiles := []struct{ src, dst string }{
-		{opts.Input.ConfigPath, filepath.Join(configDir, factoryStagedConfigName)},
-	}
-	if opts.Input.ItemsExists {
-		textFiles = append(textFiles, struct{ src, dst string }{opts.Input.ItemsPath, filepath.Join(configDir, factoryStagedItemsName)})
-	}
-	if opts.Input.WorkflowsExists {
-		textFiles = append(textFiles, struct{ src, dst string }{opts.Input.WorkflowsPath, filepath.Join(configDir, factoryStagedWorkflowsName)})
-	}
-	if opts.Input.ContextExists {
-		textFiles = append(textFiles, struct{ src, dst string }{opts.Input.ContextPath, filepath.Join(configDir, factoryStagedContextName)})
-	}
-	for _, file := range textFiles {
-		if file.dst == filepath.Join(configDir, factoryStagedConfigName) {
-			if err := writeFactorySanitizedYAMLWithConfig(file.src, file.dst, secrets, &opts.Input.Config); err != nil {
-				return fail(err)
-			}
-			continue
-		}
-		if err := writeFactorySanitizedYAML(file.src, file.dst, secrets); err != nil {
-			return fail(err)
-		}
+	pathsToCheck, err := writeFactoryTextFiles(opts, configDir, secrets)
+	if err != nil {
+		return fail(err)
 	}
 	if err := writeFactoryResolvedWorkflowSidecar(opts, configDir, secrets); err != nil {
 		return fail(err)
@@ -2124,7 +2300,6 @@ func finishFactoryAsset(ctx context.Context, prepared *preparedFactoryAsset, opt
 			return fail(err)
 		}
 	}
-	pathsToCheck := textFilesToPaths(textFiles)
 	pathsToCheck = append(pathsToCheck, metadataPath)
 	if opts.Input.ResolvedWorkflowsExists {
 		pathsToCheck = append(pathsToCheck, filepath.Join(configDir, factory.ResolvedWorkflowsFile))
@@ -2256,6 +2431,36 @@ func textFilesToPaths(files []struct{ src, dst string }) []string {
 		paths = append(paths, file.dst)
 	}
 	return paths
+}
+
+// writeFactoryTextFiles sanitizes every authored text input into the staging
+// directory. It is used during preparation as well as finalization so symlink,
+// malformed-input and secret failures happen before hosted side effects.
+func writeFactoryTextFiles(opts factoryStageOptions, configDir string, secrets []string) ([]string, error) {
+	textFiles := []struct{ src, dst string }{
+		{opts.Input.ConfigPath, filepath.Join(configDir, factoryStagedConfigName)},
+	}
+	if opts.Input.ItemsExists {
+		textFiles = append(textFiles, struct{ src, dst string }{opts.Input.ItemsPath, filepath.Join(configDir, factoryStagedItemsName)})
+	}
+	if opts.Input.WorkflowsExists {
+		textFiles = append(textFiles, struct{ src, dst string }{opts.Input.WorkflowsPath, filepath.Join(configDir, factoryStagedWorkflowsName)})
+	}
+	if opts.Input.ContextExists {
+		textFiles = append(textFiles, struct{ src, dst string }{opts.Input.ContextPath, filepath.Join(configDir, factoryStagedContextName)})
+	}
+	for _, file := range textFiles {
+		if file.dst == filepath.Join(configDir, factoryStagedConfigName) {
+			if err := writeFactorySanitizedYAMLWithConfig(file.src, file.dst, secrets, &opts.Input.Config); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if err := writeFactorySanitizedYAML(file.src, file.dst, secrets); err != nil {
+			return nil, err
+		}
+	}
+	return textFilesToPaths(textFiles), nil
 }
 
 // writeFactorySanitizedYAML copies one YAML input after replacing env values
@@ -2575,7 +2780,35 @@ func factoryAssertNoSecrets(path string, secrets []string) error {
 			return fmt.Errorf("refusing to stage %s: it contains a secret value", filepath.Base(path))
 		}
 	}
+	// JSON and YAML can represent the same string with escapes (notably
+	// \u0026 for '&'). Check decoded scalar values too, so escaping cannot
+	// bypass the final scan after a structured value has been serialised.
+	// Restrict parsing to structured inputs (or valid JSON with another
+	// extension) so arbitrary context binaries are never parsed as YAML.
+	extension := strings.ToLower(filepath.Ext(path))
+	structured := extension == ".json" || extension == ".yaml" || extension == ".yml" || json.Valid(data)
+	if structured {
+		var document yaml.Node
+		if yaml.Unmarshal(data, &document) == nil && factoryYAMLNodeContainsSecret(&document, secrets) {
+			return fmt.Errorf("refusing to stage %s: it contains a secret value", filepath.Base(path))
+		}
+	}
 	return nil
+}
+
+func factoryYAMLNodeContainsSecret(node *yaml.Node, secrets []string) bool {
+	if node == nil {
+		return false
+	}
+	if node.Kind == yaml.ScalarNode && factoryContainsSecret(node.Value, secrets) {
+		return true
+	}
+	for _, child := range node.Content {
+		if factoryYAMLNodeContainsSecret(child, secrets) {
+			return true
+		}
+	}
+	return false
 }
 
 // factoryAssertNoSecretsInTree applies the same scan to immutable context

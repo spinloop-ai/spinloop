@@ -38,6 +38,7 @@
 - [x] 5.2 Update Lambda/Fargate supervisor configuration and CDK assets/IAM for context access and materialisation; verify hosted supervisor tests and the `remote` TypeScript/CDK test suite.
 - [x] 5.3 Document hosted context staging and runtime redeployment requirements; verify the documentation builds with `mkdocs build --strict`.
 - [x] 5.4 Prepare context and resolved qualified workflows before hosted side effects; verify command ordering, sidecar staging and cold no-Git loading.
+- [x] 5.5 Harden hosted workflow staging against missing sidecars, credential/query references, escaped secrets, aliases, and dry-run or declined Git resolution; verify focused regressions and the full Go suite.
 
 ## 6. Integration and verification
 

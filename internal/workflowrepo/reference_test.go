@@ -154,6 +154,26 @@ func TestParseIDRejectsMissingRepositoryOrPath(t *testing.T) {
 	}
 }
 
+func TestParseIDRejectsQueryAndFragmentCoordinates(t *testing.T) {
+	for _, value := range []string{
+		"https://github.com/owner/repo/path?token=secret",
+		"https://github.com/owner/repo/path#secret",
+		"owner/repo/path?token=secret",
+	} {
+		if _, err := ParseID(value); err == nil {
+			t.Errorf("ParseID(%q) accepted a query or fragment", value)
+		}
+	}
+	for _, value := range []string{
+		"https://github.com/owner/repo?token=secret",
+		"https://github.com/owner/repo#secret",
+	} {
+		if _, err := ParseRepository(value); err == nil {
+			t.Errorf("ParseRepository(%q) accepted a query or fragment", value)
+		}
+	}
+}
+
 func TestCleanPath(t *testing.T) {
 	for _, value := range []string{"workflow", "team/workflow"} {
 		if got, err := CleanPath(value); err != nil || got != value {

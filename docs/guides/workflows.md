@@ -108,8 +108,9 @@ And the full SSH form:
   dir: ./ssh
 ```
 
-The factory fetches a missing workflow into spinloop's machine-local cache and
-then runs its steps like any other workflow item. You can prefetch it with
+Repository coordinates must not embed credentials or URL query and fragment
+components. The factory fetches a missing workflow into spinloop's machine-local
+cache and then runs its steps like any other workflow item. You can prefetch it with
 [`spinloop workflow pull`](../commands/workflow.md). These qualified IDs are
 item fields, not keys in `workflows.yaml`; the local `design-build` example
 above continues to work unchanged. See the
@@ -118,10 +119,11 @@ showing, and removing cached workflows.
 
 When a hosted factory is deployed, qualified item and default workflows are
 resolved during deployment and staged in a sanitized `workflows-resolved.json`
-sidecar. The hosted API, Fargate supervisors and AgentCore dispatcher use that
+sidecar. Only workflows reachable from the authored items or default are
+included. The hosted API, Fargate supervisors and AgentCore dispatcher use that
 sidecar instead of fetching from the operator's machine-local Git cache. A
-qualified reference missing from the staged definitions fails closed and asks
-for a factory redeploy.
+missing sidecar or qualified reference absent from the staged definitions fails
+closed and asks for a factory redeploy.
 
 ## Context items for a workflow
 

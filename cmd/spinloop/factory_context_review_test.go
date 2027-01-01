@@ -156,6 +156,36 @@ func TestFactoryContextFailurePrecedesAgentcoreRuntimeAndProbes(t *testing.T) {
 	}
 }
 
+func TestFactoryDryRunDoesNotResolveRepositoryWorkflows(t *testing.T) {
+	isolateConfig(t)
+	steps := stubFactoryHostingSeams(t)
+	_, configPath, itemsPath, workflowsPath := writeHostedFactoryFiles(t)
+	mustWrite(t, itemsPath, "- id: remote\n  workflow: owner/repo/path\n  dir: ./remote\n")
+	oldResolve := factoryResolveWorkflowsFn
+	resolveCalls := 0
+	factoryResolveWorkflowsFn = func(_ []factory.Item, _ map[string][]factory.WorkflowStep, _ string, _ ...factory.WorkflowResolver) (map[string][]factory.WorkflowStep, factory.WorkflowResolver, error) {
+		resolveCalls++
+		return nil, nil, os.ErrInvalid
+	}
+	t.Cleanup(func() { factoryResolveWorkflowsFn = oldResolve })
+
+	var err error
+	captureStderr(t, func() {
+		_ = captureStdout(t, func() {
+			err = execCmd(factoryDeployCmd(), factoryDeployArgs(configPath, itemsPath, workflowsPath, t.TempDir(), "--dry-run"))
+		})
+	})
+	if err != nil {
+		t.Fatalf("dry-run failed while planning: %v", err)
+	}
+	if resolveCalls != 0 {
+		t.Fatalf("dry-run resolved %d repository workflow sets", resolveCalls)
+	}
+	if len(*steps) != 0 {
+		t.Fatalf("dry-run ran commands: %v", *steps)
+	}
+}
+
 func TestFactoryContextFailurePrecedesFargateProbes(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("OPENAI_API_KEY", "gateway-token-secret")
@@ -195,5 +225,140 @@ func TestFactoryContextFailurePrecedesFargateProbes(t *testing.T) {
 	}
 	if workspaceCalled || logCalled || secretsCalled || len(*steps) != 0 {
 		t.Fatalf("Fargate side effects ran before context preflight: workspace=%v log=%v secrets=%v steps=%v", workspaceCalled, logCalled, secretsCalled, *steps)
+	}
+}
+
+func TestFactoryRejectsSymlinkedWorkflowBeforeHostedSideEffects(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "gateway-token-secret")
+	dir, configPath, itemsPath, workflowsPath := writeHostedFactoryFiles(t)
+	realWorkflows := filepath.Join(dir, "real-workflows.yaml")
+	if err := os.Rename(workflowsPath, realWorkflows); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realWorkflows, workflowsPath); err != nil {
+		t.Fatal(err)
+	}
+	steps := stubFactoryHostingSeams(t)
+	oldResolve := factoryResolveWorkflowsFn
+	resolveCalls := 0
+	factoryResolveWorkflowsFn = func(_ []factory.Item, _ map[string][]factory.WorkflowStep, _ string, _ ...factory.WorkflowResolver) (map[string][]factory.WorkflowStep, factory.WorkflowResolver, error) {
+		resolveCalls++
+		return nil, nil, os.ErrInvalid
+	}
+	t.Cleanup(func() { factoryResolveWorkflowsFn = oldResolve })
+	workspaceCalled := false
+	factoryVerifyWorkspaceFn = func(workspace.Store) error {
+		workspaceCalled = true
+		return nil
+	}
+	logCalled := false
+	factoryVerifyLogBucketFn = func(context.Context, aws.Config, string, string) error {
+		logCalled = true
+		return nil
+	}
+	secretsCalled := false
+	factoryEnsureSecretsFn = func(context.Context, aws.Config, string, string, map[string]string) (cloud.FactorySecretArns, error) {
+		secretsCalled = true
+		return cloud.FactorySecretArns{}, nil
+	}
+	var err error
+	captureStderr(t, func() {
+		_ = captureStdout(t, func() {
+			err = execCmd(factoryDeployCmd(), factoryDeployArgs(configPath, itemsPath, workflowsPath, t.TempDir(), "--yes", "--gateway", "https://gateway.example/v1"))
+		})
+	})
+	if err == nil || !strings.Contains(err.Error(), "regular files") {
+		t.Fatalf("symlinked workflow error = %v", err)
+	}
+	if workspaceCalled || logCalled || secretsCalled || len(*steps) != 0 || resolveCalls != 0 {
+		t.Fatalf("hosted side effects or Git resolution ran before source validation: workspace=%v log=%v secrets=%v steps=%v resolveCalls=%d", workspaceCalled, logCalled, secretsCalled, *steps, resolveCalls)
+	}
+}
+
+func TestFactoryRejectsSecretContextAssetBeforeHostedSideEffects(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("OPENAI_API_KEY", "gateway-token-secret")
+	_, configPath, itemsPath, workflowsPath := writeHostedFactoryFiles(t)
+	mustWrite(t, filepath.Join(filepath.Dir(configPath), factoryStagedContextName), "repos:\n  - id: repo\n    source: owner/repo\n")
+	steps := stubFactoryHostingSeams(t)
+	oldStage := factoryStageContextAssetsFn
+	factoryStageContextAssetsFn = func(_ factorycontext.Registry, configDir string) (*factory.ContextManifest, error) {
+		asset := filepath.Join(configDir, factory.ContextAssetsDirectory, "repo")
+		if err := os.MkdirAll(asset, 0o755); err != nil {
+			return nil, err
+		}
+		return nil, os.WriteFile(filepath.Join(asset, "README.md"), []byte("gateway-token-secret\n"), 0o644)
+	}
+	t.Cleanup(func() { factoryStageContextAssetsFn = oldStage })
+	workspaceCalled := false
+	factoryVerifyWorkspaceFn = func(workspace.Store) error {
+		workspaceCalled = true
+		return nil
+	}
+	logCalled := false
+	factoryVerifyLogBucketFn = func(context.Context, aws.Config, string, string) error {
+		logCalled = true
+		return nil
+	}
+	secretsCalled := false
+	factoryEnsureSecretsFn = func(context.Context, aws.Config, string, string, map[string]string) (cloud.FactorySecretArns, error) {
+		secretsCalled = true
+		return cloud.FactorySecretArns{}, nil
+	}
+	var err error
+	captureStderr(t, func() {
+		_ = captureStdout(t, func() {
+			err = execCmd(factoryDeployCmd(), factoryDeployArgs(configPath, itemsPath, workflowsPath, t.TempDir(), "--yes", "--gateway", "https://gateway.example/v1"))
+		})
+	})
+	if err == nil || !strings.Contains(err.Error(), "secret value") {
+		t.Fatalf("secret context asset error = %v", err)
+	}
+	if workspaceCalled || logCalled || secretsCalled || len(*steps) != 0 {
+		t.Fatalf("hosted side effects ran before context secret validation: workspace=%v log=%v secrets=%v steps=%v", workspaceCalled, logCalled, secretsCalled, *steps)
+	}
+}
+
+func TestFactorySidecarExcludesUnusedQualifiedWorkflow(t *testing.T) {
+	isolateConfig(t)
+	_, configPath, itemsPath, workflowsPath := writeHostedFactoryFiles(t)
+	mustWrite(t, workflowsPath, `design:
+  - name: implement
+    instructions: local instructions
+https://github.com/owner/repo/unused:
+  - name: unused
+    instructions: unused instructions
+`)
+	oldResolve := factoryResolveWorkflowsFn
+	factoryResolveWorkflowsFn = func(_ []factory.Item, workflows map[string][]factory.WorkflowStep, _ string, _ ...factory.WorkflowResolver) (map[string][]factory.WorkflowStep, factory.WorkflowResolver, error) {
+		return workflows, nil, nil
+	}
+	t.Cleanup(func() { factoryResolveWorkflowsFn = oldResolve })
+	in, err := loadFactoryDeployInput(factoryDeployOptions{ConfigPath: configPath, ItemsPath: itemsPath, WorkflowsPath: workflowsPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.ResolvedWorkflowsExists || len(in.ResolvedWorkflows) != 0 {
+		t.Fatalf("unused qualified workflow was staged: %+v", in.ResolvedWorkflows)
+	}
+}
+
+func TestFactorySecretScanDecodesJSONEscapes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "metadata.json")
+	if err := os.WriteFile(path, []byte(`{"instructions":"abc\u0026def"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := factoryAssertNoSecrets(path, []string{"abc&def"}); err == nil {
+		t.Fatal("JSON-escaped secret bypassed the staged-file scan")
+	}
+}
+
+func TestFactoryResolvedWorkflowRejectsCredentialReference(t *testing.T) {
+	_, err := redactFactoryResolvedWorkflows(map[string][]factory.WorkflowStep{
+		"https://github.com/owner/repo/path?token=secret": {{Name: "one", Instructions: "instructions"}},
+	}, []string{"secret"})
+	if err == nil || !strings.Contains(err.Error(), "query or fragment") {
+		t.Fatalf("credential-bearing workflow reference error = %v", err)
 	}
 }
