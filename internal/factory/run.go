@@ -43,7 +43,8 @@ type Config struct {
 	// steps. Only read where the command did not pass its own WorkList —
 	// the command passes the one its handler acts on, with the same
 	// definitions already in it.
-	Workflows map[string][]WorkflowStep
+	Workflows       map[string][]WorkflowStep
+	ContextResolver ContextResolver
 	// Tick is how often the loop checks the gateway and re-reads the items
 	// file; zero takes the default.
 	Tick time.Duration
@@ -91,16 +92,20 @@ func Run(ctx context.Context, cfg Config) error {
 		log = slog.New(slog.DiscardHandler)
 	}
 	wl := cfg.WorkList
+	if wl != nil && cfg.ContextResolver != nil {
+		wl = wl.WithContextResolver(cfg.ContextResolver)
+	}
 	if wl == nil {
 		backlog := &fileBacklog{path: cfg.ItemsPath, defaultWorkflow: cfg.DefaultWorkflow}
 		store, err := OpenStore(cfg.ItemsPath)
 		if err != nil {
 			return err
 		}
-		wl, err = NewWorkList(backlog, store, cfg.Dispatcher, cfg.Gateway, cfg.Workflows, log)
+		wl, err = NewWorkList(backlog, store, cfg.Dispatcher, cfg.Gateway, cfg.Workflows, log, cfg.ContextResolver)
 		if err != nil {
 			return err
 		}
+		wl = wl.WithContextResolver(cfg.ContextResolver)
 		if wl, err = wl.WithDefaultWorkflow(cfg.DefaultWorkflow); err != nil {
 			return err
 		}

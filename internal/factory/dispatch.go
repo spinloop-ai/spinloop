@@ -369,6 +369,13 @@ func (d *Dispatcher) Launch(item Item, logPath string) (Child, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	if err := materialiseContextFiles(ItemWorkspaceDir(plan.dir), item.Context); err != nil {
+		return nil, "", fmt.Errorf("item %q: materialising context: %v", item.ID, err)
+	}
+	plan.args, err = addContextSkillInstructions(plan.args, ItemWorkspaceDir(plan.dir), item.Context)
+	if err != nil {
+		return nil, "", fmt.Errorf("item %q: loading context skills: %v", item.ID, err)
+	}
 	// The block references the gateway's token as a managed token file, not
 	// as an environment reference: opencode resolves a reference in the
 	// environment of whichever process loads its config — its background
@@ -411,6 +418,7 @@ func (d *Dispatcher) Launch(item Item, logPath string) (Child, string, error) {
 		env = os.Environ()
 	}
 	env = append(env, sortedEnvPairs(d.factoryConfig.Env)...)
+	env = append(env, contextSkillEnvironment(d.h.Name(), item.Context)...)
 
 	bin, args, extraEnv := wrapCommand(d.h.Command(), plan.args, d.factoryConfig)
 	child, err := d.start(bin, args, ItemWorkspaceDir(plan.dir), logPath, append(env, extraEnv...))

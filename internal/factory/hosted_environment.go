@@ -20,6 +20,7 @@ const (
 	HostedConfigPathEnv    = "SPINLOOP_FACTORY_CONFIG"
 	HostedItemsPathEnv     = "SPINLOOP_FACTORY_ITEMS"
 	HostedWorkflowsPathEnv = "SPINLOOP_FACTORY_WORKFLOWS"
+	HostedContextPathEnv   = "SPINLOOP_FACTORY_CONTEXT"
 
 	HostedTableEnv     = "SPINLOOP_FACTORY_TABLE"
 	HostedNamespaceEnv = "SPINLOOP_FACTORY_NAMESPACE"
@@ -92,6 +93,13 @@ func NewHostedHandlerFromEnvironment() (http.Handler, error) {
 	if err := CheckItemsWorkflows(items, workflows); err != nil {
 		return nil, fmt.Errorf("validating staged factory items: %v", err)
 	}
+	contextRegistry, contextResolver, err := loadHostedContext(configPath, itemsPath)
+	if err != nil {
+		return nil, fmt.Errorf("loading staged factory context: %v", err)
+	}
+	if err := ValidateWorkflowContexts(workflows, contextRegistry); err != nil {
+		return nil, fmt.Errorf("validating staged factory workflow context: %v", err)
+	}
 
 	// The API never launches a harness or consumes factory provider env
 	// values. Staged {env:NAME} references belong to the supervisor's runtime
@@ -128,6 +136,7 @@ func NewHostedHandlerFromEnvironment() (http.Handler, error) {
 			},
 			Workflows:                 workflows,
 			WorkflowResolver:          workflowResolver,
+			ContextResolver:           contextResolver,
 			DefaultWorkflow:           hc.DefaultWorkflow(),
 			BaseDir:                   hc.BaseDir,
 			Log:                       slog.Default(),
@@ -195,6 +204,13 @@ func hostedConfigPaths() (configDir, configPath, itemsPath, workflowsPath string
 	}
 	workflowsPath = firstHostedEnv(HostedWorkflowsPathEnv, "SPINLOOP_FACTORY_WORKFLOWS_PATH")
 	return configDir, configPath, itemsPath, workflowsPath
+}
+
+func hostedContextPath(configPath string) string {
+	if path := firstHostedEnv(HostedContextPathEnv, "SPINLOOP_FACTORY_CONTEXT_PATH"); path != "" {
+		return path
+	}
+	return filepath.Join(filepath.Dir(configPath), "context.yaml")
 }
 
 func firstHostedEnv(names ...string) string {

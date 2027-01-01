@@ -317,7 +317,7 @@ func TestWorkListRecoveryResumesClaimedAttemptOnce(t *testing.T) {
 	dir := t.TempDir()
 	attempts := NewMemoryAttemptStore()
 	attempt, err := attempts.BeginAttempt(context.Background(), AttemptRequest{
-		Item: Item{ID: "a", Prompt: "do", Dir: dir}, Launch: Item{ID: "a", Prompt: "do", Dir: dir}, SessionID: "ses_recovered_claim",
+		Item: Item{ID: "a", Prompt: "do", Dir: dir, Model: "org/m"}, Launch: Item{ID: "a", Prompt: "do", Dir: dir, Model: "org/m"}, SessionID: "ses_recovered_claim",
 	})
 	if err != nil {
 		t.Fatal(err)

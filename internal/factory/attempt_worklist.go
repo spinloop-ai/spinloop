@@ -406,6 +406,11 @@ func (w *WorkList) WithAttemptStore(store AttemptStore) *WorkList {
 	}); ok {
 		configurable.WithWorkflows(w.workflows)
 	}
+	if configurable, ok := store.(interface {
+		WithContextResolver(ContextResolver) *DynamoAttemptStore
+	}); ok {
+		configurable.WithContextResolver(w.contextResolver)
+	}
 	return w
 }
 
@@ -484,6 +489,21 @@ func (w *WorkList) resumeAttempts() error {
 					if !foundStep {
 						w.mu.Unlock()
 						return fmt.Errorf("recovered attempt %s names undefined workflow step %q", record.AttemptID, record.Step)
+					}
+				}
+				if err := validateRecoveredAttemptContext(latest); err != nil {
+					w.mu.Unlock()
+					return fmt.Errorf("recovered attempt %s has invalid context: %v", record.AttemptID, err)
+				}
+				if record.Step != "" {
+					defs := w.workflows[w.workflowForAttempt(item, record)]
+					if err := validateWorkflowContextProgress(&latest.State, defs); err != nil {
+						w.mu.Unlock()
+						return fmt.Errorf("recovered attempt %s has legacy workflow progress: %v", record.AttemptID, err)
+					}
+					if err := validateWorkflowContextProgress(&st, defs); err != nil {
+						w.mu.Unlock()
+						return fmt.Errorf("recovered attempt %s has inconsistent workflow progress: %v", record.AttemptID, err)
 					}
 				}
 				fl := &flight{item: item, attempt: &Attempt{AttemptRecord: record}, stepDef: stepDef, recovered: true}
@@ -675,6 +695,9 @@ func (w *WorkList) resumeAttempts() error {
 // invoke. The returned flight is marked recovered so a concurrent replacement
 // cannot be overwritten by its result.
 func (w *WorkList) resumeClaimedAttempt(record AttemptRecord) error {
+	if err := validateRecoveredAttemptContext(record); err != nil {
+		return err
+	}
 	launcher, ok := w.dispatch.(AttemptLauncher)
 	if !ok || w.attempts == nil {
 		return fmt.Errorf("active attempt %s needs an attempt-aware dispatch backend", record.AttemptID)
@@ -713,9 +736,64 @@ func (w *WorkList) resumeClaimedAttempt(record AttemptRecord) error {
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 		return fmt.Errorf("creating the recovered attempt log directory: %v", err)
 	}
-	launchItem := item
+	launchItem := withWorkflowDefault(item, w.defaultWorkflow)
 	if record.Dispatch.Launch != nil {
 		launchItem = record.Dispatch.Launch.item()
+	}
+	if record.Step != "" {
+		defs := w.workflows[w.workflowForAttempt(item, record)]
+		if err := validateWorkflowContextProgress(&record.State, defs); err != nil {
+			return fmt.Errorf("claimed attempt %s has legacy workflow progress: %v", record.AttemptID, err)
+		}
+		if st, recordedState := w.records[record.ItemID]; recordedState {
+			if err := validateWorkflowContextProgress(&st, defs); err != nil {
+				return fmt.Errorf("claimed attempt %s has legacy workflow progress: %v", record.AttemptID, err)
+			}
+		}
+		var recorded *ContextManifest
+		if record.Dispatch.Launch != nil {
+			recorded = record.Dispatch.Launch.Context
+		}
+		var current *ContextManifest
+		var err error
+		if recorded != nil {
+			// A normal resolver is not called for a recorded launch. Only the
+			// staged hosted resolver reattaches process-local assets.
+			current, err = reattachRecordedContextManifest(w.contextResolver, recorded)
+		} else {
+			current, err = resolveDispatchContextManifest(w.contextResolver, stepDef.Context)
+		}
+		if err != nil {
+			return fmt.Errorf("resuming claimed attempt %s context: %v", record.AttemptID, err)
+		}
+		if recorded != nil && !sameContextManifest(recorded, current) {
+			return fmt.Errorf("claimed attempt %s context does not match its recorded launch", record.AttemptID)
+		}
+		if st, recordedState := w.records[record.ItemID]; recordedState && st.ContextHash != "" {
+			hash, hashErr := validatedContextHash(current)
+			if hashErr != nil {
+				return fmt.Errorf("claimed attempt %s has an invalid context manifest: %v", record.AttemptID, hashErr)
+			}
+			if hash != st.ContextHash {
+				return fmt.Errorf("claimed attempt %s context does not match the current workflow", record.AttemptID)
+			}
+		}
+		launchItem.Context = current
+	} else if record.Dispatch.Launch != nil && record.Dispatch.Launch.Context != nil {
+		if err := validateContextManifest(record.Dispatch.Launch.Context); err != nil {
+			return fmt.Errorf("claimed attempt %s has an invalid context manifest: %v", record.AttemptID, err)
+		}
+	}
+	if record.Dispatch.Launch != nil {
+		stepIndex := -1
+		request := AttemptRequest{Item: item, Launch: launchItem, Step: record.Step}
+		if record.StepIndex != nil {
+			stepIndex = *record.StepIndex
+			request.StepIndex = stepIndex
+		}
+		if !sameAttemptAdmission(record, request, launchItem, record.Step, stepIndex) {
+			return fmt.Errorf("claimed attempt %s no longer matches its durable admission", record.AttemptID)
+		}
 	}
 	attempt := Attempt{AttemptRecord: record}
 	child, _, err := launcher.LaunchAttempt(launchItem, logPath, attempt)
@@ -762,10 +840,32 @@ func attemptWatcher(dispatch Launcher) (AttemptWatcher, bool) {
 	return nil, false
 }
 
+func validateRecoveredAttemptContext(record AttemptRecord) error {
+	if record.Dispatch.Item.ID != "" && record.Dispatch.Item.ID != record.ItemID {
+		return &errConflict{msg: fmt.Sprintf("attempt %s dispatch item %q does not match %q", record.AttemptID, record.Dispatch.Item.ID, record.ItemID)}
+	}
+	if record.Dispatch.Item.Context != nil {
+		return &errConflict{msg: fmt.Sprintf("attempt %s carries context in its authored dispatch", record.AttemptID)}
+	}
+	if record.Dispatch.Launch != nil {
+		if err := validateContextManifest(record.Dispatch.Launch.Context); err != nil {
+			return &errConflict{msg: fmt.Sprintf("attempt %s has an invalid recorded context manifest: %v", record.AttemptID, err)}
+		}
+		return nil
+	}
+	return nil
+}
+
 // recoveredAttemptChild reattaches an existing invocation. AgentCore exposes
 // WatchAttempt so recovery never needs to invoke it again; other attempt
 // launchers retain their durable completion watcher behaviour.
 func (w *WorkList) recoveredAttemptChild(item Item, record AttemptRecord, stepDef WorkflowStep, requireRemote bool) (Child, error) {
+	if err := validateRecoveredAttemptContext(record); err != nil {
+		return nil, err
+	}
+	if record.Dispatch.Launch != nil {
+		item = record.Dispatch.Launch.item()
+	}
 	logPath := w.store.LogPath(item.ID)
 	if stepDef.Name != "" {
 		logPath = w.store.StepLogPath(item.ID, stepDef.Name)
@@ -859,7 +959,45 @@ func (w *WorkList) recoverLaunchFenceLocked(item Item, stepDef WorkflowStep, rec
 // attempt state must not erase workflow progress or leave an old attempt owner
 // in records when the recovered flight's result arrives.
 func (w *WorkList) syncRecoveredRecordLocked(item Item, stepDef WorkflowStep, record AttemptRecord) {
+	if err := validateRecoveredAttemptContext(record); err != nil {
+		if w.log != nil {
+			w.log.Error("refusing to recover an invalid recorded context", slog.String("attempt", record.AttemptID), slog.String("error", err.Error()))
+		}
+		return
+	}
 	current, recorded := w.records[item.ID]
+	if stepDef.Name != "" {
+		defs := w.workflows[w.workflowForAttempt(item, record)]
+		if err := validateWorkflowContextProgress(&record.State, defs); err != nil {
+			if w.log != nil {
+				w.log.Error("refusing to recover legacy workflow progress without a context hash", slog.String("attempt", record.AttemptID), slog.String("error", err.Error()))
+			}
+			return
+		}
+		if recorded {
+			if err := validateWorkflowContextProgress(&current, defs); err != nil {
+				if w.log != nil {
+					w.log.Error("refusing to recover changed legacy workflow progress", slog.String("attempt", record.AttemptID), slog.String("error", err.Error()))
+				}
+				return
+			}
+		}
+	}
+	if record.Dispatch.Launch != nil && record.Dispatch.Launch.Context != nil {
+		hash, err := validatedContextHash(record.Dispatch.Launch.Context)
+		if err != nil {
+			if w.log != nil {
+				w.log.Error("refusing to recover an invalid recorded context", slog.String("attempt", record.AttemptID), slog.String("error", err.Error()))
+			}
+			return
+		}
+		if recorded && current.ContextHash != "" && current.ContextHash != hash {
+			if w.log != nil {
+				w.log.Error("refusing to recover a context which changed under workflow progress", slog.String("attempt", record.AttemptID))
+			}
+			return
+		}
+	}
 	next := cloneItemState(record.State)
 	if next.State == "" {
 		switch record.Status {
@@ -882,6 +1020,20 @@ func (w *WorkList) syncRecoveredRecordLocked(item Item, stepDef WorkflowStep, re
 	next.Session = record.SessionID
 	next.AttemptID = record.AttemptID
 	next.ClaimID = record.ClaimID
+	if next.ContextHash == "" {
+		if recorded && current.ContextHash != "" {
+			next.ContextHash = current.ContextHash
+		} else if record.Dispatch.Launch != nil {
+			hash, err := validatedContextHash(record.Dispatch.Launch.Context)
+			if err != nil {
+				if w.log != nil {
+					w.log.Error("refusing to recover an invalid recorded context hash", slog.String("attempt", record.AttemptID), slog.String("error", err.Error()))
+				}
+				return
+			}
+			next.ContextHash = hash
+		}
+	}
 	if stepDef.Name != "" {
 		steps := next.Steps
 		if recorded && len(current.Steps) > 0 {
@@ -1033,17 +1185,31 @@ func attemptRecoveryItem(record AttemptRecord) (Item, error) {
 	if record.ItemID == "" {
 		return Item{}, fmt.Errorf("attempt %s has no durable item identity", record.AttemptID)
 	}
-	if record.Dispatch.Item.ID != "" {
-		if record.Dispatch.Item.ID != record.ItemID {
-			return Item{}, fmt.Errorf("attempt %s dispatch item %q does not match %q", record.AttemptID, record.Dispatch.Item.ID, record.ItemID)
-		}
-		return record.Dispatch.Item.item(), nil
+	if record.Dispatch.Item.ID != "" && record.Dispatch.Item.ID != record.ItemID {
+		return Item{}, fmt.Errorf("attempt %s dispatch item %q does not match %q", record.AttemptID, record.Dispatch.Item.ID, record.ItemID)
+	}
+	if record.Dispatch.Item.Context != nil {
+		return Item{}, fmt.Errorf("attempt %s carries context in its authored dispatch", record.AttemptID)
 	}
 	if record.Dispatch.Launch != nil && record.Dispatch.Launch.ID != "" {
 		if record.Dispatch.Launch.ID != record.ItemID {
 			return Item{}, fmt.Errorf("attempt %s launch item %q does not match %q", record.AttemptID, record.Dispatch.Launch.ID, record.ItemID)
 		}
+		if err := validateContextManifest(record.Dispatch.Launch.Context); err != nil {
+			return Item{}, fmt.Errorf("attempt %s has an invalid launch context: %v", record.AttemptID, err)
+		}
+		// The effective launch, not the authored snapshot, is the recovery
+		// identity: it retains the exact prompt and resolved context.
 		return record.Dispatch.Launch.item(), nil
+	}
+	if record.Dispatch.Item.ID != "" {
+		if record.Dispatch.Item.ID != record.ItemID {
+			return Item{}, fmt.Errorf("attempt %s dispatch item %q does not match %q", record.AttemptID, record.Dispatch.Item.ID, record.ItemID)
+		}
+		if record.Dispatch.Item.Context != nil {
+			return Item{}, fmt.Errorf("attempt %s carries context in its authored dispatch without an effective launch", record.AttemptID)
+		}
+		return record.Dispatch.Item.item(), nil
 	}
 	// Very old rows may predate the dispatch document. The durable item id is
 	// sufficient for a stop watcher; no prompt or workspace are invented.
@@ -1173,13 +1339,20 @@ func (w *WorkList) launchAttempt(item, launchItem Item, stepDef WorkflowStep, st
 	}
 	request := AttemptRequest{
 		Item: authored, Launch: launchItem, AuthoredModel: &authoredModel, Step: stepDef.Name, StepIndex: stepIndex,
-		SessionID: sessionID, FactoryAPIURL: w.factoryAPIURL, Workflows: w.workflows,
+		SessionID: sessionID, FactoryAPIURL: w.factoryAPIURL, Workflows: w.workflows, ContextResolver: w.contextResolver,
 	}
 	attempt, err := w.beginAttempt(request)
 	if err != nil {
 		return nil, "", nil, err
 	}
-	child, returnedSession, err := launcher.LaunchAttempt(launchItem, logPath, attempt)
+	// BeginAttempt is the canonical admission boundary. A Dynamo workflow may
+	// have replaced the requested launch with its effective step launch; never
+	// invoke the original or a substituted item after that canonicalization.
+	canonicalLaunch := launchItem
+	if attempt.Dispatch.Launch != nil {
+		canonicalLaunch = attempt.Dispatch.Launch.item()
+	}
+	child, returnedSession, err := launcher.LaunchAttempt(canonicalLaunch, logPath, attempt)
 	if err != nil {
 		if _, ok := w.attempts.(AttemptConditionalFencer); ok {
 			if fenceErr := w.failAttemptIfClaimed(attempt, err); fenceErr != nil {

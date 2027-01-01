@@ -296,6 +296,7 @@ type DynamoAttemptStore struct {
 	workflows map[string][]WorkflowStep
 
 	workflowResolver WorkflowResolver
+	contextResolver  ContextResolver
 	defaultWorkflow  string
 
 	now           func() time.Time
@@ -324,6 +325,11 @@ func NewDynamoAttemptStore(tbl dynamoTable, ns string, objects logObjectStore, w
 
 func (s *DynamoAttemptStore) WithWorkflows(workflows map[string][]WorkflowStep) *DynamoAttemptStore {
 	s.workflows = workflows
+	return s
+}
+
+func (s *DynamoAttemptStore) WithContextResolver(resolver ContextResolver) *DynamoAttemptStore {
+	s.contextResolver = resolver
 	return s
 }
 
@@ -613,8 +619,12 @@ func (s *DynamoAttemptStore) BeginAttempt(ctx context.Context, req AttemptReques
 	if workflows == nil {
 		workflows = s.workflows
 	}
+	contextResolver := req.ContextResolver
+	if contextResolver == nil {
+		contextResolver = s.contextResolver
+	}
 	ds := NewDynamoDurableState(s.tbl, s.ns, s.objects, DurableStateOptions{
-		Workflows: workflows, WorkflowResolver: s.workflowResolver, DefaultWorkflow: s.defaultWorkflow,
+		Workflows: workflows, WorkflowResolver: s.workflowResolver, ContextResolver: contextResolver, DefaultWorkflow: s.defaultWorkflow,
 	})
 	ds.now = s.now
 	ds.attemptID = s.attemptID
@@ -657,6 +667,10 @@ func (s *DynamoAttemptStore) BeginAttempt(ctx context.Context, req AttemptReques
 	// inherited workflow and the effective step, so use that effective name
 	// only to resolve the workflow; never write it back into Item.
 	workflowItem := req.Item
+	workflowItem.Context = nil
+	if launch.Context != nil {
+		workflowItem.Context = launch.Context
+	}
 	if workflowItem.Workflow == "" && launch.Workflow != "" {
 		workflowItem.Workflow = launch.Workflow
 	}
@@ -796,7 +810,7 @@ func (s *DynamoAttemptStore) BeginAttempt(ctx context.Context, req AttemptReques
 	// could start before the custom runtime has been invoked.
 	spec := fargateLaunchSpec{
 		ItemID: req.Item.ID, AttemptID: intent.AttemptID, SessionID: req.SessionID,
-		AttemptRecord: &record, CreateIntent: true,
+		AttemptRecord: &record, CreateIntent: true, Context: launch.Context,
 	}
 	if req.Retry {
 		spec.retryState = req.RetryState
@@ -838,7 +852,7 @@ func (s *DynamoAttemptStore) BeginAttempt(ctx context.Context, req AttemptReques
 	if req.HostedAdmission {
 		spec.additionalWrites = append(spec.additionalWrites, durableAgentcoreDrainAbsentGuard())
 	}
-	run, err := beginHostedFargateRunWithDefault(ctx, tx, s.tbl, s.ns, intent, spec, workflows, s.defaultWorkflow)
+	run, err := beginHostedFargateRunWithDefault(ctx, tx, s.tbl, s.ns, intent, spec, workflows, s.defaultWorkflow, contextResolver)
 	if err != nil {
 		return Attempt{}, err
 	}

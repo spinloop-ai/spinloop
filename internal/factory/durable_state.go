@@ -3,6 +3,7 @@ package factory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -36,6 +37,7 @@ type DurableStateOptions struct {
 	ModelRules       ModelRules
 	Workflows        map[string][]WorkflowStep
 	WorkflowResolver WorkflowResolver
+	ContextResolver  ContextResolver
 	DefaultWorkflow  string
 	BaseDir          string
 	Log              *slog.Logger
@@ -67,6 +69,7 @@ type DynamoDurableState struct {
 	models                   ModelRules
 	workflows                map[string][]WorkflowStep
 	workflowResolver         WorkflowResolver
+	contextResolver          ContextResolver
 	defaultWorkflow          string
 	workflowMu               sync.Mutex
 	workflowInputs           map[string]workflowDefinitionSnapshot
@@ -94,7 +97,7 @@ func NewDynamoDurableState(tbl dynamoTable, ns string, objects logObjectStore, o
 	}
 	state := &DynamoDurableState{
 		tbl: tbl, objects: objects, ns: ns,
-		models: opts.ModelRules, workflows: opts.Workflows, workflowResolver: opts.WorkflowResolver, defaultWorkflow: opts.DefaultWorkflow, baseDir: opts.BaseDir, log: log,
+		models: opts.ModelRules, workflows: opts.Workflows, workflowResolver: opts.WorkflowResolver, contextResolver: opts.ContextResolver, defaultWorkflow: opts.DefaultWorkflow, baseDir: opts.BaseDir, log: log,
 		dispatch: opts.Dispatch, factoryAPIURL: opts.FactoryAPIURL,
 		workflowInputs:           map[string]workflowDefinitionSnapshot{},
 		workflowInputGenerations: map[string]dynamoWorkflowSnapshotGeneration{},
@@ -102,6 +105,7 @@ func NewDynamoDurableState(tbl dynamoTable, ns string, objects logObjectStore, o
 		now:                      durableClock, attemptID: newDurableAttemptID,
 	}
 	state.attempts = NewDynamoAttemptStore(tbl, ns, objects, opts.Workflows)
+	state.attempts.contextResolver = opts.ContextResolver
 	if opts.Dispatch == DispatchAgentcore {
 		state.attempts.workflowResolver = opts.WorkflowResolver
 		state.attempts.defaultWorkflow = opts.DefaultWorkflow
@@ -831,6 +835,15 @@ func (s *DynamoDurableState) persistWorkflowInputs(ctx context.Context) error {
 }
 
 func (s *DynamoDurableState) newIntent(item Item, operation, targetAttempt string, state *ItemState, launch *DispatchItem) (DispatchIntent, error) {
+	if operation == OutboxOperationDispatch {
+		effective := item
+		if launch != nil {
+			effective = launch.item()
+		}
+		if err := validateAttemptContext(item, effective); err != nil {
+			return DispatchIntent{}, err
+		}
+	}
 	attempt, err := s.attemptID()
 	if err != nil {
 		return DispatchIntent{}, err
@@ -839,7 +852,7 @@ func (s *DynamoDurableState) newIntent(item Item, operation, targetAttempt strin
 		Version: 1, Namespace: s.ns, ItemID: item.ID, AttemptID: attempt,
 		TargetAttemptID: targetAttempt, Operation: operation,
 		Dispatch: operation != OutboxOperationPriority,
-		Item:     dispatchItemFromItem(item), Launch: launch, State: state,
+		Item:     authoredDispatchItemFromItem(item), Launch: launch, State: state,
 		CreatedAt: s.timestamp(),
 	}
 	// The default is the authored value for callers such as attempts and
@@ -1253,6 +1266,199 @@ func (s *DynamoDurableState) intentWorkflowSnapshot(ctx context.Context, itemID 
 	return found, nil
 }
 
+// transientContextResolutionError marks a failure to obtain context from its
+// resolver. It is deliberately not an errInvalid/errConflict: a temporary Git,
+// network, or staged-asset failure must leave the recorded workflow retryable.
+type transientContextResolutionError struct{ err error }
+
+func (e *transientContextResolutionError) Error() string { return e.err.Error() }
+func (e *transientContextResolutionError) Unwrap() error { return e.err }
+
+func contextResolutionFailure(err error) error {
+	if err == nil {
+		return nil
+	}
+	var transient *transientContextResolutionError
+	if errors.As(err, &transient) {
+		return err
+	}
+	if isPermanentContextError(err) {
+		return permanentContextFailure(err)
+	}
+	return &transientContextResolutionError{err: err}
+}
+
+func isTransientContextResolutionError(err error) bool {
+	var transient *transientContextResolutionError
+	return errors.As(err, &transient)
+}
+
+// permanentContextResolutionError marks validation/change failures separately
+// from workflow or table failures. The wrapped errInvalid/errConflict retains
+// the existing API and hosted-stale behaviour.
+type permanentContextResolutionError struct{ err error }
+
+func (e *permanentContextResolutionError) Error() string { return e.err.Error() }
+func (e *permanentContextResolutionError) Unwrap() error { return e.err }
+
+func permanentContextFailure(err error) error {
+	if err == nil || isTransientContextResolutionError(err) || isPermanentContextResolutionError(err) {
+		return err
+	}
+	return &permanentContextResolutionError{err: err}
+}
+
+func isPermanentContextResolutionError(err error) bool {
+	var permanent *permanentContextResolutionError
+	return errors.As(err, &permanent)
+}
+
+func isPermanentContextError(err error) bool {
+	if isTransientContextResolutionError(err) {
+		return false
+	}
+	if isPermanentContextResolutionError(err) {
+		return true
+	}
+	var invalid *errInvalid
+	var conflict *errConflict
+	return errors.As(err, &invalid) || errors.As(err, &conflict)
+}
+
+// resolveDispatchContextManifest is the dispatch-side counterpart of
+// resolveContextManifest. It keeps resolver failures distinguishable from
+// validation failures without changing the context package's public contract.
+func resolveDispatchContextManifest(resolver ContextResolver, ids []string) (*ContextManifest, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if resolver == nil {
+		return nil, permanentContextFailure(&errInvalid{msg: fmt.Sprintf("context items %s require context.yaml", strings.Join(ids, ", "))})
+	}
+	manifest, err := resolver.ResolveContext(ids)
+	if err != nil {
+		return nil, contextResolutionFailure(err)
+	}
+	if manifest == nil || !sameContextIDs(manifest, ids) {
+		return nil, permanentContextFailure(&errInvalid{msg: fmt.Sprintf("context resolver returned a different selection for %s", strings.Join(ids, ", "))})
+	}
+	resolved := *manifest
+	if resolved.Hash == "" {
+		// Only a resolver-produced empty hash is normalised. A non-empty
+		// incorrect hash is untrusted durable input and is rejected below.
+		resolved.withHash()
+	}
+	if err := validateContextManifest(&resolved); err != nil {
+		return nil, permanentContextFailure(&errInvalid{msg: err.Error()})
+	}
+	return &resolved, nil
+}
+
+// reattachRecordedContextManifest reuses the immutable manifest recorded in an
+// effective launch. Ordinary resolvers are not called again: doing so could
+// fetch a new commit or change the content under recorded progress. The staged
+// hosted resolver is the exception; it reattaches process-local assets and is
+// still required to prove the same canonical manifest.
+func reattachRecordedContextManifest(resolver ContextResolver, recorded *ContextManifest) (*ContextManifest, error) {
+	if recorded == nil {
+		return nil, nil
+	}
+	if err := validateContextManifest(recorded); err != nil {
+		return nil, permanentContextFailure(&errConflict{msg: fmt.Sprintf("recorded context manifest is invalid: %v", err)})
+	}
+	_, staged := resolver.(*StagedContextResolver)
+	if !staged {
+		return recorded.withHash(), nil
+	}
+	resolved, err := resolveDispatchContextManifest(resolver, contextIDs(recorded))
+	if err != nil {
+		return nil, err
+	}
+	if !sameContextManifest(recorded, resolved) {
+		return nil, permanentContextFailure(&errConflict{msg: "staged context resolver returned a different manifest"})
+	}
+	return resolved, nil
+}
+
+// hasRecordedWorkflowProgress is the fail-closed legacy-progress predicate.
+// Steps and any non-backlog state are durable progress; Step also covers older
+// records which carried only the current-step identity. Pending steps alone do
+// not establish a context version; workflowProgressContextSelected distinguishes
+// them from completed, failed, or running context-selected work.
+func hasRecordedWorkflowProgress(state *ItemState) bool {
+	return state != nil && (len(state.Steps) > 0 || state.Step != "" || state.State != "" && state.State != StateBacklog)
+}
+
+func workflowContextSelected(defs []WorkflowStep) bool {
+	for _, def := range defs {
+		if len(def.Context) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowProgressContextSelected(state *ItemState, defs []WorkflowStep) bool {
+	if state == nil {
+		return false
+	}
+	selected := func(name string) bool {
+		for _, def := range defs {
+			if def.Name == name && len(def.Context) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	for _, step := range state.Steps {
+		if step.State != StepPending && selected(step.Name) {
+			return true
+		}
+	}
+	if len(state.Steps) == 0 && state.Step != "" {
+		// Step-only legacy records have no per-step states to inspect.
+		return selected(state.Step)
+	}
+	// A legacy running record with no step list cannot prove which context
+	// version it established. Fail closed rather than inventing one.
+	return state.State == StateRunning && len(state.Steps) == 0 && workflowContextSelected(defs)
+}
+
+func validateWorkflowContextProgress(state *ItemState, defs []WorkflowStep) error {
+	if !hasRecordedWorkflowProgress(state) || state.ContextHash != "" || !workflowProgressContextSelected(state, defs) {
+		return nil
+	}
+	return &errConflict{msg: "recorded workflow progress has no context hash; refusing to mix context versions"}
+}
+
+// validatedContextHash never computes an identity from a manifest whose own
+// hash or contents failed validation. In particular, a non-empty incorrect
+// Hash is rejected rather than silently repaired by withHash.
+func validatedContextHash(manifest *ContextManifest) (string, error) {
+	if manifest == nil {
+		return "", nil
+	}
+	if err := validateContextManifest(manifest); err != nil {
+		return "", err
+	}
+	return contextHash(manifest), nil
+}
+
+// validateAttemptContext keeps authored and effective context from being
+// silently dropped or substituted while an attempt is admitted.
+func validateAttemptContext(item, launch Item) error {
+	if err := validateContextManifest(item.Context); err != nil {
+		return permanentContextFailure(&errInvalid{msg: fmt.Sprintf("authored context manifest is invalid: %v", err)})
+	}
+	if err := validateContextManifest(launch.Context); err != nil {
+		return permanentContextFailure(&errInvalid{msg: fmt.Sprintf("effective context manifest is invalid: %v", err)})
+	}
+	if item.Context != nil && !sameContextManifest(item.Context, launch.Context) {
+		return permanentContextFailure(&errInvalid{msg: "authored and effective context manifests differ"})
+	}
+	return nil
+}
+
 // durableWorkflowLaunch resolves the next step without changing the durable
 // record. The returned launch is the exact item a supervisor should run for
 // this attempt; the original item remains in DispatchIntent.Item.
@@ -1359,8 +1565,38 @@ func (s *DynamoDurableState) durableWorkflowLaunch(item Item, state *ItemState) 
 		return DispatchItem{}, "", -1, steps, nil
 	}
 	step := defs[index]
+	if err := validateWorkflowContextProgress(state, defs); err != nil {
+		return DispatchItem{}, "", -1, nil, permanentContextFailure(&errConflict{msg: fmt.Sprintf("item %q: %v", item.ID, err)})
+	}
+	if err := validateContextManifest(item.Context); err != nil {
+		return DispatchItem{}, "", -1, nil, permanentContextFailure(&errConflict{msg: fmt.Sprintf("item %q carries an invalid context manifest: %v", item.ID, err)})
+	}
+	var manifest *ContextManifest
+	var err error
+	if state != nil && state.ContextHash != "" && item.Context != nil && !sameContextIDs(item.Context, step.Context) {
+		return DispatchItem{}, "", -1, nil, permanentContextFailure(&errConflict{msg: fmt.Sprintf("item %q's workflow context selection changed under recorded progress", item.ID)})
+	}
+	if item.Context != nil && sameContextIDs(item.Context, step.Context) {
+		manifest, err = reattachRecordedContextManifest(s.contextResolver, item.Context)
+	} else {
+		manifest, err = resolveDispatchContextManifest(s.contextResolver, step.Context)
+	}
+	if err != nil {
+		return DispatchItem{}, "", -1, nil, err
+	}
+	if err := validateContextManifest(manifest); err != nil {
+		return DispatchItem{}, "", -1, nil, permanentContextFailure(&errConflict{msg: fmt.Sprintf("item %q has an invalid resolved context manifest: %v", item.ID, err)})
+	}
+	manifestHash, err := validatedContextHash(manifest)
+	if err != nil {
+		return DispatchItem{}, "", -1, nil, permanentContextFailure(&errConflict{msg: fmt.Sprintf("item %q has an invalid resolved context manifest: %v", item.ID, err)})
+	}
+	if state != nil && state.ContextHash != "" && manifestHash != state.ContextHash {
+		return DispatchItem{}, "", -1, nil, permanentContextFailure(&errConflict{msg: fmt.Sprintf("item %q's workflow context no longer matches its record", item.ID)})
+	}
 	launch := item
 	launch.DefinitionSnapshot = cloneWorkflowDefinitionSnapshotPtr(&snapshot)
+	launch.Context = manifest
 	prompt, err := workflowStepPrompt(item, defs, index)
 	if err != nil {
 		return DispatchItem{}, "", -1, nil, &errInvalid{msg: err.Error()}
@@ -1390,7 +1626,7 @@ func (s *DynamoDurableState) resolveWorkflowLocked(item Item) ([]WorkflowStep, e
 	if err != nil {
 		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
 	}
-	steps, err := factoryWorkflowSteps(def)
+	steps, err := factoryWorkflowSteps(def.ApplyContext())
 	if err != nil {
 		return nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
 	}
@@ -1894,6 +2130,46 @@ func (s *DynamoDurableState) SetPriority(ctx context.Context, id string, priorit
 	return s.commit(ctx, []durableWrite{itemWrite, outbox, durableRemovalGuard(id)})
 }
 
+// recordedWorkflowLaunchContext recovers the effective manifest from the
+// durable dispatch history. Snapshot item rows deliberately contain no resolved
+// context, so Retry must not reconstruct one from the authored row alone.
+func (s *DynamoDurableState) recordedWorkflowLaunchContext(ctx context.Context, id string, state *ItemState) (*ContextManifest, error) {
+	if state == nil || state.ContextHash == "" {
+		return nil, nil
+	}
+	latest, err := s.latestDispatchIntent(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if latest.Item.Context != nil {
+		return nil, permanentContextFailure(&errConflict{msg: fmt.Sprintf("item %q has context in its authored dispatch", id)})
+	}
+	if latest.Launch == nil || latest.Launch.Context == nil {
+		if s.attempts != nil {
+			manifest, err := s.attempts.AttemptContextManifest(ctx, id, state.ContextHash)
+			if err != nil {
+				return nil, err
+			}
+			if manifest != nil {
+				return manifest, nil
+			}
+		}
+		// A context-bearing progress row must never fall back to a fresh Git
+		// resolution. The history read can lag the attempt write, so leave the
+		// failed item retryable and let a later Retry recover the recorded
+		// manifest instead of mixing a newly resolved commit into progress.
+		return nil, &transientContextResolutionError{err: fmt.Errorf("item %q's recorded context manifest is not available yet", id)}
+	}
+	hash, err := validatedContextHash(latest.Launch.Context)
+	if err != nil {
+		return nil, permanentContextFailure(&errConflict{msg: fmt.Sprintf("item %q has an invalid recorded launch context: %v", id, err)})
+	}
+	if hash != state.ContextHash {
+		return nil, permanentContextFailure(&errConflict{msg: fmt.Sprintf("item %q's recorded launch context no longer matches its progress", id)})
+	}
+	return latest.Launch.Context, nil
+}
+
 // Retry returns a failed item to the backlog and writes a fresh dispatch
 // intent. A workflow's failed steps become pending, preserving completed
 // steps, and the launch names the step that will run next.
@@ -1920,7 +2196,14 @@ func (s *DynamoDurableState) Retry(ctx context.Context, id string) error {
 	}
 	work = withWorkflowDefault(work, s.defaultWorkflow)
 	workflow := work.Workflow != ""
-	hasSteps := workflow && len(state.Steps) > 0
+	if workflow && recorded {
+		recordedContext, err := s.recordedWorkflowLaunchContext(ctx, id, &state)
+		if err != nil {
+			return err
+		}
+		work.Context = recordedContext
+	}
+	hasSteps := workflow && hasRecordedWorkflowProgress(&state)
 	var nextState ItemState
 	var stateWrite durableWrite
 	var launch *DispatchItem

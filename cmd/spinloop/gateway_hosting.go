@@ -781,8 +781,25 @@ func buildGatewayBinary(ctx context.Context, repoDir, dest string) error {
 	return nil
 }
 
-// copyFile copies a single file.
+// copyFile copies a single file without making configuration or secret files
+// executable. The caller that stages executable assets uses the narrow
+// mode-preserving variant below instead.
 func copyFile(src, dst string) error {
+	return copyFileWithMode(src, dst, 0o644, false)
+}
+
+// copyFilePreservingMode copies one staged asset with its permission bits.
+// It is deliberately separate from copyFile: ordinary configuration and secret
+// files must continue to be written as non-executable 0644 files.
+func copyFilePreservingMode(src, dst string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	return copyFileWithMode(src, dst, info.Mode().Perm(), true)
+}
+
+func copyFileWithMode(src, dst string, mode os.FileMode, preserveMode bool) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -791,7 +808,7 @@ func copyFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
 	if err != nil {
 		return err
 	}
@@ -799,17 +816,38 @@ func copyFile(src, dst string) error {
 	if _, err := io.Copy(out, in); err != nil {
 		return err
 	}
+	if preserveMode {
+		// OpenFile's mode is filtered by the process umask. Chmod after the
+		// copy so an executable staged script keeps its executable bits.
+		if err := out.Chmod(mode); err != nil {
+			return err
+		}
+	}
 	return out.Close()
 }
 
 // copyPath copies a file or a directory tree (a Spinloop source, possibly a
 // subdirectory beside the fleet file).
 func copyPath(src, dst string) error {
+	return copyPathWithMode(src, dst, false)
+}
+
+// copyPathPreservingMode is for an explicitly staged asset tree only. It keeps
+// executable scripts executable while leaving the ordinary copyPath behaviour
+// unchanged for configuration and other non-asset files.
+func copyPathPreservingMode(src, dst string) error {
+	return copyPathWithMode(src, dst, true)
+}
+
+func copyPathWithMode(src, dst string, preserveMode bool) error {
 	info, err := os.Stat(src)
 	if err != nil {
 		return err
 	}
 	if !info.IsDir() {
+		if preserveMode {
+			return copyFilePreservingMode(src, dst)
+		}
 		return copyFile(src, dst)
 	}
 	if err := os.MkdirAll(dst, 0o755); err != nil {
@@ -820,7 +858,7 @@ func copyPath(src, dst string) error {
 		return err
 	}
 	for _, entry := range entries {
-		if err := copyPath(filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name())); err != nil {
+		if err := copyPathWithMode(filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name()), preserveMode); err != nil {
 			return err
 		}
 	}
@@ -828,8 +866,8 @@ func copyPath(src, dst string) error {
 }
 
 // writeZip writes stagingDir as a ZIP: the bootstrap binary at the root and
-// the fleet file and sources under config/. The binary keeps its executable
-// mode; everything else is plain.
+// the fleet file and sources under config/. The binary and any explicitly
+// staged executable assets keep their executable mode; ordinary files are plain.
 func writeZip(zipPath, stagingDir string) error {
 	f, err := os.OpenFile(zipPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {

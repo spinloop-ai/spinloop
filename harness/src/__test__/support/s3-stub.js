@@ -1,3 +1,6 @@
+export class GetObjectCommand {
+  constructor(input) { this.input = input; this.operation = 'GetObject'; }
+}
 export class HeadObjectCommand {
   constructor(input) { this.input = input; this.operation = 'HeadObject'; }
 }

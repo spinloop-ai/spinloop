@@ -42,3 +42,10 @@ Hosted context staging SHALL NOT include factory or gateway tokens, AWS credenti
 #### Scenario: A credential-bearing context source is refused
 - **WHEN** a context source embeds a credential
 - **THEN** deployment fails before staging or provisioning, naming the context ID and source
+
+### Requirement: Supervisor launch references have object-scoped read access
+The supervisor task role SHALL be granted `s3:GetObject` only on `<workspace-prefix>/attempts/*/launch.json` for staged foreground launch documents. It SHALL NOT receive bucket-wide `s3:ListBucket` or launch-object write permission; the foreground host's upload identity needs the corresponding object-scoped `s3:PutObject` grant.
+
+#### Scenario: A supervisor can fetch only an attempt launch object
+- **WHEN** a supervisor fetches a referenced foreground launch
+- **THEN** its IAM grant is limited to the configured workspace's attempt launch objects and does not enumerate the bucket

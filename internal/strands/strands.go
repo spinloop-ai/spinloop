@@ -23,6 +23,11 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/spinloop"
 )
 
+// SkillsDirEnv lets a factory launch select the workspace's agentskills.io
+// directory without changing the provider wrapper or embedding a credential.
+// When it is unset, the harness retains its normal skills discovery.
+const SkillsDirEnv = "SPINLOOP_STRANDS_SKILLS_DIR"
+
 // Dir returns the directory the generated wrapper files live under.
 func Dir() (string, error) {
 	dir, err := config.Dir()
@@ -155,8 +160,10 @@ func renderCustomEndpoint(model, baseURL string, p *catalog.Provider) string {
 	b.WriteString("  clientConfig: { baseURL: " + tsLiteral(baseURL) + " },\n")
 	b.WriteString("  modelId: " + tsLiteral(model) + ",\n")
 	b.WriteString("})\n\n")
+	b.WriteString("const skills = process.env." + SkillsDirEnv + " ? [process.env." + SkillsDirEnv + "] : true\n\n")
 	b.WriteString("export const agent = await createHarness({\n")
 	b.WriteString("  model,\n")
+	b.WriteString("  skills,\n")
 	b.WriteString("})\n")
 	return b.String()
 }
@@ -167,8 +174,10 @@ func renderCustomEndpoint(model, baseURL string, p *catalog.Provider) string {
 func renderBedrock(model string) string {
 	var b strings.Builder
 	b.WriteString("import { createHarness } from '@strands-agents/harness'\n\n")
+	b.WriteString("const skills = process.env." + SkillsDirEnv + " ? [process.env." + SkillsDirEnv + "] : true\n\n")
 	b.WriteString("export const agent = await createHarness({\n")
 	b.WriteString("  model: " + tsLiteral("bedrock/"+model) + ",\n")
+	b.WriteString("  skills,\n")
 	b.WriteString("})\n")
 	return b.String()
 }

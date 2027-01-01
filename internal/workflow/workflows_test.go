@@ -80,3 +80,34 @@ func TestValidateNil(t *testing.T) {
 		t.Fatalf("nil definitions should remain valid: %v", err)
 	}
 }
+
+func TestStepYAMLRejectsPerStepContext(t *testing.T) {
+	for _, body := range []string{
+		"name: one\nprompt: do\ncontext: [shared]\n",
+		"- name: one\n  prompt: do\n  context: [shared]\n",
+	} {
+		var step Step
+		if strings.HasPrefix(body, "-") {
+			var steps []Step
+			if err := yaml.Unmarshal([]byte(body), &steps); err == nil || !strings.Contains(err.Error(), "per-step context") {
+				t.Fatalf("sequence context error = %v", err)
+			}
+			continue
+		}
+		if err := yaml.Unmarshal([]byte(body), &step); err == nil || !strings.Contains(err.Error(), "per-step context") {
+			t.Fatalf("mapping context error = %v", err)
+		}
+	}
+}
+
+func TestDefinitionYAMLAllowsWorkflowContext(t *testing.T) {
+	var def Definition
+	body := "name: example\nsteps:\n  - name: one\n    prompt: do\ncontext: [shared]\n"
+	if err := yaml.Unmarshal([]byte(body), &def); err != nil {
+		t.Fatal(err)
+	}
+	def = def.ApplyContext()
+	if len(def.Steps) != 1 || len(def.Steps[0].Context) != 1 || def.Steps[0].Context[0] != "shared" {
+		t.Fatalf("workflow context was not applied: %#v", def)
+	}
+}

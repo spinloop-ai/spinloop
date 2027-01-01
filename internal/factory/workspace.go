@@ -291,6 +291,11 @@ func (c *workspaceChild) Wait() error {
 	}
 	c.startNotes = nil
 	if err == nil && !c.l.sessionSynced {
+		if stripErr := stripContextFromWorkspace(c.scratch, c.item.Context); stripErr != nil {
+			err = fmt.Errorf("excluding context from workspace sync-back: %v", stripErr)
+		}
+	}
+	if err == nil && !c.l.sessionSynced {
 		ctx, cancel := context.WithTimeout(context.Background(), workspaceSyncTimeout)
 		defer cancel()
 		scope := workspace.Scope{ID: c.item.ID, Dir: c.dir}

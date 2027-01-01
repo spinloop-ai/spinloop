@@ -179,6 +179,13 @@ func (l *dockerLauncher) Launch(item Item, logPath string) (Child, string, error
 	if err != nil {
 		return nil, "", err
 	}
+	if err := materialiseContextFiles(ItemWorkspaceDir(plan.dir), item.Context); err != nil {
+		return nil, "", fmt.Errorf("item %q: materialising context: %v", item.ID, err)
+	}
+	plan.args, err = addContextSkillInstructions(plan.args, ItemWorkspaceDir(plan.dir), item.Context)
+	if err != nil {
+		return nil, "", fmt.Errorf("item %q: loading context skills: %v", item.ID, err)
+	}
 	renderer, ok := l.h.(harness.ConfigRenderer)
 	if !ok {
 		return nil, "", fmt.Errorf("the %q harness cannot render a config for the docker backend", l.h.Name())
@@ -252,6 +259,9 @@ func (l *dockerLauncher) Launch(item Item, logPath string) (Child, string, error
 		args = append(args, "-e", e)
 	}
 	for _, e := range wrapEnv {
+		args = append(args, "-e", e)
+	}
+	for _, e := range contextSkillEnvironment(l.h.Name(), item.Context) {
 		args = append(args, "-e", e)
 	}
 	args = append(args, l.image, bin)

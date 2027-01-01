@@ -34,6 +34,7 @@ func ReadDefinition(ref Reference, dir string) (workflow.Definition, error) {
 	if err := yaml.Unmarshal(data, &def); err != nil {
 		return workflow.Definition{}, fmt.Errorf("workflow %q: parsing %s: %w", ref.ID(), path, err)
 	}
+	def = def.ApplyContext()
 	if err := workflow.ValidateDefinition(def); err != nil {
 		return workflow.Definition{}, fmt.Errorf("workflow %q: %w", ref.ID(), err)
 	}

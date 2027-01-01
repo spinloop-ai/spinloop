@@ -57,3 +57,21 @@ An unavailable or invalid selected context SHALL fail the affected attempt befor
 #### Scenario: Other backlog items retain their failure policy
 - **WHEN** one attempt fails because its context is unavailable
 - **THEN** other items continue according to the existing backlog failure policy
+
+### Requirement: Large foreground Fargate launches use an S3 reference
+Foreground Fargate launches SHALL inline credential-free launch JSON while the complete ECS override fits 8192 characters. Larger launches SHALL require S3 workspace storage at the attempt-scoped launch key and a version 1 `SPINLOOP_FARGATE_LAUNCH_REF` carrying `bucket`, `prefix`, relative `key`, and SHA-256; the inline variable SHALL be empty. Small launches SHALL not upload, and ambiguous `RunTask` results SHALL NOT delete the object.
+
+#### Scenario: A large valid context uses a small ECS reference
+- **WHEN** a foreground launch with valid context makes its complete ECS override exceed 8192 characters
+- **THEN** the exact credential-free launch JSON is stored at `<workspace-prefix>/attempts/<url.PathEscape(attemptID)>/launch.json` and the rebuilt ECS override carries only the hashed reference
+
+#### Scenario: A small foreground launch remains inline
+- **WHEN** a foreground launch's complete ECS override fits the limit
+- **THEN** its launch JSON remains in `SPINLOOP_FARGATE_LAUNCH`, its reference override is empty, and no launch object is uploaded
+
+### Requirement: Referenced Fargate launches are verified and bound
+The supervisor SHALL fetch the exact referenced bytes, verify their SHA-256 digest, and reject attempt-key or workspace-destination mismatches before executing the harness.
+
+#### Scenario: A referenced launch cannot be retargeted
+- **WHEN** a reference names a different attempt key or workspace destination than the fetched launch
+- **THEN** the supervisor refuses it before executing the harness

@@ -31,10 +31,12 @@ import (
 // The task definition's supervisor command is left unchanged unless
 // SupervisorCommand is set. In either case the launch is also supplied as
 // SPINLOOP_FARGATE_LAUNCH: a JSON document carrying the item, attempt,
-// workspace, log and durable-state configuration the supervisor needs. The
-// command in that document is the harness command, so a supervisor can run it
-// without the factory host's paths or credentials being baked into the task
-// definition.
+// workspace, log and durable-state configuration the supervisor needs. When the
+// final ECS override is too large, the same document is staged in the S3
+// workspace and SPINLOOP_FARGATE_LAUNCH_REF carries its small, hashed reference
+// instead. The command in that document is the harness command, so a supervisor
+// can run it without the factory host's paths or credentials being baked into
+// the task definition.
 type FargateConfig struct {
 	Cluster         string
 	TaskDefinition  string
@@ -187,17 +189,18 @@ const (
 )
 
 type fargateLaunchSpec struct {
-	Version   int    `json:"version"`
-	Kind      string `json:"kind,omitempty"`
-	ItemID    string `json:"itemId"`
-	AttemptID string `json:"attemptId"`
-	SessionID string `json:"sessionId,omitempty"`
-	Harness   string `json:"harness"`
-	Model     string `json:"model"`
-	Prompt    string `json:"prompt"`
-	Run       string `json:"run,omitempty"`
-	Gateway   string `json:"gateway"`
-	BaseURL   string `json:"baseUrl"`
+	Version   int              `json:"version"`
+	Kind      string           `json:"kind,omitempty"`
+	ItemID    string           `json:"itemId"`
+	AttemptID string           `json:"attemptId"`
+	SessionID string           `json:"sessionId,omitempty"`
+	Harness   string           `json:"harness"`
+	Model     string           `json:"model"`
+	Prompt    string           `json:"prompt"`
+	Run       string           `json:"run,omitempty"`
+	Context   *ContextManifest `json:"context,omitempty"`
+	Gateway   string           `json:"gateway"`
+	BaseURL   string           `json:"baseUrl"`
 
 	// ItemDir is the resolved host item directory, retained for the local
 	// log-copy/recovery contract. WorkspaceDir and ConfigFile are container
@@ -357,6 +360,7 @@ func (l *fargateLauncher) launch(item Item, logPath, attemptID string) (Child, s
 		Model:            item.Model,
 		Prompt:           item.Prompt,
 		Run:              item.Run,
+		Context:          item.Context,
 		Gateway:          gateway,
 		BaseURL:          plan.sel.BaseURL,
 		ItemDir:          itemDir,
@@ -399,10 +403,34 @@ func (l *fargateLauncher) launch(item Item, logPath, attemptID string) (Child, s
 		return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
 	}
 	// ECS limits the complete container-override document to 8192 characters.
-	// Refuse an oversized launch before starting anything, rather than letting
-	// AWS reject it after the item has been admitted.
-	if data, merr := json.Marshal(input.Overrides); merr == nil && len(data) > fargateOverrideLimit {
-		return nil, "", fmt.Errorf("item %q: the fargate launch configuration exceeds ECS's %d-character container-override limit; keep the supervisor's launch document in durable state instead of inlining it", item.ID, fargateOverrideLimit)
+	// Check the actual override, not just launchJSON: provider and factory
+	// environment values count towards the same limit. Small launches retain
+	// the original inline path and never open an S3 launch store.
+	data, merr := json.Marshal(input.Overrides)
+	if merr != nil {
+		return nil, "", fmt.Errorf("item %q: encoding the fargate container override: %v", item.ID, merr)
+	}
+	if len(data) > fargateOverrideLimit {
+		// Stage the exact launchJSON already marshalled above. The reference is
+		// small, but it still has to be put into a fresh override and checked:
+		// environment values and the supervisor command are part of the limit.
+		_, referenceJSON, err := l.uploadFargateLaunch(spec, launchJSON)
+		if err != nil {
+			return nil, "", fmt.Errorf("item %q: staging the oversized fargate launch: %v", item.ID, err)
+		}
+		env[fargateLaunchEnv] = ""
+		env[fargateLaunchRefEnv] = string(referenceJSON)
+		input, err = l.runTaskInput(spec, env)
+		if err != nil {
+			return nil, "", fmt.Errorf("item %q: %v", item.ID, err)
+		}
+		data, merr = json.Marshal(input.Overrides)
+		if merr != nil {
+			return nil, "", fmt.Errorf("item %q: encoding the staged fargate container override: %v", item.ID, merr)
+		}
+		if len(data) > fargateOverrideLimit {
+			return nil, "", fmt.Errorf("item %q: the staged fargate launch configuration still exceeds ECS's %d-character container-override limit", item.ID, fargateOverrideLimit)
+		}
 	}
 
 	var logObjects logObjectStore
@@ -590,6 +618,15 @@ func fargateEnvironment(spec fargateLaunchSpec, launchJSON []byte, envLists ...[
 			}
 		}
 	}
+	// Clear both factory-environment and task-definition pointers. ECS merges
+	// overrides with the task definition, so deleting this key from the override
+	// map would not clear a value already present on the task definition. The
+	// fallback writes the real reference after this function returns.
+	env[fargateLaunchRefEnv] = ""
+	// The deployment owns the region used by the supervisor's launch-object
+	// client. Do not let factory.yaml's arbitrary env redirect that client to a
+	// different region; removing the override reveals the task definition value.
+	delete(env, "SPINLOOP_FACTORY_REGION")
 	env["PWD"] = dockerWorkspaceRoot
 	// Foreground launches must always take the launch-document path. A
 	// factory env entry must not be able to switch the supervisor into the

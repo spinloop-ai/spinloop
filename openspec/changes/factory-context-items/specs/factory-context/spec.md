@@ -30,7 +30,7 @@ The factory SHALL read `context.yaml` beside `factory.yaml`, or beside the items
 - **THEN** no context items are loaded and launches without workflow context behave as before
 
 ### Requirement: Context sources use standard Git coordinates
-Context sources SHALL accept GitHub `owner/repo`, host-qualified `host/owner/repo`, SSH `git@host:owner/repo`, and HTTPS repository forms, with an optional clean relative path. A skill source with no path SHALL use the repository's `skills/` directory; an explicit skill path SHALL select one skill directory.
+Context sources SHALL accept GitHub `owner/repo`, host-qualified `host/owner/repo`, SSH `git@host:owner/repo`, and HTTPS repository forms, with an optional clean relative path. A repository source with a path SHALL select that subdirectory; an omitted path SHALL select the repository root. A skill source with no path SHALL use the repository's `skills/` directory; an explicit skill path SHALL select one skill directory.
 
 #### Scenario: A repository-only skill source uses the skills directory
 - **WHEN** a skill source names only `git@github.com:owner/repo`

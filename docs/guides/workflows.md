@@ -116,6 +116,55 @@ above continues to work unchanged. See the
 [workflow command reference](../commands/workflow.md) for `--repo`, listing,
 showing, and removing cached workflows.
 
+## Context items for a workflow
+
+An operator can declare reusable context in `context.yaml`, beside `factory.yaml`
+(or beside the items file when no factory configuration is loaded). Each entry
+has a required `id` and `source`; IDs must be unique across both the `skills`
+and `repos` lists:
+
+```yaml
+# context.yaml
+skills:
+  - id: documentation
+    source: git@github.com:example/agent-skills
+repos:
+  - id: shared-library
+    source: git@github.com:example/shared-library
+```
+
+Sources accept the standard GitHub `owner/repo`, host-qualified, SSH and HTTPS
+forms, with an optional repository path. A repository entry with a path selects
+that subdirectory; an omitted path selects the repository root. A skill source
+without a path uses the repository's `skills/` directory and discovers its
+immediate child skills. An explicit path selects one agentskills.io skill
+directory. Selected repositories are cloned beneath `.spinloop/context/<id>/`
+in the item workspace, and selected skills are exposed beneath `.agents/skills/`.
+These factory-owned files are not synced back as user work.
+
+A workflow can select context items by ID using the object form of a local
+workflow definition. The existing list form remains valid:
+
+```yaml
+# workflows.yaml
+design-build:
+  steps:
+    - name: design
+      instructions: Design the thing; write the design to DESIGN.md.
+    - name: implement
+      instructions: Implement the design in DESIGN.md.
+  context:
+    - documentation
+    - shared-library
+```
+
+Repository-backed `workflow.yaml` files accept the same optional top-level
+`context` list alongside `name` and `steps`. Every step in the workflow receives
+the selected context. Context is declared on the workflow, not on an individual
+step; per-step `context` fields are rejected. Unknown or duplicate IDs fail
+before the workflow's first launch; changing the selection under recorded step
+progress fails the item rather than mixing context versions.
+
 ## A default workflow at dispatch
 
 `factory.yaml` can name a workflow for items that do not carry their own

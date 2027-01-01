@@ -266,6 +266,21 @@ function grantFactoryWorkspace(role: iam.Role, bucket: s3.IBucket, prefix: strin
   // bucket-wide ListBucket grant, so do not allow enumeration of other prefixes.
 }
 
+function grantFactoryLaunchReads(role: iam.Role, bucket: s3.IBucket, prefix: string): void {
+  const normalized = factoryIAMPrefix(prefix, 'the factory workspace prefix');
+  role.addToPolicy(
+    new iam.PolicyStatement({
+      // Foreground launches stage large documents here. The supervisor only
+      // reads the exact attempt launch object; the host upload uses the
+      // operator's own scoped S3 identity, not this task role.
+      actions: ['s3:GetObject'],
+      resources: [bucket.arnForObjects(`${normalized}/attempts/*/launch.json`)],
+    }),
+  );
+  // Object-level GetObject needs no ListBucket permission. In particular, do
+  // not grant enumeration of the workspace bucket or its items prefix.
+}
+
 function list(value: string | undefined): string[] {
   return (value ?? '')
     .split(',')
@@ -661,6 +676,7 @@ export class FactoryStack extends cdk.Stack {
         }),
       );
       grantFactoryWorkspace(taskRole, workspaceBucket, workspacePrefix);
+      grantFactoryLaunchReads(taskRole, workspaceBucket, workspacePrefix);
       // Abort intents stop the supervisor's own ECS task. StopTask's resource is
       // the task ARN; the ecs:cluster condition keeps that grant on this cluster.
       taskRole.addToPolicy(

@@ -59,6 +59,9 @@ type Item struct {
 	// Priority ranks the backlog: higher first. It defaults to the lowest,
 	// and among equals file order wins.
 	Priority int
+	// Context is resolved launch state for a workflow's selected context
+	// items. It is never authored in the items file or public item views.
+	Context *ContextManifest
 }
 
 // fileItem is one item as written in the file.

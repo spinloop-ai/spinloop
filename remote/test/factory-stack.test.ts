@@ -709,6 +709,43 @@ describe('factory stack', () => {
     );
   });
 
+  it('scopes supervisor launch reads to attempt launch objects without bucket enumeration', () => {
+    const statements = rolePolicyStatements(factoryTemplate(), 'FactorySupervisorTaskRole');
+    const launchRead = statements.find((statement) =>
+      JSON.stringify(statement.Resource).includes('workspaces-test/attempts/*/launch.json'),
+    );
+    expect(launchRead).toBeDefined();
+    if (!launchRead) {
+      return;
+    }
+    expect(actionsOf(launchRead)).toEqual(['s3:GetObject']);
+    expect(JSON.stringify(launchRead.Resource)).not.toContain('items/');
+    expect(
+      statements.filter(
+        (statement) =>
+          actionsOf(statement).includes('s3:ListBucket') && !statement.Condition,
+      ),
+    ).toHaveLength(0);
+  });
+
+  it('keeps staged context assets in the config asset without new S3 grants', () => {
+    const asset = tempAsset();
+    fs.writeFileSync(path.join(asset, 'config', 'context.yaml'), 'repos: []\n');
+    fs.writeFileSync(path.join(asset, 'config', 'context-manifest.json'), '{"items":[]}\n');
+    fs.mkdirSync(path.join(asset, 'config', 'context-assets', 'repo'), { recursive: true });
+    fs.writeFileSync(path.join(asset, 'config', 'context-assets', 'repo', 'README.md'), 'context\n');
+    const template = factoryTemplate({ assetPath: asset });
+
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Environment: {
+        Variables: Match.objectLike({ SPINLOOP_FACTORY_CONFIG_DIR: '/var/task/config' }),
+      },
+    });
+    for (const statement of policyStatements(template)) {
+      expect(JSON.stringify(statement.Resource ?? '')).not.toContain('context-assets');
+    }
+  });
+
   it('imports compatible retained state instead of recreating it', () => {
     const streamArn = 'arn:aws:dynamodb:us-east-1:123456789012:table/factory-state-test/stream/2026-01-01T00:00:00.000Z';
     const template = factoryTemplate({

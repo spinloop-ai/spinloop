@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spinloop-ai/spinloop/internal/cloud"
 	"github.com/spinloop-ai/spinloop/internal/factory"
+	"github.com/spinloop-ai/spinloop/internal/factorycontext"
 	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/harness"
 	"github.com/spinloop-ai/spinloop/internal/runtime"
@@ -68,6 +69,7 @@ const (
 	factoryStagedConfigDir            = "config"
 	factoryStagedItemsName            = "work.yaml"
 	factoryStagedWorkflowsName        = "workflows.yaml"
+	factoryStagedContextName          = "context.yaml"
 	factoryStagedMetadataName         = "metadata.json"
 	factoryStagedConfigName           = "factory.yaml"
 	factoryStagedRuntimeMetadata      = "agentcore/spinloop-runtime.json"
@@ -170,6 +172,9 @@ type factoryHostingInput struct {
 	WorkflowsPath   string
 	Workflows       map[string][]factory.WorkflowStep
 	WorkflowsExists bool
+	ContextPath     string
+	ContextExists   bool
+	ContextRegistry factorycontext.Registry
 	// RuntimeDeployment is nil during bootstrap and for Fargate. AgentCore deploy
 	// fills it only after the existing runtime flow records its metadata.
 	RuntimeDeployment *runtime.Deployment
@@ -251,6 +256,7 @@ var (
 	factoryVerifyWorkspaceFn      = verifyWorkspaceStore
 	factoryVerifyLogBucketFn      = factory.VerifyHostedLogBucket
 	factoryCheckDockerFn          = factory.CheckDockerReachable
+	factoryStageContextAssetsFn   = factory.StageContextAssets
 	factoryEnsureSecretsFn        = cloud.EnsureFactorySecrets
 	factoryDeleteSecretsFn        = cloud.DeleteFactorySecrets
 	factoryDeleteSecretsCreatedFn = cloud.DeleteFactorySecretsCreated
@@ -1445,10 +1451,33 @@ func loadFactoryDeployInput(opts factoryDeployOptions) (factoryHostingInput, err
 	} else if opts.WorkflowsPath != "" {
 		return factoryHostingInput{}, fmt.Errorf("reading workflows file %s: %w", workflowsPath, err)
 	}
+	contextConfigPath := hc.Path
+	if contextConfigPath == "" {
+		contextConfigPath = configPath
+	}
+	contextRegistry, err := factorycontext.Load("", contextConfigPath, itemsPath)
+	if err != nil {
+		return factoryHostingInput{}, err
+	}
+	contextPath := contextRegistry.Path
+	if contextPath == "" {
+		contextPath = filepath.Join(configDir, factoryStagedContextName)
+	}
+	contextExists := contextRegistry.Exists
+	// Resolve repository and default workflows for deploy preflight as well as
+	// for the hosted supervisor. Their context IDs must be checked before any
+	// resource or secret is changed.
+	workflows, _, err = factory.ResolveWorkflowReferencesWithDefault(items, workflows, hc.DefaultWorkflow())
+	if err != nil {
+		return factoryHostingInput{}, fmt.Errorf("resolving hosted factory workflows: %w", err)
+	}
 	if err := factory.ValidateWorkflows(workflows); err != nil {
 		return factoryHostingInput{}, err
 	}
 	if err := factory.CheckItemsWorkflows(items, workflows); err != nil {
+		return factoryHostingInput{}, err
+	}
+	if err := factory.ValidateWorkflowContexts(workflows, contextRegistry); err != nil {
 		return factoryHostingInput{}, err
 	}
 	return factoryHostingInput{
@@ -1461,6 +1490,9 @@ func loadFactoryDeployInput(opts factoryDeployOptions) (factoryHostingInput, err
 		WorkflowsPath:     workflowsPath,
 		Workflows:         workflows,
 		WorkflowsExists:   workflowsExists,
+		ContextPath:       contextPath,
+		ContextExists:     contextExists,
+		ContextRegistry:   contextRegistry,
 	}, nil
 }
 
@@ -1910,9 +1942,9 @@ type factoryStageOptions struct {
 
 // stageFactoryAsset builds the custom-runtime ZIP. The asset directory is
 // separate from the ZIP itself, so the existing writeZip helper cannot include
-// a recursive copy of factory.zip. Only the three named configuration files
-// and sanitized metadata are copied; .env, credential files and token files
-// are never walked into the asset.
+// a recursive copy of factory.zip. Only named configuration files, sanitized
+// metadata and explicitly staged immutable context assets are copied; .env,
+// credential files and token files are never walked into the asset.
 func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBinaryFn func(context.Context, string, string) error, buildBinaryFn func(context.Context, string, string) error) (string, error) {
 	stagingDir, err := os.MkdirTemp("", "spinloop-factory-")
 	if err != nil {
@@ -1926,6 +1958,14 @@ func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBi
 	configDir := filepath.Join(assetDir, factoryStagedConfigDir)
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		return fail(err)
+	}
+	// Resolve and stage context before downloading or building the binary.
+	// A missing or invalid source is a preflight refusal, not a late launch
+	// failure after hosted resources or access probes have been touched.
+	if opts.Input.ContextExists {
+		if _, err := factoryStageContextAssetsFn(opts.Input.ContextRegistry, configDir); err != nil {
+			return fail(fmt.Errorf("staging hosted context assets: %w", err))
+		}
 	}
 
 	binaryPath := filepath.Join(assetDir, factoryStagedBinaryName)
@@ -1956,6 +1996,9 @@ func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBi
 	}
 	if opts.Input.WorkflowsExists {
 		textFiles = append(textFiles, struct{ src, dst string }{opts.Input.WorkflowsPath, filepath.Join(configDir, factoryStagedWorkflowsName)})
+	}
+	if opts.Input.ContextExists {
+		textFiles = append(textFiles, struct{ src, dst string }{opts.Input.ContextPath, filepath.Join(configDir, factoryStagedContextName)})
 	}
 	sourcePaths := make([]string, 0, len(textFiles))
 	for _, file := range textFiles {
@@ -1988,6 +2031,11 @@ func stageFactoryAsset(ctx context.Context, opts factoryStageOptions, downloadBi
 	if opts.RuntimeMetadataPath != "" {
 		runtimeMetadataPath = filepath.Join(configDir, factoryStagedRuntimeMetadata)
 		if err := stageFactoryRuntimeMetadata(opts.RuntimeMetadataPath, runtimeMetadataPath, secrets); err != nil {
+			return fail(err)
+		}
+	}
+	if opts.Input.ContextExists {
+		if err := factoryAssertNoSecretsInTree(configDir, secrets); err != nil {
 			return fail(err)
 		}
 	}
@@ -2077,7 +2125,20 @@ func writeFactorySupervisorContext(dir, binaryPath, configDir, version string) e
 	if err := os.Chmod(filepath.Join(dir, factoryStagedBinaryName), 0o755); err != nil {
 		return err
 	}
-	if err := copyPath(configDir, filepath.Join(dir, factoryStagedConfigDir)); err != nil {
+	supervisorConfigDir := filepath.Join(dir, factoryStagedConfigDir)
+	if err := copyPath(configDir, supervisorConfigDir); err != nil {
+		return err
+	}
+	// The ordinary copy keeps every configuration and secret file at 0644.
+	// Re-copy only the explicitly staged context assets with their modes so
+	// executable scripts survive into the Fargate image; do not make the rest
+	// of the configuration executable.
+	contextAssetsDir := filepath.Join(configDir, factory.ContextAssetsDirectory)
+	if _, err := os.Stat(contextAssetsDir); err == nil {
+		if err := copyPathPreservingMode(contextAssetsDir, filepath.Join(supervisorConfigDir, factory.ContextAssetsDirectory)); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
 		return err
 	}
 	dockerfile := fmt.Sprintf(`FROM %s
@@ -2088,7 +2149,8 @@ RUN chmod 0755 /usr/local/bin/spinloop \
     && mkdir -p /item/workspace /item/config \
     && chown -R agent:agent /item/workspace /item/config /var/task/config \
     && chown root:root /item \
-    && chmod 0755 /item
+    && chmod 0755 /item \
+    && chmod -R a-w /var/task/config
 # /item stays root-owned so the dropped child cannot replace its workspace
 # root. The supervisor retains root only to drop each child to agent; the
 # child cannot read this process's credentials through a same-UID /proc entry.
@@ -2428,6 +2490,32 @@ func factoryAssertNoSecrets(path string, secrets []string) error {
 	return nil
 }
 
+// factoryAssertNoSecretsInTree applies the same scan to immutable context
+// assets. WalkDir does not follow symlinks; refuse them explicitly rather than
+// risking an external read or packaging a link that a hosted runtime could
+// resolve outside the attempt workspace.
+func factoryAssertNoSecretsInTree(root string, secrets []string) error {
+	return filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to stage %s: context assets may not contain symbolic links", path)
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("refusing to stage %s: context assets must be regular files", path)
+		}
+		return factoryAssertNoSecrets(path, secrets)
+	})
+}
+
 // writeFactoryMetadata writes the selected backend's non-secret runtime
 // metadata. Environment is a sorted list of variable names, not a map of
 // values; token fields contain variable names only.
@@ -2467,6 +2555,11 @@ func writeFactoryMetadata(path string, opts factoryStageOptions) error {
 	}
 	if opts.Input.WorkflowsExists {
 		metadata["workflows"] = factoryStagedWorkflowsName
+	}
+	if opts.Input.ContextExists {
+		metadata["context"] = factoryStagedContextName
+		metadata["contextManifest"] = factory.ContextManifestFile
+		metadata["contextAssets"] = factory.ContextAssetsDirectory
 	}
 	data, err := json.MarshalIndent(metadata, "", "  ")
 	if err != nil {

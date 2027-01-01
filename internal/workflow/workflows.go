@@ -13,12 +13,14 @@ import (
 
 // Step is one named step of a workflow. Prompt is given to the step's agent;
 // Run is a multiline POSIX shell command instead. Tags optionally pace the
-// step on named limits.
+// step on named limits. Context carries workflow-level context-item IDs on the
+// effective step; authored YAML declares it on the workflow, not per step.
 type Step struct {
-	Name   string   `yaml:"name" json:"name"`
-	Prompt string   `yaml:"prompt" json:"prompt,omitempty"`
-	Run    string   `yaml:"run" json:"run,omitempty"`
-	Tags   []string `yaml:"tags" json:"tags,omitempty"`
+	Name    string   `yaml:"name" json:"name"`
+	Prompt  string   `yaml:"prompt" json:"prompt,omitempty"`
+	Run     string   `yaml:"run" json:"run,omitempty"`
+	Tags    []string `yaml:"tags" json:"tags,omitempty"`
+	Context []string `yaml:"context" json:"context,omitempty"`
 
 	promptSet bool
 	runSet    bool
@@ -33,17 +35,18 @@ func (s Step) HasPrompt() bool { return s.promptSet || s.Prompt != "" }
 func (s Step) HasRun() bool { return s.runSet || s.Run != "" }
 
 // UnmarshalYAML preserves input presence and rejects the old instructions key
-// before ordinary decoding, rather than silently ignoring it.
+// and per-step context before ordinary decoding. Context is copied onto
+// effective steps by Definition.ApplyContext.
 func (s *Step) UnmarshalYAML(node *yaml.Node) error {
 	name := ""
 	if node.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(node.Content); i += 2 {
-			if node.Content[i].Value == "name" {
+			switch node.Content[i].Value {
+			case "name":
 				name = node.Content[i+1].Value
-			}
-		}
-		for i := 0; i+1 < len(node.Content); i += 2 {
-			if node.Content[i].Value == "instructions" {
+			case "context":
+				return fmt.Errorf("per-step context is not allowed; declare context on the workflow")
+			case "instructions":
 				return fmt.Errorf("workflow step %q uses the old instructions field: rename instructions to prompt (or run for a shell step)", name)
 			}
 		}
@@ -86,16 +89,28 @@ func (s *Step) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Definition is the repository form of a workflow: a name and its ordered
-// steps. Local workflows.yaml files continue to use a map of names to steps.
+// Definition is the repository form of a workflow: a name, its ordered steps,
+// and an optional workflow-level context selection. Local workflows.yaml files
+// continue to use a map of names to steps or these definition objects.
 type Definition struct {
-	Name  string `yaml:"name" json:"name"`
-	Steps []Step `yaml:"steps" json:"steps"`
+	Name    string   `yaml:"name" json:"name"`
+	Steps   []Step   `yaml:"steps" json:"steps"`
+	Context []string `yaml:"context" json:"context,omitempty"`
+}
+
+// ApplyContext copies a workflow-level context selection onto each effective
+// step, preserving the existing map-of-steps representation used by factory.
+func (d Definition) ApplyContext() Definition {
+	for i := range d.Steps {
+		d.Steps[i].Context = append([]string(nil), d.Context...)
+	}
+	return d
 }
 
 // Validate checks that every workflow has steps and every step has a unique,
-// safe name, exactly one non-empty prompt or run input, and well-formed,
-// non-duplicated tags. The first fault names the workflow and the fault.
+// safe name, exactly one non-empty prompt or run input, well-formed context
+// IDs, and well-formed, non-duplicated tags. The first fault names the workflow
+// and the fault.
 func Validate(workflows map[string][]Step) error {
 	names := make([]string, 0, len(workflows))
 	for name := range workflows {
@@ -130,6 +145,16 @@ func Validate(workflows map[string][]Step) error {
 				return fmt.Errorf("workflow %q: step name %q is named twice", name, step.Name)
 			}
 			seen[step.Name] = true
+			seenContext := map[string]bool{}
+			for _, id := range step.Context {
+				if id == "" {
+					return fmt.Errorf("workflow %q: step %q has an empty context item ID", name, step.Name)
+				}
+				if seenContext[id] {
+					return fmt.Errorf("workflow %q: step %q names context item %q more than once", name, step.Name, id)
+				}
+				seenContext[id] = true
+			}
 			for _, tag := range step.Tags {
 				if _, _, ok := splitTag(tag); !ok {
 					return fmt.Errorf("workflow %q: step %q's tag %q is not a key=value pair", name, step.Name, tag)
@@ -147,6 +172,16 @@ func Validate(workflows map[string][]Step) error {
 func ValidateDefinition(def Definition) error {
 	if def.Name == "" {
 		return fmt.Errorf("workflow has no name")
+	}
+	seen := map[string]bool{}
+	for _, id := range def.Context {
+		if id == "" {
+			return fmt.Errorf("workflow %q has an empty context item ID", def.Name)
+		}
+		if seen[id] {
+			return fmt.Errorf("workflow %q names context item %q more than once", def.Name, id)
+		}
+		seen[id] = true
 	}
 	return Validate(map[string][]Step{def.Name: def.Steps})
 }

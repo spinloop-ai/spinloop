@@ -42,7 +42,7 @@ Both foreground workflow admission and durable/hosted launch recomputation use t
 
 ### 3. Use a factory-owned, non-destructive workspace layout
 
-Context repositories are cloned beneath `.spinloop/context/<id>/`. Skills are copied beneath `.agents/skills/<skill-name>/`; a skill context item contributes only its selected skill directories, while a repository context item contributes the full repository. Two selected skills with the same agentskills.io name fail the launch instead of overwriting one another.
+Context repositories are cloned beneath `.spinloop/context/<id>/`. Skills are copied beneath `.agents/skills/<skill-name>/`; a skill context item contributes only its selected skill directories, while a repository context item contributes its selected repository path (the repository root when no path is given). Two selected skills with the same agentskills.io name fail the launch instead of overwriting one another.
 
 Bare, Docker, and Fargate materialise the manifest after workspace mirror-in and before startup scripts or the harness. Existing destination files are never overwritten. Sync-back excludes the exact factory-owned context tree and the exact materialised skill directories, not the whole `.agents` tree, so unrelated user files remain unaffected.
 

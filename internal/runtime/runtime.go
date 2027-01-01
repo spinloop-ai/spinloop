@@ -37,7 +37,9 @@ const (
 	// ScaffoldContractVersion identifies the generated runtime's durable
 	// attempt execution, completion and evidence contract. Older scaffolds did
 	// not carry this marker and must be redeployed rather than dispatched blindly.
-	ScaffoldContractVersion       = scaffoldcontract.Version
+	ScaffoldContractVersion = scaffoldcontract.Version
+	// LegacyScaffoldContractVersion is the immediately preceding generated
+	// contract. Feature-specific checks enforce the current version where needed.
 	LegacyScaffoldContractVersion = scaffoldcontract.LegacyVersion
 	// DefaultWorkspacePrefix is the S3 prefix used when factory.yaml omits one.
 	DefaultWorkspacePrefix = "workspaces"
@@ -268,9 +270,10 @@ func NormalizeDeploymentIdentity(deployment Deployment) Deployment {
 	return deployment
 }
 
-// ValidateScaffoldContractVersion fails closed for an old, missing or unknown
-// generated scaffold. Dispatch must not silently accept a runtime that predates
-// the execution gate or the current completion/evidence contract.
+// ValidateScaffoldContractVersion fails closed for a missing or unknown
+// generated scaffold. The immediately preceding contract remains dispatchable
+// for invocations that do not use features added by the current contract;
+// feature-specific checks enforce the current version where required.
 func ValidateScaffoldContractVersion(version int) error {
 	if version != LegacyScaffoldContractVersion && version != ScaffoldContractVersion {
 		return fmt.Errorf("the custom runtime scaffold contract version %d is missing or unsupported (required %d or legacy %d); run `spinloop factory deploy` again or use a new runtime/project", version, ScaffoldContractVersion, LegacyScaffoldContractVersion)

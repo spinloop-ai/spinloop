@@ -12,7 +12,7 @@ import { anySignal, withinSignal } from './signal.js';
 import { isAmbiguousWorkspaceUpload, prepareWorkspace, stagingWorkspaceLocation, type PreparedWorkspace } from './workspace.js';
 import type { AttemptInput } from './types.js';
 
-const invocationSchema = z.object({
+export const invocationSchema = z.object({
   attemptId: z.string().min(1),
   claim: z.string().min(1),
   prompt: z.string().min(1).optional(),
@@ -33,6 +33,11 @@ const invocationSchema = z.object({
   workspaceBucket: z.string().optional(),
   workspacePrefix: z.string().optional(),
   workspaceExcludes: z.array(z.string().min(1)).optional(),
+  // Context coordinates are locations and digests, never credentials or inline
+  // repository contents. They are optional so older invocations stay valid.
+  contextBundle: z.string().min(1).optional(),
+  contextHash: z.string().min(1).optional(),
+  contextManifestHash: z.string().min(1).optional(),
   logBucket: z.string().optional(),
   logPrefix: z.string().optional(),
   stagedWorkspaceLocation: z.string().optional(),
@@ -41,6 +46,16 @@ const invocationSchema = z.object({
   timeoutSeconds: z.number().int().positive().optional(),
 }).passthrough().refine((value) => (value.prompt !== undefined) !== (value.run !== undefined), {
   message: 'exactly one of prompt or run is required',
+}).superRefine((input, context) => {
+  if (input.contextBundle && !input.contextHash) {
+    context.addIssue({ code: 'custom', path: ['contextHash'], message: 'contextHash is required with contextBundle' });
+  }
+  if (!input.contextBundle && input.contextHash) {
+    context.addIssue({ code: 'custom', path: ['contextBundle'], message: 'contextBundle is required with contextHash' });
+  }
+  if (!input.contextBundle && input.contextManifestHash) {
+    context.addIssue({ code: 'custom', path: ['contextBundle'], message: 'contextBundle is required with contextManifestHash' });
+  }
 });
 
 // AgentCore can retry an invocation after a lost response. The active guard

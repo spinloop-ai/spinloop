@@ -460,7 +460,14 @@ workspace:
 
 Deployment validates this shape before changing AWS, prints a plan, and stages
 the API binary, items, workflows and sanitized configuration without secret
-values. `state.logs-bucket` is required so retained logs keep a stable name.
+values. When `context.yaml` is present, deploy also stages a resolved
+`context-manifest.json` and immutable per-item working-tree assets beneath
+`config/context-assets/`; hosted API and Fargate processes use those assets,
+not the operator's Git cache or ambient repository credentials. The supervisor
+image keeps `/var/task/config` root-owned and read-only. Missing sources and
+invalid selected paths fail staging before workspace/log access probes, secret
+creation or CDK changes. `state.logs-bucket` is required so retained logs keep a
+stable name.
 A real deploy also needs a remotely reachable `--gateway` and its token (through
 `--gateway-token` or `--token-env`); loopback gateways are refused because a
 hosted dispatcher cannot use the factory host's loopback. The CDK account must
@@ -697,7 +704,11 @@ Under `--dispatch agentcore` the item is not launched as a local harness at
 all: it is dispatched to the deployed custom AgentCore Runtime V2, which
 executes agent or shell steps (see [Where an item's step
 runs](#where-an-items-step-runs-dispatch)). Agent steps use the configured
-model and gateway endpoint; shell steps make no inference request.
+model and gateway endpoint; shell steps make no inference request. Workflow
+context is delivered as an attempt-scoped S3 bundle with separate bundle and
+manifest hashes; the runtime extracts and loads it before invocation. Redeploy
+custom runtimes created before scaffold contract version 2 with `spinloop
+runtime deploy` before using context-enabled workflows.
 
 opencode's launch carries `--auto`: with no terminal for a permission prompt
 to reach, one otherwise blocks the item forever, or is auto-rejected off a
@@ -784,7 +795,14 @@ for the whole run — not per node, not per item:
   by the hosted factory's event-driven dispatch. It shares the container
   launch, workspace and log contract with `docker`, but needs no local Docker
   daemon. Hosted deployment requires this backend together with DynamoDB state
-  and an S3 workspace store.
+  and an S3 workspace store. Foreground launches keep their credential-free
+  launch JSON inline while the complete ECS override fits 8192 characters. A
+  larger launch requires the S3 workspace and is stored at
+  `<workspace-prefix>/attempts/<url.PathEscape(attemptID)>/launch.json`; ECS
+  receives a small hashed `SPINLOOP_FARGATE_LAUNCH_REF` instead of the inline
+  document. The host
+  needs object-scoped `s3:PutObject`, and the supervisor needs only
+  `s3:GetObject` on that attempt launch object.
 - **`agentcore`** — a spinloop-deployed Node.js 22 TypeScript Strands agent on
   AgentCore Runtime V2, with custom agent-loop and tool code. It uses the
   runtime ARN, region and deployment target recorded by `spinloop factory

@@ -28,6 +28,13 @@ A workflow's optional `context` list SHALL select items declared in `context.yam
 - **WHEN** `workflow.default` names a workflow with context and an item inherits that default
 - **THEN** the selected context is materialised while the authored item remains unchanged
 
+### Requirement: Per-step context is not a separate selection
+Workflow context SHALL be declared once at workflow level. A `context` field on an individual step SHALL be rejected during YAML decoding in both local and repository workflow forms rather than being accepted or silently discarded.
+
+#### Scenario: A step declares its own context
+- **WHEN** a local or repository workflow step contains a `context` field
+- **THEN** workflow loading fails with a per-step context error before launch
+
 ### Requirement: Unknown workflow context fails before launch
 An unknown or duplicate context ID SHALL fail before the workflow's first launch, naming the workflow and ID. A context failure SHALL NOT allow a later step to run with a different context.
 

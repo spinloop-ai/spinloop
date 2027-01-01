@@ -24,10 +24,11 @@ func factoryWorkflowSteps(def workflow.Definition) ([]WorkflowStep, error) {
 	steps := make([]WorkflowStep, len(def.Steps))
 	for i, step := range def.Steps {
 		steps[i] = WorkflowStep{
-			Name:   step.Name,
-			Prompt: step.Prompt,
-			Run:    step.Run,
-			Tags:   append([]string(nil), step.Tags...),
+			Name:    step.Name,
+			Prompt:  step.Prompt,
+			Run:     step.Run,
+			Tags:    append([]string(nil), step.Tags...),
+			Context: append([]string(nil), step.Context...),
 		}
 		steps[i].promptSet = step.HasPrompt()
 		steps[i].runSet = step.HasRun()
@@ -63,7 +64,7 @@ func resolveWorkflowReferences(items []Item, workflows map[string][]WorkflowStep
 		if err != nil {
 			return nil, nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
 		}
-		steps, err := factoryWorkflowSteps(def)
+		steps, err := factoryWorkflowSteps(def.ApplyContext())
 		if err != nil {
 			return nil, nil, fmt.Errorf("item %q names workflow %q: %w", item.ID, item.Workflow, err)
 		}
