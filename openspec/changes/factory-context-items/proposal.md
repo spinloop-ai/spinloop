@@ -23,7 +23,7 @@ Factory workflows currently carry only step prompts, so operators cannot declare
 - `workflow-repository`: repository workflow definitions may declare context-item references.
 - `agent-dispatch`: context repositories and skills are delivered to every factory dispatch backend.
 - `runtime-deploy`: the generated custom AgentCore application loads materialised skills and context from its attempt workspace.
-- `factory-lambda-hosting`: hosted deployment stages the context configuration and required context assets for API and Fargate supervisors without secrets.
+- `factory-lambda-hosting`: hosted deployment stages the context configuration and required context assets for the API, Fargate supervisors and AgentCore dispatcher without secrets.
 
 ## Impact
 

@@ -906,6 +906,16 @@ func (l *agentcoreLauncher) runtimePayload(item Item, attempt Attempt) ([]byte, 
 	if err := validateContextManifest(item.Context); err != nil {
 		return nil, &errInvalid{msg: fmt.Sprintf("item %q has an invalid context manifest: %v", item.ID, err)}
 	}
+	if item.Context != nil {
+		// Durable JSON deliberately omits process-local Asset paths. Reattach
+		// them from the staged resolver before creating the bundle; otherwise a
+		// hosted invocation could fall back to a network Git clone.
+		resolved, err := reattachRecordedContextManifest(l.contextResolver, item.Context)
+		if err != nil {
+			return nil, fmt.Errorf("reattaching context for item %q: %w", item.ID, err)
+		}
+		item.Context = resolved
+	}
 	if item.Prompt != "" && item.Run != "" {
 		return nil, fmt.Errorf("item %q carries both prompt and run", item.ID)
 	}
@@ -1065,7 +1075,7 @@ func (l *agentcoreLauncher) runtimePayload(item Item, attempt Attempt) ([]byte, 
 	}
 	if item.Context != nil && len(item.Context.Items) > 0 {
 		if deployment.ScaffoldContractVersion < contextBundleContractVersion {
-			return nil, fmt.Errorf("the custom runtime does not support context bundles; run `spinloop runtime deploy` again before dispatching context-enabled work")
+			return nil, fmt.Errorf("the custom runtime does not support context bundles; run `spinloop factory deploy` again before dispatching context-enabled work")
 		}
 		if input.WorkspaceBucket == "" || input.WorkspacePrefix == "" {
 			return nil, fmt.Errorf("the agentcore backend needs a workspace bucket and prefix for context bundles")
@@ -1074,7 +1084,7 @@ func (l *agentcoreLauncher) runtimePayload(item Item, attempt Attempt) ([]byte, 
 		if err != nil {
 			return nil, fmt.Errorf("creating the context bundle for item %q: %v", item.ID, err)
 		}
-		objects, err := newLogObjects(payloadCtx, input.WorkspaceBucket, input.WorkspacePrefix)
+		objects, err := newContextBundleObjects(payloadCtx, input.WorkspaceBucket, input.WorkspacePrefix, deployment.Region)
 		if err != nil {
 			return nil, fmt.Errorf("opening the context bundle store for item %q: %v", item.ID, err)
 		}

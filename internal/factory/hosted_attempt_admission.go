@@ -328,6 +328,7 @@ func (s *DynamoDurableState) hostedWorkflowReplayMatches(record, existing Attemp
 		launch = record.Dispatch.Launch.item()
 	}
 	workflowItem := authored
+	workflowItem.Context = launch.Context
 	if workflowItem.Workflow == "" && launch.Workflow != "" {
 		workflowItem.Workflow = launch.Workflow
 	}
@@ -335,7 +336,7 @@ func (s *DynamoDurableState) hostedWorkflowReplayMatches(record, existing Attemp
 		workflowItem.DefinitionSnapshot = cloneWorkflowDefinitionSnapshotPtr(launch.DefinitionSnapshot)
 	}
 	ds := NewDynamoDurableState(nil, s.ns, s.objects, DurableStateOptions{
-		Workflows: s.workflows, WorkflowResolver: s.workflowResolver, DefaultWorkflow: s.defaultWorkflow,
+		Workflows: s.workflows, WorkflowResolver: s.workflowResolver, ContextResolver: s.contextResolver, DefaultWorkflow: s.defaultWorkflow,
 	})
 	ds.now = s.now
 	nextLaunch, step, stepIndex, _, err := ds.durableWorkflowLaunch(workflowItem, statePointer(record.State, true))
@@ -357,7 +358,7 @@ func (s *DynamoDurableState) hostedWorkflowReplayMatches(record, existing Attemp
 	req := AttemptRequest{
 		Item: authored, Launch: nextLaunch.item(), Step: step, StepIndex: stepIndex,
 		SessionID:     deterministicAgentcoreSessionID("workflow:" + record.AttemptID),
-		FactoryAPIURL: factoryURL, Workflows: s.workflows, HostedAdmission: true,
+		FactoryAPIURL: factoryURL, Workflows: s.workflows, ContextResolver: s.contextResolver, HostedAdmission: true,
 	}
 	if existing.AttemptID == "" || existing.SessionID != req.SessionID ||
 		!existing.Dispatch.Async || !existing.Dispatch.Dispatch ||
@@ -402,7 +403,7 @@ func (s *DynamoDurableState) admitHostedWorkflowAttempt(ctx context.Context, rec
 	}
 	_, err := s.attempts.BeginAttempt(ctx, AttemptRequest{
 		Item: authored, Launch: launch, SessionID: deterministicAgentcoreSessionID(seed),
-		FactoryAPIURL: factoryURL, Workflows: s.workflows, HostedAdmission: true,
+		FactoryAPIURL: factoryURL, Workflows: s.workflows, ContextResolver: s.contextResolver, HostedAdmission: true,
 	})
 	return err
 }

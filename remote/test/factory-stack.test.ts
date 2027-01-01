@@ -1050,11 +1050,19 @@ describe('factory stack', () => {
     );
     expect(recoveryInvoke).toBeDefined();
     expect(JSON.stringify(recoveryInvoke?.Resource)).toContain('FactoryAgentCoreRecoveryFn');
+    const bundleWrite = dispatcherStatements.find((statement) =>
+      actionsOf(statement).includes('s3:PutObject'),
+    );
+    expect(bundleWrite).toBeDefined();
+    expect(actionsOf(bundleWrite!)).toEqual(['s3:PutObject']);
+    expect(JSON.stringify(bundleWrite?.Resource)).toContain(
+      'workspaces-test/attempts/*/context.tar.gz',
+    );
     expect(
-      dispatcherStatements.some((statement) =>
+      dispatcherStatements.filter((statement) =>
         actionsOf(statement).some((action) => action.startsWith('s3:')),
       ),
-    ).toBe(false);
+    ).toHaveLength(1);
   });
 
   it('bootstraps AgentCore without runtime metadata and fails closed on wildcard metadata', () => {

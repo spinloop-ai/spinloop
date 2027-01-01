@@ -33,7 +33,7 @@ Each supported one-shot harness SHALL load the selected agentskills.io skills fr
 - **THEN** the launch makes that skill available to the generated Strands agent
 
 ### Requirement: AgentCore receives context through its attempt workspace
-AgentCore dispatch SHALL provide selected context as an attempt-scoped workspace bundle that the runtime extracts into its attempt workspace and SHALL NOT depend on the factory host's local Git cache. The runtime SHALL load selected skills before invoking the agent.
+AgentCore dispatch SHALL provide selected context as an attempt-scoped workspace bundle that the runtime extracts into its attempt workspace and SHALL NOT depend on the factory host's local Git cache. Hosted dispatch SHALL reattach staged assets during replay and invocation, and SHALL preserve that context through workflow recovery. The runtime SHALL load selected skills before invoking the agent.
 
 #### Scenario: A remote runtime sees context repositories
 - **WHEN** an AgentCore attempt selects a context repository

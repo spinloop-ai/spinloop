@@ -292,10 +292,11 @@ func hostedAgentcoreDeploymentFromEnvironment() (agentcoreDeploymentMetadata, bo
 	}
 
 	if !fromFile && deployment.RuntimeARN != "" {
-		// The environment is produced by the current deployment tooling, so its
-		// contract version is the binary's contract. A staged file, by contrast,
-		// must carry its own version and is never given a synthetic one.
-		deployment.ScaffoldContractVersion = runtimecontract.ScaffoldContractVersion
+		// Environment-only identity has no recorded scaffold contract. Treat it
+		// as legacy so no-context dispatch remains compatible, while a
+		// context-enabled invocation fails closed instead of assuming that an
+		// older deployed runtime can consume a context bundle.
+		deployment.ScaffoldContractVersion = runtimecontract.LegacyScaffoldContractVersion
 		deployment.State = "deployed"
 	}
 	if deployment.Runtime == "" && deployment.FactoryAPISecretArn != "" {

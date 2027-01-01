@@ -100,6 +100,13 @@ func NewAgentcoreDispatcherFromEnvironment() (*AgentcoreDispatcher, error) {
 	if err := CheckItemsWorkflows(items, workflows); err != nil {
 		return nil, err
 	}
+	contextRegistry, contextResolver, err := loadHostedContext(configPath, itemsPath)
+	if err != nil {
+		return nil, fmt.Errorf("loading staged factory context: %v", err)
+	}
+	if err := ValidateWorkflowContexts(workflows, contextRegistry); err != nil {
+		return nil, fmt.Errorf("validating staged factory workflow context: %v", err)
+	}
 	applyHostedEnvironment(&hc)
 	if hc.Dispatch == "" {
 		hc.Dispatch = DispatchAgentcore
@@ -124,6 +131,7 @@ func NewAgentcoreDispatcherFromEnvironment() (*AgentcoreDispatcher, error) {
 	// constructor probes with S3 writes that the dispatcher role does not have.
 	attempts := NewDynamoAttemptStore(tbl, hc.State.Namespace, nil, workflows)
 	attempts.workflowResolver = workflowResolver
+	attempts.contextResolver = contextResolver
 	attempts.defaultWorkflow = hc.DefaultWorkflow()
 	// Invocation and stop use the recorded secret reference only. The
 	// dispatcher must not need or derive the raw attempt credential; the custom
@@ -133,12 +141,13 @@ func NewAgentcoreDispatcherFromEnvironment() (*AgentcoreDispatcher, error) {
 	}
 	deploymentCopy := deployment
 	launcher := &agentcoreLauncher{
-		dispatchConfig: dispatchConfig{factoryConfig: hc, baseDir: hc.BaseDir},
-		attempts:       attempts,
-		deployment:     &deploymentCopy,
-		factoryAPIURL:  hc.DispatchAgentcoreFactoryAPIURL,
-		invoke:         invokeAgentcoreRuntime,
-		stop:           stopAgentcoreRuntimeSession,
+		dispatchConfig:  dispatchConfig{factoryConfig: hc, baseDir: hc.BaseDir},
+		attempts:        attempts,
+		deployment:      &deploymentCopy,
+		factoryAPIURL:   hc.DispatchAgentcoreFactoryAPIURL,
+		contextResolver: contextResolver,
+		invoke:          invokeAgentcoreRuntime,
+		stop:            stopAgentcoreRuntimeSession,
 	}
 	dispatcher := newAgentcoreDispatcher(hc, tbl, attempts, launcher)
 	if recoveryARN := os.Getenv(HostedRecoveryFunctionARNEnv); recoveryARN != "" {

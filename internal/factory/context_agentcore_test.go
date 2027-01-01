@@ -25,9 +25,9 @@ func TestAgentcorePayloadUploadsContextBundle(t *testing.T) {
 		CredentialHash: "stored-hash", CredentialVersion: "version-1",
 	}}
 	objects := newMemObjects()
-	oldObjects := newLogObjects
-	newLogObjects = func(context.Context, string, string) (logObjectStore, error) { return objects, nil }
-	t.Cleanup(func() { newLogObjects = oldObjects })
+	oldObjects := newContextBundleObjects
+	newContextBundleObjects = func(context.Context, string, string, string) (logObjectStore, error) { return objects, nil }
+	t.Cleanup(func() { newContextBundleObjects = oldObjects })
 
 	manifest := contextDispatchManifest(t)
 	data, err := launcher.runtimePayload(Item{ID: "a", Prompt: "do", Context: manifest}, attempt)
@@ -79,7 +79,7 @@ func TestAgentcorePayloadRefusesContextOnOlderRuntime(t *testing.T) {
 		CredentialRef: deployment.FactoryAPISecretArn, CredentialHash: "stored-hash", CredentialVersion: "version-1",
 	}}
 	_, err := launcher.runtimePayload(Item{ID: "a", Context: contextDispatchManifest(t)}, attempt)
-	if err == nil || !strings.Contains(err.Error(), "runtime deploy") {
-		t.Fatalf("expected redeployment guidance, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "spinloop factory deploy") || strings.Contains(err.Error(), "spinloop runtime deploy") {
+		t.Fatalf("expected current redeployment guidance, got %v", err)
 	}
 }

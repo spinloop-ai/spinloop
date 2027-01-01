@@ -462,9 +462,10 @@ Deployment validates this shape before changing AWS, prints a plan, and stages
 the API binary, items, workflows and sanitized configuration without secret
 values. When `context.yaml` is present, deploy also stages a resolved
 `context-manifest.json` and immutable per-item working-tree assets beneath
-`config/context-assets/`; hosted API and Fargate processes use those assets,
-not the operator's Git cache or ambient repository credentials. The supervisor
-image keeps `/var/task/config` root-owned and read-only. Missing sources and
+`config/context-assets/`; hosted API, Fargate supervisors and the AgentCore
+dispatcher use those assets, not the operator's Git cache or ambient repository
+credentials. The supervisor image keeps `/var/task/config` root-owned and
+read-only. Missing sources and
 invalid selected paths fail staging before workspace/log access probes, secret
 creation or CDK changes. `state.logs-bucket` is required so retained logs keep a
 stable name.
@@ -706,9 +707,12 @@ executes agent or shell steps (see [Where an item's step
 runs](#where-an-items-step-runs-dispatch)). Agent steps use the configured
 model and gateway endpoint; shell steps make no inference request. Workflow
 context is delivered as an attempt-scoped S3 bundle with separate bundle and
-manifest hashes; the runtime extracts and loads it before invocation. Redeploy
-custom runtimes created before scaffold contract version 2 with `spinloop
-runtime deploy` before using context-enabled workflows.
+manifest hashes; the runtime extracts and loads it before invocation. The
+dispatcher needs only object-scoped `s3:PutObject` on
+`<workspace-prefix>/attempts/<attemptID>/context.tar.gz`; it does not probe or
+enumerate workspace objects. Redeploy custom runtimes created before scaffold
+contract version 2 with `spinloop factory deploy` before using context-enabled
+workflows.
 
 opencode's launch carries `--auto`: with no terminal for a permission prompt
 to reach, one otherwise blocks the item forever, or is auto-rejected off a

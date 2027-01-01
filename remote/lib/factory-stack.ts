@@ -281,6 +281,18 @@ function grantFactoryLaunchReads(role: iam.Role, bucket: s3.IBucket, prefix: str
   // not grant enumeration of the workspace bucket or its items prefix.
 }
 
+function grantFactoryContextBundleWrites(role: iam.Role, bucket: s3.IBucket, prefix: string): void {
+  const normalized = factoryIAMPrefix(prefix, 'the factory workspace prefix');
+  role.addToPolicy(
+    new iam.PolicyStatement({
+      // The dispatcher creates one immutable bundle per attempt. It does not
+      // probe, enumerate, read or delete workspace objects.
+      actions: ['s3:PutObject'],
+      resources: [bucket.arnForObjects(`${normalized}/attempts/*/context.tar.gz`)],
+    }),
+  );
+}
+
 function list(value: string | undefined): string[] {
   return (value ?? '')
     .split(',')
@@ -807,6 +819,11 @@ export class FactoryStack extends cdk.Stack {
             ],
             resources: [runtimeArn, runtimeEndpointArn],
           }),
+        );
+        grantFactoryContextBundleWrites(
+          dispatcherRole,
+          workspaceBucket,
+          workspacePrefix,
         );
       }
       if (!agentCoreRecoveryFn) {

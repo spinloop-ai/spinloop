@@ -574,9 +574,9 @@ func prepareDurableAgentcoreContextLauncher(t *testing.T) (*agentcoreLauncher, *
 	launcher.factoryAPIURL = deployment.FactoryAPIURL
 	launcher.factoryConfig.Workspace = &WorkspaceConfig{Store: "s3", Bucket: "bucket", Prefix: "workspaces"}
 	objects := newMemObjects()
-	old := newLogObjects
-	newLogObjects = func(context.Context, string, string) (logObjectStore, error) { return objects, nil }
-	t.Cleanup(func() { newLogObjects = old })
+	old := newContextBundleObjects
+	newContextBundleObjects = func(context.Context, string, string, string) (logObjectStore, error) { return objects, nil }
+	t.Cleanup(func() { newContextBundleObjects = old })
 	return launcher, store
 }
 

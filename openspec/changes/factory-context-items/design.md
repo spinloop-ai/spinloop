@@ -58,7 +58,7 @@ The final workspace sync excludes the same exact context paths, so the bundle do
 
 ### 5. Stage hosted context as immutable assets
 
-`spinloop factory deploy` stages `context.yaml` and the required context bundles either in sanitized configuration or an immutable shared artifact store. The hosted API and Fargate supervisors resolve the same manifest; supervisors materialise it after S3 workspace mirror-in. Deployment fails before resource changes if a required asset cannot be staged. No supervisor relies on ambient Git credentials or the operator's cache.
+`spinloop factory deploy` stages `context.yaml` and the required context bundles either in sanitized configuration or an immutable shared artifact store. The hosted API, Fargate supervisors and AgentCore dispatcher resolve the same manifest; supervisors materialise it after S3 workspace mirror-in, and the dispatcher reattaches staged assets when creating attempt bundles. Deployment fails before resource changes if a required asset cannot be staged. No hosted process relies on ambient Git credentials or the operator's cache.
 
 **Alternatives considered:** relying on outbound Git clones from private Fargate subnets was rejected because private repositories, moving branches, and cold starts would make attempts non-reproducible.
 
