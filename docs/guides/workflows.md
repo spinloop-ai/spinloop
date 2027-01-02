@@ -1,7 +1,7 @@
 # Workflows: an item's steps in order
 
 Give a work item a named sequence of steps — design, then implementation,
-then review — and [`spinloop factory`](../commands/factory.md) runs the
+then review — and [`spinloop factory`](../reference/commands/factory.md) runs the
 steps in order. An agent step uses its own `prompt`; a deterministic shell
 step uses a multiline `run`. Both work in the item's workspace, and the
 workspace's files are the handoff between them.
@@ -115,10 +115,10 @@ host; file URLs cannot carry credentials or remote authorities. Non-GitHub hosts
 GitHub host aliases are matched case-insensitively, and explicit URL ports remain
 part of repository identity. The factory fetches a missing workflow into spinloop's machine-local
 cache and then runs its steps like any other workflow item. You can prefetch it with
-[`spinloop workflow pull`](../commands/workflow.md). These qualified IDs are
+[`spinloop workflow pull`](../reference/commands/workflow.md). These qualified IDs are
 item fields, not keys in `workflows.yaml`; the local `design-build` example
 above continues to work unchanged. See the
-[workflow command reference](../commands/workflow.md) for `--repo`, listing,
+[workflow command reference](../reference/commands/workflow.md) for `--repo`, listing,
 showing, and removing cached workflows.
 
 When a hosted factory is deployed, qualified item and default workflows are
@@ -215,7 +215,7 @@ authored items file, durable item row, or work-list API view. See the
 ## What each step does
 
 An agent step is the same one-shot launch any item is — the active harness's
-single-task form, through the [gateway](../commands/gateway.md), against the
+single-task form, through the [gateway](../reference/commands/gateway.md), against the
 model the item names — with the step's own prompt, at the step's own log
 path. A `run` step instead executes its commands with `/bin/sh -c` in the
 same workspace and dispatch environment, without launching a harness or
@@ -237,7 +237,7 @@ making an inference request.
   custom Runtime V2 under `agentcore`.
 
 The item counts against the run's [concurrency
-limits](../commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
+limits](../reference/commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
 only while a step is in flight: between steps the item holds no slot, and
 another item may be admitted in the gap.
 
@@ -275,7 +275,7 @@ protection to be reversed. Root execution keeps the staging parent root-owned
 and traverse-only and the snapshot archive unwritable by the shell; a replaced
 workspace root is refused.
 See
-[the custom runtime guide](../commands/runtime.md#factory-invocation-contract).
+[the custom runtime guide](../reference/commands/runtime.md#factory-invocation-contract).
 
 ## Per-step tags
 
@@ -308,7 +308,7 @@ step's own file holding its latest attempt.
 ## Stopping and restarting
 
 A clean interrupt — Ctrl-C, or [`spinloop work
-abort`](../commands/work.md#aborting-an-item) — puts the item back in the
+abort`](../reference/commands/work.md#aborting-an-item) — puts the item back in the
 backlog at its in-flight step: the steps before it stand done, the
 interrupted step pending to run again, and the next pass runs the
 unfinished step, not the workflow again.
@@ -328,7 +328,7 @@ item's does, one level deeper:
 - `<file>.logs/<id>/<step>.log` — the step's own output, live while the
   step runs.
 - the item's kept log — the one [`spinloop work
-  logs`](../commands/work.md#reading-an-items-log) and the work list API
+  logs`](../reference/commands/work.md#reading-an-items-log) and the work list API
   answer — reads in step order: each step's output under the run's notes
   that marked its launch and its end.
 - the record in `<file>.state.json` carries the item's step — the step in
@@ -336,7 +336,7 @@ item's does, one level deeper:
   step's state and times.
 
 And the run's views show the step, not just the state: `spinloop work
-list`'s STEP column, the [board](../commands/work.md#watching-the-board)'s
+list`'s STEP column, the [board](../reference/commands/work.md#watching-the-board)'s
 card — the step's name and its position among the item's steps, as
 `implement (3/4)` — and its detail, where the steps stand in the
 workflow's order with each one's name, state and times, and the work
@@ -360,11 +360,11 @@ log in step order, and interrupt mid-workflow to see the resume.
 
 - [Working a backlog against the fleet](work-items.md) — the items file,
   the record, and the `spinloop work` family
-- [The factory files](../factory-files.md) — the reference for `workflows.yaml`, `factory.yaml`, `context.yaml` and `work.yaml`
-- [`spinloop factory`](../commands/factory.md) — where the
+- [The factory files](../reference/factory-files.md) — the reference for `workflows.yaml`, `factory.yaml`, `context.yaml` and `work.yaml`
+- [`spinloop factory`](../reference/commands/factory.md) — where the
   `workflows.yaml` definitions are read from, and the
-  [work list API](../commands/factory.md#the-work-list-api)
-- [`spinloop work`](../commands/work.md) — the backlog driven from the
+  [work list API](../reference/commands/factory.md#the-work-list-api)
+- [`spinloop work`](../reference/commands/work.md) — the backlog driven from the
   shell, and the board the workflow's steps show on
-- [The fleet file](../fleet-file.md) — the fleet the gateway routes through,
+- [The fleet file](../reference/fleet-file.md) — the fleet the gateway routes through,
   and where the tags the steps pace under are named

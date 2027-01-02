@@ -57,7 +57,7 @@ renders `--ctx-size 256000 --parallel 2`, so each request still gets 128k. A
 `PRESET`'s own `ctx-size`, left unstated by the Spinloop, is **not**
 retroactively scaled — the preset is trusted to account for its own slots.
 vLLM, MTPLX and Unsloth Studio share one pool across requests, so their
-context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
+context is never scaled; see [`spinloop serve`](reference/commands/serve.md#parallelism).
 
 ## A key is missing or not picked up
 
@@ -84,7 +84,7 @@ context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
   `--api-token`). Giving two at once is an error, not a silent precedence.
 - **A crash is reported, never auto-restarted.** The state says `crashed`;
   read `daemon/engine.log` under [spinloop's config
-  directory](env-vars.md#config-directory-resolution), then start the engine
+  directory](reference/env-vars.md#config-directory-resolution), then start the engine
   again through the API.
 
 ## A cloud endpoint won't come up

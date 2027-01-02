@@ -39,7 +39,7 @@ names the node.
 
 ## Waking a node
 
-When no running node serves the model and [waking is allowed](../fleet-file.md#waking)
+When no running node serves the model and [waking is allowed](../reference/fleet-file.md#waking)
 for at least one candidate, the gateway starts one and holds the request until
 its engine answers, bounded by `--wake-timeout` (default 5m) — a timeout fails
 the request and leaves the engine running, so a slow load is not thrown away.
@@ -159,7 +159,7 @@ gains for it.
 
 ## Where next
 
-- [`spinloop gateway`](../commands/gateway.md) — the full reference
-- [`spinloop gateway`](../commands/gateway.md#hosting-it-on-aws-lambda) — the Lambda hosting path, and `status` for the deployed gateway's URL and diagnostics
+- [`spinloop gateway`](../reference/commands/gateway.md) — the full reference
+- [`spinloop gateway`](../reference/commands/gateway.md#hosting-it-on-aws-lambda) — the Lambda hosting path, and `status` for the deployed gateway's URL and diagnostics
 - [Work a backlog](work-items.md) — one-shot agents against the gateway, at the pace the run declares
-- [The `Spinloop` file](../spinloop-file.md#running-the-model-on-another-machine-you-own) — the `fleet` and `gateway` fields
+- [The `Spinloop` file](../reference/spinloop-file.md#running-the-model-on-another-machine-you-own) — the `fleet` and `gateway` fields

@@ -500,7 +500,7 @@ The API listens on `:4242` (change with `--api-addr`; on the daemon,
 a bare flag uses `<resolved-config-dir>/daemon/spinloop.sock`, an explicit path overrides
 it, and `--api-socket=` is rejected. It is mutually exclusive with `--api-addr`
 and `--loopback`. See [HTTP Control API](../http-api.md) for details, or
-[`openapi.yaml`](../openapi.yaml) for the full contract:
+[`openapi.yaml`](../../openapi.yaml) for the full contract:
 
 | Endpoint | Meaning |
 | -------- | ------- |

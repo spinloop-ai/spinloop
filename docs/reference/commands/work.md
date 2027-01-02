@@ -59,7 +59,7 @@ API applies the items file's validation on them — the prompt, working
 directory and model present, the tags well-formed `key=value` pairs, no key
 named twice —
 and the file stays a valid items file after the write. An add naming a
-[workflow](../guides/workflows.md) is refused: workflow
+[workflow](../../guides/workflows.md) is refused: workflow
 items enter through the items file — the add path carries plain items. An id the file already
 carries is refused, naming it, and an id the state beside the file has recorded
 `done` or `failed` is refused too, naming the record: an ended item is not
@@ -94,7 +94,7 @@ spinloop work list --url http://127.0.0.1:4010
 Every item in the work list with its record, in the file's order: the id, its
 state — `backlog`, `running`, `done` or `failed` — the model it runs
 against, the step a [workflow
-item](../guides/workflows.md) is on (a dash where the
+item](../../guides/workflows.md) is on (a dash where the
 item names no workflow), and when it started and ended. Piped or redirected, one plain line per
 item, a dash where a value is absent, so a program can split the columns; on a
 terminal, the columns line up as a table instead, each as wide as its widest
@@ -151,7 +151,7 @@ Puts a failed item back in the backlog through the API's retry path: its record
 is removed, and the run's next pass admits it again. The item's fields in the
 items file are unchanged, and its kept output from the failed attempt stays
 until the new attempt writes over it. A [workflow
-item](../guides/workflows.md) resumes at the step it
+item](../../guides/workflows.md) resumes at the step it
 failed on: its record stands, the failed step pending again and the steps
 before it standing done — the completed steps are not run twice.
 
@@ -212,7 +212,7 @@ the one-shot commands call.
 Each card carries the item's id, its prompt clipped to the card's
 width, and its priority where it has one; a running card adds the model
 it runs against and how long it has been up, counting up as you watch. A
-[workflow item](../guides/workflows.md)'s card shows
+[workflow item](../../guides/workflows.md)'s card shows
 the step it is on in place of the prompt — the step's name and its
 position among the item's steps, as `implementation (2/3)` — and its detail
 shows the steps in the workflow's order, each one's name, state and
@@ -225,7 +225,7 @@ what the cursor stands on:
 - `↑`/`↓`/`←`/`→` move the selection — sideways to the next column
   holding a card.
 - `enter` opens the item's detail: its full prompt — or, where the
-  item names a [workflow](../guides/workflows.md),
+  item names a [workflow](../../guides/workflows.md),
   its steps in place of the prompt — dir, tags, model,
   timings and failure reason, with its kept output tailed beneath as
   `work logs -f` tails it, ending when the item ends or drops out.
@@ -292,7 +292,7 @@ environment, else the same `.env`, and a loopback API needs none at all.
 
 ## See also
 
-- [Working a backlog against the fleet](../guides/work-items.md) — the feature this
+- [Working a backlog against the fleet](../../guides/work-items.md) — the feature this
   command family drives
 - [`spinloop factory`](factory.md) — the run the commands talk to,
   and the [work list API](factory.md#the-work-list-api) they call

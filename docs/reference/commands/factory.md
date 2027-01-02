@@ -118,7 +118,7 @@ starting the new binary.
 ## Workflows: an item's steps in order
 
 An item can be a named sequence of steps rather than one prompt — design,
-then implementation, then review. [The workflows guide](../guides/workflows.md)
+then implementation, then review. [The workflows guide](../../guides/workflows.md)
 carries the per-step tags, the failure and resume semantics, and what a
 workflow item keeps and shows; this section is the file's own format.
 
@@ -171,7 +171,7 @@ A `workflow` value can instead be a qualified repository/path ID such as
 `spinloop-ai/spinloop-workflows/design-build-review` or
 `git@github.com:another-org/some-workflows/some-workflow`. The factory resolves
 it through the same cache as [`spinloop workflow`](workflow.md), fetching a
-missing workflow when needed. The [workflows guide](../guides/workflows.md#repository-backed-workflow-ids)
+missing workflow when needed. The [workflows guide](../../guides/workflows.md#repository-backed-workflow-ids)
 has both forms.
 
 Each agent step runs as its own one-shot invocation — its own launch, its own
@@ -558,7 +558,7 @@ quiescence, and retains
 the DynamoDB table, S3 log bucket and workspace snapshots by default. The shared
 custom runtime is not deleted. Cleanup is retryable when the stack is already
 absent or secret deletion previously failed; it does not skip an empty namespace. See the [maintainer architecture
-note](../maintainer/factory-cloud-architecture.md) for the component and recovery
+note](../../maintainer/factory-cloud-architecture.md) for the component and recovery
 diagram.
 
 ## The work list API
@@ -911,7 +911,7 @@ files live between attempts** — the `workspace` section of
 item's durable *workspace store*. Every attempt works a **scratch**
 mirrored from the store, and the store is written back only when an
 attempt ends cleanly. The guide
-[The workspace store](../guides/workspace-store.md) walks the lifecycle,
+[The workspace store](../../guides/workspace-store.md) walks the lifecycle,
 the migration and the per-backend mechanics; this section is the
 command's own contract.
 
@@ -924,7 +924,7 @@ command's own contract.
   its prompt says so, and the clone lands in the scratch and is
   stored by the attempt that made it. A shell step can create the same files
   with its `run` commands. (See
-  [the work-items guide](../guides/work-items.md).)
+  [the work-items guide](../../guides/work-items.md).)
 - **The scratch is disposable; the store is the contract.** Every
   attempt wipes the scratch and mirrors the store into it exactly, so a
   failed attempt's half-written litter never reaches the agent again —
@@ -1070,7 +1070,7 @@ shutdown: |
   The authored backlog and API views do not acquire the default. With a default
   configured, an item carrying neither a prompt nor a workflow may use it;
   without one, that item remains a fault. See the
-  [workflows guide](../guides/workflows.md#a-default-workflow-at-dispatch).
+  [workflows guide](../../guides/workflows.md#a-default-workflow-at-dispatch).
 - **`workspace`** — the durable [workspace store](#the-workspace-store)
   every attempt mirrors from and syncs back to, an axis chosen
   independently of the backend: `store` is `local` (the default) or
@@ -1200,7 +1200,7 @@ same container lifecycle contract as Docker.
 
 ## See also
 
-- [Work a backlog](../guides/work-items.md) — the feature this command drives, and how to work the items file
+- [Work a backlog](../../guides/work-items.md) — the feature this command drives, and how to work the items file
 - [The factory files](../factory-files.md) — the reference for `work.yaml`, `factory.yaml`, `workflows.yaml` and `context.yaml`
 - [`spinloop gateway`](gateway.md) — the endpoint the factory works through, and the one its agents call
 - [`spinloop fleet`](fleet.md) — the file whose gateway section the run reads its address from

@@ -1,6 +1,6 @@
 # spinloop workflow
 
-Manage [repository-backed workflows](../guides/workflows.md) in spinloop's
+Manage [repository-backed workflows](../../guides/workflows.md) in spinloop's
 machine-local cache. A workflow is identified by its Git repository and its
 directory within that repository, so the same definition can be shared by
 different projects.
@@ -49,7 +49,7 @@ paths, `..` components, and symlink escapes are refused.
 
 Each repository workflow directory contains `workflow.yaml` with a `name` and
 an ordered `steps` list. Steps use the same `name`, exactly one of `prompt` or `run`, and optional
-`tags` fields as [local workflow definitions](../guides/workflows.md). Other
+`tags` fields as [local workflow definitions](../../guides/workflows.md). Other
 files in the directory are retained with the cached bundle.
 
 ## Cache location
@@ -61,4 +61,4 @@ files into the current project. If a repository cannot be fetched, the error
 names the workflow ID and the `spinloop workflow pull` command to retry.
 
 Factory items can use the same qualified IDs in their `workflow` field. See
-[Workflows](../guides/workflows.md) for local and repository-backed examples.
+[Workflows](../../guides/workflows.md) for local and repository-backed examples.

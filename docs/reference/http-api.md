@@ -2,7 +2,7 @@
 
 When running `spinloop daemon`, a control API is exposed on `:4242` (or `--api-addr`; `--loopback` binds `127.0.0.1:4242`). Alternatively, `--api-socket [<path>]` serves the same HTTP JSON API over a filesystem Unix domain socket. A bare flag uses `<resolved-config-dir>/daemon/spinloop.sock`; an explicit path overrides it, and `--api-socket=` is rejected. The socket flag is mutually exclusive with `--api-addr` and `--loopback`. Top-level `spinloop serve` remains foreground-only and does not expose this API.
 
-> **The machine-readable contract is [`openapi.yaml`](openapi.yaml)**. Use it for routes, authentication, request bodies, and response schemas. `internal/daemon/openapi_test.go` checks that contract against the handler and Go JSON types.
+> **The machine-readable contract is [`openapi.yaml`](../openapi.yaml)**. Use it for routes, authentication, request bodies, and response schemas. `internal/daemon/openapi_test.go` checks that contract against the handler and Go JSON types.
 
 All requests must include `Authorization: Bearer $SPINLOOP_API_TOKEN` when a token is configured. The daemon token comes from `--api-token`, `--api-token-file`, or `SPINLOOP_API_TOKEN`; obtaining that token does not read a Spinloop or adjacent `.env`. Alias resolution separately uses the daemon-local Spinloop configuration described below. A non-loopback TCP listen without a token is refused; loopback may be tokenless. Tokenless UDS is permitted only when the socket and its parent directory are owner-only; UDS clients verify that boundary for tokenless and bearer-authenticated calls, and a configured bearer token is still enforced. Remote alias routes additionally require bearer authentication.
 

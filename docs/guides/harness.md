@@ -52,7 +52,7 @@ something back out with `spinloop harness remove -p <provider>`.
 ## Make it declarative
 
 Flags are for trying things; a project wants a file. Drop a
-[`Spinloop`](../spinloop-file.md) in it:
+[`Spinloop`](../reference/spinloop-file.md) in it:
 
 ```dockerfile
 # Spinloop
@@ -106,7 +106,7 @@ environment.
 
 ## Where next
 
-- [`spinloop harness`](../commands/harness.md) — every subcommand, in full
-- [`spinloop code`](../commands/code.md) — the launch, in depth
-- [`spinloop alias`](../commands/alias.md) — naming selections for the whole shell
+- [`spinloop harness`](../reference/commands/harness.md) — every subcommand, in full
+- [`spinloop code`](../reference/commands/code.md) — the launch, in depth
+- [`spinloop alias`](../reference/commands/alias.md) — naming selections for the whole shell
 - [Serve a model locally](local-serving.md) — if the model runs on this machine

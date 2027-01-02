@@ -66,7 +66,7 @@ An item with neither is a fault naming the item unless `factory.yaml` sets
 `instructions` field is refused rather than accepted as an alias for
 `prompt`.
 
-See [Work a backlog](guides/work-items.md) for the full walkthrough, and
+See [Work a backlog](../guides/work-items.md) for the full walkthrough, and
 [`spinloop factory`](commands/factory.md#the-items-file) for what the run
 keeps beside the file.
 
@@ -269,7 +269,7 @@ The `agentcore` and `fargate` backends require `store: s3` — the local store
 lives on the factory host, where a remote task cannot see it — and the
 combination is refused at startup, naming the fix.
 
-See [The workspace store](guides/workspace-store.md) for the full lifecycle.
+See [The workspace store](../guides/workspace-store.md) for the full lifecycle.
 
 ### Environment and lifecycle scripts
 
@@ -441,7 +441,7 @@ The definitions are read once when the command starts and held for the run:
 an item naming a workflow `workflows.yaml` does not define fails the command
 before it works an item, naming the item and the name.
 
-See [Workflows: an item's steps in order](guides/workflows.md) for the full
+See [Workflows: an item's steps in order](../guides/workflows.md) for the full
 guide — failure and resume semantics, per-step tags, and what a workflow
 item keeps and shows.
 
@@ -557,7 +557,7 @@ Runnable examples, each with a walkthrough:
 ## See also
 
 - [`spinloop factory`](commands/factory.md) — the command that reads these files
-- [Work a backlog](guides/work-items.md) — the items file, the record, and the `spinloop work` family
-- [Workflows: an item's steps in order](guides/workflows.md) — the full workflows guide
-- [The workspace store](guides/workspace-store.md) — the durable store every attempt mirrors from
+- [Work a backlog](../guides/work-items.md) — the items file, the record, and the `spinloop work` family
+- [Workflows: an item's steps in order](../guides/workflows.md) — the full workflows guide
+- [The workspace store](../guides/workspace-store.md) — the durable store every attempt mirrors from
 - [The `fleet.yaml` file](fleet-file.md) — the fleet the gateway routes through

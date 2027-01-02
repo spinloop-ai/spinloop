@@ -2,7 +2,7 @@
 
 [`spinloop serve`](local-serving.md) runs an engine in front of you until one
 of you exits. `spinloop daemon` is the long-lived form: it supervises multiple
-engine instances over the [HTTP control API](../http-api.md), so anything that can reach
+engine instances over the [HTTP control API](../reference/http-api.md), so anything that can reach
 the machine — a fleet, a gateway, a laptop across the network — can start it,
 stop it, and watch it.
 
@@ -29,7 +29,7 @@ curl --unix-socket "$HOME/.config/spinloop/daemon/spinloop.sock" http://localhos
 
 The daemon stays in the foreground itself — background it with tmux, systemd,
 launchd, or a container. It writes each instance's output under
-`daemon/instances/` in [spinloop's config directory](../env-vars.md#config-directory-resolution)
+`daemon/instances/` in [spinloop's config directory](../reference/env-vars.md#config-directory-resolution)
 and tracks each instance's state: `idle`, `running`, `stopped`, `crashed`. A crash
 is reported, never auto-restarted.
 
@@ -81,7 +81,7 @@ for the whole shape on one machine.
 | `GET /v1/engines/{instanceId}/logs` | One instance's output, by offset |
 
 The [full contract is `openapi.yaml`](../openapi.yaml); the
-[HTTP control API page](../http-api.md) walks the endpoints in detail.
+[HTTP control API page](../reference/http-api.md) walks the endpoints in detail.
 
 ## Gating the engine
 
@@ -103,7 +103,7 @@ log files keep them.
 
 ## Where next
 
-- [`spinloop serve`](../commands/serve.md) — the foreground form, engine by engine
-- [The HTTP control API](../http-api.md) — the endpoints in detail
+- [`spinloop serve`](../reference/commands/serve.md) — the foreground form, engine by engine
+- [The HTTP control API](../reference/http-api.md) — the endpoints in detail
 - [Run a fleet](fleet.md) — daemons, named, from one place
-- [`spinloop up`](../commands/up.md) — the one-word start for a directory that holds a Spinloop
+- [`spinloop up`](../reference/commands/up.md) — the one-word start for a directory that holds a Spinloop

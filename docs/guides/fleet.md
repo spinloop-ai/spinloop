@@ -86,12 +86,12 @@ displacing anyone. `--no-wake` refuses to start anything.
 
 Two settings shape the choice, in the fleet file:
 
-- **[`wake`](../fleet-file.md#waking)** (`on`, the default) decides whether
+- **[`wake`](../reference/fleet-file.md#waking)** (`on`, the default) decides whether
   routing may start an engine on a node that is not running one. Set it `off`
   where machines are not to be started on demand; a node may declare its own
   `wake` to override the file — most useful for a cloud node, whose wake
   boots a billed cloud instance.
-- **[`prefer`](../fleet-file.md#spreading-or-consolidating)** ranks nodes that
+- **[`prefer`](../reference/fleet-file.md#spreading-or-consolidating)** ranks nodes that
   could all serve you: `idle` (the default) takes the machine quietest
   longest; `active` consolidates onto the busy one.
 
@@ -100,7 +100,7 @@ so the address lives in the file rather than in every Spinloop.
 
 ## Where next
 
-- [`spinloop fleet`](../commands/fleet.md) — the driving subcommands, in full
-- [The `fleet.yaml` file](../fleet-file.md) — every field, and what the file refuses
+- [`spinloop fleet`](../reference/commands/fleet.md) — the driving subcommands, in full
+- [The `fleet.yaml` file](../reference/fleet-file.md) — every field, and what the file refuses
 - [Serve the fleet as a gateway](gateway.md) — one OpenAI-compatible address for all of it
 - [Work a backlog](work-items.md) — one-shot agents against the fleet, at the pace the run declares

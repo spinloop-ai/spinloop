@@ -2,7 +2,7 @@
 
 You have a model page open and you want your agent pointed at it. `spinloop
 hf` takes the reference you would paste anyway and writes the
-[`Spinloop` file](../spinloop-file.md) that serves it:
+[`Spinloop` file](../reference/spinloop-file.md) that serves it:
 
 ```sh
 spinloop hf unsloth/Qwen3.6-35B-A3B-GGUF
@@ -73,7 +73,7 @@ machine, give the written Spinloop to
 
 ## Where next
 
-- [`spinloop hf`](../commands/hf.md) — the full reference, including gated
+- [`spinloop hf`](../reference/commands/hf.md) — the full reference, including gated
   repos and mirrors
 - [Serve a model locally](local-serving.md) — running the engine
 - [Deploy to a cloud GPU](cloud.md) — the same Spinloop, in the cloud

@@ -54,7 +54,7 @@ spinloop harness open
 That launches the agent (opencode by default) running the model you picked.
 Prefer Pi? `spinloop harness config --set pi` once, and every command targets
 it from then on. Want it in one word? `spinloop code` is this same launch —
-see [`spinloop code`](commands/code.md).
+see [`spinloop code`](reference/commands/code.md).
 
 ## 5. Make it declarative
 
@@ -105,7 +105,7 @@ spinloop harness open qwen3.6
 ```
 
 Wearing one all day? `export SPINLOOP_ALIAS=qwen3.6` and every command that names
-no Spinloop uses it — see [`spinloop alias`](commands/alias.md#naming-one-for-the-whole-shell).
+no Spinloop uses it — see [`spinloop alias`](reference/commands/alias.md#naming-one-for-the-whole-shell).
 
 ## Where next
 
@@ -116,7 +116,7 @@ no Spinloop uses it — see [`spinloop alias`](commands/alias.md#naming-one-for-
 - [Deploy to a cloud GPU](guides/cloud.md) — the same `Spinloop`, on a
   machine that stops when you do
 - [Run a fleet](guides/fleet.md) — every machine you run, from one place
-- [The `Spinloop` file](spinloop-file.md) — full syntax
-- [Command reference](commands/index.md) — a page per command
+- [The `Spinloop` file](reference/spinloop-file.md) — full syntax
+- [Command reference](reference/commands/index.md) — a page per command
 - [Examples](https://github.com/spinloop-ai/spinloop/tree/main/examples)
   — ready-to-apply Spinloops, with walkthroughs
