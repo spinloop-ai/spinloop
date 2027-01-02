@@ -8,11 +8,11 @@ launched agent in a couple of minutes.
 
 ## What people use it for
 
-- Run a model on your laptop and point your coding agent at it
-- Serve a GPU box on the LAN to the whole team, watched from one board
-- Run a model too big for your machine on a cloud GPU that stops when you do
-- Run a software factory: hand the fleet a queue of work and come back to a stream of changes
-- Give every tool one endpoint: the whole fleet behind a single OpenAI-compatible URL
+- Run a model on your laptop and [point your coding agent at it](guides/harness.md)
+- [Serve a GPU box on the LAN](guides/fleet.md) to the whole team, watched from one board
+- [Run a model too big for your machine](guides/cloud.md) on a cloud GPU that stops when you do
+- [Run a software factory](guides/work-items.md): hand the fleet a queue of work and come back to a stream of changes
+- [Give every tool one endpoint](guides/gateway.md): the whole fleet behind a single OpenAI-compatible URL
 
 ## One file, every machine
 
