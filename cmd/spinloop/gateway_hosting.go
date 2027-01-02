@@ -30,7 +30,7 @@ const gatewayStackName = "cloud-vm-llm-gateway"
 // token from when it synthesizes the function's environment. The deploy sets
 // it on the cdk invocation; the token never appears in the ZIP, the command
 // line, the stack outputs or the plan.
-const gatewayTokenEnvVar = "SPINLOOP_API_TOKEN"
+const gatewayTokenEnvVar = fleet.GatewayTokenEnvVar
 
 // Gateway-specific seams, shared by deploy, destroy and status. The binary
 // stage is the one deploy-time build: it downloads the release's linux/arm64
@@ -118,7 +118,7 @@ to name in the fleet file's gateway section.`,
 	}
 	fs := c.Flags()
 	fs.StringVarP(&fleetPath, "fleet", "f", "", "path to the fleet file to serve (required unless SPINLOOP_FLEET is set)")
-	fs.StringVar(&apiToken, "api-token", "", "the gateway's bearer token (default: SPINLOOP_API_TOKEN)")
+	fs.StringVar(&apiToken, "api-token", "", "the gateway's bearer token (default: SPINLOOP_GATEWAY_API_TOKEN or OPENAI_API_KEY)")
 	fs.StringVar(&ref, "ref", "", "git ref of remote/ to download (default: matches this binary)")
 	fs.StringVar(&dir, "dir", "", "where to place the downloaded remote/ sources")
 	fs.StringVar(&region, "region", "", "AWS region (default: AWS_REGION or us-east-1)")
@@ -204,7 +204,7 @@ version and node names that gateway reports, with no AWS needed.`,
 	fs := c.Flags()
 	fs.StringVar(&region, "region", "", "AWS region (default: AWS_REGION or us-east-1)")
 	fs.StringVarP(&fleetPath, "fleet", "f", "", fleetFileUsage)
-	fs.StringVar(&apiToken, "api-token", "", "the gateway's bearer token (default: SPINLOOP_API_TOKEN)")
+	fs.StringVar(&apiToken, "api-token", "", "the gateway's bearer token (default: SPINLOOP_GATEWAY_API_TOKEN or OPENAI_API_KEY)")
 	fs.BoolVarP(&verbose, "verbose", "v", false, "print more detailed diagnostic information")
 	fs.SetInterspersed(false)
 	compRegister(c, "fleet", compFiles)
@@ -288,12 +288,12 @@ func runGatewayStatus(region string, verbose bool, fleetPath, apiToken string) e
 	fmt.Printf("stack:       %s (%s)\n", gatewayStackName, info.Status)
 	fmt.Printf("region:      %s\n", resolvedRegion)
 
-	// The token is resolved the way the deploy resolves it — the flag, else
-	// the environment — and the version and the node list are probed with it.
-	// A token that resolves nothing does not fail the command: the deploy
-	// facts stand, the two probes are omitted, and the reason is noted to
-	// stderr.
-	token, tokenErr := resolveGatewayToken(apiToken)
+	// The token comes from the flag, the environment, or the fleet file's
+	// gateway section and its adjacent .env — and the version and the node list
+	// are probed with it. A token that resolves nothing does not fail the
+	// command: the deploy facts stand, the two probes are omitted, and the
+	// reason is noted to stderr.
+	token, tokenErr := resolveGatewayStatusToken(apiToken, fleetPath)
 	if tokenErr != nil {
 		fmt.Fprintf(os.Stderr, "note: %s — the version and node list are omitted\n", tokenErr)
 	} else {
@@ -349,7 +349,7 @@ func runGatewayStatus(region string, verbose bool, fleetPath, apiToken string) e
 // reason to stderr: the deploy facts still stand.
 func printGatewayVersion(ctx context.Context, url, token string) {
 	if token == "" {
-		fmt.Fprintln(os.Stderr, "note: no caller token available — the health path refuses the probe; pass --api-token or set SPINLOOP_API_TOKEN")
+		fmt.Fprintln(os.Stderr, "note: no caller token available — the health path refuses the probe; pass --api-token or set SPINLOOP_GATEWAY_API_TOKEN or OPENAI_API_KEY")
 		return
 	}
 	version, reason := fetchStatusHealth(ctx, url, token)
@@ -404,19 +404,93 @@ func printFleetGateway(ctx context.Context, fleetPath string) error {
 }
 
 // resolveGatewayToken resolves the caller token the deploy sets on the
-// function and the status command presents to the gateway: --api-token when
-// given, else the SPINLOOP_API_TOKEN environment variable. A missing token is
-// a refusal, not an ungated read.
+// function: --api-token when given, else SPINLOOP_GATEWAY_API_TOKEN or the
+// OPENAI_API_KEY fallback in the environment. A missing token is a refusal,
+// not an ungated read. The deploy does not read the fleet file or its .env for
+// a token.
 func resolveGatewayToken(flagValue string) (string, error) {
+	token, err := gatewayToken(flagValue, "", "")
+	if err != nil {
+		return "", err
+	}
+	if token != "" {
+		return token, nil
+	}
+	return "", fmt.Errorf(
+		"the gateway needs a caller token — pass --api-token <value> or set %s or %s in the environment",
+		gatewayTokenEnvVar, fleet.DefaultGatewayTokenEnv)
+}
+
+// resolveGatewayStatusToken resolves the token status presents to the
+// deployed gateway. The flag comes first, then exported values, then the .env
+// beside the fleet file. Within each layer the order is
+// SPINLOOP_GATEWAY_API_TOKEN, the fleet gateway section's tokenEnv, and the
+// OPENAI_API_KEY fallback. The fleet file is optional here: a cloud status read
+// must not start failing because no fleet file is present.
+func resolveGatewayStatusToken(flagValue, fleetPath string) (string, error) {
 	if flagValue != "" {
 		return flagValue, nil
 	}
 	if v := os.Getenv(gatewayTokenEnvVar); v != "" {
 		return v, nil
 	}
+
+	cfg, cfgErr := fleet.Resolve(fleetPath)
+	envDir := ""
+	tokenEnv := ""
+	if cfgErr == nil {
+		envDir = cfg.Dir
+		if gw, ok := cfg.GatewaySection(); ok {
+			tokenEnv = gw.TokenEnv
+			if v := os.Getenv(tokenEnv); v != "" {
+				return v, nil
+			}
+		}
+	}
+
+	if v := os.Getenv(fleet.DefaultGatewayTokenEnv); v != "" {
+		return v, nil
+	}
+
+	// The exported values were checked above, so these lookups read the .env
+	// beside the fleet file when envDir is set.
+	token, err := apiTokenFrom("", "", gatewayTokenEnvVar, envDir)
+	if err != nil {
+		return "", err
+	}
+	if token != "" {
+		return token, nil
+	}
+
+	var tokenEnvErr error
+	if tokenEnv != "" {
+		token, err := cfg.GatewayToken(tokenEnv)
+		if err != nil {
+			tokenEnvErr = err
+		} else if token != "" {
+			return token, nil
+		}
+	}
+
+	if envDir != "" {
+		token, err := apiTokenFrom("", "", fleet.DefaultGatewayTokenEnv, envDir)
+		if err != nil {
+			return "", err
+		}
+		if token != "" {
+			return token, nil
+		}
+	}
+
+	if tokenEnvErr != nil {
+		return "", tokenEnvErr
+	}
+	if fleetPath == "" {
+		fleetPath = fleet.DefaultFile
+	}
 	return "", fmt.Errorf(
-		"the gateway needs a caller token — pass --api-token <value> or set %s in the environment",
-		gatewayTokenEnvVar)
+		"the gateway needs a caller token — pass --api-token <value>, set %s or %s in the environment, or name a gateway tokenEnv in the fleet file and set it in the environment or the .env beside %s",
+		gatewayTokenEnvVar, fleet.DefaultGatewayTokenEnv, fleetPath)
 }
 
 // runGatewayDeploy is the body of `spinloop gateway deploy`.

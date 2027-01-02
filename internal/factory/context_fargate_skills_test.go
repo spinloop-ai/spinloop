@@ -35,7 +35,7 @@ func TestForegroundFargateStrandsReceivesContextSkillsEnvironment(t *testing.T) 
 func TestHostedFargateStrandsReceivesEffectiveContextSkillsEnvironment(t *testing.T) {
 	t.Setenv("SPINLOOP_CONFIG_DIR", t.TempDir())
 	t.Setenv("SPINLOOP_FACTORY_GATEWAY_URL", "http://gateway:4000")
-	t.Setenv("SPINLOOP_FACTORY_GATEWAY_TOKEN", "token")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "token")
 	t.Setenv(FargateItemRootEnv, t.TempDir())
 	manifest := contextDispatchManifest(t)
 	resolver := fakeContextResolver{manifest: manifest}

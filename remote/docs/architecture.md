@@ -325,7 +325,7 @@ no environments, no EIP:
   node Spinloop resolution work unchanged. A node whose source is an alias (the
   alias registry is machine-local) cannot resolve in the function and fails the
   startup the way the foreground gateway reports it.
-- **The caller token is a function env var** (`SPINLOOP_API_TOKEN`), set at
+- **The caller token is a function env var** (`SPINLOOP_GATEWAY_API_TOKEN`), set at
   deploy time — never in the ZIP, never in outputs. Node and engine tokens
   resolve from the function's environment at invocation time, never from the
   ZIP.

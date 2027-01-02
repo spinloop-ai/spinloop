@@ -21,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
+	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/harness"
 	"github.com/spinloop-ai/spinloop/internal/strands"
 	"github.com/spinloop-ai/spinloop/internal/workflowrepo"
@@ -607,7 +608,7 @@ func fargateHarnessEnvironment(base, overrides []string) []string {
 			filtered = append(filtered, entry)
 			continue
 		}
-		if strings.HasPrefix(key, "AWS_") || strings.HasPrefix(key, "ECS_CONTAINER_METADATA_URI") || strings.HasPrefix(key, "SPINLOOP_FACTORY_") || key == fargateLaunchEnv || key == fargateLaunchRefEnv {
+		if strings.HasPrefix(key, "AWS_") || strings.HasPrefix(key, "ECS_CONTAINER_METADATA_URI") || strings.HasPrefix(key, "SPINLOOP_FACTORY_") || key == fleet.GatewayTokenEnvVar || key == fargateLaunchEnv || key == fargateLaunchRefEnv {
 			continue
 		}
 		filtered = append(filtered, entry)
@@ -796,6 +797,19 @@ func hostedWorkflowLaunch(ds *DynamoDurableState, intent DispatchIntent, state *
 	return ds.durableWorkflowLaunch(item, state)
 }
 
+// hostedFargateGatewayToken resolves the supervisor's gateway credential. The
+// gateway-specific variable wins; OPENAI_API_KEY is the fallback.
+func hostedFargateGatewayToken() (string, error) {
+	token := os.Getenv(fleet.GatewayTokenEnvVar)
+	if token == "" {
+		token = os.Getenv(fleet.DefaultGatewayTokenEnv)
+	}
+	if token == "" {
+		return "", fmt.Errorf("the hosted fargate supervisor needs %s (or %s)", fleet.GatewayTokenEnvVar, fleet.DefaultGatewayTokenEnv)
+	}
+	return token, nil
+}
+
 // fargateSpecForIntent resolves a hosted intent into the same launch plan and
 // scoped container config the Docker launcher uses. The item's original host
 // directory is deliberately replaced by /item: a Fargate task cannot use the
@@ -901,12 +915,9 @@ func fargateSpecForIntent(hc FactoryConfig, workflows map[string][]WorkflowStep,
 	if gateway == "" {
 		return fargateLaunchSpec{}, fmt.Errorf("the hosted fargate supervisor needs SPINLOOP_FACTORY_GATEWAY_URL")
 	}
-	token := os.Getenv("SPINLOOP_FACTORY_GATEWAY_TOKEN")
-	if token == "" {
-		token = os.Getenv("OPENAI_API_KEY")
-	}
-	if token == "" {
-		return fargateLaunchSpec{}, fmt.Errorf("the hosted fargate supervisor needs SPINLOOP_FACTORY_GATEWAY_TOKEN (or OPENAI_API_KEY)")
+	token, err := hostedFargateGatewayToken()
+	if err != nil {
+		return fargateLaunchSpec{}, err
 	}
 	label := os.Getenv("SPINLOOP_FACTORY_GATEWAY_LABEL")
 	if label == "" {

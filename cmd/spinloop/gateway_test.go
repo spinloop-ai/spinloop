@@ -14,11 +14,65 @@ import (
 	"github.com/spinloop-ai/spinloop/internal/gateway"
 )
 
+// clearGatewayTokens makes a gateway test tokenless even when the developer's
+// shell has either the gateway-specific variable or its fallback exported.
+func clearGatewayTokens(t *testing.T) {
+	t.Helper()
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "")
+	t.Setenv("OPENAI_API_KEY", "")
+}
+
+func TestGatewayTokenResolution(t *testing.T) {
+	t.Run("primary environment wins", func(t *testing.T) {
+		clearGatewayTokens(t)
+		t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "gateway-token")
+		t.Setenv("OPENAI_API_KEY", "fallback-token")
+		token, err := gatewayToken("", "", "")
+		if err != nil || token != "gateway-token" {
+			t.Fatalf("gatewayToken() = %q, %v; want gateway-token", token, err)
+		}
+	})
+
+	t.Run("fallback environment", func(t *testing.T) {
+		clearGatewayTokens(t)
+		t.Setenv("OPENAI_API_KEY", "fallback-token")
+		token, err := gatewayToken("", "", "")
+		if err != nil || token != "fallback-token" {
+			t.Fatalf("gatewayToken() = %q, %v; want fallback-token", token, err)
+		}
+	})
+
+	t.Run("daemon token is not a source", func(t *testing.T) {
+		clearGatewayTokens(t)
+		t.Setenv("SPINLOOP_API_TOKEN", "daemon-token")
+		token, err := gatewayToken("", "", "")
+		if err != nil || token != "" {
+			t.Fatalf("gatewayToken() = %q, %v; want no token", token, err)
+		}
+	})
+
+	t.Run("dotenv primary and fallback", func(t *testing.T) {
+		clearGatewayTokens(t)
+		dir := t.TempDir()
+		mustWrite(t, filepath.Join(dir, ".env"), "SPINLOOP_GATEWAY_API_TOKEN=dotenv-gateway\nOPENAI_API_KEY=dotenv-fallback\n")
+		token, err := gatewayToken("", "", dir)
+		if err != nil || token != "dotenv-gateway" {
+			t.Fatalf("gatewayToken() = %q, %v; want dotenv-gateway", token, err)
+		}
+
+		mustWrite(t, filepath.Join(dir, ".env"), "OPENAI_API_KEY=dotenv-fallback\n")
+		token, err = gatewayToken("", "", dir)
+		if err != nil || token != "dotenv-fallback" {
+			t.Fatalf("gatewayToken() = %q, %v; want dotenv-fallback", token, err)
+		}
+	})
+}
+
 // The gateway starts with the fleet file it serves and answers, and its
 // banner names the address a fleet file's gateway section puts in.
 func TestGatewayStartsAndAnswers(t *testing.T) {
 	isolateConfig(t)
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	clearGatewayTokens(t)
 	node := newRoutableNode(t, "qwen3-27b", true, 300)
 	dir := t.TempDir()
 	fleetFileIn(t, dir, "nodes:\n"+node.entry("gpu-box"))
@@ -105,7 +159,7 @@ func TestGatewayFailsOnAnUnsetTokenVariable(t *testing.T) {
 // cloud nodes name no key variable — and that declares no apiKeyEnv — starts.
 func TestGatewayStartsWithCloudNodesNamingNoKey(t *testing.T) {
 	isolateConfig(t)
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	clearGatewayTokens(t)
 	dir := t.TempDir()
 	fleetFileIn(t, dir, "nodes:\n  - name: dev-1\n    kind: cloud\n  - name: dev-4\n    kind: cloud\n")
 	t.Chdir(dir)
@@ -124,7 +178,7 @@ func TestGatewayStartsWithCloudNodesNamingNoKey(t *testing.T) {
 // the variable, even though the key would normally come from the plane.
 func TestGatewayFailsOnAnUnsetCloudKeyVariable(t *testing.T) {
 	isolateConfig(t)
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	clearGatewayTokens(t)
 	dir := t.TempDir()
 	fleetFileIn(t, dir, "apiKeyEnv: GW_CLOUD_KEY_UNSET\nnodes:\n  - name: dev-1\n    kind: cloud\n")
 	t.Chdir(dir)
@@ -162,7 +216,7 @@ func TestGatewayRefusesTokenlessNonLoopback(t *testing.T) {
 	dir := t.TempDir()
 	fleetFileIn(t, dir, "nodes:\n  - name: n\n    host: 127.0.0.1\n    port: 14242\n")
 	t.Chdir(dir)
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	clearGatewayTokens(t)
 
 	_, ln, err := newGatewayServer("", "0.0.0.0:0", "", "", 0)
 	if err == nil {
@@ -171,7 +225,7 @@ func TestGatewayRefusesTokenlessNonLoopback(t *testing.T) {
 	if ln != nil {
 		t.Error("a refusing gateway opened a listener")
 	}
-	for _, want := range []string{"--api-token-file", "SPINLOOP_API_TOKEN", "--api-token"} {
+	for _, want := range []string{"--api-token-file", "SPINLOOP_GATEWAY_API_TOKEN", "OPENAI_API_KEY", "--api-token"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal should name %q, got: %v", want, err)
 		}
@@ -220,7 +274,7 @@ func TestCmdGateway_LoopbackConflictsWithExplicitListen(t *testing.T) {
 		{"--listen", "127.0.0.1:0", "--loopback"},
 	} {
 		isolateConfig(t)
-		t.Setenv("SPINLOOP_API_TOKEN", "")
+		clearGatewayTokens(t)
 		t.Chdir(t.TempDir())
 		err := cmdGateway(args)
 		if err == nil || !strings.Contains(err.Error(), "--loopback") || !strings.Contains(err.Error(), "--listen") {
@@ -242,7 +296,7 @@ func TestCmdGateway_LoopbackBindsLoopback(t *testing.T) {
 		t.Skipf("%s is taken", gateway.LoopbackListen)
 	}
 	isolateConfig(t)
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	clearGatewayTokens(t)
 	node := newRoutableNode(t, "qwen3-27b", true, 300)
 	dir := t.TempDir()
 	fleetFileIn(t, dir, "nodes:\n"+node.entry("gpu-box"))

@@ -3,9 +3,9 @@ import { Match, Template } from 'aws-cdk-lib/assertions';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { GatewayStack } from '../lib/gateway-stack';
-import { loadConfig } from '../lib/config';
+import { loadConfig, loadGatewayConfig } from '../lib/config';
 
 // Keep tests hermetic: never read the developer's real .env.
 const NO_DOTENV = path.join(os.tmpdir(), 'cloud-vm-llm-no-such-env');
@@ -44,6 +44,19 @@ function gatewayTemplate(
   );
 }
 
+describe('gateway config', () => {
+  it('falls back to OPENAI_API_KEY when the gateway token is empty', () => {
+    vi.stubEnv('SPINLOOP_GATEWAY_API_TOKEN', '');
+    vi.stubEnv('OPENAI_API_KEY', 'fallback-token');
+    try {
+      const config = loadGatewayConfig(new cdk.App());
+      expect(config.callerToken).toBe('fallback-token');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe('gateway stack', () => {
   it('hosts the gateway as a custom-runtime Lambda behind a Function URL', () => {
     const template = gatewayTemplate();
@@ -57,7 +70,7 @@ describe('gateway stack', () => {
       Environment: {
         Variables: {
           SPINLOOP_LAMBDA: '1',
-          SPINLOOP_API_TOKEN: 'test-caller-token',
+          SPINLOOP_GATEWAY_API_TOKEN: 'test-caller-token',
           SPINLOOP_CLOUD_START_URL: 'https://start.lambda-url.us-east-1.on.aws/',
           SPINLOOP_CLOUD_STOP_URL: 'https://stop.lambda-url.us-east-1.on.aws/',
           SPINLOOP_CLOUD_STATS_URL: 'https://stats.lambda-url.us-east-1.on.aws/',
@@ -176,7 +189,7 @@ describe('gateway stack', () => {
           statsUrl: 'https://stats.lambda-url.us-east-1.on.aws/',
           envUrl: 'https://env.lambda-url.us-east-1.on.aws/',
         }),
-    ).toThrow(/SPINLOOP_API_TOKEN/);
+    ).toThrow(/SPINLOOP_GATEWAY_API_TOKEN/);
   });
 
   it('refuses to synthesize without the control plane VPC', () => {

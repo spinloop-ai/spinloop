@@ -580,7 +580,7 @@ describe('factory stack', () => {
     });
     const serialized = JSON.stringify(template.toJSON());
     expect(serialized).not.toContain('GH_TOKEN');
-    expect(serialized).not.toContain('SPINLOOP_FACTORY_GATEWAY_TOKEN');
+    expect(serialized).not.toContain('SPINLOOP_GATEWAY_API_TOKEN');
     expect(serialized).not.toContain('test-factory-token');
     expect(serialized).not.toContain('factory-env-secret');
     expect(serialized).not.toContain('gateway-secret');

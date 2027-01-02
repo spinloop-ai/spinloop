@@ -20,7 +20,7 @@ export interface GatewayStackProps extends cdk.StackProps {
    */
   assetPath: string;
   /**
-   * The gateway's caller token. Set as the function's SPINLOOP_API_TOKEN
+   * The gateway's caller token. Set as the function's SPINLOOP_GATEWAY_API_TOKEN
    * environment variable — the only token a Function URL caller presents.
    * Never appears in the ZIP, the stack outputs or the logs.
    */
@@ -121,7 +121,7 @@ export class GatewayStack extends cdk.Stack {
     }
     if (!props.callerToken) {
       throw new Error(
-        'the gateway stack needs the caller token — set SPINLOOP_API_TOKEN in the environment, or pass -c gatewayCallerToken=<token>',
+        'the gateway stack needs the caller token — set SPINLOOP_GATEWAY_API_TOKEN or OPENAI_API_KEY in the environment, or pass -c gatewayCallerToken=<token>',
       );
     }
     if (!props.vpcId) {
@@ -236,7 +236,7 @@ export class GatewayStack extends cdk.Stack {
       logGroup: gatewayLogGroup,
       environment: {
         SPINLOOP_LAMBDA: '1',
-        SPINLOOP_API_TOKEN: props.callerToken,
+        SPINLOOP_GATEWAY_API_TOKEN: props.callerToken,
         // The plane is stated outright: a complete set of endpoint variables
         // is a plane in its own right, so the gateway never reads the stack
         // at runtime and needs no CloudFormation permission.

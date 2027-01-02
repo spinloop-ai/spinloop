@@ -62,7 +62,7 @@ func TestFargateHarnessEnvironmentDropsSupervisorCredentials(t *testing.T) {
 		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/v2/credentials",
 		"ECS_CONTAINER_METADATA_URI_V4=http://169.254.170.2/v4",
 		"SPINLOOP_FACTORY_ENV_SECRET_ARN=arn:aws:secretsmanager:us-east-1:123456789012:secret:runtime",
-		"SPINLOOP_FACTORY_GATEWAY_TOKEN=gateway-secret", "SPINLOOP_FARGATE_LAUNCH={}",
+		"SPINLOOP_GATEWAY_API_TOKEN=gateway-secret", "SPINLOOP_FARGATE_LAUNCH={}",
 		fargateLaunchRefEnv + `={"bucket":"workspace-bucket"}`,
 		FargateSupervisorEnvVar + "=1", "OPENAI_API_KEY=old-token",
 	}, []string{"OPENAI_API_KEY=gateway-token"})
@@ -74,7 +74,7 @@ func TestFargateHarnessEnvironmentDropsSupervisorCredentials(t *testing.T) {
 	for _, key := range []string{
 		"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
 		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "ECS_CONTAINER_METADATA_URI_V4",
-		"SPINLOOP_FACTORY_ENV_SECRET_ARN", "SPINLOOP_FACTORY_GATEWAY_TOKEN",
+		"SPINLOOP_FACTORY_ENV_SECRET_ARN", "SPINLOOP_GATEWAY_API_TOKEN",
 		"SPINLOOP_FARGATE_LAUNCH", fargateLaunchRefEnv, FargateSupervisorEnvVar,
 	} {
 		if _, present := values[key]; present {
