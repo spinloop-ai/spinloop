@@ -775,7 +775,7 @@ unfiltered copy of the factory or process environment. Required tools such as
 `gh` must already exist in the selected host, container or runtime image.
 AgentCore shell steps also require redeploying the generated runtime with
 `spinloop factory deploy`; an older deployed runtime refuses `run` rather than
-treating it as an agent prompt. See the [custom runtime guide](runtime.md).
+treating it as an agent prompt.
 
 ### Where an item's step runs: `--dispatch`
 

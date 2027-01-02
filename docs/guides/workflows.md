@@ -271,8 +271,6 @@ the step instead of exposing same-UID supervisor credentials or allowing mount
 protection to be reversed. Root execution keeps the staging parent root-owned
 and traverse-only and the snapshot archive unwritable by the shell; a replaced
 workspace root is refused.
-See
-[the custom runtime guide](../commands/runtime.md#factory-invocation-contract).
 
 ## Per-step tags
 
