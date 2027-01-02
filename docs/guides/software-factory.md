@@ -29,6 +29,13 @@ export OPENAI_API_KEY=the-gateway-token
 spinloop factory --gateway http://127.0.0.1:4100 --items ./work.yaml
 ```
 
+The factory prints the work list API's address at startup. Set it once for
+the `spinloop work` commands:
+
+```sh
+export SPINLOOP_WORK_API_URL=http://127.0.0.1:4010
+```
+
 Where the fleet file's [gateway section](../reference/fleet-file.md#gateway) names the gateway
 - and you run from the directory the file lives in, the flag stands down:
 
@@ -82,17 +89,18 @@ tracker, or from a live board.
 
 ### From the shell
 
+Set the API address once, then every `spinloop work` command just works:
+
+```sh
+export SPINLOOP_WORK_API_URL=http://127.0.0.1:4010
+```
+
 The [`spinloop work`](../commands/work.md) family drives the
-factory through the run's [work list API](../commands/factory.md#the-work-list-api):
-`work list` reports every item with its state, one plain line per item, the
-step a workflow item is on beside them, a dash where a value is absent;
-`work logs <id>` (`-f` to follow) prints an
-item's kept output, the agent's own and the factory's notes; `work abort <id>` stops a running item and puts
-it back in the backlog; `work retry <id>` does the same for a failed item; `work remove <id>` takes an item out of the file, its
-state, and its log; `work priority <id> <n>` sets an item's priority.
-The commands name the API's address
-with `--url`, else the `SPINLOOP_WORK_API_URL` environment, and present its token, and a refusal reads
-the way the API states it.
+factory through the run's [work list API](../commands/factory.md#the-work-list-api).
+`work list` shows every item with its state. `work logs <id>` prints an
+item's kept output (`-f` to follow). `work abort <id>` stops a running item.
+`work retry <id>` requeues a failed one. `work remove <id>` deletes it.
+`work priority <id> <n>` reorders the queue.
 
 ### From the board
 
@@ -146,7 +154,7 @@ the [work list API](../commands/factory.md#the-work-list-api) the run
 serves, which applies the file's validation on them:
 
 ```sh
-spinloop work add --url http://127.0.0.1:4010 --id fix-parser \
+spinloop work add --id fix-parser \
   --prompt "fix the failing tests" --dir ./parser --model qwen3-27b
 ```
 
