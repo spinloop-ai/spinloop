@@ -7,23 +7,20 @@ merging the settings into the config you already have instead of clobbering it.
 New here? Start with **[Getting started](getting-started.md)** — install to
 launched agent in a couple of minutes.
 
-## The ideas
+## One file, every machine
 
-Four words carry the whole tool:
+A `Spinloop` file names a model and an engine. Commit it beside the code:
 
-- **Harness** — the coding agent being configured. opencode is the default;
-  Pi, lucinate and strands are also supported. Chosen at runtime, so the same selection
-  works for any of them. See [`spinloop harness`](commands/harness.md).
-- **Provider** — what `spinloop` can configure, from a built-in
-  catalogue: OpenRouter, AWS Bedrock, Mistral, Ollama, llama.cpp, vLLM, oMLX and MTPLX
-  (both Apple Silicon), Unsloth Studio, or any OpenAI-compatible endpoint. See
-  [`spinloop provider list`](commands/provider.md).
-- **Spinloop file** — a small, declarative file (like a `Dockerfile`, but for
-  your agent's model) that captures one selection so you can commit it and
-  apply it anywhere — local or fetched straight from a URL. See
-  [The `Spinloop` file](reference/spinloop-file.md).
-- **Alias** — a short name you register for a Spinloop file or URL, usable
-  wherever a path goes. See [`spinloop alias`](commands/alias.md).
+```dockerfile
+# Spinloop
+PROVIDER llamacpp
+MODEL    unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_XL
+```
+
+`spinloop serve` runs it here. `spinloop code` points your agent at it. The
+same file targets a machine on your LAN, a cloud GPU that stops when you do,
+or a hosted API — change `PROVIDER` and nothing else. Name it with
+`spinloop alias` and the short name works wherever a path goes.
 
 ## Where next
 
