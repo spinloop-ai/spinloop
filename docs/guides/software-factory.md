@@ -21,6 +21,126 @@ Three things, all described on their own pages:
 - The run's own pace, where you want one bounded: `--concurrency`, or the
   `concurrency` section of [`factory.yaml`](../commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
 
+## Starting the factory
+
+```sh
+export OPENAI_API_KEY=the-gateway-token
+spinloop factory --gateway http://127.0.0.1:4100 --items ./work.yaml
+```
+
+Where the fleet file's [gateway section](../reference/fleet-file.md#gateway) names the gateway
+— and you run from the directory the file lives in — the flag stands down:
+
+```sh
+spinloop factory --items ./work.yaml
+```
+
+It admits as many backlog items as its limits allow, and keeps running
+through the queue until the file is empty of runnable work or you stop it. One
+factory per items
+file: a second one for the same file is refused while the first holds its lock.
+
+## Managing the factory
+
+Once the factory is running, you drive it from the shell, from your issue
+tracker, or from a live board.
+
+### From the shell
+
+The [`spinloop work`](../commands/work.md) family drives the
+factory through the run's [work list API](../commands/factory.md#the-work-list-api):
+`work list` reports every item with its state — one plain line per item, the
+step a workflow item is on beside them, a dash where a value is absent;
+`work logs <id>` (`-f` to follow) prints an
+item's kept output, the agent's own and the factory's notes; `work abort <id>` stops a running item and puts
+it back in the backlog; `work retry <id>` does the same for a failed item; `work remove <id>` takes an item out of the file, its
+state, and its log; `work priority <id> <n>` sets an item's priority.
+The commands name the API's address
+with `--url`, else the `SPINLOOP_WORK_API_URL` environment, and present its token, and a refusal reads
+the way the API states it.
+
+### From the board
+
+`work board` draws the same list as a live kanban — a
+column per state, with keys to add, abort, retry, remove, set a card's
+priority, and tail an item's log without leaving the screen. This is the
+richest way to watch a factory run: every state change visible as it
+happens, every item's output one keystroke away.
+
+### From your issue tracker
+
+Operators can feed the factory straight from GitHub Issues with
+[spinloop-ai/github-actions](https://github.com/spinloop-ai/github-actions):
+issue events become work items, so closing a ticket queues the fix and the
+factory picks it up on its next pass.
+
+### What the factory keeps
+
+Beside the items file `spinloop` keeps:
+
+- `<file>.state.json` — each item's state: `running` (with when it started),
+  `done`, or `failed` (with the reason). An item with no entry is still
+  in the backlog. A workflow item's record also carries its steps: the step
+  it is on, and each step's state and times.
+- `<file>.logs/<id>.log` — what the item's steps wrote, kept per item, plus
+  the factory's own notes about the item: state changes appended as
+  lines prefixed `spinloop: ` and stamped with a timestamp, so they read
+  beside the agent's output. A clean interrupt and an abort's notes are
+  there too — `interrupted, back in the backlog` — while a crash's recovery
+  notes the item's fate there. A workflow item's log reads its steps in
+  order, each step's output under the notes that marked its launch and its
+  end.
+- `<file>.logs/<id>/<step>.log` — a workflow step's own output, live while
+  the step runs; the step's re-run stands beside the attempt before it in
+  the item's log, its own file holding its latest attempt.
+- `<file>.lock` — marks the factory working the file.
+
+A failure is a record, not a retry: the item stays `failed` with its reason in
+the state, and the factory moves on to the next. Read the state and the
+item's log to see what went wrong; fix the item and give it a new `id` to run
+it again — or, for a workflow item that failed a step, `work retry <id>`,
+which resumes at the failed step.
+
+## Feeding the factory
+
+Append an item to the file, by hand: a running factory re-reads the file
+when it changes, and the new item enters the backlog on the next pass, ranked
+by its priority. Or, against a running factory, with
+[`spinloop work add`](../commands/work.md) — the item's fields as flags, sent to
+the [work list API](../commands/factory.md#the-work-list-api) the run
+serves, which applies the file's validation on them:
+
+```sh
+spinloop work add --url http://127.0.0.1:4010 --id fix-parser \
+  --prompt "fix the failing tests" --dir ./parser --model qwen3-27b
+```
+
+The equivalent API request uses the `prompt` JSON field:
+
+```sh
+curl -fsS -X POST -H 'Content-Type: application/json' \
+  -d '{"id":"fix-parser","prompt":"fix the failing tests","dir":"./parser","model":"qwen3-27b"}' \
+  http://127.0.0.1:4010/v1/items
+```
+
+The old `--instructions` flag and `instructions` JSON field are not aliases;
+use `--prompt` and `prompt` instead.
+
+An item's `id` is its identity for life: the state beside the file keeps one
+record per `id`. To change what a finished item does, change its `prompt`
+and `dir` — the record is kept, so the factory will not run it again.
+To make it run once more, give it a new `id`. An item naming a
+[workflow](workflows.md) enters through the items
+file: the add path carries plain items.
+
+While a run is working, the run's view of the items is the source of truth,
+and `spinloop work add` is that addition over the API — an item the run adds
+is run on its next pass, like any item the file carries. The API is also
+how a client watches the backlog move and acts on it: the list with each
+item's state, an item's kept output, a removal of an item the operator no
+longer wants, and an abort of one that is running —
+[`spinloop work`](../commands/work.md) being that client from the shell.
+
 ## The items file
 
 A list of items, in the order they sit in the backlog:
@@ -91,7 +211,7 @@ mirrored in and must not clone it again; an item that fails or is stopped
 stores nothing, and its retry starts clean, clone included. The store
 itself is the run's choice — a directory beside the item on the factory
 host, or a bucket the step reaches wherever it runs — and
-[the workspace store guide](../guides/workspace-store.md)
+[the workspace store guide](workspace-store.md)
 says how each works.
 
 ## Workflows: an item's steps in order
@@ -100,7 +220,7 @@ An item can be a named sequence of steps rather than one prompt — design,
 then implementation, then review. Agent steps are one-shot invocations in
 the item's workspace; a workflow step may instead use a multiline POSIX
 `run` command. The steps' files are carried by the item's durable
-[workspace store](../guides/workspace-store.md), the handoff between them.
+[workspace store](workspace-store.md), the handoff between them.
 The workflow is defined in workflows.yaml or in a Git repository, and the
 item references it with its `workflow` field. Qualified repository/path IDs
 use the same cache as [`spinloop workflow`](../commands/workflow.md). See
@@ -114,106 +234,6 @@ an item's own workflow still wins. An item with neither a prompt nor a
 workflow can then use the default, while the no-default validation remains
 unchanged. [The workflows guide](workflows.md) — the format, per-step tags, the
 failure and resume semantics, and what a workflow item keeps and shows.
-
-## Starting the factory
-
-```sh
-export OPENAI_API_KEY=the-gateway-token
-spinloop factory --gateway http://127.0.0.1:4100 --items ./work.yaml
-```
-
-Where the fleet file's [gateway section](../reference/fleet-file.md#gateway) names the gateway
-— and you run from the directory the file lives in — the flag stands down:
-
-```sh
-spinloop factory --items ./work.yaml
-```
-
-It admits as many backlog items as its limits allow, and keeps running
-through the queue until the file is empty of runnable work or you stop it. One
-factory per items
-file: a second one for the same file is refused while the first holds its lock.
-
-## Feeding the factory
-
-Append an item to the file, by hand: a running factory re-reads the file
-when it changes, and the new item enters the backlog on the next pass, ranked
-by its priority. Or, against a running factory, with
-[`spinloop work add`](../commands/work.md) — the item's fields as flags, sent to
-the [work list API](../commands/factory.md#the-work-list-api) the run
-serves, which applies the file's validation on them:
-
-```sh
-spinloop work add --url http://127.0.0.1:4010 --id fix-parser \
-  --prompt "fix the failing tests" --dir ./parser --model qwen3-27b
-```
-
-The equivalent API request uses the `prompt` JSON field:
-
-```sh
-curl -fsS -X POST -H 'Content-Type: application/json' \
-  -d '{"id":"fix-parser","prompt":"fix the failing tests","dir":"./parser","model":"qwen3-27b"}' \
-  http://127.0.0.1:4010/v1/items
-```
-
-The old `--instructions` flag and `instructions` JSON field are not aliases;
-use `--prompt` and `prompt` instead.
-
-An item's `id` is its identity for life: the state beside the file keeps one
-record per `id`. To change what a finished item does, change its `prompt`
-and `dir` — the record is kept, so the factory will not run it again.
-To make it run once more, give it a new `id`. An item naming a
-[workflows guide](workflows.md) enters through the items
-file: the add path carries plain items.
-
-While a run is working, the run's view of the items is the source of truth,
-and `spinloop work add` is that addition over the API — an item the run adds
-is run on its next pass, like any item the file carries. The API is also
-how a client watches the backlog move and acts on it: the list with each
-item's state, an item's kept output, a removal of an item the operator no
-longer wants, and an abort of one that is running —
-[`spinloop work`](../commands/work.md) being that client from the shell.
-
-## Managing the backlog
-
-Beside the items file `spinloop` keeps:
-
-- `<file>.state.json` — each item's state: `running` (with when it started),
-  `done`, or `failed` (with the reason). An item with no entry is still
-  in the backlog. A workflow item's record also carries its steps: the step
-  it is on, and each step's state and times.
-- `<file>.logs/<id>.log` — what the item's steps wrote, kept per item, plus
-  the factory's own notes about the item: state changes appended as
-  lines prefixed `spinloop: ` and stamped with a timestamp, so they read
-  beside the agent's output. A clean interrupt and an abort's notes are
-  there too — `interrupted, back in the backlog` — while a crash's recovery
-  notes the item's fate there. A workflow item's log reads its steps in
-  order, each step's output under the notes that marked its launch and its
-  end.
-- `<file>.logs/<id>/<step>.log` — a workflow step's own output, live while
-  the step runs; the step's re-run stands beside the attempt before it in
-  the item's log, its own file holding its latest attempt.
-- `<file>.lock` — marks the factory working the file.
-
-A failure is a record, not a retry: the item stays `failed` with its reason in
-the state, and the factory moves on to the next. Read the state and the
-item's log to see what went wrong; fix the item and give it a new `id` to run
-it again — or, for a workflow item that failed a step, `work retry <id>`,
-which resumes at the failed step.
-
-From the shell, the [`spinloop work`](../commands/work.md) family drives the
-factory through the run's [work list API](../commands/factory.md#the-work-list-api):
-`work list` reports every item with its state — one plain line per item, the
-step a workflow item is on beside them, a dash where a value is absent;
-`work logs <id>` (`-f` to follow) prints an
-item's kept output, the agent's own and the factory's notes; `work abort <id>` stops a running item and puts
-it back in the backlog; `work retry <id>` does the same for a failed item; `work remove <id>` takes an item out of the file, its
-state, and its log; `work priority <id> <n>` sets an item's priority.
-`work board` draws the same list as a live kanban — a
-column per state, with keys to add, abort, retry, remove, set a card's
-priority, and tail an item's log without leaving the screen. The commands name the API's address
-with `--url`, else the `SPINLOOP_WORK_API_URL` environment, and present its token, and a refusal reads
-the way the API states it.
 
 ## Stopping and restarting
 
