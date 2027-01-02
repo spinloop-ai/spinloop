@@ -25,6 +25,16 @@ import (
 	"github.com/spf13/pflag"
 )
 
+// resolvedGatewayFleetFile applies the working-directory default for gateway
+// commands. The underlying resolvedFleetFile keeps an empty value for callers
+// that need to distinguish a discovered fleet from an explicitly named one.
+func resolvedGatewayFleetFile() string {
+	if path := resolvedFleetFile(); path != "" {
+		return path
+	}
+	return "./" + fleet.DefaultFile
+}
+
 func gatewayCmd() *cobra.Command {
 	var fleetPath, listen, apiToken, apiTokenFile string
 	var wakeTimeout time.Duration
@@ -67,7 +77,7 @@ subcommand points there.`,
 				// operator's shell, and SPINLOOP_FLEET must not reach it.
 				return runGatewayLambda(fleetPath, apiToken, apiTokenFile, wakeTimeout, maxRequestBytes)
 			}
-			return runGatewayCommand(resolvedFleetFile(), listen, apiToken, apiTokenFile, wakeTimeout, maxRequestBytes, loopback, c.Flags())
+			return runGatewayCommand(resolvedGatewayFleetFile(), listen, apiToken, apiTokenFile, wakeTimeout, maxRequestBytes, loopback, c.Flags())
 		},
 	}
 	c.AddCommand(gatewayDeployCmd(), gatewayStatusCmd(), gatewayDestroyCmd(), gatewayLogsCmd())

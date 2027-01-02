@@ -34,25 +34,30 @@ side.
 ## Hosting it on AWS Lambda
 
 The same gateway can be hosted on AWS Lambda instead of on a machine.
-`spinloop gateway deploy --fleet <path>` stages the function ZIP (the gateway
-binary, the fleet file and every Spinloop source the file names, baked under
+`spinloop gateway deploy` stages the function ZIP (the gateway binary, the
+fleet file and every Spinloop source the file names, baked under
 `/var/task/config/`), deploys the gateway stack (`cloud-vm-llm-gateway`)
 through the same version-matched-sources machinery as `cloud bootstrap`, and
-prints the Function URL to name in the fleet file's `gateway` section:
+prints the Function URL to name in the fleet file's `gateway` section. The
+fleet file comes from `--fleet`/`-f`, then `SPINLOOP_FLEET`, then `./fleet.yaml`
+in the working directory:
 
 ```sh
-spinloop gateway deploy --fleet ./fleet.yaml
+spinloop gateway deploy   # uses ./fleet.yaml when no fleet is named
 ```
 
-The deploy requires a caller token — `--api-token <value>`,
-`SPINLOOP_GATEWAY_API_TOKEN`, or the `OPENAI_API_KEY` fallback — which becomes
-the function's `SPINLOOP_GATEWAY_API_TOKEN` at deploy time; the token never
-enters the ZIP, the command line, the stack outputs or the plan. No token
-refuses the deploy, before anything is built.
-The fleet file baked in names environment variables, and every node and engine
-token resolves from the function's environment at invocation time; a node
-whose source the ZIP cannot provide — an alias, which the machine-local
-registry cannot carry — fails the deploy naming the node and the fix.
+The deploy requires a caller token. Sources, in order, are `--api-token
+<value>`, exported `SPINLOOP_GATEWAY_API_TOKEN`, exported `OPENAI_API_KEY`, then
+`SPINLOOP_GATEWAY_API_TOKEN` and `OPENAI_API_KEY` from the working directory's
+`.env`. Explicit flags and exported variables take precedence over `.env`.
+The token becomes the function's `SPINLOOP_GATEWAY_API_TOKEN` at deploy time; a
+token from the environment or `.env` is never written to the ZIP, command line,
+stack outputs or plan. No token refuses the deploy, before anything is built.
+Only those two caller-token variables are read from `.env`; the fleet file
+baked in names environment variables, and every node and engine token resolves
+from the function's environment at invocation time; a node whose source the ZIP
+cannot provide — an alias, which the machine-local registry cannot carry — fails
+the deploy naming the node and the fix.
 
 The deploy sets `SPINLOOP_GATEWAY_API_TOKEN`, `SPINLOOP_CLOUD_START_URL`,
 `SPINLOOP_CLOUD_STOP_URL`, `SPINLOOP_CLOUD_STATS_URL` and
@@ -490,7 +495,7 @@ machine wants, and the reason the token is not optional there.
 
 | Flag | Meaning |
 | ---- | ------- |
-| `-f`, `--fleet` | The fleet file to serve (default `SPINLOOP_FLEET`, then `./fleet.yaml`) |
+| `-f`, `--fleet` | The fleet file to use: `--fleet`/`-f`, then `SPINLOOP_FLEET`, then `./fleet.yaml` |
 | `--listen` | The address to listen on (default `:4000`) |
 | `-l`, `--loopback` | Bind to loopback on the default port (`127.0.0.1:4000`); needs no token |
 | `--api-token-file` | Read the gateway's bearer token from this file |

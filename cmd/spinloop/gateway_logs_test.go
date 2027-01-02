@@ -286,6 +286,33 @@ func TestCmdGatewayLogsSignposts(t *testing.T) {
 	}
 }
 
+func TestCmdGatewayLogsFleetPrecedence(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, tt := range []struct {
+		name string
+		env  string
+		args []string
+		want string
+	}{
+		{name: "working directory", want: "./fleet.yaml"},
+		{name: "environment", env: "./cluster.yaml", want: "./cluster.yaml"},
+		{name: "flag", args: []string{"--fleet", "./flag.yaml"}, want: "./flag.yaml"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SPINLOOP_FLEET", tt.env)
+			args := append([]string{"logs"}, tt.args...)
+			err := cmdGateway(args)
+			if err == nil {
+				t.Fatal("gateway logs succeeded without pointing anywhere")
+			}
+			want := "spinloop logs --node gateway --fleet " + tt.want
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %v, does not name %q", err, want)
+			}
+		})
+	}
+}
+
 // An explicit --fleet is carried into the pointer.
 func TestCmdGatewayLogsSignpostNamesTheGivenFleet(t *testing.T) {
 	err := cmdGateway([]string{"logs", "--fleet", "./cluster.yaml"})

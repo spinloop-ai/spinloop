@@ -108,8 +108,9 @@ produced.
 
 The ZIP never carries a secret: the fleet file baked in names environment
 variables, the caller token is set on the function at deploy time
-(`--api-token`, `SPINLOOP_GATEWAY_API_TOKEN`, or the `OPENAI_API_KEY`
-fallback), and every node and engine token
+(`--api-token`, exported `SPINLOOP_GATEWAY_API_TOKEN`, exported `OPENAI_API_KEY`
+fallback, or those two variables from the working directory's `.env`; explicit
+flags and exported variables take precedence), and every node and engine token
 resolves from the function's environment at invocation time. The gateway
 refuses to serve without a token — the deploy refuses to deploy one — and the
 same cold-start refusals as the foreground gateway apply: a missing fleet

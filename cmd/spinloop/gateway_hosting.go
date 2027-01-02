@@ -113,11 +113,11 @@ to name in the fleet file's gateway section.`,
 		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, _ []string) error {
 			resolve(c)
-			return runGatewayDeploy(resolvedFleetFile(), apiToken, ref, dir, region, dryRun, assumeYes, pkgMgr)
+			return runGatewayDeploy(resolvedGatewayFleetFile(), apiToken, ref, dir, region, dryRun, assumeYes, pkgMgr)
 		},
 	}
 	fs := c.Flags()
-	fs.StringVarP(&fleetPath, "fleet", "f", "", "path to the fleet file to serve (required unless SPINLOOP_FLEET is set)")
+	fs.StringVarP(&fleetPath, "fleet", "f", "", fleetFileUsage)
 	fs.StringVar(&apiToken, "api-token", "", "the gateway's bearer token (default: SPINLOOP_GATEWAY_API_TOKEN or OPENAI_API_KEY)")
 	fs.StringVar(&ref, "ref", "", "git ref of remote/ to download (default: matches this binary)")
 	fs.StringVar(&dir, "dir", "", "where to place the downloaded remote/ sources")
@@ -198,7 +198,7 @@ version and node names that gateway reports, with no AWS needed.`,
 		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, _ []string) error {
 			resolve(c)
-			return runGatewayStatus(region, verbose, resolvedFleetFile(), apiToken)
+			return runGatewayStatus(region, verbose, resolvedGatewayFleetFile(), apiToken)
 		},
 	}
 	fs := c.Flags()
@@ -404,12 +404,12 @@ func printFleetGateway(ctx context.Context, fleetPath string) error {
 }
 
 // resolveGatewayToken resolves the caller token the deploy sets on the
-// function: --api-token when given, else SPINLOOP_GATEWAY_API_TOKEN or the
-// OPENAI_API_KEY fallback in the environment. A missing token is a refusal,
-// not an ungated read. The deploy does not read the fleet file or its .env for
-// a token.
+// function: --api-token when given, then exported SPINLOOP_GATEWAY_API_TOKEN
+// or OPENAI_API_KEY, then those variables from the working directory's .env.
+// A missing token is a refusal, not an ungated read. Node and engine tokens
+// are not read from the fleet file or its .env.
 func resolveGatewayToken(flagValue string) (string, error) {
-	token, err := gatewayToken(flagValue, "", "")
+	token, err := gatewayToken(flagValue, "", ".")
 	if err != nil {
 		return "", err
 	}
@@ -417,7 +417,7 @@ func resolveGatewayToken(flagValue string) (string, error) {
 		return token, nil
 	}
 	return "", fmt.Errorf(
-		"the gateway needs a caller token — pass --api-token <value> or set %s or %s in the environment",
+		"the gateway needs a caller token — pass --api-token <value>, set %s or %s in the environment, or put either in the working directory's .env",
 		gatewayTokenEnvVar, fleet.DefaultGatewayTokenEnv)
 }
 
@@ -496,8 +496,20 @@ func resolveGatewayStatusToken(flagValue, fleetPath string) (string, error) {
 // runGatewayDeploy is the body of `spinloop gateway deploy`.
 func runGatewayDeploy(fleetPath, apiToken, ref, dir, region string, dryRun, assumeYes bool, pkgMgr string) error {
 	if fleetPath == "" {
-		return fmt.Errorf("pass --fleet <path>, or set SPINLOOP_FLEET, to name the fleet file to serve")
+		fleetPath = "./" + fleet.DefaultFile
 	}
+	requestedFleetPath := fleetPath
+	resolvedFleetPath, err := resolveGatewayFleetPath(fleetPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			// Deploy has no --node target, so its missing-file guidance names
+			// only the ways to name a fleet file.
+			return fmt.Errorf("no fleet at %s: create one listing your nodes, or pass --fleet <path> or set SPINLOOP_FLEET for a file", requestedFleetPath)
+		}
+		return err
+	}
+	// Loading, validation and staging use the same resolved path.
+	fleetPath = resolvedFleetPath
 
 	// The fleet file is read and validated up front: the plan names what the
 	// ZIP carries, and a file that cannot be staged must fail here rather
@@ -767,6 +779,11 @@ func stageGatewayAsset(ctx context.Context, cfg *fleet.Config, fleetPath, versio
 		os.RemoveAll(stagingDir)
 		return "", err
 	}
+	resolvedFleetPath, err := resolveGatewayFleetPath(fleetPath)
+	if err != nil {
+		return fail(err)
+	}
+	sourceDir := filepath.Dir(resolvedFleetPath)
 
 	// The binary: the release's own build for a clean version, else a build
 	// from the source tree this binary came from.
@@ -794,22 +811,19 @@ func stageGatewayAsset(ctx context.Context, cfg *fleet.Config, fleetPath, versio
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		return fail(err)
 	}
-	if err := copyFile(fleetPath, filepath.Join(configDir, "fleet.yaml")); err != nil {
+	if err := copyGatewaySource(resolvedFleetPath, filepath.Join(configDir, "fleet.yaml")); err != nil {
 		return fail(err)
 	}
 	for _, node := range cfg.Nodes {
-		arg, _, err := resolveNodeSpinloop(node, cfg.Dir)
+		arg, _, err := resolveNodeSpinloop(node, sourceDir)
 		if err != nil {
 			return fail(err)
 		}
-		rel, err := filepath.Rel(cfg.Dir, arg)
+		rel, err := gatewaySourceRel(sourceDir, arg)
 		if err != nil {
-			return fail(err)
+			return fail(fmt.Errorf("node %q: %w", node.Name, err))
 		}
-		if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
-			return fail(fmt.Errorf("node %q's source %s is outside the fleet file's directory — the ZIP can only carry sources beside the fleet file", node.Name, rel))
-		}
-		if err := copyPath(arg, filepath.Join(configDir, rel)); err != nil {
+		if err := copyGatewaySource(arg, filepath.Join(configDir, rel)); err != nil {
 			return fail(err)
 		}
 	}
@@ -900,6 +914,100 @@ func copyFileWithMode(src, dst string, mode os.FileMode, preserveMode bool) erro
 	return out.Close()
 }
 
+// resolveGatewayFleetPath rejects symlink components in a fleet path within
+// the working directory, then resolves the path for staging. Ancestors above
+// the working directory are resolved rather than rejected: system paths such
+// as /var on macOS commonly contain symlinks.
+func resolveGatewayFleetPath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(cwd, abs)
+	if err != nil {
+		return "", err
+	}
+	if rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel) {
+		current := cwd
+		for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+			if part == "" || part == "." {
+				continue
+			}
+			current = filepath.Join(current, part)
+			info, err := os.Lstat(current)
+			if err != nil {
+				return "", err
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return "", fmt.Errorf("refusing to stage symlinked gateway fleet file %s: use a real file or directory instead", current)
+			}
+		}
+	} else {
+		info, err := os.Lstat(abs)
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("refusing to stage symlinked gateway fleet file %s: use a real file or directory instead", abs)
+		}
+	}
+	return filepath.EvalSymlinks(abs)
+}
+
+// gatewaySourceRel validates a node source before it is copied. It rejects
+// symlink components below the resolved fleet directory and checks that the
+// resolved source remains beside the fleet file.
+func gatewaySourceRel(root, path string) (string, error) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return "", err
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("source %s is outside the fleet file's directory", path)
+	}
+	rootInfo, err := os.Lstat(root)
+	if err != nil {
+		return "", err
+	}
+	if rootInfo.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("refusing to stage symlinked gateway source root %s", root)
+	}
+	current := root
+	for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("refusing to stage symlinked gateway source %s: use a real file or directory instead", current)
+		}
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	resolvedPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	resolvedRel, err := filepath.Rel(resolvedRoot, resolvedPath)
+	if err != nil {
+		return "", err
+	}
+	if resolvedRel == ".." || strings.HasPrefix(resolvedRel, ".."+string(os.PathSeparator)) || filepath.IsAbs(resolvedRel) {
+		return "", fmt.Errorf("source %s resolves outside the fleet file's directory", path)
+	}
+	return rel, nil
+}
+
 // copyPath copies a file or a directory tree (a Spinloop source, possibly a
 // subdirectory beside the fleet file).
 func copyPath(src, dst string) error {
@@ -914,9 +1022,31 @@ func copyPathPreservingMode(src, dst string) error {
 }
 
 func copyPathWithMode(src, dst string, preserveMode bool) error {
-	info, err := os.Stat(src)
+	return copyPathRecursive(src, dst, preserveMode, false)
+}
+
+// copyGatewaySource copies a gateway staging source without dotenv files or
+// symlinks at any depth. Other copyPath callers retain their existing behaviour.
+func copyGatewaySource(src, dst string) error {
+	return copyPathRecursive(src, dst, false, true)
+}
+
+func copyPathRecursive(src, dst string, preserveMode, excludeDotEnv bool) error {
+	var info os.FileInfo
+	var err error
+	if excludeDotEnv {
+		info, err = os.Lstat(src)
+	} else {
+		info, err = os.Stat(src)
+	}
 	if err != nil {
 		return err
+	}
+	if excludeDotEnv && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to stage symlinked gateway source %s: use a real file or directory instead", src)
+	}
+	if excludeDotEnv && info.Name() == ".env" {
+		return fmt.Errorf("refusing to stage dotenv source %s: use a Spinloop source instead", src)
 	}
 	if !info.IsDir() {
 		if preserveMode {
@@ -932,7 +1062,10 @@ func copyPathWithMode(src, dst string, preserveMode bool) error {
 		return err
 	}
 	for _, entry := range entries {
-		if err := copyPathWithMode(filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name()), preserveMode); err != nil {
+		if excludeDotEnv && entry.Name() == ".env" {
+			continue
+		}
+		if err := copyPathRecursive(filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name()), preserveMode, excludeDotEnv); err != nil {
 			return err
 		}
 	}

@@ -157,10 +157,14 @@ func TestGatewayDeploy_RequiresAFleetFile(t *testing.T) {
 	isolateConfig(t)
 	stubAWSEnv(t)
 	stubGatewaySeams(t)
+	t.Chdir(t.TempDir())
 	t.Setenv("SPINLOOP_FLEET", "")
 	err := cmdGateway([]string{"deploy", "--dry-run"})
 	if err == nil {
 		t.Fatal("deploy without --fleet should fail")
+	}
+	if !strings.Contains(err.Error(), "fleet.yaml") {
+		t.Errorf("error should name the expected fleet file, got: %v", err)
 	}
 	if !strings.Contains(err.Error(), "--fleet") {
 		t.Errorf("error should name --fleet, got: %v", err)
@@ -168,12 +172,15 @@ func TestGatewayDeploy_RequiresAFleetFile(t *testing.T) {
 	if !strings.Contains(err.Error(), "SPINLOOP_FLEET") {
 		t.Errorf("error should name SPINLOOP_FLEET, got: %v", err)
 	}
+	if strings.Contains(err.Error(), "--node") {
+		t.Errorf("deploy's error should not recommend the unsupported --node flag, got: %v", err)
+	}
 }
 
 func TestGatewayDeploy_RequiresAToken(t *testing.T) {
 	isolateConfig(t)
 	stubAWSEnv(t)
-	stubGatewaySeams(t)
+	steps := stubGatewaySeams(t)
 	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
 	t.Chdir(dir)
 	clearGatewayTokens(t)
@@ -184,6 +191,9 @@ func TestGatewayDeploy_RequiresAToken(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "SPINLOOP_GATEWAY_API_TOKEN") {
 		t.Errorf("error should name SPINLOOP_GATEWAY_API_TOKEN, got: %v", err)
+	}
+	if len(*steps) != 0 {
+		t.Errorf("a missing token should fail before any build, got: %v", *steps)
 	}
 }
 
@@ -254,6 +264,7 @@ func TestGatewayDeploy_ZipLayout(t *testing.T) {
 	isolateConfig(t)
 	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
 	t.Chdir(dir)
+	mustWrite(t, ".env", "SPINLOOP_GATEWAY_API_TOKEN=dotenv-secret\n")
 	cfg, err := fleet.Load(fleetPath)
 	if err != nil {
 		t.Fatal(err)
@@ -283,8 +294,20 @@ func TestGatewayDeploy_ZipLayout(t *testing.T) {
 	names := map[string]bool{}
 	for _, f := range r.File {
 		names[f.Name] = true
-		if strings.Contains(f.Name, "secret") || strings.Contains(f.Name, "token") {
-			t.Errorf("the ZIP carries no token: %s", f.Name)
+		if strings.Contains(f.Name, ".env") {
+			t.Errorf("the ZIP carries a dotenv file: %s", f.Name)
+		}
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(body), "dotenv-secret") {
+			t.Errorf("the ZIP carries the dotenv token: %s", f.Name)
 		}
 	}
 	for _, want := range []string{"bootstrap", "config/fleet.yaml", "config/node1/Spinloop"} {
@@ -310,6 +333,164 @@ func TestGatewayDeploy_ZipLayout(t *testing.T) {
 				t.Errorf("the baked fleet file should be the fleet file, got:\n%s", body)
 			}
 		}
+	}
+}
+
+func TestGatewayDeploy_ZipExcludesDotEnvFromSourceDirectories(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		fleetBody string
+		wantErr   bool
+		symlink   string
+		fleetLink bool
+	}{
+		{
+			name:      "node subdirectory",
+			fleetBody: "nodes:\n  - name: node1\n    host: 192.168.1.10\n    port: 4242\n",
+		},
+		{
+			name:      "current directory source",
+			fleetBody: "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: .\n",
+		},
+		{
+			name:      "root dotenv source",
+			fleetBody: "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: .env\n",
+			wantErr:   true,
+		},
+		{
+			name:      "nested dotenv source",
+			fleetBody: "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: nested/.env\n",
+			wantErr:   true,
+		},
+		{
+			name:      "root symlink source",
+			fleetBody: "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: link\n",
+			wantErr:   true,
+			symlink:   "link",
+		},
+		{
+			name:      "nested symlink source",
+			fleetBody: "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: nested/link\n",
+			wantErr:   true,
+			symlink:   "nested/link",
+		},
+		{
+			name:      "symlinked fleet file",
+			fleetBody: "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n",
+			wantErr:   true,
+			fleetLink: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateConfig(t)
+			dir, fleetPath := gatewayFleetDir(t, tt.fleetBody)
+			if tt.fleetLink {
+				linked := filepath.Join(dir, "linked-fleet.yaml")
+				if err := os.Symlink(fleetPath, linked); err != nil {
+					t.Skipf("symlinks are not available: %v", err)
+				}
+				fleetPath = linked
+			}
+			t.Chdir(dir)
+			mustWrite(t, ".env", "SPINLOOP_GATEWAY_API_TOKEN=dotenv-secret\n")
+			mustWrite(t, filepath.Join(dir, "node1", ".env"), "NODE_TOKEN=dotenv-secret\n")
+			if err := os.MkdirAll(filepath.Join(dir, "node1", "nested"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, filepath.Join(dir, "node1", "nested", ".env"), "NESTED_TOKEN=dotenv-secret\n")
+			if err := os.MkdirAll(filepath.Join(dir, "nested"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, filepath.Join(dir, "nested", ".env"), "NESTED_TOKEN=dotenv-secret\n")
+			if tt.symlink != "" {
+				if err := os.Symlink(filepath.Join(dir, ".env"), filepath.Join(dir, tt.symlink)); err != nil {
+					t.Skipf("symlinks are not available: %v", err)
+				}
+			}
+
+			cfg, err := fleet.Load(fleetPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			downloadBinaryFn = func(_ context.Context, _ string, dest string) error {
+				return os.WriteFile(dest, []byte("#!/bin/sh\n"), 0o755)
+			}
+			buildBinaryFn = func(_ context.Context, _ string, dest string) error {
+				return os.WriteFile(dest, []byte("#!/bin/sh\n"), 0o755)
+			}
+			t.Cleanup(func() {
+				downloadBinaryFn = cloud.DownloadBinary
+				buildBinaryFn = buildGatewayBinary
+			})
+			stagingDir, err := stageGatewayAsset(context.Background(), cfg, fleetPath, "1.10.0", downloadBinaryFn, buildBinaryFn)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("a dotenv source should be refused")
+				}
+				if tt.symlink != "" || tt.fleetLink {
+					if !strings.Contains(err.Error(), "symlink") {
+						t.Errorf("the error should name the symlink and the fix, got: %v", err)
+					}
+				} else if !strings.Contains(err.Error(), ".env") || !strings.Contains(err.Error(), "Spinloop") {
+					t.Errorf("the error should name the dotenv source and the fix, got: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(stagingDir)
+
+			r, err := zip.OpenReader(filepath.Join(stagingDir, "gateway.zip"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			for _, f := range r.File {
+				if strings.Contains(f.Name, ".env") {
+					t.Errorf("the ZIP carries a dotenv file: %s", f.Name)
+				}
+				rc, err := f.Open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := io.ReadAll(rc)
+				rc.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(body), "dotenv-secret") {
+					t.Errorf("the ZIP carries a source dotenv token: %s", f.Name)
+				}
+			}
+		})
+	}
+}
+
+func TestGatewaySourceRelRejectsSymlinkedParent(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	mustWrite(t, filepath.Join(outside, "Spinloop"), "PROVIDER llamacpp\n")
+	if err := os.Symlink(outside, filepath.Join(root, "linkdir")); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+	_, err := gatewaySourceRel(root, filepath.Join(root, "linkdir", "Spinloop"))
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("gatewaySourceRel() error = %v, want a symlink refusal", err)
+	}
+}
+
+func TestResolveGatewayFleetPathRejectsSymlinkedParent(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	outside := t.TempDir()
+	mustWrite(t, filepath.Join(outside, "fleet.yaml"), "nodes: []\n")
+	if err := os.Symlink(outside, filepath.Join(cwd, "linkdir")); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+	_, err := resolveGatewayFleetPath("linkdir/fleet.yaml")
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("resolveGatewayFleetPath() error = %v, want a symlink refusal", err)
 	}
 }
 
@@ -390,6 +571,51 @@ func TestGatewayDeploy_TokenGoesToTheCdkInvocation(t *testing.T) {
 		if strings.Contains(a, "sekrit-token") {
 			t.Errorf("the token reached the cdk command as an argument: %s", a)
 		}
+	}
+}
+
+func TestGatewayDeploy_DotEnvTokenStaysOutOfCommandOutput(t *testing.T) {
+	isolateConfig(t)
+	stubAWSEnv(t)
+	steps := stubGatewaySeams(t)
+	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
+	t.Chdir(dir)
+	clearGatewayTokens(t)
+	mustWrite(t, ".env", "SPINLOOP_GATEWAY_API_TOKEN=dotenv-secret\n")
+
+	var stdout, stderr string
+	stderr = captureStderr(t, func() {
+		stdout = captureStdout(t, func() {
+			if err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--yes"}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+	for _, output := range []string{stdout, stderr} {
+		if strings.Contains(output, "dotenv-secret") {
+			t.Errorf("the dotenv token reached command output: %s", output)
+		}
+	}
+
+	deploySteps := gatewaySteps(steps)
+	if len(deploySteps) == 0 {
+		t.Fatalf("no cdk deploy step ran: %v", *steps)
+	}
+	for _, a := range deploySteps[0].argv {
+		if strings.Contains(a, "dotenv-secret") {
+			t.Errorf("the dotenv token reached the cdk command as an argument: %s", a)
+		}
+	}
+	found := false
+	for _, e := range deploySteps[0].env {
+		if e == "SPINLOOP_GATEWAY_API_TOKEN=dotenv-secret" {
+			found = true
+		} else if strings.Contains(e, "dotenv-secret") {
+			t.Errorf("the dotenv token reached the cdk step in an unexpected form: %s", e)
+		}
+	}
+	if !found {
+		t.Errorf("the dotenv token should reach cdk as SPINLOOP_GATEWAY_API_TOKEN: %v", deploySteps[0].env)
 	}
 }
 
@@ -699,6 +925,61 @@ func TestGatewayDeployTokenFallsBackToOpenAIKey(t *testing.T) {
 	token, err := resolveGatewayToken("")
 	if err != nil || token != "fallback-token" {
 		t.Fatalf("resolveGatewayToken() = %q, %v; want fallback-token", token, err)
+	}
+}
+
+func TestGatewayDeployTokenReadsWorkingDirectoryDotEnv(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		dotenv   string
+		flag     string
+		env      string
+		fallback string
+		want     string
+	}{
+		{
+			name:   "gateway token from dotenv",
+			dotenv: "SPINLOOP_GATEWAY_API_TOKEN=dotenv-primary\nOPENAI_API_KEY=dotenv-fallback\n",
+			want:   "dotenv-primary",
+		},
+		{
+			name:   "fallback token from dotenv",
+			dotenv: "OPENAI_API_KEY=dotenv-fallback\n",
+			want:   "dotenv-fallback",
+		},
+		{
+			name:   "exported gateway token beats dotenv",
+			dotenv: "SPINLOOP_GATEWAY_API_TOKEN=dotenv-primary\n",
+			env:    "exported-primary",
+			want:   "exported-primary",
+		},
+		{
+			name:     "exported fallback beats dotenv gateway token",
+			dotenv:   "SPINLOOP_GATEWAY_API_TOKEN=dotenv-primary\n",
+			fallback: "exported-fallback",
+			want:     "exported-fallback",
+		},
+		{
+			name:   "flag beats exported and dotenv tokens",
+			dotenv: "SPINLOOP_GATEWAY_API_TOKEN=dotenv-primary\n",
+			flag:   "flag-token",
+			env:    "exported-primary",
+			want:   "flag-token",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			clearGatewayTokens(t)
+			dir := t.TempDir()
+			t.Chdir(dir)
+			mustWrite(t, ".env", tt.dotenv)
+			t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", tt.env)
+			t.Setenv("OPENAI_API_KEY", tt.fallback)
+
+			token, err := resolveGatewayToken(tt.flag)
+			if err != nil || token != tt.want {
+				t.Fatalf("resolveGatewayToken() = %q, %v; want %q", token, err, tt.want)
+			}
+		})
 	}
 }
 

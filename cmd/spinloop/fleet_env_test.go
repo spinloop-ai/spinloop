@@ -329,20 +329,72 @@ func TestGatewayDeployDryRunUsesTheVariableNamedFleet(t *testing.T) {
 	}
 }
 
+func TestGatewayDeployDryRunUsesTheWorkingDirectoryFleet(t *testing.T) {
+	isolateConfig(t)
+	stubAWSEnv(t)
+	steps := stubGatewaySeams(t)
+	dir, _ := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
+	t.Chdir(dir)
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "sekrit")
+	t.Setenv("SPINLOOP_FLEET", "")
+
+	out := captureStderr(t, func() {
+		if err := cmdGateway([]string{"deploy", "--dry-run"}); err != nil {
+			t.Fatalf("deploy with the working directory fleet returned %v", err)
+		}
+	})
+	if !strings.Contains(out, "fleet.yaml") {
+		t.Errorf("the plan should name the working directory's fleet file, got:\n%s", out)
+	}
+	if len(*steps) != 0 {
+		t.Errorf("--dry-run should run no commands, got %v", *steps)
+	}
+}
+
+func TestGatewayDeployResolvesFleetPathBeforeLoading(t *testing.T) {
+	isolateConfig(t)
+	stubAWSEnv(t)
+	steps := stubGatewaySeams(t)
+	dir, _ := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
+	t.Chdir(dir)
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "sekrit")
+	t.Setenv("SPINLOOP_FLEET", "")
+
+	out := captureStderr(t, func() {
+		if err := cmdGateway([]string{"deploy", "--fleet", "link/../fleet.yaml", "--dry-run"}); err != nil {
+			t.Fatalf("deploy with a cleaned fleet path returned %v", err)
+		}
+	})
+	if !strings.Contains(out, "fleet.yaml") {
+		t.Errorf("the plan should name the resolved fleet file, got:\n%s", out)
+	}
+	if len(*steps) != 0 {
+		t.Errorf("--dry-run should run no commands, got %v", *steps)
+	}
+}
+
 // Neither the flag nor the variable fails the deploy naming both ways.
 func TestGatewayDeployNeitherFlagNorVariableNamesBoth(t *testing.T) {
 	isolateConfig(t)
 	stubAWSEnv(t)
 	stubGatewaySeams(t)
+	t.Chdir(t.TempDir())
 	t.Setenv("SPINLOOP_FLEET", "")
 	err := cmdGateway([]string{"deploy", "--dry-run"})
 	if err == nil {
 		t.Fatal("deploy with neither --fleet nor SPINLOOP_FLEET should fail")
 	}
-	for _, want := range []string{"--fleet", "SPINLOOP_FLEET"} {
+	for _, want := range []string{"fleet.yaml", "--fleet", "SPINLOOP_FLEET"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %q", err, want)
 		}
+	}
+	if strings.Contains(err.Error(), "--node") {
+		t.Errorf("deploy's error should not recommend the unsupported --node flag, got: %v", err)
 	}
 }
 

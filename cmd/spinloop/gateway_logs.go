@@ -192,7 +192,7 @@ can be run verbatim.`,
 		ValidArgsFunction: noPositionals,
 		RunE: func(c *cobra.Command, _ []string) error {
 			resolve(c)
-			return gatewayLogsSignpost(resolvedFleetFile())
+			return gatewayLogsSignpost(resolvedGatewayFleetFile())
 		},
 	}
 	c.Flags().StringVarP(&fleetPath, "fleet", "f", "", fleetFileUsage)
