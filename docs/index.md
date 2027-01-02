@@ -1,8 +1,9 @@
 # spinloop
 
-`spinloop` points your coding agent at any model — local or hosted — with one
-command. Tell it the provider you want and it configures the agent for you,
-merging the settings into the config you already have instead of clobbering it.
+Spin up your agent loop. A single binary that runs models on hardware you
+control — your machine, your LAN, or a cloud GPU that stops when you do —
+and points your coding agent at them in one command. Give it a queue of work
+and it becomes a hands-off software factory.
 
 New here? Start with **[Getting started](getting-started.md)** — install to
 launched agent in a couple of minutes.
