@@ -924,7 +924,7 @@ command's own contract.
   its prompt says so, and the clone lands in the scratch and is
   stored by the attempt that made it. A shell step can create the same files
   with its `run` commands. (See
-  [the work-items guide](../guides/work-items.md).)
+  [the software factory guide](../guides/software-factory.md).)
 - **The scratch is disposable; the store is the contract.** Every
   attempt wipes the scratch and mirrors the store into it exactly, so a
   failed attempt's half-written litter never reaches the agent again —
@@ -1200,7 +1200,7 @@ same container lifecycle contract as Docker.
 
 ## See also
 
-- [Run a software factory](../guides/work-items.md) — the feature this command drives, and how to work the items file
+- [Run a software factory](../guides/software-factory.md) — the feature this command drives, and how to work the items file
 - [The factory files](../reference/factory-files.md) — the reference for `work.yaml`, `factory.yaml`, `workflows.yaml` and `context.yaml`
 - [`spinloop gateway`](gateway.md) — the endpoint the factory works through, and the one its agents call
 - [`spinloop fleet`](fleet.md) — the file whose gateway section the run reads its address from

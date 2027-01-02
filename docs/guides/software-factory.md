@@ -1,6 +1,6 @@
 # Run a software factory
 
-Give the fleet a file of work items, and `spinloop factory` works them
+Give the fleet a file of work items, and `spinloop factory` runs them
 at the pace the run declares: each admitted item runs as a one-shot coding
 agent or, for a workflow `run` step, a POSIX shell command. Agent inference
 goes through the [fleet's gateway](../commands/gateway.md), which routes by
@@ -129,12 +129,12 @@ Where the fleet file's [gateway section](../reference/fleet-file.md#gateway) nam
 spinloop factory --items ./work.yaml
 ```
 
-It admits as many backlog items as its limits allow, and keeps working the
-backlog until the file is empty of runnable work or you stop it. One
+It admits as many backlog items as its limits allow, and keeps running
+through the queue until the file is empty of runnable work or you stop it. One
 factory per items
 file: a second one for the same file is refused while the first holds its lock.
 
-## Adding work items
+## Feeding the factory
 
 Append an item to the file, by hand: a running factory re-reads the file
 when it changes, and the new item enters the backlog on the next pass, ranked
@@ -161,14 +161,14 @@ use `--prompt` and `prompt` instead.
 
 An item's `id` is its identity for life: the state beside the file keeps one
 record per `id`. To change what a finished item does, change its `prompt`
-and `dir` — the record is kept, so the factory will not work it again.
+and `dir` — the record is kept, so the factory will not run it again.
 To make it run once more, give it a new `id`. An item naming a
 [workflows guide](workflows.md) enters through the items
 file: the add path carries plain items.
 
 While a run is working, the run's view of the items is the source of truth,
 and `spinloop work add` is that addition over the API — an item the run adds
-is worked on its next pass, like any item the file carries. The API is also
+is run on its next pass, like any item the file carries. The API is also
 how a client watches the backlog move and acts on it: the list with each
 item's state, an item's kept output, a removal of an item the operator no
 longer wants, and an abort of one that is running —
@@ -197,12 +197,12 @@ Beside the items file `spinloop` keeps:
 
 A failure is a record, not a retry: the item stays `failed` with its reason in
 the state, and the factory moves on to the next. Read the state and the
-item's log to see what went wrong; fix the item and give it a new `id` to work
+item's log to see what went wrong; fix the item and give it a new `id` to run
 it again — or, for a workflow item that failed a step, `work retry <id>`,
 which resumes at the failed step.
 
-From the shell, the [`spinloop work`](../commands/work.md) family drives this
-backlog through the run's [work list API](../commands/factory.md#the-work-list-api):
+From the shell, the [`spinloop work`](../commands/work.md) family drives the
+factory through the run's [work list API](../commands/factory.md#the-work-list-api):
 `work list` reports every item with its state — one plain line per item, the
 step a workflow item is on beside them, a dash where a value is absent;
 `work logs <id>` (`-f` to follow) prints an
@@ -238,9 +238,9 @@ fleet file giving only the gateway's address.
 ## Where next
 
 - [`spinloop factory`](../commands/factory.md) — the full command reference, and
-  the [work list API](../commands/factory.md#the-work-list-api) a client works the backlog through
+  the [work list API](../commands/factory.md#the-work-list-api) a client drives the factory through
 - [The factory files](../reference/factory-files.md) — the reference for `work.yaml`, `factory.yaml`, `workflows.yaml` and `context.yaml`
-- [`spinloop work`](../commands/work.md) — the backlog driven from the shell,
+- [`spinloop work`](../commands/work.md) — the factory driven from the shell,
   through the run's work list API: add, list, logs, abort, retry, remove,
   priority, and the live [`board`](../commands/work.md#watching-the-board)
 - [The workspace store](workspace-store.md) — how an item's files survive

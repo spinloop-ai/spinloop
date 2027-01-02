@@ -11,7 +11,7 @@ launched agent in a couple of minutes.
 - Run a model on your laptop and [point your coding agent at it](guides/harness.md)
 - [Serve a GPU box on the LAN](guides/fleet.md) to the whole team, watched from one board
 - [Run a model too big for your machine](guides/cloud.md) on a cloud GPU that stops when you do
-- [Run a software factory](guides/work-items.md): hand the fleet a queue of work and come back to a stream of changes
+- [Run a software factory](guides/software-factory.md): hand the fleet a queue of work and come back to a stream of changes
 - [Give every tool one endpoint](guides/gateway.md): the whole fleet behind a single OpenAI-compatible URL
 
 ## One file, every machine
@@ -42,7 +42,7 @@ or a hosted API — change `PROVIDER` and nothing else. Name it with
 | [Deploy to a cloud GPU](guides/cloud.md) | The same `Spinloop`, on a machine that stops when you do |
 | [Run a fleet](guides/fleet.md) | One spinloop observing and driving every machine you run |
 | [Serve the fleet as a gateway](guides/gateway.md) | The whole fleet under one OpenAI-compatible endpoint |
-| [Run a software factory](guides/work-items.md) | A file of work items, worked by one-shot agents at the pace the run declares |
+| [Run a software factory](guides/software-factory.md) | A file of work items, run by one-shot agents at the pace the run declares |
 | [Workflows](guides/workflows.md) | Items as named sequences of steps — design, implement, review — the item's workspace the handoff between them |
 | [The workspace store](guides/workspace-store.md) | An item's durable files: every attempt works a clean scratch, and only a clean end syncs back |
 | [Command reference](commands/index.md) | A page per command |

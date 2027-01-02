@@ -358,7 +358,7 @@ log in step order, and interrupt mid-workflow to see the resume.
 
 ## Where next
 
-- [Run a software factory](work-items.md) — the items file,
+- [Run a software factory](software-factory.md) — the items file,
   the record, and the `spinloop work` family
 - [The factory files](../reference/factory-files.md) — the reference for `workflows.yaml`, `factory.yaml`, `context.yaml` and `work.yaml`
 - [`spinloop factory`](../commands/factory.md) — where the
