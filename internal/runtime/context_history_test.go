@@ -101,7 +101,7 @@ func TestWriteScaffoldKeepsNoContextInvocationCompatible(t *testing.T) {
 	if err := WriteScaffold(project, opts); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(project, "app", opts.Name, "src", "main.ts"))
+	data, err := os.ReadFile(filepath.Join(project, "app", opts.Name, "src", "infrastructure", "http", "invocation-schema.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}

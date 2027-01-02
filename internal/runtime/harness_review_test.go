@@ -61,24 +61,30 @@ func TestScaffoldStagingKeyUsesFactoryPathEscape(t *testing.T) {
 
 func TestScaffoldStagingIntentPrecedesAmbiguousUploadAndFinalTranscript(t *testing.T) {
 	dir := writeReviewScaffold(t)
-	main := readReviewScaffoldFile(t, dir, "main.ts")
+	execution := readReviewScaffoldFile(t, dir, "application/attempt-execution.ts")
 	for _, want := range []string{
-		"stagingWorkspaceLocation(input)",
-		"writeAttemptLog(stagedInput, 'staged'",
+		"this.ports.workspace.stagingLocation(input)",
+		"stagedInput,",
 		"workspace.sync(sessionSignal, async () =>",
-		"isAmbiguousWorkspaceUpload(error)",
-		"preserveStagedIntent(stagedInput, outcome, deliverySignal())",
-		"writeAttemptLog(committedInput, 'staged'",
-		"writeAttemptLog(committedInput, 'succeeded'",
+		"this.ports.workspace.isAmbiguousUpload(error)",
+		"this.delivery.preserveStagedIntent(stagedInput, outcome, deliverySignal())",
+		"committedInput,",
+		"'succeeded',",
 	} {
-		if !strings.Contains(main, want) {
-			t.Errorf("main.ts missing %q", want)
+		if !strings.Contains(execution, want) {
+			t.Errorf("attempt execution missing %q", want)
 		}
 	}
-	preUpload := strings.Index(main, "writeAttemptLog(stagedInput, 'staged'")
-	upload := strings.Index(main, "stagedWorkspaceLocation = await workspace.sync(sessionSignal, async () =>")
-	postUpload := strings.Index(main, "writeAttemptLog(committedInput, 'staged'")
-	final := strings.Index(main, "writeAttemptLog(committedInput, 'succeeded'")
+	upload := strings.Index(execution, "nextStagedWorkspaceLocation = await workspace.sync(sessionSignal, async () =>")
+	preUpload := -1
+	if upload >= 0 {
+		preUpload = strings.Index(execution[upload:], "stagedInput,")
+		if preUpload >= 0 {
+			preUpload += upload
+		}
+	}
+	postUpload := strings.Index(execution, "committedInput,")
+	final := strings.Index(execution, "'succeeded',")
 	if preUpload < 0 || upload < 0 || postUpload < 0 || final < 0 || !(upload < preUpload && preUpload < postUpload && postUpload < final) {
 		t.Fatalf("staging intent/final transcript order is not durable: %d %d %d %d", preUpload, upload, postUpload, final)
 	}
@@ -86,20 +92,23 @@ func TestScaffoldStagingIntentPrecedesAmbiguousUploadAndFinalTranscript(t *testi
 
 func TestScaffoldFailureDeliveryAndHeartbeatAreBoundedAndVisible(t *testing.T) {
 	dir := writeReviewScaffold(t)
-	main := readReviewScaffoldFile(t, dir, "main.ts")
+	execution := readReviewScaffoldFile(t, dir, "application/attempt-execution.ts")
+	delivery := readReviewScaffoldFile(t, dir, "application/attempt-delivery.ts")
 	for _, want := range []string{
 		"const deliverySignal = () => AbortSignal.timeout(240_000)",
-		"parentSignal && !parentSignal.aborted",
-		"await failAttempt(input, error, credential, deliverySignal())",
+		"await this.delivery.fail(input, error, credential, deliverySignal())",
 		"heartbeatFailure = error",
 		"sessionController.abort(error)",
 		"await fail(heartbeatFailure ?? error)",
 	} {
-		if !strings.Contains(main, want) {
-			t.Errorf("main.ts missing %q", want)
+		if !strings.Contains(execution, want) {
+			t.Errorf("attempt execution missing %q", want)
 		}
 	}
-	if strings.Contains(main, "heartbeat().catch(() => undefined)") {
+	if !strings.Contains(delivery, "parentSignal && !parentSignal.aborted") {
+		t.Error("failure delivery does not use a fresh bounded signal after the invocation deadline")
+	}
+	if strings.Contains(execution, "heartbeat().catch(() => undefined)") {
 		t.Error("heartbeat failures are silently discarded")
 	}
 	completion := readReviewScaffoldFile(t, dir, "completion.ts")

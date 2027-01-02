@@ -4,8 +4,9 @@ import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-sec
 import { HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { AttemptCredentialCache, canonicalJSON, canonicalTranscript, factoryAPIBase, factorySecretArn, parseJSONResult, registerCredential, runtimeUUID } from './invocation.js';
 import { joinS3Key, logBucketAndPrefix, pathEscape, validateS3Key, validateStagedWorkspaceLocation } from './keys.js';
-import { sleep, withinSignal } from './signal.js';
-import type { AttemptInput } from './types.js';
+import { sleep, withinSignal } from './domain/signals.js';
+import type { AttemptInput, AttemptStartDecision } from './domain/attempt.js';
+export type { AttemptStartDecision } from './domain/attempt.js';
 
 const s3 = new S3Client({});
 const secrets = new SecretsManagerClient({});
@@ -88,15 +89,6 @@ export async function heartbeatAttempt(input: AttemptInput, credential?: string,
     signal,
   });
   if (response.status !== 202) throw new Error('factory API heartbeat failed (' + response.status + ')');
-}
-
-export interface AttemptStartDecision {
-  attemptId: string;
-  started: boolean;
-  status?: string;
-  executionState?: string;
-  workspaceLocation?: string;
-  workspacePointer?: boolean;
 }
 
 // startAttempt asks the factory for the one durable execution claim. It is

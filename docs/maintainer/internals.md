@@ -114,6 +114,8 @@ Behavior (panel contents, refresh cadence, start/stop/abort semantics, the detai
 
 Run `npm test` from the repository root. The root script invokes `harness/src/__test__/support/run-tests.mjs`, which creates a temporary application with the production assets, deployment-config variants, and test-only AWS and `zod` stubs before running the TypeScript behaviour suites with Node's test runner. The runner and fixtures are not embedded or downloaded into generated applications. Node 22.8 or newer is required for type stripping, and CI uses Node 22.
 
+The harness is layered as domain contracts and state, application use cases behind ports, and HTTP/infrastructure adapters. `harness/src/main.ts` is only the composition root. Keep new attempt logic in the application layer and HTTP parsing in the HTTP adapter; do not move infrastructure imports back into the domain layer. Scaffold asset lists must include every new production module.
+
 The generated `spinloop.config.json` is deploy-time data, not a source template. Deployment downloads the production harness at the CLI-matched ref (or `--ref`) before AWS provisioning. At runtime, explicit `SPINLOOP_*` environment values override file values, legacy invocation fields are fallbacks only when both deployment sources omit an optional setting, and per-attempt limits retain payload-first precedence with environment and then file defaults.
 
 Go scaffold invariant tests continue to cover generated-file content and migration without invoking Node.

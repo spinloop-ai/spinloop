@@ -1,7 +1,7 @@
 // spinloop-managed by spinloop runtime deploy.
 import { randomUUID } from 'node:crypto';
 import { configNumberStrict, configString } from './config.js';
-import type { AttemptInput } from './types.js';
+import type { AttemptInput } from './domain/attempt.js';
 
 // Runtime V2 snapshots can reuse a process-wide entropy cache. Ask for OS
 // entropy for every delivery identity so a snapshot cannot replay a UUID.

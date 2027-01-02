@@ -182,12 +182,21 @@ func TestWritePolicyAndScaffold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	server, err := os.ReadFile(filepath.Join(dir, "src", "infrastructure", "http", "server.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution, err := os.ReadFile(filepath.Join(dir, "src", "application", "attempt-execution.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(string(entrypoint), "import './src/main.js';") {
 		t.Error("root main.ts does not delegate to the src implementation")
 	}
-	for _, want := range []string{"/invocations", "/ping", "202", "addAsyncTask", "completeAsyncTask", "runAgent", "completeAttempt", "staged", "activeAttempts", "identity conflict", "duplicate"} {
-		if !strings.Contains(string(main), want) {
-			t.Errorf("main.ts missing %q", want)
+	generatedRuntime := string(main) + string(server) + string(execution)
+	for _, want := range []string{"/invocations", "/ping", "202", "activeAttempts.start", "activeAttempts.complete", "runAgent", "completeAttempt", "staged", "activeAttempts", "identity conflict", "duplicate"} {
+		if !strings.Contains(generatedRuntime, want) {
+			t.Errorf("generated runtime missing %q", want)
 		}
 	}
 	completion, err := os.ReadFile(filepath.Join(dir, "src", "completion.ts"))
