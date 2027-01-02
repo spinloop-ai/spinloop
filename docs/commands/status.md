@@ -72,7 +72,7 @@ for it.
 | --- | --- |
 | `--node`, `--fleet`, `-O`/`--spinloop` | every target |
 
-`status` takes no flag that only some node kinds can answer. `metrics` and
+`status` does not take a flag that only some node kinds can answer. `metrics` and
 `logs` do. See their pages.
 
 ## See also

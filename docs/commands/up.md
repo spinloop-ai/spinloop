@@ -28,7 +28,7 @@ The branches are the real commands, not copies of them:
   `./Spinloop`, prints the command, and runs it. A directory with nothing to
   resolve fails with serve's own error.
 
-`up` takes no flags; for the full options of either branch, use
+`up` does not take flags; for the full options of either branch, use
 [`spinloop fleet start`](fleet.md) or [`spinloop serve`](serve.md) directly.
 
 ## See also

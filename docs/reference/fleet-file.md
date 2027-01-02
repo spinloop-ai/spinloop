@@ -316,7 +316,7 @@ gateway:
 ```
 
 A launch through such a file is pointed at the section's address, the agent's
-base URL, with the OpenAI-compatible `/v1` prefix added when it carries no path
+base URL, with the OpenAI-compatible `/v1` prefix added when it does not carry a path
 - and the token is resolved from the variable the section names.
 `OPENAI_API_KEY` when it names none, the way a key is resolved elsewhere: an
 `ENV` instruction, then the process environment, then the `.env` beside the
@@ -369,7 +369,7 @@ There are three references, all resolved the same way:
   required.
 - **`apiKeyEnv`** (top level), the fallback key for every `kind: cloud` node,
   used only when the control plane cannot supply that node's key (see below). A
-  cloud node that names no `engineTokenEnv` of its own falls back to the
+  cloud node that does not name an `engineTokenEnv` of its own falls back to the
   fleet-wide reference; a node's own `engineTokenEnv` overrides it. A
   `kind: daemon` node never takes the fleet-wide reference: it is gated only by
   its own `engineTokenEnv`.

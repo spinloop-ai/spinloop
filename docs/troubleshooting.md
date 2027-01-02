@@ -62,7 +62,7 @@ context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
 ## A key is missing or not picked up
 
 - Keys are looked up in a `.env` **beside the `Spinloop` being applied** (or
-  in the current directory for a command that takes no Spinloop), then your
+  in the current directory for a command that does not take a Spinloop), then your
   shell environment. A project's key travels with the project that way.
 - A provider that requires a key tells you which variable to set when the
   lookup comes up empty, set the one it names.
@@ -118,7 +118,7 @@ context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
 
 ## A fleet row is wrong, or a node won't answer
 
-- **`config-error` on a `kind: cloud` row** means the control plane holds no
+- **`config-error` on a `kind: cloud` row** means the control plane does not hold a
   cloud node of that name, `spinloop cloud deploy --node <name>` (or
   `spinloop fleet deploy`) deploys one, and `spinloop cloud ls` lists what the
   plane holds.

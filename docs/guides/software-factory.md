@@ -213,7 +213,7 @@ the same as any other gateway request.
 The factory does not re-run an item that has ended, whether finished or
 failed. Each item runs once; to run it again, give it a new `id`.
 
-The factory holds no node credentials. The gateway is its only view of the
+The factory does not hold node credentials. The gateway is its only view of the
 fleet, and the fleet file gives it nothing but the gateway's address.
 
 ## Where next

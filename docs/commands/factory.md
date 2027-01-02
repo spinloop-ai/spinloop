@@ -35,7 +35,7 @@ the bind that needs neither beyond the machine.
 Where no `--gateway` is given, it reads the [fleet file](fleet.md), the one
 `--fleet` or `SPINLOOP_FLEET` names, or `./fleet.yaml`, for the gateway's
 address and the section's token variable, and nothing else: the gateway is the
-run's only view of the fleet, and it holds no node token and no engine key. For
+run's only view of the fleet, and it does not hold a node token or an engine key. For
 bare, Docker and Fargate, what the run holds is one credential, the gateway's
 bearer token, from the environment variable `--token-env` names, or the
 section's `tokenEnv` where the gateway comes from the file and no flag is given
@@ -754,8 +754,8 @@ backend instead records a unique attempt ID and runtime session with the
 attempt's claim or lease; its durable attempt record, not a streaming
 invocation response, is the completion boundary.
 
-The run's only view of the fleet is the gateway: it reads no topology, holds
-no node token, and routes nothing itself. A stopped node is the gateway's
+The run's only view of the fleet is the gateway: it does not read topology, does not hold
+a node token, and routes nothing itself. A stopped node is the gateway's
 problem to solve, the [wake](../reference/fleet-file.md#waking) the fleet file declares
 is what a request against a stopped node does, the same as any other request.
 
@@ -765,7 +765,7 @@ A workflow step with `run` executes its complete multiline command with
 `/bin/sh -c` in the item's workspace through the selected dispatch backend.
 The command does not launch a harness, create an agent session, or make an
 inference request. Shell-only workflows retain the item model and gateway
-prerequisites, but a shell step itself makes no model request. A non-zero
+prerequisites, but a shell step itself does not make a model request. A non-zero
 exit fails the step and stops later steps; only a clean exit syncs the
 workspace back.
 
@@ -1120,7 +1120,7 @@ shutdown: |
   admission. There is no managed harness whose deployed model silently
   overrides the item's configuration.
 - **`workflow.default`**, the workflow an item inherits at dispatch when it
-  names no `workflow` of its own. It is a local `workflows.yaml` name or a
+  does not name a `workflow` of its own. It is a local `workflows.yaml` name or a
   qualified repository/path ID, resolved through the same cache as an explicit
   reference. An item's own workflow always wins; no default means no assignment.
   The authored backlog and API views do not acquire the default. With a default
@@ -1195,10 +1195,10 @@ same container lifecycle contract as Docker.
 
 ## What the factory does not do
 
-- The factory does not start or stop anything on a node, and it reads no
+- The factory does not start or stop anything on a node, and it does not read
   topology: the engine behind a model is started by the gateway's own
   machinery, the same as any other gateway request would.
-- The run holds no fleet file and no node credential: the file, where read,
+- The run does not hold a fleet file or node credentials: the file, where read,
   gives the gateway's address and nothing else. A gateway that does not
   answer, at startup or mid-run, degrades the run with a warning rather
   than ending it: admission pauses, the steps already running are left

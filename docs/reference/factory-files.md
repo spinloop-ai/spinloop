@@ -45,7 +45,7 @@ concurrency:
   tags:
     kind=batch: 1
 
-# The workflow an item inherits at dispatch when it names no workflow of
+# The workflow an item inherits at dispatch when it does not name a workflow of
 # its own. A local workflows.yaml name or a qualified repository/path ID.
 workflow:
   default: design-build
@@ -146,7 +146,7 @@ workflow:
   default: design-build
 ```
 
-`default` is the workflow an item inherits at dispatch when it names no
+`default` is the workflow an item inherits at dispatch when it does not name a
 `workflow` of its own. It is a local [`workflows.yaml`](#workflowsyaml) name
 or a qualified repository/path ID, resolved through the same cache as an
 explicit reference. An item's own workflow always wins; no default means no

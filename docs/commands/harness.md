@@ -361,7 +361,7 @@ Notes:
   the address the plane records for it, which its deployment wrote. A
   `BASEURL` in the Spinloop wins over it. A name the plane does not hold fails, naming
   the `spinloop cloud deploy --node <name>` that would create it. Without
-  `--node`, apply reads no cloud config at all.
+  `--node`, apply does not read cloud config at all.
 
 ## spinloop harness unapply
 

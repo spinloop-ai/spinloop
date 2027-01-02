@@ -127,7 +127,7 @@ PARAM fa = on
 PARAM jinja
 ```
 
-Each PARAM renders the way a preset's flag does: a flag that takes no value
+Each PARAM renders the way a preset's flag does: a flag that does not take a value
 renders bare, whether written bare (`PARAM jinja`) or given a truthy value
 (`PARAM jinja = 1`), and a falsy value (`0`, `off`, `false`, `no`) omits the
 flag altogether; an empty value on any other flag renders it bare too
@@ -484,7 +484,7 @@ stays in the foreground itself; background it with tmux, systemd, launchd or
 similar.
 
 The daemon is a worker: **its inputs are its flags and its API, and nothing
-else**. It reads no Spinloop, no preset and no `fleet.yaml`, and takes no Spinloop
+else**. It does not read a Spinloop, a preset or a `fleet.yaml`, and does not take a Spinloop
 path, passing one is an error rather than being quietly ignored. What a node
 runs is decided by the client that asks: every start request carries its own
 complete deploy config. There is no stored-config or stored-key fallback.

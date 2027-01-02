@@ -12,7 +12,7 @@ spinloop model serve inkling-2-mini
 spinloop model serve --alias inkling-2-mini
 ```
 
-The daemon resolves the alias in its own registry, including its daemon-local Spinloop, environment, and preset. The client does not read its own alias registry or source files. Alias mode sends no deploy config or engine credential and cannot be combined with the explicit deployment flags below.
+The daemon resolves the alias in its own registry, including its daemon-local Spinloop, environment, and preset. The client does not read its own alias registry or source files. Alias mode does not send deploy config or engine credentials and cannot be combined with the explicit deployment flags below.
 
 Alternatively, provide an explicit deployment:
 
@@ -44,7 +44,7 @@ spinloop model stop --instance-id engine-1
 spinloop model stop --all --yes
 ```
 
-Stop requires exactly one of `--instance-id` or `--all`; it never stops everything by default. The command asks for confirmation on stderr and declines by default. Use `--yes` for an unattended stop. A declined or abandoned prompt sends no request.
+Stop requires exactly one of `--instance-id` or `--all`; it never stops everything by default. The command asks for confirmation on stderr and declines by default. Use `--yes` for an unattended stop. A declined or abandoned prompt does not send a request.
 
 ## Show instance status
 

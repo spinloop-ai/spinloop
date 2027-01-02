@@ -44,7 +44,7 @@ Notes:
 - `--models` is best-effort: it uses the same base URL and key a selection
   would, applies a short timeout, and prints `(none found)` when a provider is
   unreachable or has no queryable endpoint (AWS Bedrock has none). A plain
-  `spinloop provider list` makes no network request.
+  `spinloop provider list` does not make a network request.
 
 ## spinloop provider init
 
