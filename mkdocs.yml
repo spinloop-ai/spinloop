@@ -71,6 +71,7 @@ nav:
   - Reference:
     - The Spinloop file: spinloop-file.md
     - The fleet.yaml file: fleet-file.md
+    - The factory files: factory-files.md
     - Commands:
       - Overview: commands/index.md
       - spinloop status: commands/status.md

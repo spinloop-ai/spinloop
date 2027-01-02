@@ -223,6 +223,7 @@ exchange for never silently losing an item's output.
 - [`spinloop factory`](../commands/factory.md#the-workspace-store) — the
   reference: the `workspace` section, the item's directory layout, the
   per-backend startup semantics
+- [The factory files](../factory-files.md) — the reference for `factory.yaml`'s `workspace` section alongside `work.yaml`, `workflows.yaml` and `context.yaml`
 - [Working a backlog](work-items.md) — items as self-contained jobs
 - [Workflows](workflows.md) — the store as the handoff between steps
 - [`spinloop factory`](../commands/factory.md) — the custom Runtime V2

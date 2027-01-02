@@ -239,6 +239,7 @@ fleet file giving only the gateway's address.
 
 - [`spinloop factory`](../commands/factory.md) — the full command reference, and
   the [work list API](../commands/factory.md#the-work-list-api) a client works the backlog through
+- [The factory files](../factory-files.md) — the reference for `work.yaml`, `factory.yaml`, `workflows.yaml` and `context.yaml`
 - [`spinloop work`](../commands/work.md) — the backlog driven from the shell,
   through the run's work list API: add, list, logs, abort, retry, remove,
   priority, and the live [`board`](../commands/work.md#watching-the-board)

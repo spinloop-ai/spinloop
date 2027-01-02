@@ -360,6 +360,7 @@ log in step order, and interrupt mid-workflow to see the resume.
 
 - [Working a backlog against the fleet](work-items.md) — the items file,
   the record, and the `spinloop work` family
+- [The factory files](../factory-files.md) — the reference for `workflows.yaml`, `factory.yaml`, `context.yaml` and `work.yaml`
 - [`spinloop factory`](../commands/factory.md) — where the
   `workflows.yaml` definitions are read from, and the
   [work list API](../commands/factory.md#the-work-list-api)

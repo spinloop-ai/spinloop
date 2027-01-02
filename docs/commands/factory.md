@@ -1201,6 +1201,7 @@ same container lifecycle contract as Docker.
 ## See also
 
 - [Work a backlog](../guides/work-items.md) — the feature this command drives, and how to work the items file
+- [The factory files](../factory-files.md) — the reference for `work.yaml`, `factory.yaml`, `workflows.yaml` and `context.yaml`
 - [`spinloop gateway`](gateway.md) — the endpoint the factory works through, and the one its agents call
 - [`spinloop fleet`](fleet.md) — the file whose gateway section the run reads its address from
 - [`spinloop harness`](harness.md) — the single-task form used by the bare, Docker and Fargate backends

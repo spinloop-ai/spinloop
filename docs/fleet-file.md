@@ -449,4 +449,5 @@ Fleet files, each with a walkthrough:
 - [`spinloop fleet`](commands/fleet.md) — the commands that read this file
 - [`spinloop gateway`](commands/gateway.md) — the server a `gateway` section names
 - [The `Spinloop` file](spinloop-file.md) — the format a node's `file` points at
+- [The factory files](factory-files.md) — the reference for `factory.yaml`, `workflows.yaml`, `context.yaml` and `work.yaml`
 - [`spinloop daemon`](commands/serve.md) — what runs on each node
