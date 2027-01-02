@@ -17,9 +17,9 @@ curl --unix-socket "$HOME/.config/spinloop/daemon/spinloop.sock" http://localhos
 
 Use `--api-socket <path>` to choose another filesystem socket. For a token-configured daemon, add `-H "Authorization: Bearer $SPINLOOP_API_TOKEN"` to the request. UDS clients require an owner-only socket and parent directory; tokenless access relies on that boundary, and a local proxy must still enforce the remote alias TLS and authentication rules. UDS is available on supported Unix-like platforms; an unsupported platform returns an error and never opens a TCP listener.
 
-The daemon refuses every pre-existing socket path, including a stale socket, regular file, or symlink. After confirming that no daemon is using the path, remove it manually and restart; spinloop does not delete it automatically. UDS mode also requires the daemon state directory to be owner-only so its singleton lock cannot be replaced; TCP mode does not take that lock.
+The daemon rejects every pre-existing socket path, including a stale socket, regular file, or symlink. After confirming that no daemon is using the path, remove it manually and restart; spinloop does not delete it automatically. UDS mode also requires the daemon state directory to be owner-only so its singleton lock cannot be replaced; TCP mode does not take that lock.
 
-Under `spinloop daemon`, nothing runs until a start request asks. Stopping an engine never ends the daemon.
+Under `spinloop daemon`, nothing runs until a start request is received. Stopping an engine never ends the daemon.
 
 ## Daemon liveness
 

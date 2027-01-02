@@ -57,7 +57,7 @@ that machine in a `fleet.yaml`.
 - **serving**, the runner and model, then how long it has been up, how long
   since it last did work, and the spinloop version of the daemon running it.
 - **not ready**, the engine's process exists but it has not answered its own
-  health check, so it is not servable yet however long its uptime says. A
+  health check, so it is not servable yet however long its uptime reports. A
   cloud node whose endpoint the control plane reports unhealthy reads
   the same way.
 

@@ -61,7 +61,7 @@ is meant for the gateway's own output, and the footer names the toggle and
 its state. The pane trims to what the frame can
 show, the same bound the node detail view applies, and wraps long lines the
 same way, tabs in a line expand to the columns the terminal draws them in.
-A gateway running in the foreground has no log group to stream: the view says
+A gateway running in the foreground has no log group to stream: the view indicates
 log streaming is only available for cloud-deployed gateways, and leaves the
 address and reachability on screen. The same log is readable from the CLI:
 [`spinloop logs --node gateway`](logs.md) tails it, and follows it, outside

@@ -68,7 +68,7 @@ spinloop logs --node gateway -f        # follow it
   `--limit`, `--follow` and `--format` work as they do for nodes.
   `--source` and `--instance` narrow nothing here and are ignored.
 - A gateway that is not cloud-deployed, a foreground one, logging to its own
-  terminal, has no log to stream, and the read says so. Deploy one with
+  terminal, has no log to stream, and the error indicates this. Deploy one with
   [`spinloop gateway deploy`](gateway.md).
 
 ## Which flags apply to which nodes

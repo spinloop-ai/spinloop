@@ -51,7 +51,7 @@ something back out with `spinloop harness remove -p <provider>`.
 
 ## Make it declarative
 
-Flags are for trying things; a project wants a file. Drop a
+Flags are for trying things; a project needs a file. Drop a
 [`Spinloop`](../reference/spinloop-file.md) in it:
 
 ```dockerfile

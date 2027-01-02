@@ -10,7 +10,7 @@ nodes, beside daemons, in the same rows.
 spinloop status                # one row per node: state and what it serves
 spinloop dashboard             # the interactive tiled view, watch it, drive it
 spinloop fleet metrics         # each node's engine + system metrics
-spinloop fleet route my-spinloop   # which node a harness launch would pick
+spinloop fleet route my-spinloop   # which node a harness launch would select
 spinloop fleet start gpu-box   # start one or more nodes' engines
 spinloop fleet start --all     # start every node in the fleet
 spinloop fleet stop gpu-box    # stop one or more nodes' engines
@@ -70,7 +70,7 @@ spinloop status --fleet ./fleet.yaml
 
 ## Point your agent at the fleet
 
-A launch routed through a fleet file picks a node and launches against it, so
+A launch routed through a fleet file selects a node and launches against it, so
 the machine you are sitting at needs no engine of its own:
 
 ```sh
@@ -79,10 +79,10 @@ spinloop code -f fleet.yaml --node gpu-box   # pin the node
 ```
 
 Routing prefers a node already serving the wanted model; when nothing is,
-spinloop picks a node that is not running, tells it what to serve, starts it,
+spinloop selects a node that is not running, configures it with what to serve, starts it,
 and waits for its engine to answer. A node already running is never stopped to
 make room, a fleet with every machine busy on other models fails rather than
-displacing anyone. `--no-wake` refuses to start anything.
+displacing anyone. `--no-wake` prevents starting anything.
 
 Two settings shape the choice, in the fleet file:
 
@@ -101,6 +101,6 @@ so the address lives in the file rather than in every Spinloop.
 ## Where next
 
 - [`spinloop fleet`](../commands/fleet.md), the driving subcommands, in full
-- [The `fleet.yaml` file](../reference/fleet-file.md), every field, and what the file refuses
+- [The `fleet.yaml` file](../reference/fleet-file.md), every field, and what the file rejects
 - [Serve the fleet as a gateway](gateway.md), one OpenAI-compatible address for all of it
 - [Run a software factory](software-factory.md), one-shot agents against the fleet, at the pace the run declares

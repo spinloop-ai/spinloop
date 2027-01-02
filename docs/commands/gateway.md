@@ -2,7 +2,7 @@
 
 Serve a [fleet](fleet.md) under one OpenAI-compatible endpoint. The gateway is
 the fleet client wearing a server: it holds a `fleet.yaml`, answers
-`/v1/models` and completion requests by choosing a node with the fleet's own
+`/v1/models` and completion requests by selecting a node with the fleet's own
 selector, and wakes a node when nothing is serving what a request asks for, so
 a machine running agents needs nothing but a URL and one token.
 
@@ -26,8 +26,8 @@ Gateway for fleet.yaml is listening on [::]:4000
 Name http://<this-machine>:4000 in the fleet file's gateway section
 ```
 
-The host it can know is the one it was told to bind; for a wildcard bind the
-machine's own name is only the operator's to know, so the printed address says
+The host it can report is the one it was configured to bind; for a wildcard bind the
+machine's own name is only the operator's to know, so the printed address indicates
 `<this-machine>` and you fill in whatever this machine is called from the other
 side.
 
@@ -48,7 +48,7 @@ The deploy requires a caller token, `--api-token <value>`,
 `SPINLOOP_GATEWAY_API_TOKEN`, or the `OPENAI_API_KEY` fallback, which becomes
 the function's `SPINLOOP_GATEWAY_API_TOKEN` at deploy time; the token never
 enters the ZIP, the command line, the stack outputs or the plan. No token
-refuses the deploy, before anything is built.
+rejects the deploy, before anything is built.
 The fleet file baked in names environment variables, and every node and engine
 token resolves from the function's environment at invocation time; a node
 whose source the ZIP cannot provide, an alias, which the machine-local
@@ -67,7 +67,7 @@ or the gateway fails at cold start naming the variable, the same as any
 hosting.
 
 A control plane deployed before the gateway read keys from it has no
-`EnvFnArn` output, and the deploy refuses naming it: run `spinloop cloud
+`EnvFnArn` output, and the deploy fails, naming it: run `spinloop cloud
 bootstrap` to update the plane, then deploy the gateway again.
 
 The function's name is the stack's `GatewayFn` (find it with
@@ -141,7 +141,7 @@ ingress is preserved.
 credentials, environment credentials, an explicit profile or an SSO session.
 and never the stored control-plane credential (`spinloop cloud auth`), the
 same rule `bootstrap` and `bake` follow: the gateway stack is provisioned and
-removed, and a day-to-day key must not stand in for the administrator's. A
+removed, and a day-to-day key must not be used as the administrator'. A
 stored credential will not work for any of the three, the stored policy
 grants neither the gateway stack's reads nor the deploy's permissions.
 
@@ -321,7 +321,7 @@ a node: the section's address is the agent's base URL (with the OpenAI-
 compatible `/v1` prefix added when it carries no path), and the agent
 authenticates with the gateway's token, resolved the way a key is resolved
 elsewhere: an `ENV` instruction, then the process environment, then the `.env`
-beside the Spinloop. `OPENAI_API_KEY` stands in where the section names no
+beside the Spinloop. `OPENAI_API_KEY` is used when the section does not name a
 variable. An agent pointed at the gateway holds exactly that one credential;
 the node tokens and engine keys live with the gateway, which presents them to
 the nodes and the engines:
@@ -359,7 +359,7 @@ default. A model the gateway reports no size for is listed unlimited. See
 | Path | Meaning |
 | ---- | ------- |
 | `GET /health` | That the gateway is up, and the gateway's build-time version. It touches no node on purpose, it is how you tell the gateway down from the fleet down, and how `spinloop gateway status` reads the version without SSH access. |
-| `GET /v1/models` | The OpenAI list of what a request can reach: what the running nodes report (the served name when a node reports one, else the model id), and, for a stopped node [waking can reach](#waking-a-node), the model it would start with, its own Spinloop source for a `kind: daemon` node, its own stats reply for a `kind: cloud` one. Each item carries the context size the gateway knows for that model, the running node's own report, or the size the config a stopped node would start with declares, where it knows one; an extra field, which OpenAI-compatible clients ignore. Duplicates once. Nothing reachable is an empty list, not an error. |
+| `GET /v1/models` | The OpenAI list of what a request can reach: what the running nodes report (the served name when a node reports one, else the model id), and, for a stopped node [waking can reach](#waking-a-node), the model it would start with, its own Spinloop source for a `kind: daemon` node, its own stats reply for a `kind: cloud` one. Each item carries the context size configured for that model, the running node's own report, or the size the config a stopped node would start with declares, where one is configured; an extra field, which OpenAI-compatible clients ignore. Duplicates once. Nothing reachable is an empty list, not an error. |
 | `POST /v1/chat/completions` | Routed to the node serving the request's `model`, the way a launch routes. |
 | `POST /v1/completions` | The same, for the completions endpoint. |
 | `GET /v1/fleet` | The fleet's [topology](#the-fleets-topology), what the fleet dashboard and `gateway status` read. |
@@ -385,7 +385,7 @@ A completion request is answered by the fleet's own selection: a node already
 running the model wins, ranked by the fleet file's `prefer` with fleet-file
 order breaking ties. A node whose engine is bound to loopback without an
 [`engine` override](../reference/fleet-file.md#where-a-nodes-engine-answers) is never selected,
-and when it is the only match the failure says so rather than holding the
+and when it is the only match the the error indicates this rather than holding the
 request until the wake timeout.
 
 The request's body goes out unmodified and streamed replies are flushed as
@@ -418,7 +418,7 @@ report it, rather than failing the whole reply.
 
 It is behind the [gateway's token](#the-gateways-token) like everything else it
 serves, and it is the fleet dashboard's and `gateway status`'s view of the fleet.
-The [`spinloop factory`](factory.md) reads none of it: the run knows
+The [`spinloop factory`](factory.md) reads none of it: the run has
 no node, and works its items against the gateway by the model they name.
 
 ### Waking a node
@@ -435,7 +435,7 @@ one whose stored config already matches is tried first:
   stored deploy config, set by `spinloop cloud deploy`, not by this wake.
   decides what it serves, and the gateway pushes nothing new. An
   **undeployed** cloud node is never a candidate: it has nothing to serve
-  yet, and choosing what to deploy is `spinloop cloud deploy`'s call, not a
+  yet, and what to deploy is determined by `spinloop cloud deploy`, not a
   request's.
 
 The wait is bounded by `--wake-timeout` (default 5m); a timeout fails the
@@ -481,10 +481,10 @@ precedence:
 | `OPENAI_API_KEY` | Fallback when `SPINLOOP_GATEWAY_API_TOKEN` is not set. |
 | `--api-token <value>` | The token itself, readable by every local user through `ps`, like the daemon's. |
 
-A non-loopback listen with no token refuses to start, naming the ways to supply
+A non-loopback listen with no token fails to start, naming the ways to supply
 one; a loopback listen (`--loopback`, or `--listen 127.0.0.1:4000`) needs none.
 The default, `:4000`, binds every interface, the shape a gateway on a shared
-machine wants, and the reason the token is not optional there.
+machine requires, and the reason the token is not optional there.
 
 ## Flags
 

@@ -18,7 +18,7 @@ else to keep in step.
 | `unsloth` | [Unsloth Studio](https://unsloth.ai), its `unsloth` CLI |
 
 Any other provider in the catalogue names an endpoint somebody else runs, and
-`serve` refuses it.
+`serve` rejects it.
 
 ## 2. Write the Spinloop
 

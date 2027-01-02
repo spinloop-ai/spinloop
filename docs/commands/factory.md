@@ -89,7 +89,7 @@ own directory, and the model it runs against:
   factory creates a missing directory instead.
 - **`model`**, the model the item's agent runs against, as the gateway
   serves it. The gateway routes by model, so the item names the one it
-  wants, or names none and runs the run's default, factory.yaml's
+  specifies, or names none and runs the run's default, factory.yaml's
   [`model:`](#factoryyaml-environment-and-lifecycle-scripts). An item
   and a run that together name no model fail at intake with
   `item … has no model`, naming both places to set it.
@@ -314,7 +314,7 @@ By default a factory's durable state is the [files beside the items
 file](#what-it-keeps), and the run is tied to the machine that holds
 them. The `state:` section of `factory.yaml` puts that state
 somewhere the process does not own, so a factory can die, be killed,
-restarted, moved to another machine, and the next run picks the work up
+restarted, moved to another machine, and the next run resumes the work
 with the same eyes. The section's axes are independent; the section's
 absence is the whole story today, byte for byte.
 
@@ -670,9 +670,9 @@ precedence:
 | `--api-token-file <path>` | The file's contents, trimmed. |
 | `--api-token <value>` | The token itself, readable by every local user through `ps`, like the daemon's. |
 | `SPINLOOP_WORK_API_TOKEN` | The environment, the API's own variable; the daemon's `SPINLOOP_API_TOKEN` and the gateway's `SPINLOOP_GATEWAY_API_TOKEN` are not sources of it. |
-| the `.env` beside `factory.yaml` | The same variable, filled only where the environment left it unset, the precedence every `.env` in spinloop keeps. Where no factory.yaml was read, the items file's directory stands in. |
+| the `.env` beside `factory.yaml` | The same variable, filled only where the environment left it unset, the precedence every `.env` in spinloop keeps. Where no factory.yaml was read, the items file's directory is used. |
 
-A non-loopback listen with no token refuses to start, naming the address and
+A non-loopback listen with no token fails to start, naming the address and
 the ways to supply one; a loopback listen (`-l`, or `--listen
 127.0.0.1:4010`) needs none. The default, `:4010`, binds every interface.
 
@@ -704,7 +704,7 @@ for the run, keyed and named by the gateway, "Gateway (<label>)", the fleet
 file's `gateway` `name` where it gives one, the gateway's address otherwise, the
 same shape a gateway-routed launch configures, with the gateway's
 OpenAI-compatible address as the base URL, its address plus `/v1` where it names
-none. Which node serves the request is the gateway's decision, made when the
+none. Which node serves the request is determined by the gateway, made when the
 request arrives: the run never learns of it. The gateway's token is the key,
 delivered as a managed token file: the factory writes it owner-only (`0600`)
 under spinloop's config directory and the provider block references it by path,
@@ -737,7 +737,7 @@ opencode's launch carries `--auto`: with no terminal for a permission prompt
 to reach, one otherwise blocks the item forever, or is auto-rejected off a
 terminal, silently stopping the agent from doing the item's own work. Every
 one-shot agent launch trusts every tool the item's prompt calls for, there is
-no way, at dispatch time, to know which ones it will need. Shell steps do not
+no way, at dispatch time, to determine which ones it will need. Shell steps do not
 launch an agent or request those tools.
 
 A local launch that runs under a session carries the session ID the run mints
@@ -800,7 +800,7 @@ before sync.
 
 ### Where an item's step runs: `--dispatch`
 
-`--dispatch` chooses how an admitted item's agent or shell step actually runs,
+`--dispatch` selects how an admitted item's agent or shell step actually runs,
 for the whole run, not per node, not per item:
 
 - **`bare`** (the default), a process on the factory's own host, in

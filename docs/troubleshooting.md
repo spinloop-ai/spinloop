@@ -1,7 +1,7 @@
 # Troubleshooting
 
-The things that go wrong, and how to tell which. Each entry says what to look
-for and the command that names the fix, spinloop's errors are written to say
+The things that go wrong, and how to tell which. Each entry describes what to look
+for and the command that provides the fix, spinloop's errors are written to describe
 that.
 
 ## The agent ignores the model
@@ -39,7 +39,7 @@ You applied a selection and the agent still runs something else.
   Its default `8888` is also the Unsloth desktop app's port, so give an
   `unsloth` Spinloop a `BASEURL` with a port of its own.
 - **The engine rejects a parameter.** An unknown `PARAM` key or a value the
-  engine refuses kills it at startup, and the reason is in the engine's own
+  an engine token mismatch prevents startup, and the reason is in the engine's own
   words, not spinloop's. Under the serve view those lines are captured to
   `daemon/engine.log`; when the engine dies there, serve writes the last of
   that log to stderr as it exits, naming the file for the whole record.
@@ -64,7 +64,7 @@ context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
 - Keys are looked up in a `.env` **beside the `Spinloop` being applied** (or
   in the current directory for a command that takes no Spinloop), then your
   shell environment. A project's key travels with the project that way.
-- A provider that requires a key tells you which variable to set when the
+- A provider that requires a key indicates which variable to set when the
   lookup comes up empty, set the one it names.
 - Local providers on localhost (Ollama, llama.cpp) need no key; Bedrock uses
   your AWS credentials.
@@ -77,12 +77,12 @@ context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
   earlier. The service does not reload its config, so restart it once
   (`opencode service restart`).
 
-## The daemon refuses to start, or shows `crashed`
+## The daemon fails to start, or shows `crashed`
 
-- **A non-loopback listen with no token refuses to start**, naming the three
+- **A non-loopback listen with no token fails to start**, naming the three
   ways to supply one (`--api-token-file`, `SPINLOOP_API_TOKEN`,
   `--api-token`). Giving two at once is an error, not a silent precedence.
-- **A crash is reported, never auto-restarted.** The state says `crashed`;
+- **A crash is reported, never auto-restarted.** The state reports `crashed`;
   read `daemon/engine.log` under [spinloop's config
   directory](reference/env-vars.md#config-directory-resolution), then start the engine
   again through the API.
@@ -91,9 +91,9 @@ context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
 
 - **The control plane is not deployed.** Every `cloud` command that acts on
   an endpoint needs `spinloop cloud bootstrap` to have run once per account;
-  a missing control plane says so. An older control plane that lacks a feature
-  says to re-run `bootstrap` to add it.
-- **A warning says the control plane is at a different version.** The
+  a missing control plane reports this. An older control plane that lacks a feature
+  instructs re-running `bootstrap` to add it.
+- **A warning reports the control plane is at a different version.** The
   `spinloop` you are running differs from the one that deployed the control
   plane. Commands still run, but re-run `spinloop cloud bootstrap` to update
   it, or install the matching `spinloop`.
@@ -103,7 +103,7 @@ context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
   stderr; `--timeout` (default 15m) bounds the wait. `status` and `logs`
   answer while it boots and after it is gone, logs are readable even from a
   terminated instance.
-- **`start` says another start is in progress.** Another command, machine,
+- **`start` reports another start is in progress.** Another command, machine,
   gateway or dashboard is already starting that endpoint, and only one start
   works on an endpoint at a time. `start` reports the first start's phase once
   and exits, it does not take the lock or launch anything, so the second
@@ -111,7 +111,7 @@ context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
   `starting` with the record's own phase meanwhile. If nothing is really
   starting, a start whose session died, the lock it left behind expires
   within about fifteen minutes, and a stale record expires with the wait it
-  named. To end a start you did not begin, the dashboard's `a` key asks the
+  named. To end a start you did not begin, the dashboard's `a` key prompts for the
   control plane to cancel it.
 - **Quota.** Bootstrap needs enough GPU vCPU quota for a later launch; a launch
   that can't get an instance reports the AWS error.
@@ -127,12 +127,12 @@ context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
   from the `.env` beside the fleet file or your environment.
 - **Host and port name the daemon, not the engine.** If the daemon answers but
   routing can't reach the engine, the engine is bound to loopback, the
-  failure says so. Bind it to a reachable address or declare an `engine`
+  the error indicates this. Bind it to a reachable address or declare an `engine`
   block in the fleet file.
 - **A down node never blanks the view.** It is reported in its place, the way
   every fleet view reports it, the rest of the fleet keeps answering.
 
-## The gateway refuses a request
+## The gateway rejects a request
 
 - **401**, the caller's token. It is the gateway's token (the three sources
   the daemon's token follows), not any node's.
@@ -141,13 +141,13 @@ context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
   that would have woken and the `spinloop fleet start <node>` command that
   would start it.
 - **An undeployed cloud node is never a candidate**, it has nothing
-  to serve yet; choosing what to deploy is `spinloop cloud deploy`'s call.
+  to serve yet; what to deploy is determined by `spinloop cloud deploy`.
 - **404 naming other paths**, the gateway serves `/health`, `/v1/models`,
   `/v1/chat/completions`, `/v1/completions`, and `/v1/fleet`, and says so.
 
 ## `spinloop hf` inferred the wrong thing
 
-The narration on stderr says what was chosen and why, provider and why,
+The narration on stderr reports what was chosen and why, provider and why,
 quantisation and the alternatives, context and its source. Override any of it:
 `-p` for the provider, `-q` for the quantisation, `-c` for the context, `-a`
 for the alias. A quantisation the repo does not have fails listing the ones it

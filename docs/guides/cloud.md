@@ -29,14 +29,14 @@ log-ins.
 
 ## Deploy a model
 
-The Spinloop says what the node serves; `--node` names the node.
+The Spinloop specifies what the node serves; `--node` names the node.
 a shared choice on the plane, and one that stays out of the file:
 
 ```sh
 spinloop cloud deploy --node qwen3.6-27b
 ```
 
-Deploy reads the Spinloop and its preset, `PROVIDER` picks the engine, so the
+Deploy reads the Spinloop and its preset, `PROVIDER` selects the engine, so the
 file that runs a model locally under [`spinloop serve`](local-serving.md)
 deploys the same model remotely, provisions the node (Elastic IP, API
 key, daemon token, ingress) and records it, with your name and the deploy

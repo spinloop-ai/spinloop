@@ -83,7 +83,7 @@ environment is what the reference speaks for.
 ## Notes
 
 - A real path always beats a registered name, so registering one cannot change
-  a command that already worked. When both exist, `spinloop` says so and uses the
+  a command that already worked. When both exist, `spinloop` reports this and uses the
   path.
 - Names are stored, with absolute paths (a URL is stored as typed), in
   `spinloop`'s own config (`${XDG_CONFIG_HOME:-~/.config}/spinloop/config.json`).
@@ -94,7 +94,7 @@ environment is what the reference speaks for.
 - `spinloop alias --list` never makes a network request: a URL-valued alias is
   printed as registered, with no dangling check either way. A local target
   that has since gone is still marked `(missing)`.
-- Tab completion knows your aliases, see
+- Tab completion includes your aliases, see
   [`spinloop completion`](completion.md).
 
 ## See also
