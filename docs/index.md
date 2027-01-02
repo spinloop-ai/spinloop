@@ -1,9 +1,7 @@
 # spinloop
 
-Spin up your agent loop. A single binary that runs models on hardware you
-control — your machine, your LAN, or a cloud GPU that stops when you do —
-and points your coding agent at them in one command. Give it a queue of work
-and it becomes a hands-off software factory.
+Sovereign inference in a single binary. Spin up your agent loop. Scale to a
+self-hosted software factory when you're ready.
 
 New here? Start with **[Getting started](getting-started.md)** — install to
 launched agent in a couple of minutes.
