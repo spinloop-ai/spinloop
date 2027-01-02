@@ -71,12 +71,10 @@ Fargate supervisors SHALL use private subnets with public IP assignment disabled
 The API token and, for Fargate, supervisor environment SHALL use
 namespace-scoped Secrets Manager objects; CDK SHALL receive only ARNs with exact
 read grants. The supervisor's gateway credential SHALL be staged and read as
-`SPINLOOP_GATEWAY_API_TOKEN`, with `OPENAI_API_KEY` as the fallback when that
-variable is absent. `SPINLOOP_FACTORY_GATEWAY_TOKEN` SHALL NOT be used. AgentCore
-bootstrap SHALL NOT create an unused supervisor secret. Secret values SHALL NOT
-enter the staged ZIP or template. Pre-CDK failures SHALL roll back only new
-secrets; after CDK deploy starts, secrets SHALL be retained for diagnosis and
-retry.
+`SPINLOOP_GATEWAY_API_TOKEN`, with `OPENAI_API_KEY` as fallback.
+`SPINLOOP_FACTORY_GATEWAY_TOKEN` SHALL NOT be used. AgentCore bootstrap SHALL NOT
+create an unused supervisor secret. Secret values SHALL NOT enter the staged ZIP
+or template.
 
 #### Scenario: A token cannot enter the template
 

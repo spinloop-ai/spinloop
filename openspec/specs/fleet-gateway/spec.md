@@ -57,13 +57,11 @@ problem, rather than listening and failing per request.
 ### Requirement: Caller authentication
 
 The gateway SHALL authenticate callers with one bearer token. The token MAY be
-supplied by a file (`--api-token-file`), the command line (`--api-token`), the
-environment (`SPINLOOP_GATEWAY_API_TOKEN`), or the `OPENAI_API_KEY` fallback
-when `SPINLOOP_GATEWAY_API_TOKEN` is not set. Giving both token flags SHALL fail
-naming the conflict. The foreground gateway SHALL also read these two variables
-from the `.env` beside the fleet file after the process environment. The
-daemon's `SPINLOOP_API_TOKEN` SHALL NOT be used as the gateway's token. Requests
-without the correct token SHALL be rejected with `401`.
+supplied by `--api-token-file`, `--api-token`, `SPINLOOP_GATEWAY_API_TOKEN`, or
+the `OPENAI_API_KEY` fallback when the gateway-specific variable is not set.
+Giving both token flags SHALL fail naming the conflict. The daemon's
+`SPINLOOP_API_TOKEN` SHALL NOT be used as the gateway's token. Requests without
+the correct token SHALL be rejected with `401`.
 
 #### Scenario: A wrong token is rejected
 
@@ -79,6 +77,11 @@ without the correct token SHALL be rejected with `401`.
 
 - **WHEN** the gateway starts with `SPINLOOP_GATEWAY_API_TOKEN` unset and `OPENAI_API_KEY` set
 - **THEN** the gateway uses `OPENAI_API_KEY` as its caller token
+
+#### Scenario: The gateway reads its token from the fleet file's .env
+
+- **WHEN** the foreground gateway starts with no token flags and no exported gateway variables, and the `.env` beside the fleet file sets `SPINLOOP_GATEWAY_API_TOKEN` or `OPENAI_API_KEY`
+- **THEN** the gateway uses that value
 
 #### Scenario: The daemon token is not a gateway token
 

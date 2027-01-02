@@ -310,19 +310,13 @@ deployed.
 
 ### Requirement: Showing the deployed gateway
 
-The CLI SHALL provide `spinloop gateway status`, which SHALL print the
-deployed gateway's Function URL, the state of the gateway stack and the
-configured node names. The command SHALL read the stack live and SHALL read
-the gateway's `/v1/fleet` endpoint for the node names, presenting the
-gateway's bearer token. The token SHALL resolve in this order: `--api-token`;
-exported `SPINLOOP_GATEWAY_API_TOKEN`; the fleet file gateway section's
-exported `tokenEnv`; exported `OPENAI_API_KEY`; then `SPINLOOP_GATEWAY_API_TOKEN`,
-that `tokenEnv`, and `OPENAI_API_KEY` from the `.env` beside the fleet file.
-The fleet file SHALL be optional on this path: a missing or unreadable fleet
-file SHALL NOT fail the stack read, and a token that resolves nowhere SHALL omit
-the probes with the reason noted rather than fail the command. A gateway that
-answers nothing SHALL fail the command naming the gateway. The verb `show`
-SHALL NOT remain available in its place.
+The CLI SHALL provide `spinloop gateway status`, printing the deployed gateway's
+Function URL, stack state and configured node names. It SHALL read the stack live
+and probe `/v1/fleet` with the gateway's bearer token from `--api-token`,
+`SPINLOOP_GATEWAY_API_TOKEN`, the fleet gateway section's `tokenEnv`, or
+`OPENAI_API_KEY`, including the `.env` beside the fleet file. An unanswering
+gateway SHALL fail the command naming it. The verb `show` SHALL NOT remain
+available in its place.
 
 #### Scenario: Show prints the URL and the stack state
 
@@ -343,6 +337,11 @@ SHALL NOT remain available in its place.
 
 - **WHEN** the user runs `spinloop gateway status` and the gateway answers nothing at `/v1/fleet`
 - **THEN** the command fails naming the gateway
+
+#### Scenario: A missing fleet file does not fail the stack read
+
+- **WHEN** the user runs `spinloop gateway status` with a deployed stack and no fleet file is present
+- **THEN** the stack read still succeeds
 
 #### Scenario: A token from the fleet file's .env probes the gateway
 
