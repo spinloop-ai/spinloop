@@ -434,6 +434,19 @@ diagnostics with the custom runtime's live and local facts; if live runtime
 status is unavailable, the reason is noted and local facts are still printed.
 No command prints bearer tokens or secret values.
 
+Deployment writes the generated application under `app/<runtime>/`, including
+a spinloop-managed `spinloop.config.json` carrying non-secret deployment
+values and secret references. The validated loader reads that file relative
+to the application. Explicit deployment environment values take precedence
+over file values; legacy invocation fields are fallbacks only when both
+deployment sources omit an optional setting. Credential values are never
+written to the configuration, and a hand-written or locally modified
+generated configuration is refused rather than overwritten.
+
+The custom runtime's top-level `factory.yaml` field is `prompt`, and the
+override is `spinloop factory deploy --prompt`. The old `instructions` field
+and `--instructions` flag are refused, not accepted as aliases.
+
 The hosted configuration is deliberately explicit and accepts `dispatch:
 fargate` or `dispatch: agentcore`:
 
@@ -777,6 +790,14 @@ AgentCore shell steps also require redeploying the generated runtime with
 `spinloop factory deploy`; an older deployed runtime refuses `run` rather than
 treating it as an agent prompt.
 
+Under `agentcore`, shell steps run with additional isolation. The runtime uses
+root with a drop to `nobody`, or Linux user namespaces with `unshare` and a
+verified `setpriv` capability drop. A runtime without a working isolation probe
+refuses the step rather than exposing same-UID supervisor credentials. For root
+execution, the staging parent is root-owned and traverse-only, and the snapshot
+archive is not writable by the shell; a replaced workspace root is refused
+before sync.
+
 ### Where an item's step runs: `--dispatch`
 
 `--dispatch` chooses how an admitted item's agent or shell step actually runs,
@@ -891,6 +912,50 @@ A local stop or an unconfirmed `StopRuntimeSession` response is not proof of
 remote termination.
 See [`images/agent/README.md`](https://github.com/spinloop-ai/spinloop/blob/main/images/agent/README.md)
 for what the official image carries.
+
+### The agentcore invocation contract
+
+Under `agentcore`, the factory supplies the runtime with the attempt ID,
+claim, session ID, the resolved input, and only the deployment's factory API
+secret reference. It never supplies the secret itself or a derived credential.
+
+A prompt invocation has this shape:
+
+```json
+{
+  "attemptId": "attempt-123",
+  "claim": "claim-456",
+  "sessionId": "session-789",
+  "prompt": "Implement the requested change",
+  "factoryApiUrl": "https://factory.example",
+  "factoryApiSecretArn": "<factory-api-secret-arn>",
+  "itemId": "item-789"
+}
+```
+
+A workflow invocation carries exactly one of `prompt` or `run`. For a shell
+step, `run` contains the complete multiline command and the workflow and step
+identity travels with it:
+
+```json
+{
+  "attemptId": "attempt-124",
+  "claim": "claim-457",
+  "sessionId": "session-790",
+  "run": "set -eu\nprintf 'ready\\n' > SETUP.txt",
+  "workflow": "release",
+  "step": "prepare",
+  "stepIndex": 1,
+  "stepCount": 3,
+  "itemId": "item-789",
+  "factoryApiUrl": "https://factory.example",
+  "factoryApiSecretArn": "<factory-api-secret-arn>"
+}
+```
+
+Before execution, the runtime calls `POST /v1/attempts/{attemptID}/start` and
+executes only on a `started: true` decision. Completion is durable factory
+state, not the `/invocations` response or `/ping` health state.
 
 ## The workspace store
 
