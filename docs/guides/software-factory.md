@@ -1,13 +1,14 @@
 # Run a software factory
 
-Give the factory direction, a file of items, and `spinloop factory` runs them
-at the pace the run declares: each admitted item runs as a one-shot coding
-agent or, for a workflow `run` step, a POSIX shell command. Agent inference
-goes through the [fleet's gateway](../commands/gateway.md), which routes by
-the model the item names; shell steps make no inference request. The outcome
-is recorded beside the file. The factory knows nothing of the fleet's shape;
-it reads the fleet file, where there is one, only to find that gateway, and
-holds no node credentials of its own.
+You have a list of tasks you want done. `spinloop factory` works through
+the list, running a coding agent on each one. Write the tasks in a file,
+start the factory, and it works through them, one at a time or several at
+once if you allow it. When it finishes a task, it records the result and
+moves to the next.
+
+The agent talks to your models through the fleet's gateway, the same
+endpoint your own coding agent uses. The factory never touches your
+machines directly; the gateway handles that.
 
 ## What it takes
 

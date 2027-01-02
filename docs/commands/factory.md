@@ -1,17 +1,8 @@
 # spinloop factory
 
-Run a software factory: work a backlog of items against a
-[fleet](fleet.md) at a pace the run declares. The factory holds the backlog, admits an item while its
-[concurrency](#factoryyaml-environment-and-lifecycle-scripts) limits allow,
-and dispatches each admitted item through one backend. Agent steps run a
-one-shot agent of the [active harness](harness.md) in the item's own
-workspace directory, the agent's inference going through the fleet's
-[gateway](gateway.md), which routes each request by the model the item names.
-A workflow step with `run` instead executes a multiline POSIX `/bin/sh -c`
-command in that same workspace, without launching a harness or making an
-inference request. Under `agentcore`, the spinloop-deployed custom AgentCore
-Runtime V2 runs either kind of step. The run knows no node: the gateway is its
-whole view of the fleet.
+Run a software factory. Give it a file of tasks and it works through them,
+running a coding agent on each one. You control how many run at once and
+which model each task uses.
 
 ```sh
 spinloop factory

@@ -1,16 +1,13 @@
 # Workflows: an item's steps in order
 
-Give the factory a named sequence of steps, design, then implementation,
-then review, and [`spinloop factory`](../commands/factory.md) runs the
-steps in order. An agent step uses its own `prompt`; a deterministic shell
-step uses a multiline `run`. Both work in the item's workspace, and the
-workspace's files are the handoff between them.
+Some tasks need more than one step. Design the change, implement it, review
+the result. A workflow lets you define those steps once and have the factory
+run them in order on each item that names it.
 
-Multi-phase work without a workflow means either one very long prompt
-asking an agent to design, implement and review in one run, or several
-items the operator sequences by hand. A workflow is the middle: one item,
-one record, one outcome, the phases run as separate agent or shell steps,
-in order, each seeing what the ones before it left in the workspace.
+Without a workflow, you either write one long prompt asking the agent to do
+everything at once, or you create separate items and sequence them by hand.
+A workflow sits between those extremes: one item, one record, one outcome,
+with each step building on what the last one left in the workspace.
 
 ## A workflow in workflows.yaml
 

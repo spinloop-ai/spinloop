@@ -1,10 +1,10 @@
 # The factory files
 
-[`spinloop factory`](../commands/factory.md) works a backlog of items against a
-[fleet](fleet-file.md), and four small declarative files shape how it does
-so. Together they are meant to be committed: they name the work, the pace,
-and the environment, and they hold **no secrets**, a token is named by the
-environment variable that holds it, never written in a file.
+Four small files shape how [`spinloop factory`](../commands/factory.md) runs.
+Each is optional and each controls a different aspect. Together they are meant
+to be committed: they name the work, the pace, and the environment, and they
+hold **no secrets**. A token is named by the environment variable that holds
+it, never written in a file.
 
 | File | What it carries |
 | ---- | --------------- |
