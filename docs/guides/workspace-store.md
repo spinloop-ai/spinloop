@@ -105,7 +105,7 @@ bucket is narrated with the versioning hint, and versioning stays the
 operator's choice. Custom runtime deployment validates the configured
 workspace before provisioning its resources.
 
-**The factory's check is the work item's, not more.** At startup —
+**The factory's check is the item's, not more.** At startup —
 before admitting an item — it proves the bucket stands and that its
 identity can read and write the items' prefix: a known missing bucket, a
 missing `s3:GetObject`, or a missing `s3:PutObject` each fail the

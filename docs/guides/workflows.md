@@ -1,6 +1,6 @@
 # Workflows: an item's steps in order
 
-Give a work item a named sequence of steps — design, then implementation,
+Give the factory a named sequence of steps — design, then implementation,
 then review — and [`spinloop factory`](../commands/factory.md) runs the
 steps in order. An agent step uses its own `prompt`; a deterministic shell
 step uses a multiline `run`. Both work in the item's workspace, and the
@@ -90,7 +90,7 @@ admission, naming the change.
 
 ## Repository-backed workflow IDs
 
-A work item can name a workflow in a Git repository instead of a local
+An item can name a workflow in a Git repository instead of a local
 `workflows.yaml` entry. The ID carries both the repository and the workflow
 path. For example, the short GitHub form:
 
@@ -257,7 +257,7 @@ The fixed, non-secret metadata variables are:
 | --- | --- |
 | `SPINLOOP_WORKFLOW` | The workflow's name. |
 | `SPINLOOP_STEP` | The current step's name. |
-| `SPINLOOP_ITEM_ID` | The work item's id. |
+| `SPINLOOP_ITEM_ID` | The item's id. |
 | `SPINLOOP_WORKSPACE` | The workspace directory visible to the command. |
 | `SPINLOOP_STEP_INDEX` | The current step's 1-based position. |
 | `SPINLOOP_STEP_COUNT` | The workflow's total number of steps. |

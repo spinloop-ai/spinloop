@@ -771,7 +771,7 @@ The step receives these fixed, non-secret metadata variables:
 | --- | --- |
 | `SPINLOOP_WORKFLOW` | The workflow's name. |
 | `SPINLOOP_STEP` | The current step's name. |
-| `SPINLOOP_ITEM_ID` | The work item's id. |
+| `SPINLOOP_ITEM_ID` | The item's id. |
 | `SPINLOOP_WORKSPACE` | The workspace directory visible to the command. |
 | `SPINLOOP_STEP_INDEX` | The current step's 1-based position. |
 | `SPINLOOP_STEP_COUNT` | The workflow's total number of steps. |

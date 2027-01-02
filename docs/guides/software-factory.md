@@ -1,6 +1,6 @@
 # Run a software factory
 
-Give the fleet a file of work items, and `spinloop factory` runs them
+Give the factory direction — a file of items — and `spinloop factory` runs them
 at the pace the run declares: each admitted item runs as a one-shot coding
 agent or, for a workflow `run` step, a POSIX shell command. Agent inference
 goes through the [fleet's gateway](../commands/gateway.md), which routes by
@@ -40,6 +40,40 @@ through the queue until the file is empty of runnable work or you stop it. One
 factory per items
 file: a second one for the same file is refused while the first holds its lock.
 
+## Workflows
+
+Most items run a named sequence of steps rather than a single prompt.
+Four workflows ship in the
+[spinloop-workflows](https://github.com/spinloop-ai/spinloop-workflows)
+repository, ready to reference by qualified ID:
+
+| Workflow | Qualified ID | What it does |
+| -------- | ------------ | ------------ |
+| Bare | `spinloop-ai/spinloop-workflows/bare` | Focused task: inspect, change, test, report |
+| Design-build-review | `spinloop-ai/spinloop-workflows/design-build-review` | Design (DESIGN.md), implement with tests, review (REVIEW.md) |
+| BMAD | `spinloop-ai/spinloop-workflows/bmad` | Analyse, plan phases, implement with tests, review |
+| OpenSpec | `spinloop-ai/spinloop-workflows/openspec` | Propose, apply approved tasks, archive with specs synced |
+
+Reference one on an item with its `workflow` field:
+
+```yaml
+- id: fix-parser
+  workflow: spinloop-ai/spinloop-workflows/design-build-review
+  dir: ./parser
+```
+
+To give every item the same workflow unless it names its own, set the
+default in `factory.yaml`:
+
+```yaml
+workflow:
+  default: spinloop-ai/spinloop-workflows/bare
+```
+
+An item's own `workflow` always wins over the default. See
+[the workflows guide](workflows.md) for the full format, per-step tags,
+and failure and resume semantics.
+
 ## Managing the factory
 
 Once the factory is running, you drive it from the shell, from your issue
@@ -71,7 +105,7 @@ happens, every item's output one keystroke away.
 
 Operators can feed the factory straight from GitHub Issues with
 [spinloop-ai/github-actions](https://github.com/spinloop-ai/github-actions):
-issue events become work items, so closing a ticket queues the fix and the
+issue events become items, so closing a ticket queues the fix and the
 factory picks it up on its next pass.
 
 ### What the factory keeps
@@ -177,7 +211,7 @@ A list of items, in the order they sit in the backlog:
 | `priority`     | Higher runs first. A file that states none runs in file order          |
 
 A file the factory cannot parse stops it before it works an item, naming
-the fault. A work item itself carries `prompt` or `workflow`; `run` belongs
+the fault. An item itself carries `prompt` or `workflow`; `run` belongs
 to a workflow step, not to an item or the add API. The old item-level
 `instructions` field is refused rather than accepted as an alias for
 `prompt`.
@@ -213,27 +247,6 @@ itself is the run's choice — a directory beside the item on the factory
 host, or a bucket the step reaches wherever it runs — and
 [the workspace store guide](workspace-store.md)
 says how each works.
-
-## Workflows: an item's steps in order
-
-An item can be a named sequence of steps rather than one prompt — design,
-then implementation, then review. Agent steps are one-shot invocations in
-the item's workspace; a workflow step may instead use a multiline POSIX
-`run` command. The steps' files are carried by the item's durable
-[workspace store](workspace-store.md), the handoff between them.
-The workflow is defined in workflows.yaml or in a Git repository, and the
-item references it with its `workflow` field. Qualified repository/path IDs
-use the same cache as [`spinloop workflow`](../commands/workflow.md). See
-[the workflows guide](workflows.md) for `run` and the non-secret shell
-metadata contract.
-
-To give every item without an explicit workflow the same sequence, set
-`workflow.default` in `factory.yaml` to a local name or qualified ID. The
-default is applied only at dispatch, never written into the authored item;
-an item's own workflow still wins. An item with neither a prompt nor a
-workflow can then use the default, while the no-default validation remains
-unchanged. [The workflows guide](workflows.md) — the format, per-step tags, the
-failure and resume semantics, and what a workflow item keeps and shows.
 
 ## Stopping and restarting
 

@@ -177,7 +177,7 @@ concurrency:
   is accepted: it simply bounds nothing. The per-tag limits stand whatever
   `--concurrency` says; a scalar flag cannot express them.
 
-The limits bound work items, not nodes — which is why they live in the run's
+The limits bound items, not nodes — which is why they live in the run's
 own config rather than in the fleet file — and the gateway's routing is no
 concern of theirs. A workflow item counts only while a step is in flight,
 and is paced on the step's effective tags — its own where it declares them,
@@ -322,7 +322,7 @@ refused with the reason named:
 
 ## `workflows.yaml`
 
-The named sequences of steps a work item can run instead of carrying its own
+The named sequences of steps an item can run instead of carrying its own
 prompt — design, then implementation, then review. The file is a map of
 workflow name to an ordered list of steps. Found beside the `factory.yaml`
 the run read (or the items file, where there is no factory.yaml), or named
@@ -413,7 +413,7 @@ A `run` step receives these fixed, non-secret metadata variables:
 | -------- | ----- |
 | `SPINLOOP_WORKFLOW` | The workflow's name |
 | `SPINLOOP_STEP` | The current step's name |
-| `SPINLOOP_ITEM_ID` | The work item's id |
+| `SPINLOOP_ITEM_ID` | The item's id |
 | `SPINLOOP_WORKSPACE` | The workspace directory visible to the command |
 | `SPINLOOP_STEP_INDEX` | The current step's 1-based position |
 | `SPINLOOP_STEP_COUNT` | The workflow's total number of steps |
