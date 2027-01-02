@@ -292,7 +292,7 @@ environment, else the same `.env`, and a loopback API needs none at all.
 
 ## See also
 
-- [Working a backlog against the fleet](../guides/work-items.md) — the feature this
+- [Run a software factory](../guides/work-items.md) — the feature this
   command family drives
 - [`spinloop factory`](factory.md) — the run the commands talk to,
   and the [work list API](factory.md#the-work-list-api) they call

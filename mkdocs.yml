@@ -65,7 +65,7 @@ nav:
     - Deploy to a cloud GPU: guides/cloud.md
     - Run a fleet: guides/fleet.md
     - Serve the fleet as a gateway: guides/gateway.md
-    - Work a backlog: guides/work-items.md
+    - Run a software factory: guides/work-items.md
     - Workflows: guides/workflows.md
     - The workspace store: guides/workspace-store.md
   - Reference:

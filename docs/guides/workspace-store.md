@@ -148,7 +148,7 @@ The clone belongs to the attempt that made it: clean, and every later
 step of a workflow finds the repository already mirrored in. Failed, and
 the retry clones again into a clean scratch. Nothing is seeded, ever —
 which also means an item's `dir` needs no preparation. See
-[Working a backlog](work-items.md#self-contained-items).
+[Run a software factory](work-items.md#self-contained-items).
 
 ## Migrating an existing backlog
 
@@ -224,7 +224,7 @@ exchange for never silently losing an item's output.
   reference: the `workspace` section, the item's directory layout, the
   per-backend startup semantics
 - [The factory files](../reference/factory-files.md) — the reference for `factory.yaml`'s `workspace` section alongside `work.yaml`, `workflows.yaml` and `context.yaml`
-- [Working a backlog](work-items.md) — items as self-contained jobs
+- [Run a software factory](work-items.md) — items as self-contained jobs
 - [Workflows](workflows.md) — the store as the handoff between steps
 - [`spinloop factory`](../commands/factory.md) — the custom Runtime V2
   scaffold, bootstrap and deployment, which carry the store from the first

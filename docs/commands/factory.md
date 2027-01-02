@@ -1,7 +1,7 @@
 # spinloop factory
 
-Work a backlog of items against a [fleet](fleet.md) at a pace the run
-declares. The factory holds the backlog, admits an item while its
+Run a software factory: work a backlog of items against a
+[fleet](fleet.md) at a pace the run declares. The factory holds the backlog, admits an item while its
 [concurrency](#factoryyaml-environment-and-lifecycle-scripts) limits allow,
 and dispatches each admitted item through one backend. Agent steps run a
 one-shot agent of the [active harness](harness.md) in the item's own
@@ -1200,7 +1200,7 @@ same container lifecycle contract as Docker.
 
 ## See also
 
-- [Work a backlog](../guides/work-items.md) — the feature this command drives, and how to work the items file
+- [Run a software factory](../guides/work-items.md) — the feature this command drives, and how to work the items file
 - [The factory files](../reference/factory-files.md) — the reference for `work.yaml`, `factory.yaml`, `workflows.yaml` and `context.yaml`
 - [`spinloop gateway`](gateway.md) — the endpoint the factory works through, and the one its agents call
 - [`spinloop fleet`](fleet.md) — the file whose gateway section the run reads its address from

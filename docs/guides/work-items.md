@@ -1,4 +1,4 @@
-# Working a backlog against the fleet
+# Run a software factory
 
 Give the fleet a file of work items, and `spinloop factory` works them
 at the pace the run declares: each admitted item runs as a one-shot coding
