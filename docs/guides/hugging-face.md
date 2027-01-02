@@ -16,7 +16,7 @@ CONTEXT  262144
 ```
 
 Stdout is a clean Spinloop you can pipe anywhere; what was inferred, and from
-what, is narrated on stderr — the provider and why, the quantisation and the
+what, is narrated on stderr, the provider and why, the quantisation and the
 alternatives, the context and its source.
 
 ## The reference
@@ -44,7 +44,7 @@ filename.
 | `CONTEXT` | The window the model's own `config.json` declares | `-c`, `--context` (`32k`, `1.5m`, …) |
 
 The quantisation, when not named, follows a preference for a mid-sized
-K-quant — `Q4_K_M`, `UD-Q4_K_XL`, `Q4_K_S`, and so on — and the narration
+K-quant, `Q4_K_M`, `UD-Q4_K_XL`, `Q4_K_S`, and so on, and the narration
 lists what else the repo holds.
 
 ## The caches
@@ -53,7 +53,7 @@ Before it asks the hub anything, it checks the two places a model may already
 be: the Hugging Face hub cache and llama.cpp's cache. Where the chosen
 quantisation is on disk, the `MODEL` is that file's path and the engine loads
 what is there instead of downloading a second copy. A path names one machine's
-disk, so `--no-cache` writes the repo reference even when a copy is cached —
+disk, so `--no-cache` writes the repo reference even when a copy is cached.
 for a Spinloop meant to be committed and shared.
 
 `spinloop hf` **never downloads weights**. Reading a repo is metadata only.
@@ -73,7 +73,7 @@ machine, give the written Spinloop to
 
 ## Where next
 
-- [`spinloop hf`](../commands/hf.md) — the full reference, including gated
+- [`spinloop hf`](../commands/hf.md), the full reference, including gated
   repos and mirrors
-- [Serve a model locally](local-serving.md) — running the engine
-- [Deploy to a cloud GPU](cloud.md) — the same Spinloop, in the cloud
+- [Serve a model locally](local-serving.md), running the engine
+- [Deploy to a cloud GPU](cloud.md), the same Spinloop, in the cloud

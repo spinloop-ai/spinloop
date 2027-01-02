@@ -1,9 +1,9 @@
 # spinloop
 
-Sovereign inference in a single binary — spin up your agent loop, scale to a
+Sovereign inference in a single binary. Spin up your agent loop, scale to a
 self-hosted software factory when you're ready.
 
-New here? Start with **[Getting started](getting-started.md)** — install to
+New here? Start with **[Getting started](getting-started.md)**. Install to
 launched agent in a couple of minutes.
 
 ## What people use it for
@@ -28,7 +28,7 @@ PARAM    temp = 0.7
 
 `spinloop serve` runs it here. `spinloop code` points your agent at it. The
 same file targets a machine on your LAN, a cloud GPU that stops when you do,
-or a hosted API — change `PROVIDER` and nothing else. Name it with
+or a hosted API. Change `PROVIDER` and nothing else. Name it with
 `spinloop alias` and the short name works wherever a path goes.
 
 ## Where next
@@ -43,7 +43,7 @@ or a hosted API — change `PROVIDER` and nothing else. Name it with
 | [Run a fleet](guides/fleet.md) | One spinloop observing and driving every machine you run |
 | [Serve the fleet as a gateway](guides/gateway.md) | The whole fleet under one OpenAI-compatible endpoint |
 | [Run a software factory](guides/software-factory.md) | A file of items, run by one-shot agents at the pace the run declares |
-| [Workflows](guides/workflows.md) | Items as named sequences of steps — design, implement, review — the item's workspace the handoff between them |
+| [Workflows](guides/workflows.md) | Items as named sequences of steps (design, implement, review), the item's workspace the handoff between them |
 | [The workspace store](guides/workspace-store.md) | An item's durable files: every attempt works a clean scratch, and only a clean end syncs back |
 | [Command reference](commands/index.md) | A page per command |
 | [Troubleshooting](troubleshooting.md) | The things that go wrong, and how to tell which |

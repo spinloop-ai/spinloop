@@ -3,7 +3,7 @@
 [`spinloop factory`](../commands/factory.md) works a backlog of items against a
 [fleet](fleet-file.md), and four small declarative files shape how it does
 so. Together they are meant to be committed: they name the work, the pace,
-and the environment, and they hold **no secrets** — a token is named by the
+and the environment, and they hold **no secrets**, a token is named by the
 environment variable that holds it, never written in a file.
 
 | File | What it carries |
@@ -11,7 +11,7 @@ environment variable that holds it, never written in a file.
 | [`work.yaml`](#the-items-file-workyaml) | The backlog: the items to work, each with its prompt or workflow, directory and model |
 | [`factory.yaml`](#factoryyaml) | The run's own configuration: dispatch backend, harness, concurrency limits, environment, lifecycle scripts, state and workspace stores |
 | [`workflows.yaml`](#workflowsyaml) | Named sequences of steps an item can run instead of carrying its own prompt |
-| [`context.yaml`](#contextyaml) | Reusable context — skills and repositories — that workflows can select by ID |
+| [`context.yaml`](#contextyaml) | Reusable context, skills and repositories, that workflows can select by ID |
 
 All four are optional. A factory run with none of them works the items file
 it is given exactly as it always did; each file adds its own axis without
@@ -19,12 +19,12 @@ changing the others.
 
 ## The items file: `work.yaml`
 
-The backlog itself — a list of items, each with an id, the prompt its agent
+The backlog itself, a list of items, each with an id, the prompt its agent
 is given (or the workflow it runs), its own directory, and the model it runs
 against:
 
 ```yaml
-# work.yaml — the backlog
+# work.yaml, the backlog
 - id: fix-the-parser
   prompt: fix the failing tests
   dir: ./parser
@@ -52,13 +52,13 @@ the backlog, and an item dropped from the file keeps its recorded end.
 | ---------- | --------- | ------- |
 | `id`       | yes       | Unique in the file; the state and the per-item log are keyed by it. No path separators or dot segments |
 | `prompt`   | one of `prompt`/`workflow` | The task the agent is given, whole. Beside a `workflow`, the item's brief is appended to the first subsequent agent step |
-| `workflow` | one of `prompt`/`workflow` | A [workflow name](#workflowsyaml) from `workflows.yaml`, or a qualified repository/path ID — a named sequence of steps in the item's workspace |
+| `workflow` | one of `prompt`/`workflow` | A [workflow name](#workflowsyaml) from `workflows.yaml`, or a qualified repository/path ID, a named sequence of steps in the item's workspace |
 | `dir`      | yes       | The item's own directory: everything the factory keeps about that item's launch lives under it |
 | `model`    | no        | The model the item's agent runs against, as the gateway serves it; the run's default (`factory.yaml`'s `model:`) when absent |
 | `priority` | no        | An integer, higher first; items of one rank go in file order |
 | `tags`     | no        | `key=value` pairs, pure pacing labels: the run's [concurrency limits](#concurrency) count the items carrying a tag against that tag's limit |
 
-An item carries `prompt`, a `workflow`, or both — with both, the item's
+An item carries `prompt`, a `workflow`, or both, with both, the item's
 prompt is appended to the first subsequent agent step's own prompt; later
 agent steps carry their definitions alone, and shell steps run unchanged.
 An item with neither is a fault naming the item unless `factory.yaml` sets
@@ -72,13 +72,13 @@ keeps beside the file.
 
 ## `factory.yaml`
 
-The run's own configuration — the environment and lifecycle an item's step
+The run's own configuration, the environment and lifecycle an item's step
 runs in, the pace the backlog is worked at, and where the work and its files
 live. Found beside the items file by default, or named with
 `--factory-config <path>`. Where neither is present, nothing changes.
 
 ```yaml
-# factory.yaml — the run's own configuration
+# factory.yaml, the run's own configuration
 dispatch: bare              # optional; bare (default), docker, fargate or agentcore
 harness: opencode           # optional; the way --harness/-H names one
 model: qwen3-27b            # optional; the run's default model for items naming none
@@ -98,7 +98,7 @@ workflow:
   default: design-build
 
 # Environment variables added to every agent launch under bare, docker
-# and fargate. Values are literal — there is no ${VAR} expansion. An entry
+# and fargate. Values are literal, there is no ${VAR} expansion. An entry
 # naming the same variable the gateway's token is presented under is
 # refused, naming it, before the command works an item.
 env:
@@ -111,7 +111,7 @@ startup: |
   git config --global user.name "$GIT_AUTHOR_NAME"
   git config --global --add safe.directory "$PWD"
 
-# Runs once the harness has ended — done, failed, or aborted alike —
+# Runs once the harness has ended, done, failed, or aborted alike.
 # provided startup ran at all.
 shutdown: |
   echo "item finished at $(date -u +%FT%TZ)"
@@ -125,7 +125,7 @@ state:
   logs-bucket: my-factory-logs   # optional; mirrors kept logs to S3
   logs-prefix: logs              # optional; default "logs"
 
-# Where items' files live between attempts — the durable workspace store.
+# Where items' files live between attempts, the durable workspace store.
 # Absent, the local store: workspace-store/ beside each item's scratch.
 workspace:
   store: s3                 # local (default) | s3
@@ -142,13 +142,13 @@ workspace:
 | `harness` | no | The harness the bare, Docker and Fargate backends use, the way `--harness`/`-H` does. An explicit flag wins over it |
 | `model` | no | The run's default model: items naming none run under it |
 | `baseDir` | no | The directory an item's own relative `dir` resolves against, in place of the factory's working directory. A relative `baseDir` resolves against `factory.yaml`'s own directory |
-| `concurrency` | no | The pace the run works its backlog at — see [Concurrency](#concurrency) |
-| `workflow` | no | The run's default workflow — see [The `workflow` section](#the-workflow-section) |
+| `concurrency` | no | The pace the run works its backlog at, see [Concurrency](#concurrency) |
+| `workflow` | no | The run's default workflow, see [The `workflow` section](#the-workflow-section) |
 | `env` | no | A map added to agent launches' environments under bare, docker and fargate. Not forwarded to `run` shell steps or the agentcore backend |
 | `startup` | no | A shell script run before the agent or shell command, in the item's workspace directory (bare, docker, fargate) |
 | `shutdown` | no | A shell script run once the agent or shell command has ended, provided `startup` ran at all (bare, docker, fargate) |
-| `state` | no | Where the work lives — see [The `state` section](#the-state-section) |
-| `workspace` | no | The durable workspace store — see [The `workspace` section](#the-workspace-section) |
+| `state` | no | Where the work lives, see [The `state` section](#the-state-section) |
+| `workspace` | no | The durable workspace store, see [The `workspace` section](#the-workspace-section) |
 | `dispatch-agentcore-project` | no | The AgentCore project the `agentcore` backend dispatches to, the way `--dispatch-agentcore-project` does |
 | `dispatch-agentcore-runtime` | no | The custom AgentCore Runtime V2 name the `agentcore` backend invokes, the way `--dispatch-agentcore-runtime` does |
 | `dispatch-agentcore-factory-api-url` | no | Overrides the per-attempt factory completion API address for `agentcore` |
@@ -170,17 +170,17 @@ concurrency:
     gpu=a100: 1
 ```
 
-- **`total`** — the most items the run may have in flight at once. `--concurrency`
+- **`total`**, the most items the run may have in flight at once. `--concurrency`
   on the command line wins over it.
-- **`tags`** — bounds the items carrying each tag, keyed the way tags are
-  named — a key and a value joined by `=`. A bound on a tag no item carries
+- **`tags`**, bounds the items carrying each tag, keyed the way tags are
+  named, a key and a value joined by `=`. A bound on a tag no item carries
   is accepted: it simply bounds nothing. The per-tag limits stand whatever
   `--concurrency` says; a scalar flag cannot express them.
 
-The limits bound items, not nodes — which is why they live in the run's
-own config rather than in the fleet file — and the gateway's routing is no
+The limits bound items, not nodes, which is why they live in the run's
+own config rather than in the fleet file, and the gateway's routing is no
 concern of theirs. A workflow item counts only while a step is in flight,
-and is paced on the step's effective tags — its own where it declares them,
+and is paced on the step's effective tags, its own where it declares them,
 the item's otherwise.
 
 A total or per-tag limit that is not a positive whole number is refused
@@ -205,8 +205,8 @@ view.
 
 By default a factory's durable state is the files beside the items file, and
 the run is tied to the machine that holds them. The `state:` section puts
-that state somewhere the process does not own, so a factory can die — be
-killed, restarted, moved to another machine — and the next run picks the work
+that state somewhere the process does not own, so a factory can die, be
+killed, restarted, moved to another machine, and the next run picks the work
 up with the same eyes.
 
 ```yaml
@@ -221,7 +221,7 @@ state:
 
 | Field | Required? | Meaning |
 | ----- | --------- | ------- |
-| `store` | no | `file` (default) — the files beside the items file — or `dynamodb` — one namespace of one table |
+| `store` | no | `file` (default), the files beside the items file, or `dynamodb`, one namespace of one table |
 | `table` | with `dynamodb` | The DynamoDB table holding the items, records, abort asks and lease |
 | `namespace` | with `dynamodb` | The partition every row of this state stands under; names the work across machines |
 | `logs-bucket` | no | Mirrors the kept logs to this S3 bucket; with `dynamodb` only |
@@ -232,7 +232,7 @@ With `store: dynamodb` the backlog, the per-item records, the abort asks and
 the single-writer lease all stand in one namespace of one table. The
 `namespace` names the work, not the machine: the same namespace opened from
 any machine that can reach the table is the same backlog. The foreground
-factory creates nothing — the table and bucket, with read-write grants for
+factory creates nothing, the table and bucket, with read-write grants for
 the run's identity, are the operator's to stand up; `spinloop factory
 bootstrap` and `factory deploy` are the exceptions.
 
@@ -243,7 +243,7 @@ for the full contract.
 
 Every attempt works a **scratch** mirrored from the item's durable
 **workspace store**, and the store is written back only when an attempt ends
-cleanly. The `workspace:` section names that store — an axis chosen
+cleanly. The `workspace:` section names that store, an axis chosen
 independently of the dispatch backend.
 
 ```yaml
@@ -259,14 +259,14 @@ workspace:
 
 | Field | Required? | Meaning |
 | ----- | --------- | ------- |
-| `store` | no | `local` (default) — a `workspace-store/` directory beside the scratch, on the factory host — or `s3` — one snapshot per item in a bucket |
+| `store` | no | `local` (default), a `workspace-store/` directory beside the scratch, on the factory host, or `s3`, one snapshot per item in a bucket |
 | `bucket` | with `s3` | The S3 bucket holding one snapshot per item |
 | `prefix` | no | Where in the bucket the snapshots stand; default `workspaces` |
 | `excludes` | no | Name patterns the snapshot omits; the S3 store's defaults (`node_modules`, `.venv`) stand where the file names none |
-| `create-if-not-exists` | no | The deploy's permission to stand the bucket up: `spinloop factory deploy` creates a missing bucket where the file says `true`. The default is `false` — the factory never creates a bucket |
+| `create-if-not-exists` | no | The deploy's permission to stand the bucket up: `spinloop factory deploy` creates a missing bucket where the file says `true`. The default is `false`, the factory never creates a bucket |
 
-The `agentcore` and `fargate` backends require `store: s3` — the local store
-lives on the factory host, where a remote task cannot see it — and the
+The `agentcore` and `fargate` backends require `store: s3`, the local store
+lives on the factory host, where a remote task cannot see it, and the
 combination is refused at startup, naming the fix.
 
 See [The workspace store](../guides/workspace-store.md) for the full lifecycle.
@@ -278,25 +278,25 @@ without building a new image. They apply under the bare, docker and fargate
 backends; under `agentcore` there is no local process to wrap, and they do
 not apply.
 
-- **`env`** — a map added to agent launches' environments. Values are
-  literal — there is no `${VAR}` expansion — so a real secret here is a real
+- **`env`**, a map added to agent launches' environments. Values are
+  literal, there is no `${VAR}` expansion, so a real secret here is a real
   secret on disk; write the value your shell would otherwise export. An
   entry naming the same variable the gateway's token is presented under is
   refused, naming it, before the command works an item. It is not forwarded
   to a `run` shell step.
-- **`startup`** — a shell script run before the agent or shell command, in
+- **`startup`**, a shell script run before the agent or shell command, in
   the item's workspace directory, under the launch's full environment. A
   non-zero exit fails the item, naming the script, before the harness ever
   runs.
-- **`shutdown`** — a shell script run once the harness has ended — done,
-  failed, or aborted alike — provided `startup` ran at all. Both scripts'
+- **`shutdown`**, a shell script run once the harness has ended, done,
+  failed, or aborted alike, provided `startup` ran at all. Both scripts'
   output joins the harness's own in the item's kept log, in the order they
   ran.
 
 Shell steps (`run` in a workflow) receive only their fixed, non-secret
-metadata variables — `SPINLOOP_WORKFLOW`, `SPINLOOP_STEP`,
+metadata variables, `SPINLOOP_WORKFLOW`, `SPINLOOP_STEP`,
 `SPINLOOP_ITEM_ID`, `SPINLOOP_WORKSPACE`, `SPINLOOP_STEP_INDEX`,
-`SPINLOOP_STEP_COUNT` and `SPINLOOP_DISPATCH` — and not the factory
+`SPINLOOP_STEP_COUNT` and `SPINLOOP_DISPATCH`, and not the factory
 environment, credentials, or `env` map.
 
 ### What the file refuses
@@ -304,12 +304,12 @@ environment, credentials, or `env` map.
 A `factory.yaml` is checked when it is read, and a file that fails is
 refused with the reason named:
 
-- the old `instructions` field — rename it to `prompt`;
-- a `workflows` section — the definitions moved to
+- the old `instructions` field, rename it to `prompt`;
+- a `workflows` section, the definitions moved to
   [`workflows.yaml`](#workflowsyaml), beside this file or named by
   `--workflows`;
 - the removed managed AgentCore fields `dispatch-agentcore-harness`,
-  `memory` and `skills` — use `dispatch-agentcore-runtime` and the custom
+  `memory` and `skills`, use `dispatch-agentcore-runtime` and the custom
   runtime settings;
 - a `concurrency` total or per-tag limit that is not a positive whole
   number, or a per-tag key that is not a `key=value` pair;
@@ -323,13 +323,13 @@ refused with the reason named:
 ## `workflows.yaml`
 
 The named sequences of steps an item can run instead of carrying its own
-prompt — design, then implementation, then review. The file is a map of
+prompt, design, then implementation, then review. The file is a map of
 workflow name to an ordered list of steps. Found beside the `factory.yaml`
 the run read (or the items file, where there is no factory.yaml), or named
 with `--workflows <path>`.
 
 ```yaml
-# workflows.yaml — named sequences of steps
+# workflows.yaml, named sequences of steps
 design-build:
   - name: prepare
     run: |
@@ -370,11 +370,11 @@ workflow`](../commands/workflow.md), fetching a missing workflow when needed.
 ### The object form: workflow-level context
 
 A workflow can also be written in object form, carrying a `context` list
-alongside its `steps` — the [context item](#contextyaml) IDs every step in
+alongside its `steps`, the [context item](#contextyaml) IDs every step in
 the workflow receives:
 
 ```yaml
-# workflows.yaml — object form with context
+# workflows.yaml, object form with context
 design-build:
   steps:
     - name: design
@@ -395,13 +395,13 @@ per-step `context` fields are rejected.
 
 | Field    | Required? | Meaning |
 | -------- | --------- | ------- |
-| `name`   | yes       | Unique within the workflow, and safe as a file name — the step's output is kept under it |
-| `prompt` | exactly one of `prompt`/`run` | The task that step's agent is given, whole — a one-shot agent invocation |
+| `name`   | yes       | Unique within the workflow, and safe as a file name, the step's output is kept under it |
+| `prompt` | exactly one of `prompt`/`run` | The task that step's agent is given, whole, a one-shot agent invocation |
 | `run`    | exactly one of `prompt`/`run` | A multiline POSIX `/bin/sh -c` command executed in the step's workspace instead of an agent prompt; no harness, no inference request |
 | `tags`   | no        | `key=value` pairs, the way an item's are: a step that declares them is paced, for its own run, under the limits carrying them; a step that declares none is paced on the item's own `tags` |
 
-Each agent step runs as its own one-shot invocation — its own launch, its
-own session, its own kept log — in the item's own workspace, in the
+Each agent step runs as its own one-shot invocation, its own launch, its
+own session, its own kept log, in the item's own workspace, in the
 workflow's order. A `run` step executes its commands in that same workspace
 and keeps its own log without a harness or inference. The item's
 [workspace store](#the-workspace-section) is the handoff between steps: each
@@ -432,9 +432,9 @@ the workflow and the fault:
   separators, not `.` or `..`);
 - a step name named twice in one workflow;
 - a step with neither `prompt` nor `run`, both, or an empty one;
-- the old `instructions` field — rename it to `prompt`, or use `run` for a
+- the old `instructions` field, rename it to `prompt`, or use `run` for a
   shell step;
-- a per-step `context` field — context is declared on the workflow;
+- a per-step `context` field, context is declared on the workflow;
 - a tag that is not a well-formed `key=value` pair or names a key twice.
 
 The definitions are read once when the command starts and held for the run:
@@ -442,19 +442,19 @@ an item naming a workflow `workflows.yaml` does not define fails the command
 before it works an item, naming the item and the name.
 
 See [Workflows: an item's steps in order](../guides/workflows.md) for the full
-guide — failure and resume semantics, per-step tags, and what a workflow
+guide, failure and resume semantics, per-step tags, and what a workflow
 item keeps and shows.
 
 ## `context.yaml`
 
-Reusable context — skills and repositories — that workflows can select by
+Reusable context, skills and repositories, that workflows can select by
 ID. Each entry has a required `id` and `source`; IDs must be unique across
 both the `skills` and `repos` lists. Found beside `factory.yaml` (or beside
 the items file when no factory configuration is loaded). An absent file is
 an empty registry, not an error.
 
 ```yaml
-# context.yaml — reusable skills and repositories
+# context.yaml, reusable skills and repositories
 skills:
   - id: documentation
     source: git@github.com:example/agent-skills
@@ -479,8 +479,8 @@ Each entry:
 
 | Field | Required? | Meaning |
 | ----- | --------- | ------- |
-| `id` | yes | Unique across both lists; safe as a single path component — no `/`, `\`, `:`, whitespace, or `.git` |
-| `source` | yes | A remote Git coordinate with an optional clean relative path — see [Source grammar](#source-grammar) |
+| `id` | yes | Unique across both lists; safe as a single path component, no `/`, `\`, `:`, whitespace, or `.git` |
+| `source` | yes | A remote Git coordinate with an optional clean relative path, see [Source grammar](#source-grammar) |
 
 ### Source grammar
 
@@ -519,7 +519,7 @@ rather than mixing context versions.
 - an entry with no `id` or no `source`;
 - an `id` that is not safe as a single path component;
 - an `id` declared more than once across both lists;
-- a `source` that is not a clean remote Git coordinate — credentials,
+- a `source` that is not a clean remote Git coordinate, credentials,
   queries, fragments, local paths, unsafe components;
 - any entry field other than `id` and `source`;
 - multiple YAML documents in one file.
@@ -550,14 +550,14 @@ An explicit flag always wins over the co-located file.
 
 Runnable examples, each with a walkthrough:
 
-- [`examples/factory/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/factory) — a minimal backlog with `factory.yaml` shaping the environment
-- [`examples/factory-workflows/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/factory-workflows) — a four-step workflow with a shell `prepare` step and three agent steps
-- [`examples/factory-state/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/factory-state) — shared DynamoDB state and S3 log mirroring
+- [`examples/factory/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/factory), a minimal backlog with `factory.yaml` shaping the environment
+- [`examples/factory-workflows/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/factory-workflows), a four-step workflow with a shell `prepare` step and three agent steps
+- [`examples/factory-state/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/factory-state), shared DynamoDB state and S3 log mirroring
 
 ## See also
 
-- [`spinloop factory`](../commands/factory.md) — the command that reads these files
-- [Run a software factory](../guides/software-factory.md) — the items file, the record, and the `spinloop work` family
-- [Workflows: an item's steps in order](../guides/workflows.md) — the full workflows guide
-- [The workspace store](../guides/workspace-store.md) — the durable store every attempt mirrors from
-- [The `fleet.yaml` file](fleet-file.md) — the fleet the gateway routes through
+- [`spinloop factory`](../commands/factory.md), the command that reads these files
+- [Run a software factory](../guides/software-factory.md), the items file, the record, and the `spinloop work` family
+- [Workflows: an item's steps in order](../guides/workflows.md), the full workflows guide
+- [The workspace store](../guides/workspace-store.md), the durable store every attempt mirrors from
+- [The `fleet.yaml` file](fleet-file.md), the fleet the gateway routes through

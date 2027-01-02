@@ -1,7 +1,7 @@
 # Workflows: an item's steps in order
 
-Give the factory a named sequence of steps — design, then implementation,
-then review — and [`spinloop factory`](../commands/factory.md) runs the
+Give the factory a named sequence of steps, design, then implementation,
+then review, and [`spinloop factory`](../commands/factory.md) runs the
 steps in order. An agent step uses its own `prompt`; a deterministic shell
 step uses a multiline `run`. Both work in the item's workspace, and the
 workspace's files are the handoff between them.
@@ -9,7 +9,7 @@ workspace's files are the handoff between them.
 Multi-phase work without a workflow means either one very long prompt
 asking an agent to design, implement and review in one run, or several
 items the operator sequences by hand. A workflow is the middle: one item,
-one record, one outcome — the phases run as separate agent or shell steps,
+one record, one outcome, the phases run as separate agent or shell steps,
 in order, each seeing what the ones before it left in the workspace.
 
 ## A workflow in workflows.yaml
@@ -42,12 +42,12 @@ The `prepare` step is a POSIX `/bin/sh -c` command, not bash-specific
 syntax. Its `set -eu` makes a failing command stop the step. The later
 steps are agent prompts and receive the files left by earlier clean steps.
 
-- **`name`** — the step's name: unique within the workflow, and safe as a
-  file name — the step's output is kept under it.
-- **`prompt`** — the task that step's agent is given, whole.
-- **`run`** — the complete multiline shell command for a deterministic
+- **`name`**, the step's name: unique within the workflow, and safe as a
+  file name, the step's output is kept under it.
+- **`prompt`**, the task that step's agent is given, whole.
+- **`run`**, the complete multiline shell command for a deterministic
   step, executed with `/bin/sh -c` instead of an agent prompt.
-- **`tags`** — optional `key=value` pairs, the way an item's are
+- **`tags`**, optional `key=value` pairs, the way an item's are
   ([per-step tags](#per-step-tags)).
 
 A fault in the definitions fails the command before it works an item,
@@ -74,14 +74,14 @@ prompt:
 An item with neither `prompt` nor `workflow` is a fault naming the item
 unless `factory.yaml` sets [`workflow.default`](#a-default-workflow-at-dispatch).
 An item with both runs the workflow with its own prompt appended to the first
-subsequent agent step — the item's brief setting the context the whole sequence
+subsequent agent step, the item's brief setting the context the whole sequence
 works in, while every later agent step carries its definition alone. Shell
 steps run unchanged and do not consume the item brief. A brief with no
 subsequent agent step is refused. The old item-level `instructions` field is
 not an alias for `prompt`.
 
-The workflow is defined in workflows.yaml — beside the run's factory.yaml by
-default, or the one `--workflows` names — and an item naming a workflow the
+The workflow is defined in workflows.yaml, beside the run's factory.yaml by
+default, or the one `--workflows` names, and an item naming a workflow the
 definitions do not define fails the command at startup, naming the item and
 the name. An item gained mid-run naming one fails alone when it is admitted,
 the rest of the backlog going on; where the file changes an item's workflow
@@ -214,23 +214,23 @@ authored items file, durable item row, or work-list API view. See the
 
 ## What each step does
 
-An agent step is the same one-shot launch any item is — the active harness's
+An agent step is the same one-shot launch any item is, the active harness's
 single-task form, through the [gateway](../commands/gateway.md), against the
-model the item names — with the step's own prompt, at the step's own log
+model the item names, with the step's own prompt, at the step's own log
 path. A `run` step instead executes its commands with `/bin/sh -c` in the
 same workspace and dispatch environment, without launching a harness or
 making an inference request.
 
-- **its own invocation** — an agent step has its own launch, its own session
+- **its own invocation**, an agent step has its own launch, its own session
   and its own kept log; a shell step has its own kept log. Steps run in the
   item's workspace, in the workflow's order.
 - **the item's [workspace store](workspace-store.md)
-  is the handoff, and it is contractual** — every step begins by mirroring
+  is the handoff, and it is contractual**, every step begins by mirroring
   in exactly the files the steps before it ended cleanly with, and works a
   scratch: a step sees what the steps before it left, and nothing else of
   their conversation or command output: no output is captured into the next
   step's prompt. A step that fails or is aborted stores nothing, so the retry
-  — and everything that runs after it — sees the workspace as the last clean
+ , and everything that runs after it, sees the workspace as the last clean
   step left it, never the wreck. The mechanics follow the backend: a host
   copy under `bare`, a scratch mounted into the container and synced from
   the host under `docker`, a per-item snapshot in a bucket owned by the
@@ -279,7 +279,7 @@ See
 
 ## Per-step tags
 
-A step MAY declare `tags` — and the step is then paced, for its own run,
+A step MAY declare `tags`, and the step is then paced, for its own run,
 under the limits carrying them: the `implement` step above counts against
 the `gpu=a100` limit while it runs, so two such workflows' heavy steps take
 turns while everything else runs freely. A step that declares none is paced
@@ -295,26 +295,26 @@ a step name its own.
 ## When a step fails
 
 An agent error or a non-zero shell command fails the item, naming the step
-and the reason — for example, `step "implement" failed: the agent ended in
-error`, or the shell command's exit status — in the item's kept log — and
+and the reason, for example, `step "implement" failed: the agent ended in
+error`, or the shell command's exit status, in the item's kept log, and
 the steps after it never run.
 
 `spinloop work retry <id>` resumes at the failed step: the failed step is
 pending again, the steps before it stand done, and the next admission runs
-the failed step — the completed steps are not run twice. A retried step's
+the failed step, the completed steps are not run twice. A retried step's
 new output stands beside the attempt before it in the item's log, the
 step's own file holding its latest attempt.
 
 ## Stopping and restarting
 
-A clean interrupt — Ctrl-C, or [`spinloop work
-abort`](../commands/work.md#aborting-an-item) — puts the item back in the
+A clean interrupt. Ctrl-C, or [`spinloop work
+abort`](../commands/work.md#aborting-an-item), puts the item back in the
 backlog at its in-flight step: the steps before it stand done, the
 interrupted step pending to run again, and the next pass runs the
 unfinished step, not the workflow again.
 
-A restart finding a workflow item recorded `running` — the factory died
-uncleanly mid-step — resumes it at its first step not done, the
+A restart finding a workflow item recorded `running`, the factory died
+uncleanly mid-step, resumes it at its first step not done, the
 interrupted step running again, rather than recording it failed: the
 resumption is noted in the item's kept log, naming the step. A plain
 item's recovery is unchanged: recorded failed, naming the interruption,
@@ -325,23 +325,23 @@ and not re-run.
 Beside the items file, a workflow item's work stands the way a plain
 item's does, one level deeper:
 
-- `<file>.logs/<id>/<step>.log` — the step's own output, live while the
+- `<file>.logs/<id>/<step>.log`, the step's own output, live while the
   step runs.
-- the item's kept log — the one [`spinloop work
+- the item's kept log, the one [`spinloop work
   logs`](../commands/work.md#reading-an-items-log) and the work list API
-  answer — reads in step order: each step's output under the run's notes
+  answer, reads in step order: each step's output under the run's notes
   that marked its launch and its end.
-- the record in `<file>.state.json` carries the item's step — the step in
-  flight where one runs, the next pending step otherwise — and each
+- the record in `<file>.state.json` carries the item's step, the step in
+  flight where one runs, the next pending step otherwise, and each
   step's state and times.
 
 And the run's views show the step, not just the state: `spinloop work
 list`'s STEP column, the [board](../commands/work.md#watching-the-board)'s
-card — the step's name and its position among the item's steps, as
-`implement (3/4)` — and its detail, where the steps stand in the
+card, the step's name and its position among the item's steps, as
+`implement (3/4)`, and its detail, where the steps stand in the
 workflow's order with each one's name, state and times, and the work
 list API's view of the item, which carries `workflow`, `step` and `steps`.
-The add path carries plain items only — an add naming a workflow is
+The add path carries plain items only, an add naming a workflow is
 refused, naming that workflow items enter through the items file. The add
 path's JSON field is `prompt`; the old `instructions` field is refused. With
 `workflow.default` configured, a plain add may carry neither a prompt nor a
@@ -349,7 +349,7 @@ workflow and inherit the default at dispatch.
 
 ## A runnable example
 
-[`examples/factory-workflows/`](../../examples/factory-workflows/) — a
+[`examples/factory-workflows/`](../../examples/factory-workflows/), a
 four-step workflow with a POSIX shell `prepare` step followed by design,
 implement and review agent steps, against the [gateway-docker
 stack](../../examples/gateway-docker/), with a plain item beside it for
@@ -358,13 +358,13 @@ log in step order, and interrupt mid-workflow to see the resume.
 
 ## Where next
 
-- [Run a software factory](software-factory.md) — the items file,
+- [Run a software factory](software-factory.md), the items file,
   the record, and the `spinloop work` family
-- [The factory files](../reference/factory-files.md) — the reference for `workflows.yaml`, `factory.yaml`, `context.yaml` and `work.yaml`
-- [`spinloop factory`](../commands/factory.md) — where the
+- [The factory files](../reference/factory-files.md), the reference for `workflows.yaml`, `factory.yaml`, `context.yaml` and `work.yaml`
+- [`spinloop factory`](../commands/factory.md), where the
   `workflows.yaml` definitions are read from, and the
   [work list API](../commands/factory.md#the-work-list-api)
-- [`spinloop work`](../commands/work.md) — the backlog driven from the
+- [`spinloop work`](../commands/work.md), the backlog driven from the
   shell, and the board the workflow's steps show on
-- [The fleet file](../reference/fleet-file.md) — the fleet the gateway routes through,
+- [The fleet file](../reference/fleet-file.md), the fleet the gateway routes through,
   and where the tags the steps pace under are named

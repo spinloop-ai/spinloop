@@ -1,14 +1,14 @@
 # FAQ
 
-**What is spinloop?** A CLI that points your coding agent at any model — local
-or hosted — with one command, merging the selection into the agent's existing
+**What is spinloop?** A CLI that points your coding agent at any model, local
+or hosted, with one command, merging the selection into the agent's existing
 config instead of replacing it. It also runs the engines locally, supervises
 them over HTTP, deploys them to a cloud GPU that stops when you do, and
 serves a fleet of them under one endpoint.
 
 **Which coding agents does it support?** opencode (the default), Pi, lucinate
-and strands. The harness is chosen at runtime — `--harness`, `SPINLOOP_HARNESS`,
-or a stored default — and never appears in a `Spinloop` file, so the same file
+and strands. The harness is chosen at runtime, `--harness`, `SPINLOOP_HARNESS`,
+or a stored default, and never appears in a `Spinloop` file, so the same file
 works for any of them.
 
 **Which models can I point it at?** Anything a catalogue provider serves:
@@ -30,9 +30,9 @@ being applied, then your environment.
 **Where does the agent's config live?** opencode:
 `${XDG_CONFIG_HOME:-~/.config}/opencode/opencode.json`. Pi:
 `~/.pi/agent/models.json`. lucinate: `~/.lucinate/connections.json`.
-strands: `${XDG_CONFIG_HOME:-~/.config}/spinloop/strands/<provider>.agent.ts` —
+strands: `${XDG_CONFIG_HOME:-~/.config}/spinloop/strands/<provider>.agent.ts`.
 one generated wrapper per provider.
-spinloop's own config — the default harness and the alias registry — is at
+spinloop's own config, the default harness and the alias registry, is at
 `~/.config/spinloop/config.json` (respecting `XDG_CONFIG_HOME` and
 `SPINLOOP_CONFIG_DIR`).
 
@@ -50,7 +50,7 @@ deploy the control plane yourself.
 
 **Does a `Spinloop` or `fleet.yaml` file hold secrets?** No. A fleet file that
 needs a token names the *variable* holding it (`tokenEnv`), and a `Spinloop`
-never names a key at all — keys are looked up beside the file. Both files are
+never names a key at all, keys are looked up beside the file. Both files are
 safe to commit.
 
 **How do I watch what an engine is doing?** On a terminal, `spinloop serve`
@@ -61,7 +61,7 @@ draws the whole fleet in place.
 
 **Where do I report a problem?** [GitHub
 issues](https://github.com/spinloop-ai/spinloop/issues). Bring the command you
-ran and its output — see [Troubleshooting](troubleshooting.md) for the facts
+ran and its output, see [Troubleshooting](troubleshooting.md) for the facts
 that answer most questions.
 
 **I want to contribute.** [Development](maintainer/development.md) covers

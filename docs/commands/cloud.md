@@ -1,7 +1,7 @@
 # spinloop cloud
 
 Run a model too big for your laptop on a GPU in the cloud, from the same
-[`Spinloop` file](../reference/spinloop-file.md) you'd use locally — and only pay for it
+[`Spinloop` file](../reference/spinloop-file.md) you'd use locally, and only pay for it
 while you're using it.
 
 ```sh
@@ -29,12 +29,12 @@ enough that the pause is over.
 ## Bootstrapping the account
 
 Before any endpoint can run, the account-level control plane has to
-exist — much like `cdk bootstrap`. `spinloop cloud bootstrap` does it once per
+exist, much like `cdk bootstrap`. `spinloop cloud bootstrap` does it once per
 account: it downloads the `remote/` CDK project (version-matched to your binary)
-and deploys the control plane — the EC2 Image Builder pipelines, the lifecycle
-Lambdas, and the shared weights bucket, roles and VPC — publishing them as
+and deploys the control plane, the EC2 Image Builder pipelines, the lifecycle
+Lambdas, and the shared weights bucket, roles and VPC, publishing them as
 CloudFormation outputs that `spinloop cloud deploy` discovers later. It bakes
-**no** AMIs — that is the separate `spinloop cloud bake` step below.
+**no** AMIs, that is the separate `spinloop cloud bake` step below.
 
 ```sh
 spinloop cloud bootstrap                 # shows a consent plan, then deploys
@@ -42,8 +42,8 @@ spinloop cloud bootstrap --dry-run       # print the plan and do nothing
 spinloop cloud bootstrap --package-manager npm  # use npm instead of pnpm
 ```
 
-Before deploying, bootstrap prints a plan — the target account and region, the
-control-plane resources, the cost, and the exact commands — and asks you to confirm
+Before deploying, bootstrap prints a plan, the target account and region, the
+control-plane resources, the cost, and the exact commands, and asks you to confirm
 (`--yes` skips the prompt). It creates **no** Elastic IP or instance and **no**
 node; those come from `spinloop cloud deploy`. Re-running is safe: it
 updates the control-plane stack and doesn't touch any live instance. It needs Node 22, a
@@ -66,8 +66,8 @@ this was added, or when either side is a development build.
 ## Baking the AMIs
 
 Each engine runs from a baked AMI (driver + engine, no model).
-`spinloop cloud bake` starts a bake for each runner you name — both `llamacpp`
-and `vllm` when you name none — and **waits** until the AMI(s) are available, so
+`spinloop cloud bake` starts a bake for each runner you name, both `llamacpp`
+and `vllm` when you name none, and **waits** until the AMI(s) are available, so
 the command returns at the point `spinloop cloud deploy` can go:
 
 ```sh
@@ -77,7 +77,7 @@ spinloop cloud bake --no-wait      # return once the bakes are queued
 ```
 
 Bakes are slow (a builder instance runs for 20–40 minutes) and independent of
-the weight seed, so `--no-wait` lets them run in parallel — the command prints
+the weight seed, so `--no-wait` lets them run in parallel, the command prints
 how to check on them. A bake deploys nothing: it needs the control plane's
 Image Builder pipelines, so if the control plane isn't deployed it fails telling
 you to run `spinloop cloud bootstrap` first. Re-bake only when the engine
@@ -96,37 +96,37 @@ spinloop cloud pause --node qwen3.6-27b  # done for now: stopped, re-wakeable wi
 spinloop cloud stop --node qwen3.6-27b   # done for good: terminate it
 ```
 
-Every command that acts on an endpoint — `start`, `status`, `metrics`, `logs`,
-`pause`, `restart`, `keep`, `schedule`, `stop` — selects it with the same `--node <name>`
-flag; there is no fallback name — a command with no `--node` fails, listing
+Every command that acts on an endpoint, `start`, `status`, `metrics`, `logs`,
+`pause`, `restart`, `keep`, `schedule`, `stop`, selects it with the same `--node <name>`
+flag; there is no fallback name, a command with no `--node` fails, listing
 what the plane has. `start` prints its
 progress on stderr, and the export lines for `eval` only with `--print-env`, so
 a plain `start` leaves stdout empty for other uses.
 
-Forgetting `stop` is not a disaster — after a spell with no requests the
+Forgetting `stop` is not a disaster, after a spell with no requests the
 endpoint is **stopped** (no more GPU billing; a start re-wakes it) and then
-**terminated** once the retention passes — but it's the difference between
+**terminated** once the retention passes, but it's the difference between
 minutes and hours of GPU time.
 
 ## Pointing at your endpoint
 
 `spinloop cloud` resolves its control plane from your own credentials and
 region: the well-known stack there names the Lambda Function URLs it drives.
-There is nothing on disk to configure and nothing to distribute — the same
+There is nothing on disk to configure and nothing to distribute, the same
 plane resolves on every machine holding credentials for it. The region comes
 from `--region`, then `SPINLOOP_CLOUD_REGION`, then your credential's own
 region; nothing is assumed past that, because on a shared plane an assumed
 region could mean acting on somebody else's instances.
 
-The endpoint's own address — where the model answers — is recorded on the
+The endpoint's own address, where the model answers, is recorded on the
 plane when it is deployed. `cloud` doesn't need you to keep it: `start` and
 `status` report the address themselves, and
 [`spinloop harness apply`](harness.md#spinloop-harness-apply) takes it from
 the plane's record, so a Spinloop for a cloud endpoint can leave out
 `BASEURL`. A `BASEURL` in the Spinloop wins if you set one.
 
-To state a plane's URLs outright — CI, or a machine that must not read a
-stack — the `SPINLOOP_CLOUD_*` variables are the whole configuration: start
+To state a plane's URLs outright. CI, or a machine that must not read a
+stack, the `SPINLOOP_CLOUD_*` variables are the whole configuration: start
 and stop stated is a plane resolved with no AWS call at all. See [environment
 variables](../reference/env-vars.md).
 
@@ -136,20 +136,20 @@ Name the node with the `--node` flag:
 spinloop status --node qwen3.6-27b-prod
 ```
 
-The flag names a **node on that plane**. The plane — not your
-disk — is the record of what is deployed: every machine holding credentials
+The flag names a **node on that plane**. The plane, not your
+disk, is the record of what is deployed: every machine holding credentials
 for it sees the same nodes, including what a colleague deployed, each
 listed with who deployed it and when. The Spinloop carries none of the URLs
 at all. `spinloop cloud deploy` creates the node there; there is
 nothing to register per machine and no file to write by hand. A name is a
-plain identifier — `--node ./cloud.json` fails, saying a node name
+plain identifier, `--node ./cloud.json` fails, saying a node name
 has no path.
 
 **`--node` is required.** There is no node a command falls back to: half
 of these subcommands start, stop or terminate a cloud instance, and an instance
 nobody named is not one to act on. A command given no `--node` fails naming the
 flag and listing the nodes the plane holds, so the next thing to type
-is in the error. There is no `default` to fall back to — an assumed name on a
+is in the error. There is no `default` to fall back to, an assumed name on a
 shared plane could act on somebody else's deployment. `default` is an
 ordinary name if you want to deploy one.
 
@@ -157,12 +157,12 @@ A command may also be given a Spinloop path (or a [registered
 alias](alias.md), or a URL): its `ENV` lines and the `.env` beside it are read
 before the command signs its AWS calls, so credentials, region and
 `SPINLOOP_CLOUD_*` overrides can travel with the Spinloop. The Spinloop does
-not select the node — that is the flag's job alone.
+not select the node, that is the flag's job alone.
 
 `spinloop cloud env --node <name>` fetches a running endpoint's credentials
 (`export OPENAI_BASE_URL`/`export OPENAI_API_KEY`, safe to `eval`) without
-booting it. It also reports what is deployed to the node — runner,
-served model, context size — whenever something is: this is what lets
+booting it. It also reports what is deployed to the node, runner,
+served model, context size, whenever something is: this is what lets
 [`spinloop harness open --node <name>`](harness.md#launching-with-no-spinloop-at-all)
 configure the harness from a deployed node with no Spinloop at all. It
 appears once the control plane has been redeployed with `spinloop cloud
@@ -171,11 +171,11 @@ bootstrap`; an older control plane simply omits it, and `spinloop harness open
 
 ## Hosting the gateway on AWS Lambda
 
-The fleet gateway can be hosted on AWS Lambda — see
+The fleet gateway can be hosted on AWS Lambda, see
 [`spinloop gateway deploy`](gateway.md#hosting-it-on-aws-lambda), which stages
 the function ZIP, deploys the gateway stack and prints the Function URL. The
 gateway lives under `spinloop gateway`, not under `spinloop cloud`, because it
-is the same gateway the foreground command serves — only its hosting differs.
+is the same gateway the foreground command serves, only its hosting differs.
 
 ## Listing nodes
 
@@ -188,10 +188,10 @@ deployed it and when, what it serves, its address and its state. The list is
 the same on every machine with credentials for the plane. Where a
 per-node read failed, the entry is still listed with its gaps marked
 and the failures reported beside them. A plane that cannot be reached fails
-naming the account, region and stack it looked in — never a confidently
+naming the account, region and stack it looked in, never a confidently
 empty list.
 
-Requests are signed with an AWS credential resolved per region — explicit
+Requests are signed with an AWS credential resolved per region, explicit
 environment credentials or a named profile first, then the stored
 control-plane credential from `spinloop cloud auth --store`, then the usual
 chain of config files, SSO sessions, and instance metadata; see
@@ -206,9 +206,9 @@ Every `spinloop cloud` command signs its requests with an AWS credential,
 resolved for the region the command targets, in this order:
 
 1. Explicit credentials in the process environment (`AWS_ACCESS_KEY_ID` and
-   friends) or an explicit `AWS_PROFILE` — a deliberate per-process choice, so
+   friends) or an explicit `AWS_PROFILE`, a deliberate per-process choice, so
    they always win.
-2. The stored control-plane credential, when one is stored for the region —
+2. The stored control-plane credential, when one is stored for the region.
    it outlives SSO log-ins, which is the point of it.
 3. The standard chain: shared config files, SSO sessions, instance metadata.
 
@@ -222,7 +222,7 @@ spinloop cloud auth --clear        # remove it and delete the access key
 ```
 
 `--store` creates an access key for the control-plane user the stack makes
-(`cloud-vm-llm-remote-cli`) and keeps it in this machine's OS keystore —
+(`cloud-vm-llm-remote-cli`) and keeps it in this machine's OS keystore.
 Keychain on macOS, Credential Manager on Windows, the Secret Service on Linux.
 Where no keystore is reachable it keeps it in an owner-only file under the
 spinloop config directory instead, and every report says which store it used;
@@ -230,13 +230,13 @@ spinloop config directory instead, and every report says which store it used;
 is, for a machine whose keystore is locked or unreachable. The secret is never
 printed. The key is scoped to day-to-day control only: invoke the control
 URLs, read the instance logs, discover the stack, price an instance, and manage
-this user's own access keys — nothing that provisions.
+this user's own access keys, nothing that provisions.
 
 A first store runs on the administrator's ambient credentials and verifies the
 new key resolves to the caller's account before storing it; a key that
 resolves elsewhere is deleted, not kept. When a credential is already stored,
 `--store` rotates instead: it creates the replacement with the stored key
-alone — no other AWS credential needed — swaps the entry, and deletes the
+alone, no other AWS credential needed, swaps the entry, and deletes the
 superseded key on the AWS side. Rotate roughly every 90 days, like any
 long-lived key.
 
@@ -246,7 +246,7 @@ If the AWS-side deletion cannot be made, the local entry is still removed and
 the failure reported.
 
 A control plane deployed before this capability has no control-plane user, so
-`--store` against it fails naming `spinloop cloud bootstrap` — re-run it to
+`--store` against it fails naming `spinloop cloud bootstrap`, re-run it to
 add the user, then store.
 
 `bootstrap` and `bake` never consult the stored credential: they provision the
@@ -258,7 +258,7 @@ a stored key covers them too.
 
 ```sh
 spinloop status --node <name>                   # is it up, is it healthy, where is it
-spinloop metrics --node <name>                  # what is it doing — tokens, GPU, CPU, RAM
+spinloop metrics --node <name>                  # what is it doing, tokens, GPU, CPU, RAM
 spinloop metrics --node <name> -w               # the same, redrawn every 60 seconds
 ```
 
@@ -267,8 +267,8 @@ current reading per series as a filled progress gauge, coloured green at or
 below 80%, yellow to 90%, red above. `--format=bar` draws each series as a
 sparkline of the last 10 minutes instead, taken by the on-instance daemon at
 its sampler's cadence while the engine ran, with each point coloured by its
-own value on the gauge's thresholds — yellow from 80% to 90%, red above 90%
-— so a spike that passed earlier in the window stays visible where it
+own value on the gauge's thresholds, yellow from 80% to 90%, red above 90%
+- so a spike that passed earlier in the window stays visible where it
 happened; a daemon that predates the history, or an engine with no reading
 yet, falls back to the gauge drawing of the current reading, so the bar
 output degrades rather than goes blank. `--format=table` is a key-value
@@ -279,19 +279,19 @@ An engine that reports its own generation rate (llama.cpp does) adds a
 **Speed** row in the block's shared columns: the figure in tokens per
 second, and in bar format a sparkline of the rate across the window drawn
 in the bars' own column, scaled to the window's own high watermark and in
-the default colour throughout — a rate has no ceiling for the utilisation
+the default colour throughout, a rate has no ceiling for the utilisation
 thresholds to cross. Once the engine stops generating the row stays and the
 figure reads `0.00 t/s`, and the sparkline's right edge empties tick by
 tick as the last burst slides back into the window's past; only an engine
 that never reports a rate draws no row. The figure appears once the control
-plane has been redeployed with `pnpm run deploy` (the `run` matters —
+plane has been redeployed with `pnpm run deploy` (the `run` matters.
 plain `pnpm deploy` is pnpm's own built-in command); an older control
 plane simply omits it, and the commands draw the row's sparkline with a
 lapsed figure.
 
 An engine that reports how far through a prompt it is (llama.cpp does)
-adds a **Prompt** row beside it: the percent complete, and — once two
-progress figures have established how fast it is advancing — an
+adds a **Prompt** row beside it: the percent complete, and, once two
+progress figures have established how fast it is advancing, an
 estimated time remaining, marked with a `~`. In bar format the row's
 sparkline scales against the true 100% ceiling rather than the window's
 own maximum, and every glyph draws in the default colour: a prompt
@@ -299,31 +299,31 @@ nearly done is not a pressure to flag. Unlike the Speed row, the Prompt
 row is drawn only while the engine is processing a prompt; once it
 moves on to generation the row goes, rather than reading 0%.
 
-While a start is under way, `status` shows **`starting`** for the endpoint —
-carrying the control plane's record of the wait — whichever machine began the
+While a start is under way, `status` shows **`starting`** for the endpoint.
+carrying the control plane's record of the wait, whichever machine began the
 start, until the instance is running. Once it is running but still loading
 the model it reads `running` and not ready, as before. Only one start works
-on an endpoint at a time: a second `start` — from another machine or another
-session — is told "another start is in progress", reports the first start's
+on an endpoint at a time: a second `start`, from another machine or another
+session, is told "another start is in progress", reports the first start's
 phase once, and exits; it does not take the lock or launch anything. The
-record the control plane leaves behind — a start waiting for GPU capacity, a
-seeding wait, a terminal state — is what every client sees: `status` and
+record the control plane leaves behind, a start waiting for GPU capacity, a
+seeding wait, a terminal state, is what every client sees: `status` and
 `metrics` report the same `starting` the triggering session is watching,
 and the dashboard shows the same phase on the tile. Stopping an endpoint
-during a start is refused, naming the start that holds it; the abort — the
-dashboard's `a` key — is the way out, and it cancels the start at the control
+during a start is refused, naming the start that holds it; the abort, the
+dashboard's `a` key, is the way out, and it cancels the start at the control
 plane rather than ending the wait locally. The abort is not a stop: a
 launched instance is left running for the idle sweep to collect.
 
 Only the triggering session talks to the control plane in detail: it POSTs the
-start once, and the control plane carries the retry — a one-shot schedule
+start once, and the control plane carries the retry, a one-shot schedule
 per retry, a record at `/cloud-vm-llm/<env>/start-state` describing the wait
-the wake is in — so a session that dies mid-attempt does not strand the start.
+the wake is in, so a session that dies mid-attempt does not strand the start.
 Every other session observes: `status`, `metrics` and the dashboard all read
-the same record, so a second `start` — or a second dashboard — sees the first
+the same record, so a second `start`, or a second dashboard, sees the first
 start's own phase rather than launching anything.
 
-Both report **`active`** — how long since the endpoint's engine last did
+Both report **`active`**, how long since the endpoint's engine last did
 any work. It comes from the activity the on-instance daemon tracks, so it is
 one answer decided on the box rather than something each command re-derives
 from raw counters. `status` asks the daemon alongside the health check it
@@ -331,14 +331,14 @@ already makes, so it is no slower than before.
 
 The figure is left out rather than guessed at whenever there is nothing to
 report: an engine that has not yet served anything, a daemon that cannot be
-reached, and — on the cloud — an instance that is **stopped**, since reaching
+reached, and, on the cloud, an instance that is **stopped**, since reaching
 the daemon needs a running box. (That last one differs from a stopped *engine*
 on a machine you run yourself, which does still report; see
 [`spinloop fleet`](fleet.md).) In none of these cases does the rest of the
 report change.
 
 It appears once the control plane has been redeployed with `pnpm run deploy`
-(the `run` matters — plain `pnpm deploy` is pnpm's own built-in command). An
+(the `run` matters, plain `pnpm deploy` is pnpm's own built-in command). An
 older control plane simply omits it, and the commands print what they always
 did.
 
@@ -351,7 +351,7 @@ spinloop cloud start --keep 2h                  # start and retain for 2 hours
 
 `keep` sets the `Retain-Until` tag on the node's instance, preventing
 the idle sweep from stopping or terminating it before the deadline. It is a
-minimum runtime — once the deadline passes, normal idle checking resumes. A
+minimum runtime, once the deadline passes, normal idle checking resumes. A
 manual `pause` or `stop` still takes effect: the tag guards against accidental
 death, not deliberate shutdown.
 
@@ -411,8 +411,8 @@ spinloop cloud restart             # fresh engine, same endpoint
 spinloop cloud restart --force     # skip the graceful engine stop
 ```
 
-`restart` stops the instance the way `pause` does — without terminating it, so
-the boot disk and its weights survive — and then wakes it, blocking until the
+`restart` stops the instance the way `pause` does, without terminating it, so
+the boot disk and its weights survive, and then wakes it, blocking until the
 model serves again. Because the box is only stopped, the address does not
 change and the re-wake loads the weights already on disk: the fastest way back
 to a fresh engine. Nothing about what the endpoint serves changes; that is
@@ -420,11 +420,11 @@ to a fresh engine. Nothing about what the endpoint serves changes; that is
 
 The stop asks the on-instance daemon to shut the engine down politely first.
 When the engine or its daemon is wedged and will not answer, `--force` skips
-that step and takes the box down directly — the EC2 stop does not go through
+that step and takes the box down directly, the EC2 stop does not go through
 the daemon, so it still lands. It also kills whatever the engine is doing,
 which is why the default stays polite.
 
-With the instance already stopped, `restart` just wakes it — the same as
+With the instance already stopped, `restart` just wakes it, the same as
 `start`. Like `start`, it takes a `--timeout` (default 15m) and prints the
 endpoint's base URL when it serves, so you can check the address is unchanged.
 
@@ -440,7 +440,7 @@ spinloop logs --node <name> -f                   # follow, until you interrupt i
 Instances ship two logs to CloudWatch: the inference engine's own output, and
 the boot log covering everything that runs before the engine starts (the
 weights download, credential setup). `logs` reads them from CloudWatch with
-your AWS credentials, not from the instance — so **the logs outlive the
+your AWS credentials, not from the instance, so **the logs outlive the
 instance**. A node that is stopped, or whose instance terminated hours
 ago, still has readable logs, which is exactly when `status` and `metrics` have
 nothing left to tell you.
@@ -464,7 +464,7 @@ json` emits the same events as an array for scripting.
 | `--format` | `text` (default) or `json` |
 
 If more events match than `--limit`, the earlier ones are dropped and the count
-is reported — raise `--limit` to see them.
+is reported, raise `--limit` to see them.
 
 Reading logs needs one permission beyond the usual endpoint access:
 `logs:FilterLogEvents` on `/cloud-vm-llm/*`. Without it the command says so
@@ -473,24 +473,24 @@ rather than reporting an empty log.
 If it reports that no log group exists, the control plane was deployed before
 log shipping existed; `spinloop cloud bootstrap` re-deploys it and the next
 instance will ship. Logs already lost with a terminated instance can't be
-recovered — only what's shipped from then on.
+recovered, only what's shipped from then on.
 
 ## Creating an endpoint: `deploy`
 
 `spinloop cloud deploy` creates a **node** on the bootstrapped control
 plane and tells it what to serve. It reads the Spinloop, its preset and its
-PARAM lines — `PROVIDER` picks the engine, so the file that runs a model
+PARAM lines, `PROVIDER` picks the engine, so the file that runs a model
 locally under
-[`spinloop serve`](serve.md) deploys the same model remotely — and `--node <name>`
+[`spinloop serve`](serve.md) deploys the same model remotely, and `--node <name>`
 names the node it creates on the plane. The flag is required: a deploy
 without it fails, naming the flag and a name to use. The Spinloop says what the
 node serves; the name is a shared choice on the plane, so it stays out of the file:
 
 ```dockerfile
 PROVIDER llamacpp        # the engine to run: llamacpp or vllm
-ALIAS    qwen3.6-27b     # the name your agent asks for — and the name served
+ALIAS    qwen3.6-27b     # the name your agent asks for, and the name served
 CONTEXT  131072
-PRESET   ./preset.ini    # the model and its flags — or PARAM lines instead
+PRESET   ./preset.ini    # the model and its flags, or PARAM lines instead
 ```
 
 ```sh
@@ -499,13 +499,13 @@ spinloop cloud deploy --node qwen3.6-27b
 
 Deploy discovers the control plane from the bootstrap stack's outputs, then
 provisions the node's own Elastic IP, API key, daemon token, ingress rule and state,
-and records it on the plane — with your name and the deploy time — where
+and records it on the plane, with your name and the deploy time, where
 every machine with credentials can see it.
-Everything the endpoint sets itself — host, port, where the weights live, the
-API key, the context size, the alias — is dropped from the preset and the
+Everything the endpoint sets itself, host, port, where the weights live, the
+API key, the context size, the alias, is dropped from the preset and the
 PARAMs alike, so one file works both locally and remotely without edits.
-Values referencing environment variables — `$FOO`, `${FOO}`, `${FOO:-fallback}`
-— resolve here, whatever instruction carries them, after the Spinloop's own
+Values referencing environment variables, `$FOO`, `${FOO}`, `${FOO:-fallback}`
+- resolve here, whatever instruction carries them, after the Spinloop's own
 `ENV` lines and `.env` have been applied, so the stored deployment holds
 resolved text; a malformed reference fails the deploy naming the offending
 keyword, PARAM key or preset line, and nothing is sent.
@@ -516,14 +516,14 @@ cannot be detected and a [gateway](gateway.md) is deployed, the node is
 created reachable through the gateway alone. Deploying over a node the plane
 already holds, or whose instance is live, requires `--overwrite`: a redeploy
 never silently clobbers a running instance. A redeploy without
-`--allowed-cidr` keeps the address the node already admits — it never
-widens a shared node's ingress to whoever is deploying — and only brings the
+`--allowed-cidr` keeps the address the node already admits, it never
+widens a shared node's ingress to whoever is deploying, and only brings the
 gateway's and the control plane's access up to date. That is also the fix
 for a node deployed before the control plane was torn down and bootstrapped
 again: `spinloop cloud deploy --node <name> --overwrite`.
 
-The node's instances install spinloop — the daemon that hosts the
-engine — at boot, and `--spinloop-version` pins the release a fresh boot
+The node's instances install spinloop, the daemon that hosts the
+engine, at boot, and `--spinloop-version` pins the release a fresh boot
 installs. Without it a boot installs the latest published release; with a
 pin (`1.26.1`; a leading `v` is fine) it installs exactly that. The pin is
 node state, not engine state: it takes effect at the next boot, so a
@@ -542,7 +542,7 @@ weights yet it fetches them (about 15–20 minutes, entirely on its side) and
 says so; wait for that before your first `start`, or the model won't be there.
 
 Switching model, quantisation, or engine is an edit to those two files and one
-`deploy` — no redeployment of the infrastructure. A second Spinloop deployed
+`deploy`, no redeployment of the infrastructure. A second Spinloop deployed
 under a different `--node` name gets its own node, side by side.
 
 ```sh
@@ -553,16 +553,16 @@ spinloop cloud deploy --node qwen3.6-27b --reseed         # re-fetch weights alr
 ```
 
 Deploy fetches the weights only when they are not in S3 already. `--reseed`
-fetches them regardless — for a repo whose files changed under the same name,
+fetches them regardless, for a repo whose files changed under the same name,
 or a seed you want to run again. It starts the same ~20-minute seed instance a
 first deploy does, and re-downloads the weights, so it is opt-in rather than
 something to reach for by habit.
 
 By default deploy stores the engine key the node was first deployed
-with — one generated per node, held in its secret. To choose or change
+with, one generated per node, held in its secret. To choose or change
 it, `--api-key-env VAR` resolves `VAR` from your environment (or the `.env`
 beside the Spinloop) and sends the value: the deploy creates or **rotates** the
-node's key, so the old value stops working — and the reply says which
+node's key, so the old value stops working, and the reply says which
 happened, never the value itself. The fleet commands, `spinloop code --fleet`
 and a running [gateway](gateway.md) read each node's key from the plane, so a
 rotation needs nothing updated anywhere else.
@@ -570,14 +570,14 @@ rotation needs nothing updated anywhere else.
 The node also carries a per-node **daemon token**, held in its own secret:
 the control plane authenticates its calls to the node's daemon with it, and
 the daemon authenticates its own requests with it. It is generated once, at
-the first deploy, and never regenerated by a redeploy — a new value would
-break a running instance's daemon — so it is never printed either.
+the first deploy, and never regenerated by a redeploy, a new value would
+break a running instance's daemon, so it is never printed either.
 
 Deploying several nodes this way means running `cloud deploy` once
 per Spinloop file. [`spinloop fleet deploy`](fleet.md#deploying-cloud-nodes)
 does the same derivation, consent, and plane-side deploy (`--api-key-env`
-included) for every `kind: cloud` node a fleet file names — or a chosen few
-— in one command, each from its own resolved Spinloop source.
+included) for every `kind: cloud` node a fleet file names, or a chosen few
+- in one command, each from its own resolved Spinloop source.
 
 ## Removing a node: `undeploy`
 
@@ -587,7 +587,7 @@ spinloop cloud undeploy --node qwen3.6-27b             # asks, then destroys
 spinloop cloud undeploy --node qwen3.6-27b --yes       # for the script that must not ask
 ```
 
-`stop` terminates an instance and leaves the node deployed — the name,
+`stop` terminates an instance and leaves the node deployed, the name,
 its address, its key and its schedules all stay, ready to re-wake.
 `undeploy` takes the node apart entirely: the instance, its Elastic
 IP, the security group, the API-key and daemon-token secrets, the
@@ -597,7 +597,7 @@ touched, and the name is free to deploy again as a fresh node afterwards.
 Because the plane is shared, `undeploy` acts on exactly one explicitly named
 node and asks for explicit consent: `--node` is required (a
 node the plane does not hold is refused before anything is asked or
-destroyed), and destruction needs `--yes` or an answer at the prompt —
+destroyed), and destruction needs `--yes` or an answer at the prompt.
 naming who deployed the node first, since it may not be yours.
 
 ## Flags
@@ -615,25 +615,25 @@ naming who deployed the node first, since it may not be yours.
 | `--instance-type` | `deploy` only: the EC2 instance type the node's instances launch as (e.g. `g6e.xlarge`); recorded on the node, applied on its next fresh launch (default: the control plane's default type) |
 | `--api-key-env` | `deploy` only: name the environment variable holding the engine key to create or rotate; with no flag the stored key is kept |
 | `--yes` | `undeploy` (and `bootstrap`) only: confirm the destruction without being asked |
-| `--dry-run` | `deploy` and `undeploy`: report what would happen — the plan, or the resources that would be released — without doing it |
+| `--dry-run` | `deploy` and `undeploy`: report what would happen, the plan, or the resources that would be released, without doing it |
 
 `bootstrap` and `bake` have their own too (`--ref`, `--dir`, `--region`,
-`--package-manager`, and `--no-wait` on bake) — see their sections above.
+`--package-manager`, and `--no-wait` on bake), see their sections above.
 `gateway deploy` and `gateway destroy` have their own too (`--ref`, `--dir`,
 `--region`, `--package-manager`, `--api-token` on the deploy, and
-`--dry-run`/`--yes` on both) — see
+`--dry-run`/`--yes` on both), see
 [hosting the gateway](gateway.md#hosting-it-on-aws-lambda).
-`logs` has its own set — see [reading the logs](#reading-the-logs).
+`logs` has its own set, see [reading the logs](#reading-the-logs).
 
 ## Notes
 
 - `bootstrap`, `bake`, and `auth` take no Spinloop: the control plane and the
   AMIs are shared by every node, and the stored credential belongs to
   the machine, not a project.
-- `deploy` always needs a Spinloop — it's the thing being deployed — and a
+- `deploy` always needs a Spinloop, it's the thing being deployed, and a
   required `--node <name>` for the node it creates. The others take an
   optional Spinloop path, a [registered alias](alias.md), or a URL, read only
-  for its `ENV` lines and `.env` — never to select the node. Which
+  for its `ENV` lines and `.env`, never to select the node. Which
   node a command acts on is its `--node` flag alone.
 - `undeploy` reads no Spinloop: it destroys, and it is the one command that
   takes no positional argument of any kind.
@@ -641,12 +641,12 @@ naming who deployed the node first, since it may not be yours.
   deploy Lambda existed still answers `start`, `stop`, and `status`.
 - Only a self-hosted engine can be deployed (`llamacpp` or `vllm`). A hosted
   provider has nothing to deploy. `mtplx` is a self-hosted engine too, but it is
-  Apple-Silicon-only and has no machine image, so it is not a cloud runner — it
+  Apple-Silicon-only and has no machine image, so it is not a cloud runner, it
   serves locally and on a [fleet node](fleet.md), never on the cloud GPU.
 
 ## See also
 
-- [The `Spinloop` file](../reference/spinloop-file.md) — what the Spinloop serves
-- [`spinloop serve`](serve.md) — the same Spinloop, run on your own machine
-- [`spinloop harness apply`](harness.md#spinloop-harness-apply) — point your agent at the endpoint
-- [`spinloop gateway`](gateway.md) — the foreground hosting of the same gateway
+- [The `Spinloop` file](../reference/spinloop-file.md), what the Spinloop serves
+- [`spinloop serve`](serve.md), the same Spinloop, run on your own machine
+- [`spinloop harness apply`](harness.md#spinloop-harness-apply), point your agent at the endpoint
+- [`spinloop gateway`](gateway.md), the foreground hosting of the same gateway

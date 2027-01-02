@@ -1,16 +1,16 @@
 # The `fleet.yaml` file
 
-A **fleet file** is the `fleet.yaml` that names the machines you run — and how
-to reach each one's [`spinloop daemon`](../commands/serve.md#the-control-api-and-spinloop-daemon) —
+A **fleet file** is the `fleet.yaml` that names the machines you run, and how
+to reach each one's [`spinloop daemon`](../commands/serve.md#the-control-api-and-spinloop-daemon).
 so [`spinloop fleet`](../commands/fleet.md) can observe and drive them all from one
 place, and [`spinloop harness open`](../commands/harness.md#launching-against-your-fleet)
 can pick one of them for you. Like a [Spinloop](spinloop-file.md), it is a small
 declarative file meant to be committed: it names the fleet, and it holds **no
-secrets** — a token is named by the environment variable that holds it, never
+secrets**, a token is named by the environment variable that holds it, never
 written in the file.
 
 ```yaml
-# fleet.yaml — the machines, and how to reach each
+# fleet.yaml, the machines, and how to reach each
 prefer: idle               # optional; idle (default) or active
 wake: on                   # optional; on (default) or off
 apiKeyEnv: REMOTE_KEY      # optional; a fallback engine key for kind: cloud nodes
@@ -39,9 +39,9 @@ gateway:                       # optional; where a spinloop gateway serves this 
 ```
 
 The file is found the way a `Spinloop` is: `./fleet.yaml` in the working
-directory, or `--fleet <path>` — short `-f` on every `spinloop fleet`
+directory, or `--fleet <path>`, short `-f` on every `spinloop fleet`
 subcommand except `fleet logs`, where `-f` is the follow flag and the fleet
-file takes the long form only — or `SPINLOOP_FLEET` where the flag is absent.
+file takes the long form only, or `SPINLOOP_FLEET` where the flag is absent.
 The flag beats the variable, and the variable beats the working directory's
 file: it counts as naming the fleet explicitly, the way `SPINLOOP_ALIAS`
 names the Spinloop, so `--node` narrows within the file it names. A missing
@@ -53,9 +53,9 @@ file fails, naming the expected path and how to create one.
 
 | Field       | Required? | Meaning                                                                                                    |
 | ----------- | --------- | ---------------------------------------------------------------------------------------------------------- |
-| `nodes`     | yes       | The node entries — at least one                                                                             |
-| `prefer`    | no        | `idle` (default) or `active` — how routing ranks several nodes that could all serve; see [Spreading or consolidating](#spreading-or-consolidating) |
-| `wake`      | no        | `on` (default) or `off` — whether routing may start an engine on a node that is not running one; see [Waking](#waking) |
+| `nodes`     | yes       | The node entries, at least one                                                                             |
+| `prefer`    | no        | `idle` (default) or `active`, how routing ranks several nodes that could all serve; see [Spreading or consolidating](#spreading-or-consolidating) |
+| `wake`      | no        | `on` (default) or `off`, whether routing may start an engine on a node that is not running one; see [Waking](#waking) |
 
 | `apiKeyEnv` | no        | The variable holding a fallback key for the fleet's `kind: cloud` nodes; see [Tokens](#tokens)            |
 | `gateway`   | no        | The address a [`spinloop gateway`](../commands/gateway.md) serves the fleet under; see [Gateway](#gateway)    |
@@ -65,16 +65,16 @@ file fails, naming the expected path and how to create one.
 | Field            | Required?            | Meaning                                                                                                                        |
 | ---------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `name`           | yes                  | Unique in the file; what you type at `fleet start <node>`. `gateway` is reserved for the [gateway](#gateway) section. For a `kind: cloud` node, the cloud node on the control plane it drives    |
-| `host`           | for `kind: daemon`   | Where the daemon answers — a LAN name, a tailscale name, or an address                                                          |
+| `host`           | for `kind: daemon`   | Where the daemon answers, a LAN name, a tailscale name, or an address                                                          |
 | `port`           | no                   | The daemon's control API port; 4242 when omitted                                                                                 |
 | `apiSocket`      | no, `kind: daemon` only | Filesystem Unix socket for the control API; relative paths resolve beside the fleet file. `host` still drives inference routing; `port` remains the TCP control API port |
 | `kind`           | no                   | `daemon` (default) or `cloud`; see [Cloud nodes](#cloud-nodes)                                                  |
 | `tokenEnv`       | no                   | The variable holding this daemon's bearer token; none means no authentication (a loopback-only daemon)                           |
 | `engineTokenEnv` | no                   | The variable holding the key this node's *engine* is gated with; see [Tokens](#tokens)                                           |
-| `engine`         | no                   | An override of where the engine serves — `host`, `port`, `path`, each optional; see [Where a node's engine answers](#where-a-nodes-engine-answers) |
+| `engine`         | no                   | An override of where the engine serves, `host`, `port`, `path`, each optional; see [Where a node's engine answers](#where-a-nodes-engine-answers) |
 | `file`           | no                   | The [Spinloop](spinloop-file.md) that describes what this node runs; see [A node's Spinloop source](#a-nodes-spinloop-source)  |
 | `instance-type`  | no, `kind: cloud` only | The EC2 instance type the node launches as, e.g. `g6e.xlarge`; see [Cloud nodes](#cloud-nodes)          |
-| `tags`           | no                   | Key/value pairs describing the kind of work the node takes on; nothing reads them — see [Tags](#tags) |
+| `tags`           | no                   | Key/value pairs describing the kind of work the node takes on; nothing reads them, see [Tags](#tags) |
 
 `apiSocket` is machine-local configuration for the daemon control API. It never replaces the node's `host` for inference routing; `port` remains the TCP control API port, and a configured socket never falls back to TCP. UDS clients verify an owner-only socket and parent directory; tokenless access relies on that boundary. Use `tokenEnv` when a bearer token is configured. An unsupported client platform is reported as a configuration error.
 
@@ -82,17 +82,17 @@ file fails, naming the expected path and how to create one.
 
 | Field      | Required? | Meaning                                                                                          |
 | ---------- | --------- | ------------------------------------------------------------------------------------------------ |
-| `url`      | yes       | The gateway's address, carrying a scheme — `http://` or `https://`                                |
+| `url`      | yes       | The gateway's address, carrying a scheme, `http://` or `https://`                                |
 | `tokenEnv` | no        | The variable holding the gateway's token; `OPENAI_API_KEY` when absent                             |
 | `name`     | no        | The label the gateway wears in a model picker; the address's host when absent                      |
 
-A gateway in the file also appears on the [`spinloop dashboard`](../commands/dashboard.md) as a card, read-only, with the gateway's address, reachability and node count — and, for a gateway deployed on the cloud plane, a details view that streams its log group.
+A gateway in the file also appears on the [`spinloop dashboard`](../commands/dashboard.md) as a card, read-only, with the gateway's address, reachability and node count, and, for a gateway deployed on the cloud plane, a details view that streams its log group.
 
 ## Where a node's engine answers
 
 A node's `host` and `port` name its **daemon**, which is a different port from
 the **engine** it supervises. For [routing](../commands/fleet.md#which-node-would-i-get)
-spinloop needs the engine's, and the daemon reports it — so most nodes need
+spinloop needs the engine's, and the daemon reports it, so most nodes need
 nothing more. Declare an `engine` block for the cases a daemon cannot describe:
 
 ```yaml
@@ -113,7 +113,7 @@ Each field falls back independently to what spinloop would otherwise derive: the
 node's own `host`, and the port and path the daemon reports.
 
 An engine bound to loopback answers only on its own machine. Routing to it from
-elsewhere fails with that explanation rather than a bare connection refused —
+elsewhere fails with that explanation rather than a bare connection refused.
 bind the engine to a reachable address (llama.cpp's `--host 0.0.0.0`), or
 declare an `engine` block, which is you taking responsibility for reachability.
 
@@ -121,8 +121,8 @@ declare an `engine` block, which is you taking responsibility for reachability.
 
 `kind` (defaulted to `daemon`) says how the fleet reaches a node. A node can
 also be an [`spinloop cloud`](../commands/cloud.md) node rather than a
-machine: its `name` is the node it drives on the plane — no `host` needed
-— and it is reached through its control plane, which signs each call with your
+machine: its `name` is the node it drives on the plane, no `host` needed
+- and it is reached through its control plane, which signs each call with your
 AWS credentials, so it needs no bearer token:
 
 ```yaml
@@ -132,8 +132,8 @@ nodes:
 ```
 
 The node's control endpoints are resolved from the caller's own
-credentials and region — never stored in the fleet file, and never on any one
-machine — so the committed file is the same file for everyone with
+credentials and region, never stored in the fleet file, and never on any one
+machine, so the committed file is the same file for everyone with
 credentials for the plane. `spinloop cloud deploy` deploys a node
 there, as does [`spinloop fleet deploy`](../commands/fleet.md#deploying-cloud-nodes)
 straight from the fleet file. So a daemon and a cloud node sit side by side
@@ -156,7 +156,7 @@ nodes:
 It is a property of the cloud node, not of the fleet's view of it:
 `fleet deploy` records it on the node, and the node's next
 **fresh** launch uses it. A re-wake of a stopped instance keeps the type it was
-launched with — EC2 cannot resize a running or stopped box — so a changed value
+launched with. EC2 cannot resize a running or stopped box, so a changed value
 takes effect only after the instance is terminated (an idle sweep or
 `spinloop cloud stop`) and launched again. Omitted, the node launches as
 its control plane's default type. Naming `instance-type` on a `kind: daemon`
@@ -181,9 +181,9 @@ nodes:
 key. When it is absent, resolution tries, in order:
 
 1. `name` registered as a `spinloop alias` (`spinloop alias add qwen
-   ./envs/qwen.Spinloop`) — the same lookup `spinloop cloud deploy` performs
+   ./envs/qwen.Spinloop`), the same lookup `spinloop cloud deploy` performs
    for a Spinloop argument;
-2. a subdirectory named after the node, beside the fleet file — `qwen/Spinloop`
+2. a subdirectory named after the node, beside the fleet file, `qwen/Spinloop`
    next to `fleet.yaml` for a node named `qwen`, no fields needed on either side.
 
 A fleet laid out as one subdirectory per node therefore needs nothing beyond
@@ -198,7 +198,7 @@ llama/Spinloop
 Nothing resolving is a per-node error naming all three ways a source could have
 been given. For `fleet deploy` that always fails the node (there is nothing to
 create a node from); for `fleet start` on a `kind: daemon` node it
-likewise fails that node's start — there is no fallback to a plain, config-less
+likewise fails that node's start, there is no fallback to a plain, config-less
 start once this field exists. A `kind: cloud` node's `start` is unaffected by
 any of this: what it serves is fixed at deploy time, not pushed at start time.
 
@@ -215,10 +215,10 @@ prefer: idle      # or: active
 nodes: …
 ```
 
-- **`idle`** (the default) — the machine quiet longest wins. A node that is
+- **`idle`** (the default), the machine quiet longest wins. A node that is
   mid-request is the *least* idle of all, so it is the last one chosen. Use it
   when several people share the fleet, or you run several agents at once.
-- **`active`** — the most recently active wins, consolidating sessions onto one
+- **`active`**, the most recently active wins, consolidating sessions onto one
   engine and leaving the others free to be woken for another model, or left
   asleep.
 
@@ -236,17 +236,17 @@ wake: off      # or: on
 nodes: …
 ```
 
-- **`on`** (the default, and the behaviour of a file that declares nothing) —
+- **`on`** (the default, and the behaviour of a file that declares nothing).
   when nothing is serving, spinloop starts a node and waits for its engine to
   answer before the agent launches or the request is answered.
-- **`off`** — a request nothing is serving fails rather than starting anything,
+- **`off`**, a request nothing is serving fails rather than starting anything,
   naming the node that would have been woken and the `spinloop fleet start
   <node>` command that would start it. Use it where the machines are not to be
-  started on demand — the models are loaded by hand, or someone else drives the
+  started on demand, the models are loaded by hand, or someone else drives the
   starts.
 
 An explicit `--no-wake` still refuses to start anything, whatever the file
-says; an explicit `spinloop fleet start` does the opposite — it always starts,
+says; an explicit `spinloop fleet start` does the opposite, it always starts,
 because it was asked.
 
 A node MAY declare its own `wake`, overriding the file's setting for that
@@ -263,7 +263,7 @@ nodes:
 ```
 
 This matters most for a `kind: cloud` node, whose wake boots a billed cloud
-instance rather than starting a process on a machine you already run — so you
+instance rather than starting a process on a machine you already run, so you
 can leave the fleet's daemons on `wake: on` while deciding a given cloud
 node's waking separately, in either direction: `wake: off` on one node
 under a fleet that otherwise wakes, or `wake: on` on one node under a fleet
@@ -271,7 +271,7 @@ that otherwise does not.
 
 ## Tags
 
-A node's `tags` describe the kind of work the node takes on — key/value pairs
+A node's `tags` describe the kind of work the node takes on, key/value pairs
 the operator chooses:
 
 ```yaml
@@ -285,7 +285,7 @@ nodes:
 
 They are descriptions, for the operator reading the file: nothing reads them.
 Routing, waking, the dashboard and the
-[`spinloop factory`](../commands/factory.md) all ignore them — the
+[`spinloop factory`](../commands/factory.md) all ignore them, the
 factory's items name the model they run against, and the gateway routes
 by model. The factory's own pacing labels live on its items file, and
 the limits that count them in
@@ -293,7 +293,7 @@ the limits that count them in
 
 ## Concurrency
 
-The fleet file no longer carries a `concurrency` key — a file that declares
+The fleet file no longer carries a `concurrency` key, a file that declares
 one is refused, naming where the limits live now: the run's own
 [`factory.yaml`](../commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
 (`concurrency.total` and `concurrency.tags`), with `--concurrency` winning
@@ -315,10 +315,10 @@ gateway:
   name: remote-llms                   # optional; labels the gateway (see below)
 ```
 
-A launch through such a file is pointed at the section's address — the agent's
+A launch through such a file is pointed at the section's address, the agent's
 base URL, with the OpenAI-compatible `/v1` prefix added when it carries no path
-— and the token is resolved from the variable the section names —
-`OPENAI_API_KEY` when it names none — the way a key is resolved elsewhere: an
+- and the token is resolved from the variable the section names.
+`OPENAI_API_KEY` when it names none, the way a key is resolved elsewhere: an
 `ENV` instruction, then the process environment, then the `.env` beside the
 Spinloop. A variable set nowhere fails the launch before anything is written,
 naming the variable.
@@ -332,22 +332,22 @@ The same section is what [`spinloop factory deploy`](../commands/factory.md)
 reads when it deploys the custom Runtime V2 agent: the agent carries the
 gateway as its model endpoint, and the token is resolved through the runtime's
 secret reference rather than written into the project.
-`spinloop fleet route` answers a file that names a gateway the same way — the
+`spinloop fleet route` answers a file that names a gateway the same way, the
 address, and that no node is queried and nothing is started.
 
 When a launch through the gateway has no model of its own to route by (see
 [Launching the harness](../commands/fleet.md#launching-the-harness)), it needs a
-way to label the provider it configures — otherwise every gateway a fleet might
+way to label the provider it configures, otherwise every gateway a fleet might
 name would collide under the same generic id. `name` supplies that label
 directly; with none given, the section's address's host stands in (e.g.
 `localhost:4000`). Either way opencode and Pi show it the way a cloud
-node is shown — `Gateway (remote-llms)` rather than a bare
+node is shown, `Gateway (remote-llms)` rather than a bare
 `OpenAI-compatible`, the same pattern as `llama.cpp (dev-2)`.
 
 ## Tokens
 
 The file names secrets by the variables that hold them; the values are resolved
-from the process environment first, then a `.env` beside the `fleet.yaml` — the
+from the process environment first, then a `.env` beside the `fleet.yaml`, the
 same precedence spinloop uses everywhere, so an exported value wins and the
 `.env` only fills a gap. Put the secrets there:
 
@@ -358,16 +358,16 @@ GPU_BOX_TOKEN=…
 
 There are three references, all resolved the same way:
 
-- **`tokenEnv`** — the node's daemon bearer token. A node with no `tokenEnv`
+- **`tokenEnv`**, the node's daemon bearer token. A node with no `tokenEnv`
   is contacted without authentication, which is correct for a daemon bound to
-  loopback. Any node reachable over the network needs a token — the daemon
+  loopback. Any node reachable over the network needs a token, the daemon
   refuses to listen on a non-loopback address without one.
-- **`engineTokenEnv`** — the key the node's **engine** is gated with. The two
-  are different credentials — one authorises driving the node, the other
-  authorises using its engine — and a node may need either, both, or neither.
+- **`engineTokenEnv`**, the key the node's **engine** is gated with. The two
+  are different credentials, one authorises driving the node, the other
+  authorises using its engine, and a node may need either, both, or neither.
   The daemon never hands its engine's key out: it says only that one is
   required.
-- **`apiKeyEnv`** (top level) — the fallback key for every `kind: cloud` node,
+- **`apiKeyEnv`** (top level), the fallback key for every `kind: cloud` node,
   used only when the control plane cannot supply that node's key (see below). A
   cloud node that names no `engineTokenEnv` of its own falls back to the
   fleet-wide reference; a node's own `engineTokenEnv` overrides it. A
@@ -385,12 +385,12 @@ A `kind: cloud` node is always keyed, but it usually needs no reference at all.
 Its engine is started by the control plane with the key the plane stores for
 that node (generated at deploy, or the one `--api-key-env` supplied), so the
 fleet commands, `spinloop code --fleet` and the gateway read each node's key from
-the plane — the same read `spinloop code --node` makes. Each node keeps its own
+the plane, the same read `spinloop code --node` makes. Each node keeps its own
 key, and the order in which nodes and a gateway are deployed does not matter: a
 gateway that is refused a key it read earlier reads it again and resends the
 request once.
 
-The references are the fallback for when the plane cannot be read — an older
+The references are the fallback for when the plane cannot be read, an older
 control plane without the env endpoint, or credentials that may read a node's
 state but not its key:
 
@@ -403,7 +403,7 @@ nodes:
 ```
 
 A reference naming a variable that is set nowhere is reported against that
-node, naming the variable, in the same way a missing daemon token is — on the
+node, naming the variable, in the same way a missing daemon token is, on the
 row as `config-error`, so a typo shows up there rather than as a mysterious
 `unauthorized`, and a launch fails before it starts the agent rather than
 pointing it at a gate it cannot pass.
@@ -413,14 +413,14 @@ pointing it at a gate it cannot pass.
 A fleet file is checked when it is read, and a file that fails is refused with
 the reason named:
 
-- no `nodes` — list at least one;
+- no `nodes`, list at least one;
 - a node with no `name`, or two nodes with the same name;
-- a node named `gateway` — the name is reserved for the fleet's
+- a node named `gateway`, the name is reserved for the fleet's
   [gateway](#gateway), which `spinloop logs --node gateway` reads the logs of;
 - a `kind: daemon` node with no `host`;
-- an unknown `kind` — only `daemon` and `cloud` are supported;
+- an unknown `kind`, only `daemon` and `cloud` are supported;
 - a `kind: cloud` node whose `name` is not shaped like a node
-  name (no `/`, no trailing `.json`) — the name is the key of the
+  name (no `/`, no trailing `.json`), the name is the key of the
   node it drives on the plane;
 - an `instance-type` that is not shaped like an EC2 instance type (a family and
   size separated by a dot, e.g. `g6e.xlarge`), and `instance-type` on a
@@ -429,7 +429,7 @@ the reason named:
 - a `wake` other than `on` or `off`, naming both accepted values;
 - a `gateway` section with no `url`, and a `url` with no scheme.
 
-Token references are not checked at read time — a `tokenEnv` that resolves to
+Token references are not checked at read time, a `tokenEnv` that resolves to
 nothing shows up per node when a command needs it, as described under
 [Tokens](#tokens).
 
@@ -437,17 +437,17 @@ nothing shows up per node when a command needs it, as described under
 
 Fleet files, each with a walkthrough:
 
-- [`examples/fleet-local/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-local) — a fleet of one, on your own machine
-- [`examples/fleet/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet) — a small LAN fleet, all defaults
-- [`examples/fleet-docker/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-docker) — a runnable multi-node fleet in containers
-- [`examples/fleet-cloud/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-cloud) — a fleet of cloud nodes
-- [`examples/fleet-mixed/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-mixed) — daemons and cloud nodes side by side
-- [`examples/gateway-docker/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/gateway-docker) — a fleet behind its gateway
+- [`examples/fleet-local/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-local), a fleet of one, on your own machine
+- [`examples/fleet/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet), a small LAN fleet, all defaults
+- [`examples/fleet-docker/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-docker), a runnable multi-node fleet in containers
+- [`examples/fleet-cloud/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-cloud), a fleet of cloud nodes
+- [`examples/fleet-mixed/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-mixed), daemons and cloud nodes side by side
+- [`examples/gateway-docker/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/gateway-docker), a fleet behind its gateway
 
 ## See also
 
-- [`spinloop fleet`](../commands/fleet.md) — the commands that read this file
-- [`spinloop gateway`](../commands/gateway.md) — the server a `gateway` section names
-- [The `Spinloop` file](spinloop-file.md) — the format a node's `file` points at
-- [The factory files](factory-files.md) — the reference for `factory.yaml`, `workflows.yaml`, `context.yaml` and `work.yaml`
-- [`spinloop daemon`](../commands/serve.md) — what runs on each node
+- [`spinloop fleet`](../commands/fleet.md), the commands that read this file
+- [`spinloop gateway`](../commands/gateway.md), the server a `gateway` section names
+- [The `Spinloop` file](spinloop-file.md), the format a node's `file` points at
+- [The factory files](factory-files.md), the reference for `factory.yaml`, `workflows.yaml`, `context.yaml` and `work.yaml`
+- [`spinloop daemon`](../commands/serve.md), what runs on each node

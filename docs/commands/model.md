@@ -91,8 +91,8 @@ A TCP URL must not contain userinfo, query, or fragment. Non-loopback calls requ
 
 Select a daemon token with exactly one of:
 
-- `--api-token-file <path>` — read and trim the token from a file
-- `--token-env <variable>` — read the token from a named environment variable
+- `--api-token-file <path>`, read and trim the token from a file
+- `--token-env <variable>`, read the token from a named environment variable
 
 Ambient `SPINLOOP_API_TOKEN` is not an implicit client fallback. Tokens are sent only in the Authorization header and are not written to disk, URLs, logs, or output.
 

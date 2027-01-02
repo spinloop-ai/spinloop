@@ -1,6 +1,6 @@
 # spinloop status
 
-What every engine you run is doing, one row each — whether that is a fleet of
+What every engine you run is doing, one row each, whether that is a fleet of
 machines, a single cloud node, or both.
 
 ```sh
@@ -40,10 +40,10 @@ The target can be named in these ways:
 An explicit `--daemon` or `--daemon-socket` selects direct mode and cannot be combined with `--node` or `--fleet`. Ambient `SPINLOOP_DAEMON_URL` and `SPINLOOP_DAEMON_SOCKET` do not select direct mode on their own. Use `--api-token-file` or `--token-env` for an explicit bearer token; ambient `SPINLOOP_API_TOKEN` is not a fallback. UDS requires an owner-only socket and parent directory and never falls back to TCP. Direct status retains the table format; `model status` remains raw JSON.
 
 `--fleet` names the fleet and `--node` the node within it, so the pair
-narrows the table to that node's row alone — and a name the named file lacks
+narrows the table to that node's row alone, and a name the named file lacks
 fails naming it and its nodes. Beside a *discovered* `fleet.yaml`, a name the
 file lacks falls back to a cloud node of that name. With none of them
-resolvable the command fails naming all of them — it does not go
+resolvable the command fails naming all of them, it does not go
 looking for an engine on the machine you are sitting at. To watch a local
 engine, [`spinloop serve`](serve.md) shows the one it runs; to read it from
 elsewhere, run
@@ -52,18 +52,18 @@ that machine in a `fleet.yaml`.
 
 ## What a row says
 
-- **state** — `idle`, `running`, `stopped` or `crashed`, or the reason the
+- **state**, `idle`, `running`, `stopped` or `crashed`, or the reason the
   node did not answer.
-- **serving** — the runner and model, then how long it has been up, how long
+- **serving**, the runner and model, then how long it has been up, how long
   since it last did work, and the spinloop version of the daemon running it.
-- **not ready** — the engine's process exists but it has not answered its own
+- **not ready**, the engine's process exists but it has not answered its own
   health check, so it is not servable yet however long its uptime says. A
   cloud node whose endpoint the control plane reports unhealthy reads
   the same way.
 
 A node that runs on a cloud instance adds what only it can report: the
 release on it, where its engine answers, and how long it is retained. A daemon
-node shows none of those — it has no answer for them — and the row is shorter
+node shows none of those, it has no answer for them, and the row is shorter
 for it.
 
 ## Which flags apply to which nodes
@@ -73,11 +73,11 @@ for it.
 | `--node`, `--fleet`, `-O`/`--spinloop` | every target |
 
 `status` takes no flag that only some node kinds can answer. `metrics` and
-`logs` do — see their pages.
+`logs` do, see their pages.
 
 ## See also
 
-- [`spinloop dashboard`](dashboard.md) — the same facts, live and interactive
-- [`spinloop metrics`](metrics.md) — what the engines are doing with the hardware
-- [`spinloop logs`](logs.md) — what they have said
-- [`spinloop fleet`](fleet.md) — driving the nodes rather than reading them
+- [`spinloop dashboard`](dashboard.md), the same facts, live and interactive
+- [`spinloop metrics`](metrics.md), what the engines are doing with the hardware
+- [`spinloop logs`](logs.md), what they have said
+- [`spinloop fleet`](fleet.md), driving the nodes rather than reading them

@@ -1,6 +1,6 @@
 # Open your coding agent
 
-`spinloop` configures your coding agent — the **harness** — for a provider and
+`spinloop` configures your coding agent, the **harness**, for a provider and
 model, and can launch it. Configuration is a deep merge into the agent's own
 config file: other providers, your theme, even your comments stay exactly where
 you left them, and applying the same selection twice changes nothing the second
@@ -15,14 +15,14 @@ Four are supported, each read from its own config file:
 | opencode (the default) | `${XDG_CONFIG_HOME:-~/.config}/opencode/opencode.json` |
 | Pi | `~/.pi/agent/models.json` |
 | lucinate | `~/.lucinate/connections.json` |
-| strands | `${XDG_CONFIG_HOME:-~/.config}/spinloop/strands/<provider>.agent.ts` — one generated TypeScript wrapper per provider |
+| strands | `${XDG_CONFIG_HOME:-~/.config}/spinloop/strands/<provider>.agent.ts`, one generated TypeScript wrapper per provider |
 
 The harness is chosen at runtime, never baked into a `Spinloop` file, so the
 same selection works for any of them. Every command resolves it in this order:
 
 1. `--harness`/`-H` flag
 2. `SPINLOOP_HARNESS`
-3. your stored default — `spinloop harness config --set pi`
+3. your stored default, `spinloop harness config --set pi`
 4. opencode
 
 `spinloop harness config` reports the active harness and where that choice came
@@ -61,7 +61,7 @@ MODEL    deepseek/deepseek-v4-pro
 ```
 
 ```sh
-spinloop harness apply        # apply ./Spinloop — or a path, an alias, a URL
+spinloop harness apply        # apply ./Spinloop, or a path, an alias, a URL
 spinloop harness unapply      # remove what it selects
 ```
 
@@ -91,22 +91,22 @@ spinloop code -- agent-args   # -- stops the parsing: everything after is the ag
 Where the model is served is a launch concern, learned one of three ways: a
 Spinloop you apply, `--node` for a [cloud node](cloud.md) on the
 control plane,
-or a [fleet file](fleet.md) that routes the launch to a node that serves — or
-is woken to serve — the wanted model.
+or a [fleet file](fleet.md) that routes the launch to a node that serves, or
+is woken to serve, the wanted model.
 
 ## Keys
 
 A key is read from a `.env` beside the `Spinloop` being applied (or in the
 current directory for a command that takes no Spinloop), then your environment.
 spinloop writes a *reference* to the variable into the agent's config, never
-the value — a resolved secret is not written to disk by any harness. When you
+the value, a resolved secret is not written to disk by any harness. When you
 launch with `spinloop harness open` or `code`, the keys that resolve are passed
 to the agent; when you start the agent yourself, set the variables in your own
 environment.
 
 ## Where next
 
-- [`spinloop harness`](../commands/harness.md) — every subcommand, in full
-- [`spinloop code`](../commands/code.md) — the launch, in depth
-- [`spinloop alias`](../commands/alias.md) — naming selections for the whole shell
-- [Serve a model locally](local-serving.md) — if the model runs on this machine
+- [`spinloop harness`](../commands/harness.md), every subcommand, in full
+- [`spinloop code`](../commands/code.md), the launch, in depth
+- [`spinloop alias`](../commands/alias.md), naming selections for the whole shell
+- [Serve a model locally](local-serving.md), if the model runs on this machine

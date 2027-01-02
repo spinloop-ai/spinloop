@@ -1,6 +1,6 @@
 # spinloop metrics
 
-What every engine you run is doing with its hardware — resource use, token and
+What every engine you run is doing with its hardware, resource use, token and
 request counters, and what the node it runs on is.
 
 ```sh
@@ -29,7 +29,7 @@ The target can be named in these ways:
 An explicit `--daemon` or `--daemon-socket` selects direct mode and cannot be combined with `--node` or `--fleet`. Ambient `SPINLOOP_DAEMON_URL` and `SPINLOOP_DAEMON_SOCKET` do not select direct mode on their own. Use `--api-token-file` or `--token-env` for an explicit bearer token; ambient `SPINLOOP_API_TOKEN` is not a fallback. UDS requires an owner-only socket and parent directory and never falls back to TCP. `--watch` works with a direct daemon; `--cost` remains cloud-only and is ignored for it.
 
 `--fleet` names the fleet and `--node` the node within it, so the pair
-narrows the read to that node alone — and a name the named file lacks fails
+narrows the read to that node alone, and a name the named file lacks fails
 naming it and its nodes. Beside a *discovered* `fleet.yaml`, a name the file
 lacks falls back to a cloud node of that name. With none of them resolvable
 the command fails naming all of them.
@@ -68,15 +68,15 @@ active:       2m 5s ago
 ## Which flags apply to which nodes
 
 Some facts only one kind of node has. A flag that asks for one applies to the
-nodes that can answer it and leaves the rest exactly as they read without it —
+nodes that can answer it and leaves the rest exactly as they read without it.
 a fleet of daemons asked for a cost shows no cost and still succeeds.
 
 | flag / field | cloud node | daemon node |
 | --- | --- | --- |
-| `--cost` | priced from its instance type and region | — |
-| `instance`, `instanceType` | reported | — |
-| `version` | reported | — |
-| `endpoint` | reported | — |
+| `--cost` | priced from its instance type and region |, |
+| `instance`, `instanceType` | reported |, |
+| `version` | reported |, |
+| `endpoint` | reported |, |
 | everything else | reported | reported |
 
 A daemon node runs on a machine you already own: it has no hourly rate, no
@@ -92,6 +92,6 @@ interactive view that also drives the nodes, use
 
 ## See also
 
-- [`spinloop status`](status.md) — what each engine is, one row each
-- [`spinloop logs`](logs.md) — what they have said
-- [`spinloop dashboard`](dashboard.md) — these readings, live and interactive
+- [`spinloop status`](status.md), what each engine is, one row each
+- [`spinloop logs`](logs.md), what they have said
+- [`spinloop dashboard`](dashboard.md), these readings, live and interactive
