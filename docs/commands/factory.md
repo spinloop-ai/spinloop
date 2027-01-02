@@ -1164,7 +1164,7 @@ shutdown: |
   gateway and its silence; a value that does not parse, or is negative, is
   refused before an item is worked.
 - **`baseDir`**, the directory an item's own relative `dir` (see [The
-  items file](#the-items-file)) resolves against, in place of the
+  items file](../reference/items-file.md)) resolves against, in place of the
   directory the factory command happens to be started from. An
   item's `dir` that is already absolute is unaffected. A relative
   `baseDir` resolves against `factory.yaml`'s own directory, so the file

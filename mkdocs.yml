@@ -72,6 +72,7 @@ nav:
     - The Spinloop file: reference/spinloop-file.md
     - The fleet.yaml file: reference/fleet-file.md
     - The factory files: reference/factory-files.md
+    - The items file: reference/items-file.md
     - Environment variables: reference/env-vars.md
     - The HTTP control API: reference/http-api.md
   - Commands:
