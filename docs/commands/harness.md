@@ -48,7 +48,7 @@ opencode clients attached to the background service. Pass `--server <url>` or
 
 ### Configure, then launch
 
-`--spinloop`/`-O` applies an [`Spinloop`](../spinloop-file.md) on the way in —
+`--spinloop`/`-O` applies an [`Spinloop`](../reference/spinloop-file.md) on the way in —
 the same work [`spinloop harness apply`](#spinloop-harness-apply) does — so one
 command configures the agent and launches it:
 
@@ -158,7 +158,7 @@ shell that works one fleet all day — and without either a Spinloop you
 did not name — the default `./Spinloop`, worn by a valueless `-O` — takes the
 `fleet.yaml` in the working directory. A Spinloop you did name — a path, a `-O`
 value, or the alias `SPINLOOP_ALIAS` names — routes only by flag or variable. See
-[fleet files](../spinloop-file.md#running-the-model-on-another-machine-you-own).
+[fleet files](../reference/spinloop-file.md#running-the-model-on-another-machine-you-own).
 
 ```sh
 spinloop harness open -O -f fleet.yaml     # valueless -O wears ./Spinloop; routes through fleet.yaml
@@ -179,11 +179,11 @@ using it — so a fleet with every machine busy on other models fails rather tha
 displacing anyone. `--no-wake` turns starting off entirely.
 
 Which node wins among several that could all serve you is a
-[`prefer` setting](../fleet-file.md#spreading-or-consolidating): `idle` (the default)
+[`prefer` setting](../reference/fleet-file.md#spreading-or-consolidating): `idle` (the default)
 takes the machine that has been quiet longest, keeping a second agent off an
 engine that is mid-request; `active` consolidates onto the busy one instead.
 
-A fleet file that names a [gateway](../fleet-file.md#gateway) points the agent there,
+A fleet file that names a [gateway](../reference/fleet-file.md#gateway) points the agent there,
 so the address lives in the file rather than in every Spinloop — and because a
 gateway resolves the model per request, a launch through one needs no Spinloop
 at all: `spinloop code --fleet ./fleet.yaml` is enough.
@@ -321,7 +321,7 @@ Notes:
 
 ## spinloop harness apply
 
-Apply an [`Spinloop` file](../spinloop-file.md) — a declarative description of
+Apply an [`Spinloop` file](../reference/spinloop-file.md) — a declarative description of
 one provider selection — exactly as if you had run the equivalent
 [`spinloop harness add`](#spinloop-harness-add). Everything else in your
 agent's config is preserved.
@@ -351,7 +351,7 @@ Notes:
   that a file named `Spinloop` in the current directory — see
   [`spinloop alias`](alias.md#naming-one-for-the-whole-shell).
 - A URL ending in `/` is treated like a directory — `Spinloop` is appended. See
-  [Fetching a Spinloop from a URL](../spinloop-file.md#fetching-a-spinloop-from-a-url).
+  [Fetching a Spinloop from a URL](../reference/spinloop-file.md#fetching-a-spinloop-from-a-url).
 - A Spinloop's `PRESET` line is for [`spinloop serve`](serve.md); `apply`
   ignores it — never fetched, even when it's a URL.
 - With `--node <name>`, the Spinloop points at a
@@ -365,7 +365,7 @@ Notes:
 
 ## spinloop harness unapply
 
-Remove what an [`Spinloop` file](../spinloop-file.md) selects from your agent's
+Remove what an [`Spinloop` file](../reference/spinloop-file.md) selects from your agent's
 config — the inverse of [`apply`](#spinloop-harness-apply), just as
 [`remove`](#spinloop-harness-remove) is to [`add`](#spinloop-harness-add).
 
@@ -421,7 +421,7 @@ Notes:
 ## spinloop harness export
 
 Print the active harness's configuration as an [`Spinloop`
-file](../spinloop-file.md), so you can save a setup you built by hand:
+file](../reference/spinloop-file.md), so you can save a setup you built by hand:
 
 ```sh
 spinloop harness export > Spinloop

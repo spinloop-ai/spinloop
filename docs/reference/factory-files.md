@@ -1,6 +1,6 @@
 # The factory files
 
-[`spinloop factory`](commands/factory.md) works a backlog of items against a
+[`spinloop factory`](../commands/factory.md) works a backlog of items against a
 [fleet](fleet-file.md), and four small declarative files shape how it does
 so. Together they are meant to be committed: they name the work, the pace,
 and the environment, and they hold **no secrets** — a token is named by the
@@ -67,7 +67,7 @@ An item with neither is a fault naming the item unless `factory.yaml` sets
 `prompt`.
 
 See [Work a backlog](../guides/work-items.md) for the full walkthrough, and
-[`spinloop factory`](commands/factory.md#the-items-file) for what the run
+[`spinloop factory`](../commands/factory.md#the-items-file) for what the run
 keeps beside the file.
 
 ## `factory.yaml`
@@ -236,7 +236,7 @@ factory creates nothing — the table and bucket, with read-write grants for
 the run's identity, are the operator's to stand up; `spinloop factory
 bootstrap` and `factory deploy` are the exceptions.
 
-See [Where the work stands](commands/factory.md#where-the-work-stands-the-state-section)
+See [Where the work stands](../commands/factory.md#where-the-work-stands-the-state-section)
 for the full contract.
 
 ### The `workspace` section
@@ -365,7 +365,7 @@ A `workflow` value can instead be a qualified repository/path ID such as
 `spinloop-ai/spinloop-workflows/design-build-review` or
 `git@github.com:another-org/some-workflows/some-workflow`. The factory
 resolves it through the same cache as [`spinloop
-workflow`](commands/workflow.md), fetching a missing workflow when needed.
+workflow`](../commands/workflow.md), fetching a missing workflow when needed.
 
 ### The object form: workflow-level context
 
@@ -556,7 +556,7 @@ Runnable examples, each with a walkthrough:
 
 ## See also
 
-- [`spinloop factory`](commands/factory.md) — the command that reads these files
+- [`spinloop factory`](../commands/factory.md) — the command that reads these files
 - [Work a backlog](../guides/work-items.md) — the items file, the record, and the `spinloop work` family
 - [Workflows: an item's steps in order](../guides/workflows.md) — the full workflows guide
 - [The workspace store](../guides/workspace-store.md) — the durable store every attempt mirrors from

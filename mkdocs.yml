@@ -72,29 +72,29 @@ nav:
     - The Spinloop file: reference/spinloop-file.md
     - The fleet.yaml file: reference/fleet-file.md
     - The factory files: reference/factory-files.md
-    - Commands:
-      - Overview: reference/commands/index.md
-      - spinloop status: reference/commands/status.md
-      - spinloop dashboard: reference/commands/dashboard.md
-      - spinloop code: reference/commands/code.md
-      - spinloop harness: reference/commands/harness.md
-      - spinloop provider: reference/commands/provider.md
-      - spinloop serve: reference/commands/serve.md
-      - spinloop model: reference/commands/model.md
-      - spinloop up: reference/commands/up.md
-      - spinloop hf: reference/commands/hf.md
-      - spinloop alias: reference/commands/alias.md
-      - spinloop unalias: reference/commands/unalias.md
-      - spinloop cloud: reference/commands/cloud.md
-      - spinloop fleet: reference/commands/fleet.md
-      - spinloop gateway: reference/commands/gateway.md
-      - spinloop factory: reference/commands/factory.md
-      - Custom AgentCore Runtime V2 (migration): reference/commands/runtime.md
-      - spinloop work: reference/commands/work.md
-      - spinloop workflow: reference/commands/workflow.md
-      - spinloop completion: reference/commands/completion.md
     - Environment variables: reference/env-vars.md
     - The HTTP control API: reference/http-api.md
+  - Commands:
+    - Overview: commands/index.md
+    - spinloop status: commands/status.md
+    - spinloop dashboard: commands/dashboard.md
+    - spinloop code: commands/code.md
+    - spinloop harness: commands/harness.md
+    - spinloop provider: commands/provider.md
+    - spinloop serve: commands/serve.md
+    - spinloop model: commands/model.md
+    - spinloop up: commands/up.md
+    - spinloop hf: commands/hf.md
+    - spinloop alias: commands/alias.md
+    - spinloop unalias: commands/unalias.md
+    - spinloop cloud: commands/cloud.md
+    - spinloop fleet: commands/fleet.md
+    - spinloop gateway: commands/gateway.md
+    - spinloop factory: commands/factory.md
+    - Custom AgentCore Runtime V2 (migration): commands/runtime.md
+    - spinloop work: commands/work.md
+    - spinloop workflow: commands/workflow.md
+    - spinloop completion: commands/completion.md
   - Troubleshooting: troubleshooting.md
   - FAQ: faq.md
   - Maintainer:

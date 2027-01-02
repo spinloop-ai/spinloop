@@ -1,6 +1,6 @@
 # spinloop hf
 
-Write the [`Spinloop` file](../spinloop-file.md) for a model on the Hugging Face
+Write the [`Spinloop` file](../reference/spinloop-file.md) for a model on the Hugging Face
 hub, from the reference you'd paste anyway:
 
 ```sh
@@ -131,4 +131,4 @@ default is `https://huggingface.co`.
 - [`spinloop harness apply`](harness.md#spinloop-harness-apply) — apply a `Spinloop` file you already have
 - [`spinloop serve`](serve.md) — run the engine the Spinloop names
 - [`spinloop provider list`](provider.md#spinloop-provider-list) — the catalogue of providers
-- [Environment variables](../env-vars.md) — `HF_TOKEN` and friends
+- [Environment variables](../reference/env-vars.md) — `HF_TOKEN` and friends

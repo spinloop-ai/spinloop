@@ -103,7 +103,7 @@ log files keep them.
 
 ## Where next
 
-- [`spinloop serve`](../reference/commands/serve.md) — the foreground form, engine by engine
+- [`spinloop serve`](../commands/serve.md) — the foreground form, engine by engine
 - [The HTTP control API](../reference/http-api.md) — the endpoints in detail
 - [Run a fleet](fleet.md) — daemons, named, from one place
-- [`spinloop up`](../reference/commands/up.md) — the one-word start for a directory that holds a Spinloop
+- [`spinloop up`](../commands/up.md) — the one-word start for a directory that holds a Spinloop

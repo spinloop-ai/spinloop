@@ -88,7 +88,7 @@ spinloop cloud schedule set --node qwen3.6-27b \
 ```
 
 It's up and warm by the time you sit down, and paused when you leave. See
-[`spinloop cloud`](../reference/commands/cloud.md#starting-and-stopping-on-a-schedule).
+[`spinloop cloud`](../commands/cloud.md#starting-and-stopping-on-a-schedule).
 
 ## From another machine
 
@@ -106,7 +106,7 @@ automatically rather than re-copied by anyone.
 
 ## Where next
 
-- [`spinloop cloud`](../reference/commands/cloud.md) — every subcommand, in full
+- [`spinloop cloud`](../commands/cloud.md) — every subcommand, in full
 - [Run a fleet](fleet.md) — cloud nodes as fleet nodes, alongside daemons
 - [Deploying your own control plane](https://github.com/spinloop-ai/spinloop/tree/main/remote)
   — the AWS project behind the command, for the curious

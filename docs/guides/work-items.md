@@ -3,7 +3,7 @@
 Give the fleet a file of work items, and `spinloop factory` works them
 at the pace the run declares: each admitted item runs as a one-shot coding
 agent or, for a workflow `run` step, a POSIX shell command. Agent inference
-goes through the [fleet's gateway](../reference/commands/gateway.md), which routes by
+goes through the [fleet's gateway](../commands/gateway.md), which routes by
 the model the item names; shell steps make no inference request. The outcome
 is recorded beside the file. The factory knows nothing of the fleet's shape;
 it reads the fleet file, where there is one, only to find that gateway, and
@@ -13,13 +13,13 @@ holds no node credentials of its own.
 
 Three things, all described on their own pages:
 
-- A [gateway](../reference/commands/gateway.md) in front of the fleet, which is how
+- A [gateway](../commands/gateway.md) in front of the fleet, which is how
   each agent's requests reach it — named to the factory by `--gateway`,
   or by the fleet file's gateway section where no flag is given
 - The gateway's token, in an environment variable — or the `.env` beside the
   fleet file, where the gateway comes from that file
 - The run's own pace, where you want one bounded: `--concurrency`, or the
-  `concurrency` section of [`factory.yaml`](../reference/commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
+  `concurrency` section of [`factory.yaml`](../commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
 
 ## The items file
 
@@ -103,7 +103,7 @@ the item's workspace; a workflow step may instead use a multiline POSIX
 [workspace store](../guides/workspace-store.md), the handoff between them.
 The workflow is defined in workflows.yaml or in a Git repository, and the
 item references it with its `workflow` field. Qualified repository/path IDs
-use the same cache as [`spinloop workflow`](../reference/commands/workflow.md). See
+use the same cache as [`spinloop workflow`](../commands/workflow.md). See
 [the workflows guide](workflows.md) for `run` and the non-secret shell
 metadata contract.
 
@@ -139,8 +139,8 @@ file: a second one for the same file is refused while the first holds its lock.
 Append an item to the file, by hand: a running factory re-reads the file
 when it changes, and the new item enters the backlog on the next pass, ranked
 by its priority. Or, against a running factory, with
-[`spinloop work add`](../reference/commands/work.md) — the item's fields as flags, sent to
-the [work list API](../reference/commands/factory.md#the-work-list-api) the run
+[`spinloop work add`](../commands/work.md) — the item's fields as flags, sent to
+the [work list API](../commands/factory.md#the-work-list-api) the run
 serves, which applies the file's validation on them:
 
 ```sh
@@ -172,7 +172,7 @@ is worked on its next pass, like any item the file carries. The API is also
 how a client watches the backlog move and acts on it: the list with each
 item's state, an item's kept output, a removal of an item the operator no
 longer wants, and an abort of one that is running —
-[`spinloop work`](../reference/commands/work.md) being that client from the shell.
+[`spinloop work`](../commands/work.md) being that client from the shell.
 
 ## Managing the backlog
 
@@ -201,8 +201,8 @@ item's log to see what went wrong; fix the item and give it a new `id` to work
 it again — or, for a workflow item that failed a step, `work retry <id>`,
 which resumes at the failed step.
 
-From the shell, the [`spinloop work`](../reference/commands/work.md) family drives this
-backlog through the run's [work list API](../reference/commands/factory.md#the-work-list-api):
+From the shell, the [`spinloop work`](../commands/work.md) family drives this
+backlog through the run's [work list API](../commands/factory.md#the-work-list-api):
 `work list` reports every item with its state — one plain line per item, the
 step a workflow item is on beside them, a dash where a value is absent;
 `work logs <id>` (`-f` to follow) prints an
@@ -237,13 +237,13 @@ fleet file giving only the gateway's address.
 
 ## Where next
 
-- [`spinloop factory`](../reference/commands/factory.md) — the full command reference, and
-  the [work list API](../reference/commands/factory.md#the-work-list-api) a client works the backlog through
+- [`spinloop factory`](../commands/factory.md) — the full command reference, and
+  the [work list API](../commands/factory.md#the-work-list-api) a client works the backlog through
 - [The factory files](../reference/factory-files.md) — the reference for `work.yaml`, `factory.yaml`, `workflows.yaml` and `context.yaml`
-- [`spinloop work`](../reference/commands/work.md) — the backlog driven from the shell,
+- [`spinloop work`](../commands/work.md) — the backlog driven from the shell,
   through the run's work list API: add, list, logs, abort, retry, remove,
-  priority, and the live [`board`](../reference/commands/work.md#watching-the-board)
+  priority, and the live [`board`](../commands/work.md#watching-the-board)
 - [The workspace store](workspace-store.md) — how an item's files survive
   between attempts and steps, on the host or in a bucket
 - [The fleet file](../reference/fleet-file.md) — the gateway section, and waking
-- [The gateway](../reference/commands/gateway.md) — the front door the factory works through
+- [The gateway](../commands/gateway.md) — the front door the factory works through

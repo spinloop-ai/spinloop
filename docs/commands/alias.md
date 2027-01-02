@@ -1,6 +1,6 @@
 # spinloop alias
 
-Register an [`Spinloop` file](../spinloop-file.md) under a short name. The name
+Register an [`Spinloop` file](../reference/spinloop-file.md) under a short name. The name
 then works wherever a Spinloop path does — `apply`, `unapply`, `serve`, `up`,
 `harness` — from any directory.
 
@@ -30,7 +30,7 @@ spinloop harness apply team-default
 ```
 
 It is stored and resolved just like a local one — see
-[Fetching a Spinloop from a URL](../spinloop-file.md#fetching-a-spinloop-from-a-url).
+[Fetching a Spinloop from a URL](../reference/spinloop-file.md#fetching-a-spinloop-from-a-url).
 
 ## Naming one for the whole shell
 

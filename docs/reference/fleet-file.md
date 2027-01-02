@@ -1,9 +1,9 @@
 # The `fleet.yaml` file
 
 A **fleet file** is the `fleet.yaml` that names the machines you run — and how
-to reach each one's [`spinloop daemon`](commands/serve.md#the-control-api-and-spinloop-daemon) —
-so [`spinloop fleet`](commands/fleet.md) can observe and drive them all from one
-place, and [`spinloop harness open`](commands/harness.md#launching-against-your-fleet)
+to reach each one's [`spinloop daemon`](../commands/serve.md#the-control-api-and-spinloop-daemon) —
+so [`spinloop fleet`](../commands/fleet.md) can observe and drive them all from one
+place, and [`spinloop harness open`](../commands/harness.md#launching-against-your-fleet)
 can pick one of them for you. Like a [Spinloop](spinloop-file.md), it is a small
 declarative file meant to be committed: it names the fleet, and it holds **no
 secrets** — a token is named by the environment variable that holds it, never
@@ -58,7 +58,7 @@ file fails, naming the expected path and how to create one.
 | `wake`      | no        | `on` (default) or `off` — whether routing may start an engine on a node that is not running one; see [Waking](#waking) |
 
 | `apiKeyEnv` | no        | The variable holding a fallback key for the fleet's `kind: cloud` nodes; see [Tokens](#tokens)            |
-| `gateway`   | no        | The address a [`spinloop gateway`](commands/gateway.md) serves the fleet under; see [Gateway](#gateway)    |
+| `gateway`   | no        | The address a [`spinloop gateway`](../commands/gateway.md) serves the fleet under; see [Gateway](#gateway)    |
 
 ### A node
 
@@ -86,12 +86,12 @@ file fails, naming the expected path and how to create one.
 | `tokenEnv` | no        | The variable holding the gateway's token; `OPENAI_API_KEY` when absent                             |
 | `name`     | no        | The label the gateway wears in a model picker; the address's host when absent                      |
 
-A gateway in the file also appears on the [`spinloop dashboard`](commands/dashboard.md) as a card, read-only, with the gateway's address, reachability and node count — and, for a gateway deployed on the cloud plane, a details view that streams its log group.
+A gateway in the file also appears on the [`spinloop dashboard`](../commands/dashboard.md) as a card, read-only, with the gateway's address, reachability and node count — and, for a gateway deployed on the cloud plane, a details view that streams its log group.
 
 ## Where a node's engine answers
 
 A node's `host` and `port` name its **daemon**, which is a different port from
-the **engine** it supervises. For [routing](commands/fleet.md#which-node-would-i-get)
+the **engine** it supervises. For [routing](../commands/fleet.md#which-node-would-i-get)
 spinloop needs the engine's, and the daemon reports it — so most nodes need
 nothing more. Declare an `engine` block for the cases a daemon cannot describe:
 
@@ -120,7 +120,7 @@ declare an `engine` block, which is you taking responsibility for reachability.
 ## Cloud nodes
 
 `kind` (defaulted to `daemon`) says how the fleet reaches a node. A node can
-also be an [`spinloop cloud`](commands/cloud.md) node rather than a
+also be an [`spinloop cloud`](../commands/cloud.md) node rather than a
 machine: its `name` is the node it drives on the plane — no `host` needed
 — and it is reached through its control plane, which signs each call with your
 AWS credentials, so it needs no bearer token:
@@ -135,7 +135,7 @@ The node's control endpoints are resolved from the caller's own
 credentials and region — never stored in the fleet file, and never on any one
 machine — so the committed file is the same file for everyone with
 credentials for the plane. `spinloop cloud deploy` deploys a node
-there, as does [`spinloop fleet deploy`](commands/fleet.md#deploying-cloud-nodes)
+there, as does [`spinloop fleet deploy`](../commands/fleet.md#deploying-cloud-nodes)
 straight from the fleet file. So a daemon and a cloud node sit side by side
 as the same kind of row, and a node that is not deployed yet
 shows as `config-error` on its row rather than blanking the fleet. See
@@ -285,17 +285,17 @@ nodes:
 
 They are descriptions, for the operator reading the file: nothing reads them.
 Routing, waking, the dashboard and the
-[`spinloop factory`](commands/factory.md) all ignore them — the
+[`spinloop factory`](../commands/factory.md) all ignore them — the
 factory's items name the model they run against, and the gateway routes
 by model. The factory's own pacing labels live on its items file, and
 the limits that count them in
-[`factory.yaml`](commands/factory.md#factoryyaml-environment-and-lifecycle-scripts).
+[`factory.yaml`](../commands/factory.md#factoryyaml-environment-and-lifecycle-scripts).
 
 ## Concurrency
 
 The fleet file no longer carries a `concurrency` key — a file that declares
 one is refused, naming where the limits live now: the run's own
-[`factory.yaml`](commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
+[`factory.yaml`](../commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
 (`concurrency.total` and `concurrency.tags`), with `--concurrency` winning
 over the total. The factory knows nothing of the fleet's topology; the
 gateway routes each request by the model the item names.
@@ -303,7 +303,7 @@ gateway routes each request by the model the item names.
 ## Gateway
 
 `gateway` names the address this fleet is served under by a
-[`spinloop gateway`](commands/gateway.md): a launch routed through this file is
+[`spinloop gateway`](../commands/gateway.md): a launch routed through this file is
 pointed at the gateway rather than at a node. The gateway has done the choosing,
 so the launch queries no node and wakes none:
 
@@ -328,7 +328,7 @@ agent starts.
 This is how a machine that holds the fleet file points a harness at the fleet:
 A launch reads the section when it is there, so a Spinloop
 beside the file needs only the model, and the address travels with the file.
-The same section is what [`spinloop factory deploy`](commands/factory.md)
+The same section is what [`spinloop factory deploy`](../commands/factory.md)
 reads when it deploys the custom Runtime V2 agent: the agent carries the
 gateway as its model endpoint, and the token is resolved through the runtime's
 secret reference rather than written into the project.
@@ -336,7 +336,7 @@ secret reference rather than written into the project.
 address, and that no node is queried and nothing is started.
 
 When a launch through the gateway has no model of its own to route by (see
-[Launching the harness](commands/fleet.md#launching-the-harness)), it needs a
+[Launching the harness](../commands/fleet.md#launching-the-harness)), it needs a
 way to label the provider it configures — otherwise every gateway a fleet might
 name would collide under the same generic id. `name` supplies that label
 directly; with none given, the section's address's host stands in (e.g.
@@ -446,8 +446,8 @@ Fleet files, each with a walkthrough:
 
 ## See also
 
-- [`spinloop fleet`](commands/fleet.md) — the commands that read this file
-- [`spinloop gateway`](commands/gateway.md) — the server a `gateway` section names
+- [`spinloop fleet`](../commands/fleet.md) — the commands that read this file
+- [`spinloop gateway`](../commands/gateway.md) — the server a `gateway` section names
 - [The `Spinloop` file](spinloop-file.md) — the format a node's `file` points at
 - [The factory files](factory-files.md) — the reference for `factory.yaml`, `workflows.yaml`, `context.yaml` and `work.yaml`
-- [`spinloop daemon`](commands/serve.md) — what runs on each node
+- [`spinloop daemon`](../commands/serve.md) — what runs on each node

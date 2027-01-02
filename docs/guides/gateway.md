@@ -159,7 +159,7 @@ gains for it.
 
 ## Where next
 
-- [`spinloop gateway`](../reference/commands/gateway.md) — the full reference
-- [`spinloop gateway`](../reference/commands/gateway.md#hosting-it-on-aws-lambda) — the Lambda hosting path, and `status` for the deployed gateway's URL and diagnostics
+- [`spinloop gateway`](../commands/gateway.md) — the full reference
+- [`spinloop gateway`](../commands/gateway.md#hosting-it-on-aws-lambda) — the Lambda hosting path, and `status` for the deployed gateway's URL and diagnostics
 - [Work a backlog](work-items.md) — one-shot agents against the gateway, at the pace the run declares
 - [The `Spinloop` file](../reference/spinloop-file.md#running-the-model-on-another-machine-you-own) — the `fleet` and `gateway` fields

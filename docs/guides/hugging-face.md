@@ -73,7 +73,7 @@ machine, give the written Spinloop to
 
 ## Where next
 
-- [`spinloop hf`](../reference/commands/hf.md) — the full reference, including gated
+- [`spinloop hf`](../commands/hf.md) — the full reference, including gated
   repos and mirrors
 - [Serve a model locally](local-serving.md) — running the engine
 - [Deploy to a cloud GPU](cloud.md) — the same Spinloop, in the cloud

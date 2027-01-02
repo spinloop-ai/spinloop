@@ -13,17 +13,17 @@ Four words carry the whole tool:
 
 - **Harness** — the coding agent being configured. opencode is the default;
   Pi, lucinate and strands are also supported. Chosen at runtime, so the same selection
-  works for any of them. See [`spinloop harness`](reference/commands/harness.md).
+  works for any of them. See [`spinloop harness`](commands/harness.md).
 - **Provider** — what `spinloop` can configure, from a built-in
   catalogue: OpenRouter, AWS Bedrock, Mistral, Ollama, llama.cpp, vLLM, oMLX and MTPLX
   (both Apple Silicon), Unsloth Studio, or any OpenAI-compatible endpoint. See
-  [`spinloop provider list`](reference/commands/provider.md).
+  [`spinloop provider list`](commands/provider.md).
 - **Spinloop file** — a small, declarative file (like a `Dockerfile`, but for
   your agent's model) that captures one selection so you can commit it and
   apply it anywhere — local or fetched straight from a URL. See
   [The `Spinloop` file](reference/spinloop-file.md).
 - **Alias** — a short name you register for a Spinloop file or URL, usable
-  wherever a path goes. See [`spinloop alias`](reference/commands/alias.md).
+  wherever a path goes. See [`spinloop alias`](commands/alias.md).
 
 ## Where next
 
@@ -39,7 +39,7 @@ Four words carry the whole tool:
 | [Work a backlog](guides/work-items.md) | A file of work items, worked by one-shot agents at the pace the run declares |
 | [Workflows](guides/workflows.md) | Items as named sequences of steps — design, implement, review — the item's workspace the handoff between them |
 | [The workspace store](guides/workspace-store.md) | An item's durable files: every attempt works a clean scratch, and only a clean end syncs back |
-| [Command reference](reference/commands/index.md) | A page per command |
+| [Command reference](commands/index.md) | A page per command |
 | [Troubleshooting](troubleshooting.md) | The things that go wrong, and how to tell which |
 | [FAQ](faq.md) | The questions asked most |
 
@@ -51,7 +51,7 @@ full list**, including the `SPINLOOP_CLOUD_*` overrides:
 | Variable | Effect |
 | -------- | ------ |
 | `SPINLOOP_HARNESS` | Selects the harness (a `--harness`/`-H` flag beats it) |
-| `SPINLOOP_ALIAS` | A registered [alias](reference/commands/alias.md) to use when a command names no Spinloop (an argument beats it; it beats `./Spinloop`) |
+| `SPINLOOP_ALIAS` | A registered [alias](commands/alias.md) to use when a command names no Spinloop (an argument beats it; it beats `./Spinloop`) |
 | `SPINLOOP_API_TOKEN` | Bearer token for the daemon [control API](reference/http-api.md) |
 | `SPINLOOP_GATEWAY_API_TOKEN` | Bearer token for the fleet gateway (fallback: `OPENAI_API_KEY`) |
 | `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, … | Provider API keys — `spinloop provider list` shows which each provider reads |

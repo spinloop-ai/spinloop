@@ -1,6 +1,6 @@
 # spinloop serve
 
-Run the inference server for the model an [`Spinloop` file](../spinloop-file.md)
+Run the inference server for the model an [`Spinloop` file](../reference/spinloop-file.md)
 names — so the same file that points your agent at a local model can also start
 the server behind it.
 
@@ -143,7 +143,7 @@ PARAM cannot stand in for `MODEL` there, and `serve` says exactly that.
 
 The same PARAMs ride into [`spinloop cloud deploy`](cloud.md), which reads the
 model and the runner's flags from them the way it reads a preset — dropping the
-settings the cloud owns. See [the `Spinloop` file](../spinloop-file.md) for the
+settings the cloud owns. See [the `Spinloop` file](../reference/spinloop-file.md) for the
 full rules.
 
 ## Parallelism
@@ -234,7 +234,7 @@ Keys map straight to flags — `ctx-size = 262144` becomes `--ctx-size 262144`,
 `--mmap`. A value may pull an environment variable in — `$FOO`, `${FOO}`, or
 `${FOO:-fallback}` (the fallback stands when the variable is unset or empty),
 with `$$` for a literal `$` — as any Spinloop value may (see
-[environment references](../spinloop-file.md#environment-references)); in a
+[environment references](../reference/spinloop-file.md#environment-references)); in a
 preset it is resolved when the preset is read to build the command, so a
 shared preset can carry machine-specific paths and tags; a malformed
 reference fails the command, naming the preset line. Which section
@@ -249,7 +249,7 @@ against its URL, when the Spinloop itself was fetched from one — so the pair
 can travel together either way. `PRESET` may also be an absolute URL of its
 own, fetched only when `serve` builds the command, never merely because the
 Spinloop was read. See [Fetching a Spinloop from a
-URL](../spinloop-file.md#fetching-a-spinloop-from-a-url).
+URL](../reference/spinloop-file.md#fetching-a-spinloop-from-a-url).
 
 ## oMLX
 
@@ -475,7 +475,7 @@ puts it.
 of you exits, and it does not expose a control API. `spinloop daemon` is the
 long-lived agent: it supervises multiple engine instances, writes each
 instance's output under `daemon/instances/` in
-[spinloop's config directory](../env-vars.md#config-directory-resolution),
+[spinloop's config directory](../reference/env-vars.md#config-directory-resolution),
 and tracks each instance's state
 (`idle`, `running`, `stopped`, `crashed` — a crash is reported, never
 auto-restarted), and starts **nothing** until a start request asks. Stopping
@@ -499,8 +499,8 @@ The API listens on `:4242` (change with `--api-addr`; on the daemon,
 `--api-socket [<path>]` serves the same API over a filesystem Unix domain socket:
 a bare flag uses `<resolved-config-dir>/daemon/spinloop.sock`, an explicit path overrides
 it, and `--api-socket=` is rejected. It is mutually exclusive with `--api-addr`
-and `--loopback`. See [HTTP Control API](../http-api.md) for details, or
-[`openapi.yaml`](../../openapi.yaml) for the full contract:
+and `--loopback`. See [HTTP Control API](../reference/http-api.md) for details, or
+[`openapi.yaml`](../openapi.yaml) for the full contract:
 
 | Endpoint | Meaning |
 | -------- | ------- |
@@ -599,7 +599,7 @@ output.
 | Flag | Meaning |
 | ---- | ------- |
 | `-n`, `--dry-run` | Print the server command without running it |
-| `--log-level` | `debug`, `info` (default), `warn` or `error`; overrides [`SPINLOOP_LOG_LEVEL`](../env-vars.md) |
+| `--log-level` | `debug`, `info` (default), `warn` or `error`; overrides [`SPINLOOP_LOG_LEVEL`](../reference/env-vars.md) |
 
 The daemon additionally accepts `--api-addr` (control API listen address,
 default `:4242`), `--loopback`/`-l` (bind `127.0.0.1:4242`, with no token
@@ -622,4 +622,4 @@ serve flags.
   machine you run
 - Worked examples with real models:
   [`examples/`](https://github.com/spinloop-ai/spinloop/tree/main/examples)
-- [The `Spinloop` file](../spinloop-file.md) — full syntax
+- [The `Spinloop` file](../reference/spinloop-file.md) — full syntax

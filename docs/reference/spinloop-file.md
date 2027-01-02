@@ -18,7 +18,7 @@ PRESET   ./preset.ini               # optional; engine preset for `spinloop serv
 ```
 
 Applying it is the same as running the equivalent
-[`spinloop harness add`](commands/harness.md#spinloop-harness-add), so everything you already have in your coding
+[`spinloop harness add`](../commands/harness.md#spinloop-harness-add), so everything you already have in your coding
 agent's config is preserved.
 
 The **harness** (opencode or Pi) is deliberately *not* part of a Spinloop — so
@@ -30,18 +30,18 @@ the same file applies to either. Choose the harness when you apply it, with
 
 One file, several commands:
 
-- [`spinloop harness apply`](commands/harness.md#spinloop-harness-apply) — apply the selection to your agent
-- [`spinloop harness unapply`](commands/harness.md#spinloop-harness-unapply) — take it back out
-- [`spinloop harness open -O`](commands/harness.md#spinloop-harness-open) — apply it, then launch the agent
-- [`spinloop serve`](commands/serve.md) — run `llama-server` for the model it
+- [`spinloop harness apply`](../commands/harness.md#spinloop-harness-apply) — apply the selection to your agent
+- [`spinloop harness unapply`](../commands/harness.md#spinloop-harness-unapply) — take it back out
+- [`spinloop harness open -O`](../commands/harness.md#spinloop-harness-open) — apply it, then launch the agent
+- [`spinloop serve`](../commands/serve.md) — run `llama-server` for the model it
   names
-- [`spinloop up`](commands/up.md) — the one-word start: its server, or the
+- [`spinloop up`](../commands/up.md) — the one-word start: its server, or the
   fleet's nodes where a `fleet.yaml` is beside it
-- [`spinloop alias`](commands/alias.md) — register it under a short name
-- [`spinloop harness export`](commands/harness.md#spinloop-harness-export) — write one from your current setup
+- [`spinloop alias`](../commands/alias.md) — register it under a short name
+- [`spinloop harness export`](../commands/harness.md#spinloop-harness-export) — write one from your current setup
 
 Every command that takes a Spinloop path accepts a directory that holds one and
-takes a [registered alias](commands/alias.md) in place of a path. Given no path
+takes a [registered alias](../commands/alias.md) in place of a path. Given no path
 at all, it uses the alias `SPINLOOP_ALIAS` names, and failing that `./Spinloop` in
 the current directory.
 
@@ -56,7 +56,7 @@ spinloop harness apply https://example.com/team/Spinloop
 
 A URL ending in `/` is treated like a directory — `Spinloop` is appended, so
 `spinloop harness apply https://example.com/team/` fetches
-`https://example.com/team/Spinloop`. [`spinloop alias`](commands/alias.md) can
+`https://example.com/team/Spinloop`. [`spinloop alias`](../commands/alias.md) can
 register a URL too, so a team can hand out a short name for a published Spinloop
 instead of a link:
 
@@ -104,11 +104,11 @@ command given no `--node` fails naming the flag and listing what the plane
 holds — there is no `default` to assume — and a name the plane does not hold
 fails, naming the `deploy --node` that would create it. A name is a plain
 identifier: `--node ./x.json` fails, saying so. See
-[`spinloop cloud`](commands/cloud.md) for the full lifecycle.
+[`spinloop cloud`](../commands/cloud.md) for the full lifecycle.
 
 Note the missing `BASEURL`: the endpoint's address belongs to the deployment,
 which records it on the plane, and
-[`spinloop harness apply`](commands/harness.md#spinloop-harness-apply) reads
+[`spinloop harness apply`](../commands/harness.md#spinloop-harness-apply) reads
 it from the plane's record. Write a `BASEURL` only to override that.
 
 Applying with `--node` also names the harness provider after the node
@@ -130,10 +130,10 @@ a cloud node on the control plane.
 all**: the node already knows what it is serving, so the harness
 configures itself from that — the same result as the Spinloop above, without
 needing a copy of it on the machine doing the launching. See
-[`spinloop harness open`](commands/harness.md#launching-with-no-spinloop-at-all).
+[`spinloop harness open`](../commands/harness.md#launching-with-no-spinloop-at-all).
 
 Because `PROVIDER` names the engine, this is the same file that would run the
-model locally with [`spinloop serve`](commands/serve.md) — pointed at a bigger
+model locally with [`spinloop serve`](../commands/serve.md) — pointed at a bigger
 machine.
 
 ## Running the model on another machine you own
@@ -162,7 +162,7 @@ starts one and waits for it to load — so the machine you sat down at needs
 nothing but the fleet file. `--node <name>` pins one machine, and `--no-wake`
 refuses to start anything.
 
-A fleet file may name a [gateway](commands/gateway.md) instead of nodes: a
+A fleet file may name a [gateway](../commands/gateway.md) instead of nodes: a
 single endpoint that has already done the choosing. A launch through such a file
 is pointed at the gateway's address — with the OpenAI-compatible `/v1` prefix
 added when it carries no path — and the agent it launches authenticates with the
@@ -173,7 +173,7 @@ anything, naming the variable the section names — `OPENAI_API_KEY` where the
 section names none.
 
 A gateway resolves the model per request, so [`spinloop fleet
-harness`](commands/fleet.md#launching-the-harness) needs no Spinloop at all
+harness`](../commands/fleet.md#launching-the-harness) needs no Spinloop at all
 when the fleet file names one: with none given, it configures a generic
 OpenAI-compatible provider at the gateway's address itself, its model list
 populated from the gateway's own listing, and no `MODEL`/`ALIAS` to pick.
@@ -185,7 +185,7 @@ Note the missing `BASEURL` — the address is whichever node gets chosen. Writin
 one pins the address and turns routing off, and spinloop says so rather than
 choosing a node and discarding it.
 
-See [`spinloop fleet route`](commands/fleet.md#which-node-would-i-get) to check
+See [`spinloop fleet route`](../commands/fleet.md#which-node-would-i-get) to check
 which node you would get before launching anything.
 
 ## Syntax
@@ -237,13 +237,13 @@ Rules:
    `--max-active-requests`/`--max-concurrent-requests`/`--parallel`
    respectively, and
    `CONTEXT` is never scaled by it. See
-   [`spinloop serve`](commands/serve.md#parallelism) for the full per-engine
+   [`spinloop serve`](../commands/serve.md#parallelism) for the full per-engine
    mapping.
 - `BASEURL` overrides the provider's API base URL — handy for a gateway or a
   llama.cpp server on a non-default port. `URL`, `BASE-URL`, and `BASE_URL` are
   accepted as aliases.
 - `PRESET` points at a preset `.ini`, used only by
-  [`spinloop serve`](commands/serve.md); `apply` ignores it. A relative path
+  [`spinloop serve`](../commands/serve.md); `apply` ignores it. A relative path
   resolves against the Spinloop's own directory, or against its URL when the
   Spinloop itself was fetched from one; `PRESET` may also be an absolute URL of
   its own, fetched only when `serve` (or `spinloop cloud deploy`) builds the
@@ -268,8 +268,8 @@ Rules:
   fails naming the PARAM key. There is a runnable walkthrough in
   [`examples/env-refs/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/env-refs).
   Used only by
-  [`spinloop serve`](commands/serve.md) and
-  [`spinloop cloud deploy`](commands/cloud.md); `apply` ignores it, as it does
+  [`spinloop serve`](../commands/serve.md) and
+  [`spinloop cloud deploy`](../commands/cloud.md); `apply` ignores it, as it does
   `PRESET`.
 - A PARAM may also name the model. For an engine whose model is a flag —
   llama.cpp's `hf`/`model`/`hf-file`, MTPLX's `model`, Unsloth's

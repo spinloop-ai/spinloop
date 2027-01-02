@@ -22,7 +22,7 @@ them:
 - the fleet's node names after `up` in a fleet directory — the Spinloop slot
   elsewhere
 - the fleet's node names after `logs`' `--node`/`-n`, plus `gateway`
-  alongside them when the fleet declares a [gateway section](../fleet-file.md#gateway) —
+  alongside them when the fleet declares a [gateway section](../reference/fleet-file.md#gateway) —
   `logs` is the one command that reads the gateway, so it is the one
   command that completes the name
 - the supported shells after `completion`

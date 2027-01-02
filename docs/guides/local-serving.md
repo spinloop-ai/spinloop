@@ -61,17 +61,17 @@ That is the whole loop: one file, two commands.
 - **Full control** — for flags a Spinloop doesn't model (`-ngl`, KV-cache
   types, draft models), point `PRESET` at a preset file written in the
   engine's own flag vocabulary. The Spinloop's own fields win over the preset
-  where they overlap. See [`spinloop serve`](../reference/commands/serve.md#llamacpp).
+  where they overlap. See [`spinloop serve`](../commands/serve.md#llamacpp).
 - **Parallelism** — `PARALLEL` sets the number of concurrent request slots,
   translated per engine so `CONTEXT` keeps meaning *per request* everywhere.
-  See [`spinloop serve`](../reference/commands/serve.md#parallelism).
+  See [`spinloop serve`](../commands/serve.md#parallelism).
 - **Supervised, not foreground** — [`spinloop daemon`](daemon.md) runs the
   same engine under the [HTTP control API](../reference/http-api.md), so it can be
   started, stopped, and watched over HTTP instead of from a terminal.
 
 ## Where next
 
-- [`spinloop serve`](../reference/commands/serve.md) — the full reference, engine by
+- [`spinloop serve`](../commands/serve.md) — the full reference, engine by
   engine
 - [Run a daemon node](daemon.md) — the long-lived form
 - [Runnable examples](https://github.com/spinloop-ai/spinloop/tree/main/examples)

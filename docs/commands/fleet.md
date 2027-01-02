@@ -105,12 +105,12 @@ For a local daemon, `apiSocket: ./api.sock` selects a filesystem Unix socket for
 The file is found the way a `Spinloop` is: `./fleet.yaml` in the working
 directory, `--fleet <path>`, or `SPINLOOP_FLEET` where the flag is absent.
 The full format reference — every field, a
-node's [Spinloop source](../fleet-file.md#a-nodes-spinloop-source),
-[cloud nodes](../fleet-file.md#cloud-nodes),
-[`prefer`](../fleet-file.md#spreading-or-consolidating) and
-[`wake`](../fleet-file.md#waking), [tags](../fleet-file.md#tags), the
-[gateway section](../fleet-file.md#gateway),
-and [tokens](../fleet-file.md#tokens) — is [the `fleet.yaml` file](../fleet-file.md).
+node's [Spinloop source](../reference/fleet-file.md#a-nodes-spinloop-source),
+[cloud nodes](../reference/fleet-file.md#cloud-nodes),
+[`prefer`](../reference/fleet-file.md#spreading-or-consolidating) and
+[`wake`](../reference/fleet-file.md#waking), [tags](../reference/fleet-file.md#tags), the
+[gateway section](../reference/fleet-file.md#gateway),
+and [tokens](../reference/fleet-file.md#tokens) — is [the `fleet.yaml` file](../reference/fleet-file.md).
 
 ## A node that is down never blanks the view
 
@@ -215,7 +215,7 @@ spinloop dashboard --fleet f.yaml # another fleet file
 | `q` or `Ctrl+C` | Leave |
 
 The board keeps its own cadence: local machines are read every two seconds,
-and a [`kind: cloud`](../fleet-file.md#cloud-nodes) node every 60 — one
+and a [`kind: cloud`](../reference/fleet-file.md#cloud-nodes) node every 60 — one
 status call a minute, because its status is a signed control-plane call, not a
 local socket, and a cold instance changes state on the scale of minutes. A
 node with an action in flight — locally or recorded by the control plane —
@@ -329,7 +329,7 @@ spinloop logs --limit 500  # more backlog per node
 ```
 
 Each node's daemon captures its engine's stdout and stderr to a file, and
-serves a slice of it over [`GET /v1/engines/{instanceId}/logs`](../http-api.md). Reading is safe, so
+serves a slice of it over [`GET /v1/engines/{instanceId}/logs`](../reference/http-api.md). Reading is safe, so
 unlike `start` and `stop` this fans out across the whole fleet by default;
 naming a node narrows it to one.
 
@@ -388,7 +388,7 @@ Would use gpu-box at http://gpu-box:9931/v1
   serving qwen3-27b, active 312s ago (prefer idle)
 ```
 
-A file that names a [gateway](../fleet-file.md#gateway) is answered the way a launch answers
+A file that names a [gateway](../reference/fleet-file.md#gateway) is answered the way a launch answers
 it — the gateway's address, and that no node is queried and nothing is
 started.
 
@@ -421,7 +421,7 @@ spinloop code -O=./client/Spinloop --fleet fleet.yaml
 spinloop code --fleet fleet.yaml --node gpu-box   # the launch's steering flags
 ```
 
-A fleet file that names a [gateway](../fleet-file.md#gateway) points the agent there, so the
+A fleet file that names a [gateway](../reference/fleet-file.md#gateway) points the agent there, so the
 address lives in the file rather than in every Spinloop.
 
 The fleet comes from `--fleet`/`-f` or `SPINLOOP_FLEET`, or from the
@@ -434,16 +434,16 @@ picks it up.
 
 Routing is the launch's routing: at the gateway where the file names one,
 otherwise by node selection and, where the file's
-[wake policy](../fleet-file.md#waking) allows, a wake — `--node`, `--prefer`, `--no-wake` and
+[wake policy](../reference/fleet-file.md#waking) allows, a wake — `--node`, `--prefer`, `--no-wake` and
 `--wake-timeout` steer it. A Spinloop that pins a `BASEURL` is not routed, and
 a variable already set in spinloop's environment wins.
 model per request — so a launch through one needs no Spinloop at all: the
 harness is configured with a generic OpenAI-compatible provider at the
 gateway's address, its model list populated from the gateway's own
 `GET /v1/models`, and no default model — labelled and keyed by the gateway's
-[`name`](../fleet-file.md#gateway), or its address when the section names none, so a second
+[`name`](../reference/fleet-file.md#gateway), or its address when the section names none, so a second
 gateway gets its own block rather than overwriting this one (see
-[Gateway](../fleet-file.md#gateway)). Each model the gateway reports a size
+[Gateway](../reference/fleet-file.md#gateway)). Each model the gateway reports a size
 for is configured with that size as its context window and a derived output
 limit, so the harness shows the window the engine actually serves; a model
 the gateway reports no size for is listed unlimited. This applies equally to a
@@ -479,7 +479,7 @@ running reports its conflict, and stopping one that is not running succeeds
 quietly.
 
 **Starting a `kind: daemon` node now requires its [Spinloop
-source](../fleet-file.md#a-nodes-spinloop-source) to resolve.** When it does, `fleet start`
+source](../reference/fleet-file.md#a-nodes-spinloop-source) to resolve.** When it does, `fleet start`
 derives a deploy config from it and pushes it with the start (`StartWith`) —
 telling the daemon what to run, the same way a routed `harness` launch
 already tells a node what to run when it wakes one. When it does not resolve,
@@ -503,7 +503,7 @@ spinloop fleet deploy --all          # every kind: cloud node in the file
 ```
 
 Each node deploys from its own resolved [Spinloop
-source](../fleet-file.md#a-nodes-spinloop-source), reusing the exact derivation,
+source](../reference/fleet-file.md#a-nodes-spinloop-source), reusing the exact derivation,
 consent, and plane-side deploy `spinloop cloud deploy` performs for the same
 file — the two can
 never disagree about what a given Spinloop deploys — and the cloud node
@@ -547,7 +547,7 @@ deploy`](cloud.md), applied per node.
 
 ## See also
 
-- [The `fleet.yaml` file](../fleet-file.md) — the format reference for the
+- [The `fleet.yaml` file](../reference/fleet-file.md) — the format reference for the
   file this command reads
 - [`spinloop up`](up.md) — the one-word start, from a fleet directory
 - [`examples/fleet-local/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-local)
@@ -555,5 +555,5 @@ deploy`](cloud.md), applied per node.
 - [`examples/fleet-docker/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-docker)
   — a runnable fleet
 - [`spinloop daemon`](serve.md) — what runs on each node
-- [HTTP Control API](../http-api.md) — the API the fleet client speaks
-- [Environment variables](../env-vars.md)
+- [HTTP Control API](../reference/http-api.md) — the API the fleet client speaks
+- [Environment variables](../reference/env-vars.md)

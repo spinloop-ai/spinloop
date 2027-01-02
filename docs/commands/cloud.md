@@ -1,7 +1,7 @@
 # spinloop cloud
 
 Run a model too big for your laptop on a GPU in the cloud, from the same
-[`Spinloop` file](../spinloop-file.md) you'd use locally — and only pay for it
+[`Spinloop` file](../reference/spinloop-file.md) you'd use locally — and only pay for it
 while you're using it.
 
 ```sh
@@ -128,7 +128,7 @@ the plane's record, so a Spinloop for a cloud endpoint can leave out
 To state a plane's URLs outright — CI, or a machine that must not read a
 stack — the `SPINLOOP_CLOUD_*` variables are the whole configuration: start
 and stop stated is a plane resolved with no AWS call at all. See [environment
-variables](../env-vars.md).
+variables](../reference/env-vars.md).
 
 Name the node with the `--node` flag:
 
@@ -646,7 +646,7 @@ naming who deployed the node first, since it may not be yours.
 
 ## See also
 
-- [The `Spinloop` file](../spinloop-file.md) — what the Spinloop serves
+- [The `Spinloop` file](../reference/spinloop-file.md) — what the Spinloop serves
 - [`spinloop serve`](serve.md) — the same Spinloop, run on your own machine
 - [`spinloop harness apply`](harness.md#spinloop-harness-apply) — point your agent at the endpoint
 - [`spinloop gateway`](gateway.md) — the foreground hosting of the same gateway

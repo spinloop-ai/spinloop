@@ -8,11 +8,11 @@ That one rule is what lets the same item run as a process on your host,
 in a container, or in a cloud session with no shared filesystem at all,
 and still hand its files to the next attempt intact.
 
-It is a second axis to [`--dispatch`](../reference/commands/factory.md#where-an-items-step-runs-dispatch),
+It is a second axis to [`--dispatch`](../commands/factory.md#where-an-items-step-runs-dispatch),
 chosen independently: *where the agent runs* is the dispatch's, *where
 the files live between attempts* is the
-[`workspace`](../reference/commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
-section's, in [`factory.yaml`](../reference/commands/factory.md).
+[`workspace`](../commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
+section's, in [`factory.yaml`](../commands/factory.md).
 
 ## How an attempt works
 
@@ -68,7 +68,7 @@ than silently using the workspace bucket.
 
 `local` is right when the factory host *is* where work happens — the bare
 and docker backends. `s3` is mandatory under
-[`--dispatch agentcore`](../reference/commands/factory.md#where-an-items-step-runs-dispatch)
+[`--dispatch agentcore`](../commands/factory.md#where-an-items-step-runs-dispatch)
 and for hosted `fargate`: neither the custom Runtime V2 agent nor a hosted
 Fargate task can use the factory host's local store, and the combination is
 refused at startup rather than silently losing files. The custom runtime's
@@ -220,12 +220,12 @@ exchange for never silently losing an item's output.
 
 ## Where next
 
-- [`spinloop factory`](../reference/commands/factory.md#the-workspace-store) — the
+- [`spinloop factory`](../commands/factory.md#the-workspace-store) — the
   reference: the `workspace` section, the item's directory layout, the
   per-backend startup semantics
 - [The factory files](../reference/factory-files.md) — the reference for `factory.yaml`'s `workspace` section alongside `work.yaml`, `workflows.yaml` and `context.yaml`
 - [Working a backlog](work-items.md) — items as self-contained jobs
 - [Workflows](workflows.md) — the store as the handoff between steps
-- [`spinloop factory`](../reference/commands/factory.md) — the custom Runtime V2
+- [`spinloop factory`](../commands/factory.md) — the custom Runtime V2
   scaffold, bootstrap and deployment, which carry the store from the first
   draft of your factory.yaml

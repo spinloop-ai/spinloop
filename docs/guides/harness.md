@@ -106,7 +106,7 @@ environment.
 
 ## Where next
 
-- [`spinloop harness`](../reference/commands/harness.md) — every subcommand, in full
-- [`spinloop code`](../reference/commands/code.md) — the launch, in depth
-- [`spinloop alias`](../reference/commands/alias.md) — naming selections for the whole shell
+- [`spinloop harness`](../commands/harness.md) — every subcommand, in full
+- [`spinloop code`](../commands/code.md) — the launch, in depth
+- [`spinloop alias`](../commands/alias.md) — naming selections for the whole shell
 - [Serve a model locally](local-serving.md) — if the model runs on this machine
