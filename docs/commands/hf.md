@@ -9,8 +9,8 @@ spinloop hf unsloth/Qwen3.6-35B-A3B-GGUF -o ./Spinloop
 spinloop hf https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF --apply
 ```
 
-It reads the repo, metadata only, never the weights, and prints the Spinloop
-that serves it:
+`spinloop hf` reads the repo, metadata only, never the weights, and prints
+the Spinloop that serves it:
 
 ```
 PROVIDER llamacpp

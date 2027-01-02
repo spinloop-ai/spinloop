@@ -138,84 +138,28 @@ which resumes at the failed step.
 
 ## Feeding the factory
 
-Append an item to the file, by hand: a running factory re-reads the file
-when it changes, and the new item enters the backlog on the next pass, ranked
-by its priority. Or, against a running factory, with
-[`spinloop work add`](../commands/work.md), the item's fields as flags, sent to
-the [work list API](../commands/factory.md#the-work-list-api) the run
-serves, which applies the file's validation on them:
+Items reach the factory three ways, and hand-editing the YAML file is the
+least common:
+
+- **`spinloop work add`**: add an item from the shell with flags
+- **The live board**: `work board` has a key to add items without leaving
+  the screen
+- **GitHub Actions**: [spinloop-ai/github-actions](https://github.com/spinloop-ai/github-actions)
+  turns issue events into items automatically
+
+For the rare case where you do edit the file directly, the factory re-reads
+it on every pass: a new item enters the backlog on the next pass, ranked by
+its priority. See [The items file](../reference/items-file.md) for the format.
 
 ```sh
 spinloop work add --url http://127.0.0.1:4010 --id fix-parser \
   --prompt "fix the failing tests" --dir ./parser --model qwen3-27b
 ```
 
-The equivalent API request uses the `prompt` JSON field:
-
-```sh
-curl -fsS -X POST -H 'Content-Type: application/json' \
-  -d '{"id":"fix-parser","prompt":"fix the failing tests","dir":"./parser","model":"qwen3-27b"}' \
-  http://127.0.0.1:4010/v1/items
-```
-
-The old `--instructions` flag and `instructions` JSON field are not aliases;
-use `--prompt` and `prompt` instead.
-
 An item's `id` is its identity for life: the state beside the file keeps one
 record per `id`. To change what a finished item does, change its `prompt`
 and `dir`, the record is kept, so the factory will not run it again.
-To make it run once more, give it a new `id`. An item naming a
-[workflow](workflows.md) enters through the items
-file: the add path carries plain items.
-
-While a run is working, the run's view of the items is the source of truth,
-and `spinloop work add` is that addition over the API, an item the run adds
-is run on its next pass, like any item the file carries. The API is also
-how a client watches the backlog move and acts on it: the list with each
-item's state, an item's kept output, a removal of an item the operator no
-longer wants, and an abort of one that is running.
-[`spinloop work`](../commands/work.md) being that client from the shell.
-
-## The items file
-
-A list of items, in the order they sit in the backlog:
-
-```yaml
-- id: fix-parser
-  prompt: |
-    The parser rejects a trailing newline in .spin files. Fix it and add a
-    regression test.
-  dir: ./parser
-  model: qwen3-27b
-
-- id: docs-refresh
-  prompt: Refresh the README against the current flag set.
-  dir: .
-  model: qwen3-27b
-  priority: 1
-
-- id: nightly-bench
-  prompt: Run the benchmark suite and record the figures.
-  dir: ./bench
-  model: qwen3-27b
-  tags: [kind=batch]
-```
-
-| Field          | What it is                                                             |
-| -------------- | ---------------------------------------------------------------------- |
-| `id`           | The item's name: unique in the file, and the key of its record in the state beside it |
-| `prompt` | What the item's agent is told to do. Beside a `workflow`, it is appended to the first subsequent agent step instead |
-| `workflow`     | The [workflow](workflows.md) the item runs: a local name from workflows.yaml or a qualified repository/path ID. An item carries `prompt`, a `workflow`, or both; an item with neither is refused unless `factory.yaml` sets `workflow.default` |
-| `dir`          | The item's directory, the step works in its `workspace/` scratch (see [Self-contained items](#self-contained-items)). Created where the factory runs with `--create-item-dirs` |
-| `model`        | The model the item's agent steps run against, as the gateway serves it. The gateway routes by model; name none and the item runs the run's default, factory.yaml's `model:`, and an item neither source can name is refused, naming both. Shell steps make no model request |
-| `tags`         | `key=value` pacing labels the run's concurrency limits count, nothing else reads them |
-| `priority`     | Higher runs first. A file that states none runs in file order          |
-
-A file the factory cannot parse stops it before it works an item, naming
-the fault. An item itself carries `prompt` or `workflow`; `run` belongs
-to a workflow step, not to an item or the add API. The old item-level
-`instructions` field is refused rather than accepted as an alias for
-`prompt`.
+To make it run once more, give it a new `id`.
 
 ## Self-contained items
 
@@ -260,20 +204,24 @@ workflow again. A factory that dies uncleanly leaves its items marked
 twice, and resumes a workflow item at its first step not done, noting the
 resumption in the item's log.
 
-## What it does not do
+## What the factory does not do
 
-It never starts or stops a node, and it reads no topology: a stopped node
-behind a model is started by the gateway's own
-[wake policy](../reference/fleet-file.md#waking), the same as any other gateway request.
-It does not re-run an item that has ended, finished or failed, and its run
-holds no node credentials: the gateway is its only view of the fleet, the
-fleet file giving only the gateway's address.
+The factory never starts or stops a node. A stopped node behind a model is
+started by the gateway's own [wake policy](../reference/fleet-file.md#waking),
+the same as any other gateway request.
+
+The factory does not re-run an item that has ended, whether finished or
+failed. Each item runs once; to run it again, give it a new `id`.
+
+The factory does not hold node credentials. The gateway is its only view of the
+fleet, and the fleet file gives it nothing but the gateway's address.
 
 ## Where next
 
 - [`spinloop factory`](../commands/factory.md), the full command reference, and
   the [work list API](../commands/factory.md#the-work-list-api) a client drives the factory through
-- [The factory files](../reference/factory-files.md), the reference for `work.yaml`, `factory.yaml`, `workflows.yaml` and `context.yaml`
+- [The factory files](../reference/factory-files.md), the reference for `factory.yaml`, `workflows.yaml` and `context.yaml`
+- [The items file](../reference/items-file.md), the `work.yaml` format reference
 - [`spinloop work`](../commands/work.md), the factory driven from the shell,
   through the run's work list API: add, list, logs, abort, retry, remove,
   priority, and the live [`board`](../commands/work.md#watching-the-board)

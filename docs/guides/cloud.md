@@ -17,7 +17,7 @@ spinloop cloud bake        # bake the engine AMIs; waits (~20-40 min)
 ```
 
 `bootstrap` prints a plan, account, region, resources, cost, and confirms
-before deploying. It creates no instance and no node; those come from
+before deploying. It does not create an instance or a node; those come from
 `deploy`. `bake` builds one AMI per engine (driver plus engine, no model) and
 waits until they are available, so `deploy` can go when it returns. Re-bake
 only when an engine version or the driver changes.

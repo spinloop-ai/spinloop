@@ -29,7 +29,7 @@ The run's view of the items is the source of truth: the commands call the API
 and report its answer. The API applies the items file's validation on an
 item's fields, and it holds the file, the state, and the records the commands
 would otherwise work, so a refusal reads the way the API states it. A command
-that names no address fails before it calls the API, naming `--url` and
+that does not name an address fails before it calls the API, naming `--url` and
 `SPINLOOP_WORK_API_URL`, and a command that cannot reach the API fails naming the
 address, the cue to start the run, or to fix the reach.
 
@@ -95,7 +95,7 @@ Every item in the work list with its record, in the file's order: the id, its
 state, `backlog`, `running`, `done` or `failed`, the model it runs
 against, the step a [workflow
 item](../guides/workflows.md) is on (a dash where the
-item names no workflow), and when it started and ended. Piped or redirected, one plain line per
+item does not name a workflow), and when it started and ended. Piped or redirected, one plain line per
 item, a dash where a value is absent, so a program can split the columns; on a
 terminal, the columns line up as a table instead, each as wide as its widest
 value, the heading included, and the state in its colour. An item with no
@@ -205,8 +205,8 @@ spinloop work board --url http://127.0.0.1:4010
 The board: the same work list as a live kanban, four columns,
 `Backlog`, `Running`, `Done`, `Failed`, a card per item, re-read from
 the API on a cadence, so a card moves as the run works it. It is a
-client of the API like every other command here: it reads no file and
-writes no file, and every action it offers goes through the same paths
+client of the API like every other command here: it does not read a file and
+does not write a file, and every action it offers goes through the same paths
 the one-shot commands call.
 
 Each card carries the item's id, its prompt clipped to the card's
@@ -256,15 +256,15 @@ The board needs an interactive terminal. Piped or redirected, it
 refuses and names `spinloop work list` as the command for the same
 work into a pipe.
 
-## What it does not do
+## What these commands do not do
 
-- It reads no file and writes no file: the commands never touch the items file,
+- They read no file and write no file: the commands never touch the items file,
   the state, or the logs directly, and every mutation goes through the API the
   run owns.
-- It never runs an agent or shell command, and never starts or stops one: an
+- They never run an agent or shell command, and never start or stop one: an
   abort asks the run to stop its agent or shell step, and the run's own grace
   bounds the stop.
-- It does not re-run a `done` item, and a `failed` one only when asked with
+- They do not re-run a `done` item, and a `failed` one only when asked with
   `work retry`. A `done` or `failed` record stands against the id's re-add,
   the way the factory's does.
 - An abort is a stop, not a cancel of the work: the item goes back to the

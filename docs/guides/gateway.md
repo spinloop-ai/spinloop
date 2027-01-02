@@ -121,7 +121,7 @@ in) all fail at cold start, naming the problem.
 spinloop gateway destroy   # removes the gateway stack and nothing else
 ```
 
-The gateway stack creates no instance, no EIP and no always-on machine, a
+The gateway stack does not create an instance, an EIP or an always-on machine, a
 function invocation per request and a log group. The fleet file's `gateway`
 section names the Function URL, and the fleet is then served by the cloud,
 not by any machine. (The control plane gains one NAT gateway per AZ for the
@@ -152,7 +152,7 @@ that node's VPC-private IP, the instance's private address, carried in the
 start Lambda's status reply as `private_ip`, not at the public EIP. The
 control plane gains a private subnet per AZ beside its public subnets, each
 routed through a NAT gateway (one per AZ), so the engines keep their public
-subnets and EIPs exactly as they are. The gateway adds no instance, no EIP
+subnets and EIPs exactly as they are. The gateway does not add an instance, an EIP
 and no always-on machine of its own, the price of the gateway living inside
 the VPC is the NAT gateways (one per AZ, ~$36/month each) the control plane
 gains for it.

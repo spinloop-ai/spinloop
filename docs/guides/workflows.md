@@ -235,7 +235,7 @@ and everything that runs after it, sees the workspace as the last clean
 
 The item counts against the run's [concurrency
 limits](../commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
-only while a step is in flight: between steps the item holds no slot, and
+only while a step is in flight: between steps the item does not hold a slot, and
 another item may be admitted in the gap.
 
 ## Shell steps and their environment

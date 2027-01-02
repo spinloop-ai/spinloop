@@ -35,7 +35,7 @@ the bind that needs neither beyond the machine.
 Where no `--gateway` is given, it reads the [fleet file](fleet.md), the one
 `--fleet` or `SPINLOOP_FLEET` names, or `./fleet.yaml`, for the gateway's
 address and the section's token variable, and nothing else: the gateway is the
-run's only view of the fleet, and it holds no node token and no engine key. For
+run's only view of the fleet, and it does not hold a node token or an engine key. For
 bare, Docker and Fargate, what the run holds is one credential, the gateway's
 bearer token, from the environment variable `--token-env` names, or the
 section's `tokenEnv` where the gateway comes from the file and no flag is given
@@ -754,8 +754,8 @@ backend instead records a unique attempt ID and runtime session with the
 attempt's claim or lease; its durable attempt record, not a streaming
 invocation response, is the completion boundary.
 
-The run's only view of the fleet is the gateway: it reads no topology, holds
-no node token, and routes nothing itself. A stopped node is the gateway's
+The run's only view of the fleet is the gateway: it does not read topology, does not hold
+a node token, and routes nothing itself. A stopped node is the gateway's
 problem to solve, the [wake](../reference/fleet-file.md#waking) the fleet file declares
 is what a request against a stopped node does, the same as any other request.
 
@@ -765,7 +765,7 @@ A workflow step with `run` executes its complete multiline command with
 `/bin/sh -c` in the item's workspace through the selected dispatch backend.
 The command does not launch a harness, create an agent session, or make an
 inference request. Shell-only workflows retain the item model and gateway
-prerequisites, but a shell step itself makes no model request. A non-zero
+prerequisites, but a shell step itself does not make a model request. A non-zero
 exit fails the step and stops later steps; only a clean exit syncs the
 workspace back.
 
@@ -1120,7 +1120,7 @@ shutdown: |
   admission. There is no managed harness whose deployed model silently
   overrides the item's configuration.
 - **`workflow.default`**, the workflow an item inherits at dispatch when it
-  names no `workflow` of its own. It is a local `workflows.yaml` name or a
+  does not name a `workflow` of its own. It is a local `workflows.yaml` name or a
   qualified repository/path ID, resolved through the same cache as an explicit
   reference. An item's own workflow always wins; no default means no assignment.
   The authored backlog and API views do not acquire the default. With a default
@@ -1164,7 +1164,7 @@ shutdown: |
   gateway and its silence; a value that does not parse, or is negative, is
   refused before an item is worked.
 - **`baseDir`**, the directory an item's own relative `dir` (see [The
-  items file](#the-items-file)) resolves against, in place of the
+  items file](../reference/items-file.md)) resolves against, in place of the
   directory the factory command happens to be started from. An
   item's `dir` that is already absolute is unaffected. A relative
   `baseDir` resolves against `factory.yaml`'s own directory, so the file
@@ -1193,12 +1193,12 @@ the order they ran: startup's, then the agent or shell command's, then
 shutdown's, neither applies under the agentcore backend; Fargate uses the
 same container lifecycle contract as Docker.
 
-## What it does not do
+## What the factory does not do
 
-- It does not start or stop anything on a node, and it reads no topology:
-  the engine behind a model is started by the gateway's own machinery, the
-  same as any other gateway request would.
-- The run holds no fleet file and no node credential: the file, where read,
+- The factory does not start or stop anything on a node, and it does not read
+  topology: the engine behind a model is started by the gateway's own
+  machinery, the same as any other gateway request would.
+- The run does not hold a fleet file or node credentials: the file, where read,
   gives the gateway's address and nothing else. A gateway that does not
   answer, at startup or mid-run, degrades the run with a warning rather
   than ending it: admission pauses, the steps already running are left
@@ -1209,15 +1209,15 @@ same container lifecycle contract as Docker.
   back in the backlog, naming the gateway and its silence. An item whose
   agent dies while the gateway is down returns to the backlog rather than
   standing `failed`; a shell step's non-zero exit fails the item instead.
-- It never re-runs an ended item. `done` stands, and a `failed` one.
+- The factory never re-runs an ended item. `done` stands, and a `failed` one,
   including the ones a crash left in flight, stands, except a workflow
   item a crash left `running`, which a restart resumes at its first step
   not done rather than recording failed. For `agentcore`, an interrupted
   attempt is recovered according to its durable record without starting a
   duplicate agent while its claim remains active.
-- It is not the fleet's scheduler. The pace it works to is the run's own
-  declared [concurrency](#factoryyaml-environment-and-lifecycle-scripts); it
-  measures nothing and estimates no load.
+- The factory is not the fleet's scheduler. The pace it works to is the run's
+  own declared [concurrency](#factoryyaml-environment-and-lifecycle-scripts);
+  it measures nothing and estimates no load.
 
 ## Flags
 

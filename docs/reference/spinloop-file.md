@@ -165,7 +165,7 @@ refuses to start anything.
 A fleet file may name a [gateway](../commands/gateway.md) instead of nodes: a
 single endpoint that has already done the choosing. A launch through such a file
 is pointed at the gateway's address, with the OpenAI-compatible `/v1` prefix
-added when it carries no path, and the agent it launches authenticates with the
+added when it does not carry a path, and the agent it launches authenticates with the
 gateway's token, resolved the way a key is resolved elsewhere: an `ENV`
 instruction, then the process environment, then the `.env` beside the Spinloop.
 A variable already set wins. Set nowhere, the launch fails before it writes

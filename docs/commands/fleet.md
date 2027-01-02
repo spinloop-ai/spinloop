@@ -223,7 +223,7 @@ is read on the short interval instead, so the record the board shows cannot
 go stale. `r` is due for every node whatever those deadlines say.
 
 `start` runs the same node operation `fleet start` does, without
-confirmation, and carries no deadline, because a cloud wake takes minutes and
+confirmation, and does not carry a deadline, because a cloud wake takes minutes and
 the call holds for the lot. While it runs, the node's tile carries the start.
 the verb and the control plane's own status lines, in place of the node's last
 report, because that is the truth until the report returns. An action is one
@@ -335,7 +335,7 @@ naming a node narrows it to one.
 
 With more than one node talking, every line is prefixed with the node it came
 from. Reading a single node leaves the prefix off, so it reads like that node's
-own log. Lines are **not** interleaved between nodes: engine output carries no
+own log. Lines are **not** interleaved between nodes: engine output does not carry a
 timestamp we can trust, so merging several machines' lines would invent a
 chronology that isn't there. Each node's output stays in its own order.
 

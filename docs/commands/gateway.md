@@ -93,7 +93,7 @@ the gateway's own bearer token is the only caller gate. The function's role is
 scoped to what the gateway needs: invoking the start, stats and env
 control-plane functions (the env function reads each node's key from its
 secret, so the gateway's role needs no Secrets Manager permission). The control plane's endpoints are stated outright in the function's
-environment, so the role carries no CloudFormation permission. No instance,
+environment, so the role does not carry CloudFormation permissions. No instance,
 no EIP, no always-on machine of its own, the control plane's one fixed cost
 for the gateway is the NAT gateway per AZ.
 
@@ -124,7 +124,7 @@ private address, carried in the start Lambda's status reply as `private_ip`.
 not at the public EIP. The control plane gains a private subnet per AZ beside
 its public subnets (each routed through a NAT gateway, one per AZ), so the
 engines keep their public subnets and EIPs exactly as they are and the
-gateway adds no instance, no EIP and no always-on machine of its own, the
+gateway does not add an instance, an EIP or an always-on machine of its own, the
 price of the gateway living inside the VPC is the NAT gateways (one per AZ)
 the control plane gains for it.
 
@@ -277,7 +277,7 @@ level=WARN msg=refused bytes=15 status=400 duration=267µs error="the request na
 level=WARN msg=refused model=org/wanted bytes=22 status=503 duration=957µs error="no node in fleet.yaml could serve org/wanted: …"
 ```
 
-A 413 read only as far as the limit, so it names no `bytes`, the limit
+A 413 read only as far as the limit, so it does not name `bytes`, the limit
 itself is the number that matters and it sits in the reason.
 
 ### The gateway's own lines
@@ -318,10 +318,10 @@ A [`gateway` section](../reference/fleet-file.md#gateway) in the fleet file name
 the variable holding the token. A launch routed through that file, `spinloop
 harness open -f` or `spinloop code -f`, is pointed at the gateway rather than
 a node: the section's address is the agent's base URL (with the OpenAI-
-compatible `/v1` prefix added when it carries no path), and the agent
+compatible `/v1` prefix added when it does not carry a path), and the agent
 authenticates with the gateway's token, resolved the way a key is resolved
 elsewhere: an `ENV` instruction, then the process environment, then the `.env`
-beside the Spinloop. `OPENAI_API_KEY` stands in where the section names no
+beside the Spinloop. `OPENAI_API_KEY` stands in where the section does not name a
 variable. An agent pointed at the gateway holds exactly that one credential;
 the node tokens and engine keys live with the gateway, which presents them to
 the nodes and the engines:
@@ -372,7 +372,7 @@ start: a running node contributes only what it reports, a running engine is
 never displaced to make room. A deployed-but-stopped `kind: cloud`
 node contributes the model id its own stats reply reports, read
 directly from its stored deploy config, the way `spinloop metrics --node <name>`
-already reads it, since its status reply carries no such facts while
+already reads it, since its status reply does not carry such facts while
 stopped, since the gateway can wake it the same way it wakes a
 `kind: daemon` node; one with nothing deployed contributes nothing, and
 neither does any node whose own `wake` (or the file's, when it names none)

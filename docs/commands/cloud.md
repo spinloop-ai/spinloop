@@ -635,8 +635,8 @@ naming who deployed the node first, since it may not be yours.
   optional Spinloop path, a [registered alias](alias.md), or a URL, read only
   for its `ENV` lines and `.env`, never to select the node. Which
   node a command acts on is its `--node` flag alone.
-- `undeploy` reads no Spinloop: it destroys, and it is the one command that
-  takes no positional argument of any kind.
+- `undeploy` does not read a Spinloop: it destroys, and it is the one command that
+  does not take a positional argument of any kind.
 - The plane's deploy endpoint is optional: a plane bootstrapped before the
   deploy Lambda existed still answers `start`, `stop`, and `status`.
 - Only a self-hosted engine can be deployed (`llamacpp` or `vllm`). A hosted

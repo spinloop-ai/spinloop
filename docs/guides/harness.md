@@ -97,7 +97,7 @@ is woken to serve, the wanted model.
 ## Keys
 
 A key is read from a `.env` beside the `Spinloop` being applied (or in the
-current directory for a command that takes no Spinloop), then your environment.
+current directory for a command that does not take a Spinloop), then your environment.
 spinloop writes a *reference* to the variable into the agent's config, never
 the value, a resolved secret is not written to disk by any harness. When you
 launch with `spinloop harness open` or `code`, the keys that resolve are passed
