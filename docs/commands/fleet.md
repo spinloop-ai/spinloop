@@ -551,9 +551,9 @@ deploy`](cloud.md), applied per node.
   file this command reads
 - [`spinloop up`](up.md), the one-word start, from a fleet directory
 - [`examples/fleet-local/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-local)
- , a fleet of one, on your own machine
+a fleet of one, on your own machine
 - [`examples/fleet-docker/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-docker)
- , a runnable fleet
+a runnable fleet
 - [`spinloop daemon`](serve.md), what runs on each node
 - [HTTP Control API](../reference/http-api.md), the API the fleet client speaks
 - [Environment variables](../reference/env-vars.md)

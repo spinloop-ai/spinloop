@@ -75,4 +75,4 @@ That is the whole loop: one file, two commands.
   engine
 - [Run a daemon node](daemon.md), the long-lived form
 - [Runnable examples](https://github.com/spinloop-ai/spinloop/tree/main/examples)
- , ready-to-apply Spinloops with real models
+ready-to-apply Spinloops with real models

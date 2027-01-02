@@ -74,7 +74,7 @@ file fails, naming the expected path and how to create one.
 | `engine`         | no                   | An override of where the engine serves, `host`, `port`, `path`, each optional; see [Where a node's engine answers](#where-a-nodes-engine-answers) |
 | `file`           | no                   | The [Spinloop](spinloop-file.md) that describes what this node runs; see [A node's Spinloop source](#a-nodes-spinloop-source)  |
 | `instance-type`  | no, `kind: cloud` only | The EC2 instance type the node launches as, e.g. `g6e.xlarge`; see [Cloud nodes](#cloud-nodes)          |
-| `tags`           | no                   | Key/value pairs describing the kind of work the node takes on; nothing reads them, see [Tags](#tags) |
+| `tags`           | no                   | Key/value pairs describing the kind of work the node takes on; nothing reads them. See [Tags](#tags) |
 
 `apiSocket` is machine-local configuration for the daemon control API. It never replaces the node's `host` for inference routing; `port` remains the TCP control API port, and a configured socket never falls back to TCP. UDS clients verify an owner-only socket and parent directory; tokenless access relies on that boundary. Use `tokenEnv` when a bearer token is configured. An unsupported client platform is reported as a configuration error.
 

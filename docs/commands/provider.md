@@ -32,7 +32,7 @@ A positional provider name narrows the query to one provider.
 
 | Flag | Meaning |
 | ---- | ------- |
-| `--providers` | Path to a custom catalogue (or set `SPINLOOP_PROVIDERS`), see [`spinloop provider init`](#spinloop-provider-init) |
+| `--providers` | Path to a custom catalogue (or set `SPINLOOP_PROVIDERS`). See [`spinloop provider init`](#spinloop-provider-init) |
 | `--models` | Also fetch each listed provider's current models, live from its endpoint |
 
 Notes:

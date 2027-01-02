@@ -257,14 +257,14 @@ spinloop harness add -p llamacpp -m my-model -c 128k -o 32k
 
 | Flag | Meaning |
 | ---- | ------- |
-| `-p`, `--provider` | Provider name, see [`spinloop provider list`](provider.md#spinloop-provider-list). Required. |
+| `-p`, `--provider` | Provider name. See [`spinloop provider list`](provider.md#spinloop-provider-list). Required. |
 | `-m`, `--model` | The provider-native model id to add or pin as the default |
 | `-a`, `--alias` | Friendly name for the model, the key your agent shows |
 | `-c`, `--context` | Context window; `128k`, `1m`, `200000`, even `128 K tokens` all work |
 | `-o`, `--output` | Max output tokens, same format; defaults to a quarter of the context |
 | `-u`, `--base-url` | Override the provider's API base URL (or set `SPINLOOP_BASE_URL`) |
 | `-H`, `--harness` | Which harness to configure (or set `SPINLOOP_HARNESS`) |
-| `--providers` | Path to a custom catalogue, see [`spinloop provider init`](provider.md#spinloop-provider-init) |
+| `--providers` | Path to a custom catalogue. See [`spinloop provider init`](provider.md#spinloop-provider-init) |
 
 Notes:
 
@@ -461,4 +461,4 @@ Notes:
 - [`spinloop provider list`](provider.md#spinloop-provider-list), what the harness could be configured with
 - [`spinloop fleet route`](fleet.md#which-node-would-i-get), which node a launch would pick
 - [`examples/fleet-local/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-local)
- , routing at a single local node, end to end
+routing at a single local node, end to end

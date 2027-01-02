@@ -109,4 +109,4 @@ automatically rather than re-copied by anyone.
 - [`spinloop cloud`](../commands/cloud.md), every subcommand, in full
 - [Run a fleet](fleet.md), cloud nodes as fleet nodes, alongside daemons
 - [Deploying your own control plane](https://github.com/spinloop-ai/spinloop/tree/main/remote)
- , the AWS project behind the command, for the curious
+the AWS project behind the command, for the curious

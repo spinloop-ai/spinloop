@@ -618,12 +618,12 @@ naming who deployed the node first, since it may not be yours.
 | `--dry-run` | `deploy` and `undeploy`: report what would happen, the plan, or the resources that would be released, without doing it |
 
 `bootstrap` and `bake` have their own too (`--ref`, `--dir`, `--region`,
-`--package-manager`, and `--no-wait` on bake), see their sections above.
+`--package-manager`, and `--no-wait` on bake). See their sections above.
 `gateway deploy` and `gateway destroy` have their own too (`--ref`, `--dir`,
 `--region`, `--package-manager`, `--api-token` on the deploy, and
 `--dry-run`/`--yes` on both), see
 [hosting the gateway](gateway.md#hosting-it-on-aws-lambda).
-`logs` has its own set, see [reading the logs](#reading-the-logs).
+`logs` has its own set. See [reading the logs](#reading-the-logs).
 
 ## Notes
 

@@ -61,7 +61,7 @@ draws the whole fleet in place.
 
 **Where do I report a problem?** [GitHub
 issues](https://github.com/spinloop-ai/spinloop/issues). Bring the command you
-ran and its output, see [Troubleshooting](troubleshooting.md) for the facts
+ran and its output. See [Troubleshooting](troubleshooting.md) for the facts
 that answer most questions.
 
 **I want to contribute.** [Development](maintainer/development.md) covers

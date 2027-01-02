@@ -230,7 +230,7 @@ prefixed `spinloop: `, stamped with a timestamp, and naming the item, so it
 interleaves with the launch's own output, is never mistaken for it, and reads
 as the item's own even where only a copy of the log survives: `running
 against <model>` (where a launch that runs under a session also carries the
-session ID it ran under, see [How an item runs](#how-an-item-runs)),
+session ID it ran under. See [How an item runs](#how-an-item-runs)),
 `failed to launch: <cause>`, `done` or `failed: <why>`,
 `aborted`/`retried`/`interrupted, back in the backlog`. For bare, Docker and
 Fargate, the recovery's own line records where a crashed run's left-running
@@ -1126,7 +1126,7 @@ shutdown: |
   the step, naming the script, before the command runs. Under the agentcore
   backend this local wrapper does not apply.
 - **`shutdown`**, a shell script run once the agent or shell command has ended
- , cleanly, failed, or aborted alike, provided a startup script ran at all,
+cleanly, failed, or aborted alike, provided a startup script ran at all,
   where the selected backend's lifecycle wrapper applies it (bare, docker and
   fargate). An abort's own answer waits for it, bound by the same grace the
   command's own stop already has. Under the agentcore backend this local

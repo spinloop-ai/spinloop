@@ -66,7 +66,7 @@ spinloop harness apply team-default
 ```
 
 A relative `PRESET` in a URL-sourced Spinloop resolves against that
-URL rather than a local directory, see [Syntax](#syntax) below, and is
+URL rather than a local directory. See [Syntax](#syntax) below, and is
 fetched only when the command that actually needs it runs, never merely
 because the Spinloop itself was read.
 

@@ -142,13 +142,13 @@ workspace:
 | `harness` | no | The harness the bare, Docker and Fargate backends use, the way `--harness`/`-H` does. An explicit flag wins over it |
 | `model` | no | The run's default model: items naming none run under it |
 | `baseDir` | no | The directory an item's own relative `dir` resolves against, in place of the factory's working directory. A relative `baseDir` resolves against `factory.yaml`'s own directory |
-| `concurrency` | no | The pace the run works its backlog at, see [Concurrency](#concurrency) |
-| `workflow` | no | The run's default workflow, see [The `workflow` section](#the-workflow-section) |
+| `concurrency` | no | The pace the run works its backlog at. See [Concurrency](#concurrency) |
+| `workflow` | no | The run's default workflow. See [The `workflow` section](#the-workflow-section) |
 | `env` | no | A map added to agent launches' environments under bare, docker and fargate. Not forwarded to `run` shell steps or the agentcore backend |
 | `startup` | no | A shell script run before the agent or shell command, in the item's workspace directory (bare, docker, fargate) |
 | `shutdown` | no | A shell script run once the agent or shell command has ended, provided `startup` ran at all (bare, docker, fargate) |
-| `state` | no | Where the work lives, see [The `state` section](#the-state-section) |
-| `workspace` | no | The durable workspace store, see [The `workspace` section](#the-workspace-section) |
+| `state` | no | Where the work lives. See [The `state` section](#the-state-section) |
+| `workspace` | no | The durable workspace store. See [The `workspace` section](#the-workspace-section) |
 | `dispatch-agentcore-project` | no | The AgentCore project the `agentcore` backend dispatches to, the way `--dispatch-agentcore-project` does |
 | `dispatch-agentcore-runtime` | no | The custom AgentCore Runtime V2 name the `agentcore` backend invokes, the way `--dispatch-agentcore-runtime` does |
 | `dispatch-agentcore-factory-api-url` | no | Overrides the per-attempt factory completion API address for `agentcore` |
@@ -480,7 +480,7 @@ Each entry:
 | Field | Required? | Meaning |
 | ----- | --------- | ------- |
 | `id` | yes | Unique across both lists; safe as a single path component, no `/`, `\`, `:`, whitespace, or `.git` |
-| `source` | yes | A remote Git coordinate with an optional clean relative path, see [Source grammar](#source-grammar) |
+| `source` | yes | A remote Git coordinate with an optional clean relative path. See [Source grammar](#source-grammar) |
 
 ### Source grammar
 

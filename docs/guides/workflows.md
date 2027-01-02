@@ -230,7 +230,7 @@ making an inference request.
   scratch: a step sees what the steps before it left, and nothing else of
   their conversation or command output: no output is captured into the next
   step's prompt. A step that fails or is aborted stores nothing, so the retry
- , and everything that runs after it, sees the workspace as the last clean
+and everything that runs after it, sees the workspace as the last clean
   step left it, never the wreck. The mechanics follow the backend: a host
   copy under `bare`, a scratch mounted into the container and synced from
   the host under `docker`, a per-item snapshot in a bucket owned by the
