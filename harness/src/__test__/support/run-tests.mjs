@@ -14,9 +14,12 @@ const productionFiles = [
   'src/types.ts', 'src/config.ts', 'src/invocation.ts', 'src/keys.ts',
   'src/signal.ts', 'src/workspace.ts', 'src/agent.ts', 'src/shell.ts', 'src/completion.ts',
   'src/main.ts', 'src/model/load.ts',
+  'src/domain/attempt.ts', 'src/domain/active-attempts.ts', 'src/domain/signals.ts',
+  'src/application/ports.ts', 'src/application/attempt-delivery.ts', 'src/application/attempt-execution.ts',
+  'src/infrastructure/http/invocation-schema.ts', 'src/infrastructure/http/server.ts',
 ];
 const defaultTests = [
-  'api.test.ts', 'config.test.ts', 'keys.test.ts', 'secret-version.test.ts',
+  'active-attempts.test.ts', 'attempt-execution.test.ts', 'api.test.ts', 'config.test.ts', 'keys.test.ts', 'secret-version.test.ts',
   'security-lifecycle.test.ts', 'signal.test.ts',
 ];
 

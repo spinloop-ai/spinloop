@@ -11,8 +11,9 @@ import { c as createTar, x as extractTar } from 'tar';
 import { z } from 'zod';
 import { workspaceExcludes } from './config.js';
 import { joinS3Key, parseS3Location, pathEscape, stagingSnapshotKey, stagingWorkspaceLocation, workspaceBucketAndPrefix } from './keys.js';
-import { throwIfAborted, withinSignal } from './signal.js';
-import type { AttemptInput } from './types.js';
+import { throwIfAborted, withinSignal } from './domain/signals.js';
+import type { AttemptInput, PreparedWorkspace, WorkspacePointer } from './domain/attempt.js';
+export type { PreparedWorkspace, WorkspacePointer } from './domain/attempt.js';
 
 export { stagingSnapshotKey, stagingWorkspaceLocation };
 
@@ -235,22 +236,6 @@ function snapshotKey(input: AttemptInput): { bucket: string; key: string } {
 
 function pointedSnapshotKey(input: AttemptInput, location: string): { bucket: string; key: string } {
   return parseS3Location(location, workspaceBucketAndPrefix(input));
-}
-
-export interface PreparedWorkspace {
-  dir: string;
-  // parentDir is the private mkdtemp parent. Root shell execution keeps it
-  // root-owned and traverse-only so nobody can replace the workspace or archive.
-  parentDir: string;
-  // beforeUpload runs after the local archive is complete and immediately
-  // before the first S3 write. The runtime uses it to persist a staging intent.
-  sync: (signal?: AbortSignal, beforeUpload?: () => Promise<void>) => Promise<string>;
-  cleanup: () => Promise<void>;
-}
-
-export interface WorkspacePointer {
-  location: string;
-  pointer: boolean;
 }
 
 interface ContextMaterialisation {

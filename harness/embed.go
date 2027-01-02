@@ -11,5 +11,5 @@ import "embed"
 // Assets contains production scaffold files only. The src/__test__ fixtures
 // are test-only and are deliberately not embedded into spinloop binaries.
 //
-//go:embed main.ts src/*.ts src/model/*.ts package.json tsconfig.json gitignore README.md
+//go:embed main.ts src/*.ts src/model/*.ts src/domain/*.ts src/application/*.ts src/infrastructure/http/*.ts package.json tsconfig.json gitignore README.md
 var Assets embed.FS

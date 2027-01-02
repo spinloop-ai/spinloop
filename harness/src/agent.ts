@@ -1,9 +1,9 @@
 // spinloop-managed by spinloop runtime deploy.
 import { Agent } from '@strands-agents/sdk';
-import type { AttemptInput } from './types.js';
+import type { AttemptInput } from './domain/attempt.js';
 import { loadModel } from './model/load.js';
 import { canonicalJSON, effectiveTimeoutSeconds, redactCredentials } from './invocation.js';
-import { withinSignal } from './signal.js';
+import { withinSignal } from './domain/signals.js';
 import { agentSkillSystemPrompt, createAgentSkillsPlugin, createWorkspaceTools, loadAgentSkills } from './workspace.js';
 import { configNumber, systemPrompt } from './config.js';
 

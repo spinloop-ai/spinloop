@@ -14,10 +14,16 @@ func TestGeneratedShellScaffoldContract(t *testing.T) {
 			t.Errorf("shell.ts missing %q", want)
 		}
 	}
-	main := readReviewScaffoldFile(t, dir, "main.ts")
-	for _, want := range []string{"runShell", "workspace.parentDir", "instructions: z.never()", "exactly one of prompt or run"} {
-		if !strings.Contains(main, want) {
-			t.Errorf("main.ts missing %q", want)
+	execution := readReviewScaffoldFile(t, dir, "application/attempt-execution.ts")
+	for _, want := range []string{"this.ports.shell.run", "workspace.parentDir"} {
+		if !strings.Contains(execution, want) {
+			t.Errorf("attempt execution missing %q", want)
+		}
+	}
+	schema := readReviewScaffoldFile(t, dir, "infrastructure/http/invocation-schema.ts")
+	for _, want := range []string{"instructions: z.never()", "exactly one of prompt or run"} {
+		if !strings.Contains(schema, want) {
+			t.Errorf("invocation schema missing %q", want)
 		}
 	}
 	workspace := readReviewScaffoldFile(t, dir, "workspace.ts")

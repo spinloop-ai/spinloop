@@ -4,9 +4,9 @@ import { chmod, lchown, lstat, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { Writable } from 'node:stream';
-import type { AttemptInput } from './types.js';
+import type { AttemptInput } from './domain/attempt.js';
 import { canonicalJSON, redactCredentials } from './invocation.js';
-import { withinSignal } from './signal.js';
+import { withinSignal } from './domain/signals.js';
 
 function shellBaselineEnvironment(): Record<string, string> {
   // Do not inherit the runtime's host paths or credential endpoint variables.

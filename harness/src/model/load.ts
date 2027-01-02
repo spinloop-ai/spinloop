@@ -3,7 +3,7 @@ import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-sec
 import { OpenAIModel } from '@strands-agents/sdk/models/openai';
 import { configString } from '../config.js';
 import { deploymentGatewayURL, deploymentSecretArn, registerCredential } from '../invocation.js';
-import { withinSignal } from '../signal.js';
+import { withinSignal } from '../domain/signals.js';
 
 let modelPromise: Promise<OpenAIModel> | undefined;
 

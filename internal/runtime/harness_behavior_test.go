@@ -11,16 +11,18 @@ func TestGeneratedScaffoldUsesSnapshotSafeUUIDAndOuterCacheCleanup(t *testing.T)
 	if !strings.Contains(invocation, "randomUUID({ disableEntropyCache: true })") {
 		t.Fatal("generated UUID helper does not disable the Runtime V2 entropy cache")
 	}
-	main := readReviewScaffoldFile(t, dir, "main.ts")
-	if strings.Contains(main, "randomUUID()") || !strings.Contains(main, "runtimeUUID()") {
+	server := readReviewScaffoldFile(t, dir, "infrastructure/http/server.ts")
+	if strings.Contains(server, "randomUUID()") || !strings.Contains(server, "runtimeUUID()") {
 		t.Fatal("HTTP delivery identity does not use the snapshot-safe UUID helper")
 	}
-	if !strings.Contains(main, "factoryApiSecretArn: z.string().optional()") {
+	schema := readReviewScaffoldFile(t, dir, "infrastructure/http/invocation-schema.ts")
+	if !strings.Contains(schema, "factoryApiSecretArn: z.string().optional()") {
 		t.Error("invocation schema does not allow a trusted control-plane secret reference")
 	}
-	for _, want := range []string{"invocationTimeoutSignal(input)", "startAttempt(input", "runClaimedAttempt(input", "canonicalOutcome(agentOutcome.result, agentOutcome.transcript)"} {
-		if !strings.Contains(main, want) {
-			t.Errorf("runAttempt does not propagate the effective timeout: %q", want)
+	execution := readReviewScaffoldFile(t, dir, "application/attempt-execution.ts")
+	for _, want := range []string{"this.ports.policy.invocationSignal(input)", "this.ports.factory.start(input, invocationSignal)", "this.runClaimedAttempt(input", "this.ports.policy.canonicalOutcome(agentOutcome.result, agentOutcome.transcript)"} {
+		if !strings.Contains(execution, want) {
+			t.Errorf("attempt execution does not propagate the effective timeout: %q", want)
 		}
 	}
 	agent := readReviewScaffoldFile(t, dir, "agent.ts")
@@ -36,10 +38,13 @@ func TestGeneratedScaffoldUsesSnapshotSafeUUIDAndOuterCacheCleanup(t *testing.T)
 			t.Errorf("completion idempotency key is not attempt/claim scoped: %q", want)
 		}
 	}
-	outerFinally := strings.LastIndex(main, "async function runAttempt")
-	clear := strings.Index(main[outerFinally:], "clearFactoryApiCredential(input.attemptId)")
-	complete := strings.Index(main[outerFinally:], "completeAsyncTask(input.attemptId)")
-	if outerFinally < 0 || clear < 0 || complete < 0 || clear > complete {
-		t.Fatal("runAttempt outer finally does not clear credentials before completing the active task")
+	outerFinally := strings.LastIndex(execution, "async execute(input")
+	if outerFinally < 0 {
+		t.Fatal("attempt execution entrypoint is missing")
+	}
+	clear := strings.Index(execution[outerFinally:], "this.ports.factory.clearCredential(input.attemptId)")
+	complete := strings.Index(execution[outerFinally:], "this.activeAttempts.complete(input.attemptId)")
+	if clear < 0 || complete < 0 || clear > complete {
+		t.Fatal("attempt execution outer finally does not clear credentials before completing the active task")
 	}
 }

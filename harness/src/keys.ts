@@ -1,6 +1,6 @@
 // spinloop-managed by spinloop runtime deploy.
 import { workspaceConfig } from './config.js';
-import type { AttemptInput } from './types.js';
+import type { AttemptInput } from './domain/attempt.js';
 
 // Go's net/url.PathEscape uses encodePathSegment semantics. In particular it
 // leaves $&+:=@ alone but escapes !'()* and every slash. The generic URI-
