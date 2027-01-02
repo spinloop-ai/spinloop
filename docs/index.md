@@ -22,6 +22,8 @@ A `Spinloop` file names a model and an engine. Commit it beside the code:
 # Spinloop
 PROVIDER llamacpp
 MODEL    unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_XL
+CONTEXT  128k
+PARAM    ngl = 99
 ```
 
 `spinloop serve` runs it here. `spinloop code` points your agent at it. The
