@@ -39,26 +39,3 @@ or a hosted API — change `PROVIDER` and nothing else. Name it with
 | [Command reference](commands/index.md) | A page per command |
 | [Troubleshooting](troubleshooting.md) | The things that go wrong, and how to tell which |
 | [FAQ](faq.md) | The questions asked most |
-
-## Environment variables
-
-The ones you will meet first — **[Environment variables](reference/env-vars.md) is the
-full list**, including the `SPINLOOP_CLOUD_*` overrides:
-
-| Variable | Effect |
-| -------- | ------ |
-| `SPINLOOP_HARNESS` | Selects the harness (a `--harness`/`-H` flag beats it) |
-| `SPINLOOP_ALIAS` | A registered [alias](commands/alias.md) to use when a command names no Spinloop (an argument beats it; it beats `./Spinloop`) |
-| `SPINLOOP_API_TOKEN` | Bearer token for the daemon [control API](reference/http-api.md) |
-| `SPINLOOP_GATEWAY_API_TOKEN` | Bearer token for the fleet gateway (fallback: `OPENAI_API_KEY`) |
-| `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, … | Provider API keys — `spinloop provider list` shows which each provider reads |
-| `AWS_REGION` | Region for AWS Bedrock |
-
-Keys are looked up in a `.env` file **beside the `Spinloop` being applied**
-first (or in the current directory, for a command that takes no Spinloop),
-then your shell environment — so a project keeps its own key next to the file
-that needs it, the same way `PRESET` travels with a Spinloop. They are
-**never written into the agent's config** — spinloop writes a reference the
-agent resolves when it runs, and `spinloop harness open` passes the keys it can
-resolve to the agent it launches. If you start the agent yourself, set the
-variable in your own environment.
