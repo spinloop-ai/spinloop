@@ -143,7 +143,7 @@ func TestGatewayDeploy_DryRunRunsNothing(t *testing.T) {
 	steps := stubGatewaySeams(t)
 	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
 	t.Chdir(dir)
-	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "sekrit")
 
 	if err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--dry-run"}); err != nil {
 		t.Fatal(err)
@@ -176,14 +176,14 @@ func TestGatewayDeploy_RequiresAToken(t *testing.T) {
 	stubGatewaySeams(t)
 	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
 	t.Chdir(dir)
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	clearGatewayTokens(t)
 
 	err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--dry-run"})
 	if err == nil {
 		t.Fatal("deploy without a token should fail")
 	}
-	if !strings.Contains(err.Error(), "SPINLOOP_API_TOKEN") {
-		t.Errorf("error should name SPINLOOP_API_TOKEN, got: %v", err)
+	if !strings.Contains(err.Error(), "SPINLOOP_GATEWAY_API_TOKEN") {
+		t.Errorf("error should name SPINLOOP_GATEWAY_API_TOKEN, got: %v", err)
 	}
 }
 
@@ -194,7 +194,7 @@ func TestGatewayDeploy_RefusesAnAliasSource(t *testing.T) {
 	dir := t.TempDir()
 	fleetPath := fleetFileIn(t, dir, "nodes:\n  - name: qwen3-27b\n    host: 192.168.1.10\n    port: 4242\n")
 	t.Chdir(dir)
-	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "sekrit")
 	if err := cmdAlias([]string{"--force", "--name", "qwen3-27b", "./node1/Spinloop"}); err != nil {
 		// The node1/Spinloop does not exist in this directory; register the
 		// alias against an existing file instead.
@@ -224,7 +224,7 @@ func TestGatewayDeploy_StagesTheZipAndCleansUp(t *testing.T) {
 	stubGatewaySeams(t)
 	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
 	t.Chdir(dir)
-	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "sekrit")
 
 	var zipPath string
 	origRun := runStep
@@ -319,7 +319,7 @@ func TestGatewayDeploy_PassesPrivateSubnetsAndPlaneUrls(t *testing.T) {
 	steps := stubGatewaySeams(t)
 	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
 	t.Chdir(dir)
-	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "sekrit")
 
 	if err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--yes"}); err != nil {
 		t.Fatal(err)
@@ -362,7 +362,7 @@ func TestGatewayDeploy_TokenGoesToTheCdkInvocation(t *testing.T) {
 	steps := stubGatewaySeams(t)
 	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
 	t.Chdir(dir)
-	t.Setenv("SPINLOOP_API_TOKEN", "sekrit-token")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "sekrit-token")
 
 	if err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--yes"}); err != nil {
 		t.Fatal(err)
@@ -375,15 +375,15 @@ func TestGatewayDeploy_TokenGoesToTheCdkInvocation(t *testing.T) {
 	// The token is passed to cdk as an environment variable...
 	found := false
 	for _, e := range deployStep.env {
-		if e == "SPINLOOP_API_TOKEN=sekrit-token" {
+		if e == "SPINLOOP_GATEWAY_API_TOKEN=sekrit-token" {
 			found = true
 		}
-		if strings.Contains(e, "sekrit-token") && e != "SPINLOOP_API_TOKEN=sekrit-token" {
+		if strings.Contains(e, "sekrit-token") && e != "SPINLOOP_GATEWAY_API_TOKEN=sekrit-token" {
 			t.Errorf("the token reached the cdk step in an unexpected form: %s", e)
 		}
 	}
 	if !found {
-		t.Errorf("the deploy did not pass the token to cdk as SPINLOOP_API_TOKEN: %v", deployStep.env)
+		t.Errorf("the deploy did not pass the token to cdk as SPINLOOP_GATEWAY_API_TOKEN: %v", deployStep.env)
 	}
 	// ...never as an argument.
 	for _, a := range deployStep.argv {
@@ -399,7 +399,7 @@ func TestGatewayDeploy_PrintsTheFunctionUrl(t *testing.T) {
 	stubGatewaySeams(t)
 	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
 	t.Chdir(dir)
-	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "sekrit")
 
 	out := captureStdout(t, func() {
 		if err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--yes"}); err != nil {
@@ -417,7 +417,7 @@ func TestGatewayDeploy_DecliningRunsNothing(t *testing.T) {
 	steps := stubGatewaySeams(t)
 	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
 	t.Chdir(dir)
-	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "sekrit")
 	withStdin(t, "n\n")
 
 	if err := cmdGateway([]string{"deploy", "--fleet", fleetPath}); err != nil {
@@ -442,7 +442,7 @@ func TestGatewayDeploy_ControlPlaneRequired(t *testing.T) {
 	}
 	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
 	t.Chdir(dir)
-	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "sekrit")
 
 	err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--yes"})
 	if err == nil {
@@ -515,7 +515,7 @@ func TestGatewayDeploy_DevBuildFailsOutsideTheSourceTree(t *testing.T) {
 	version = "dev"
 	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
 	t.Chdir(dir)
-	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "sekrit")
 
 	err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--yes"})
 	if err == nil {
@@ -692,6 +692,16 @@ func TestGatewayDeploy_SubdirectorySourceRidesInTheZip(t *testing.T) {
 	}
 }
 
+func TestGatewayDeployTokenFallsBackToOpenAIKey(t *testing.T) {
+	clearGatewayTokens(t)
+	t.Setenv("SPINLOOP_API_TOKEN", "daemon-token")
+	t.Setenv("OPENAI_API_KEY", "fallback-token")
+	token, err := resolveGatewayToken("")
+	if err != nil || token != "fallback-token" {
+		t.Fatalf("resolveGatewayToken() = %q, %v; want fallback-token", token, err)
+	}
+}
+
 // The token from --api-token wins over the environment.
 func TestGatewayDeploy_ApiTokenFlagWins(t *testing.T) {
 	isolateConfig(t)
@@ -699,7 +709,7 @@ func TestGatewayDeploy_ApiTokenFlagWins(t *testing.T) {
 	steps := stubGatewaySeams(t)
 	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
 	t.Chdir(dir)
-	t.Setenv("SPINLOOP_API_TOKEN", "env-token")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "env-token")
 
 	if err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--api-token", "flag-token", "--yes"}); err != nil {
 		t.Fatal(err)
@@ -710,7 +720,7 @@ func TestGatewayDeploy_ApiTokenFlagWins(t *testing.T) {
 	}
 	found := false
 	for _, e := range deploySteps[0].env {
-		if e == "SPINLOOP_API_TOKEN=flag-token" {
+		if e == "SPINLOOP_GATEWAY_API_TOKEN=flag-token" {
 			found = true
 		}
 		if strings.Contains(e, "env-token") {
@@ -718,7 +728,7 @@ func TestGatewayDeploy_ApiTokenFlagWins(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Errorf("the flag token should reach cdk as SPINLOOP_API_TOKEN, got: %v", deploySteps[0].env)
+		t.Errorf("the flag token should reach cdk as SPINLOOP_GATEWAY_API_TOKEN, got: %v", deploySteps[0].env)
 	}
 }
 
@@ -748,7 +758,7 @@ func TestGatewayDeploy_MissingControlPlaneOutputs(t *testing.T) {
 	}
 	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
 	t.Chdir(dir)
-	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "sekrit")
 
 	err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--yes"})
 	if err == nil {
@@ -779,7 +789,7 @@ func TestGatewayDeploy_PlaneWithoutTheEnvExport(t *testing.T) {
 	}
 	dir, fleetPath := gatewayFleetDir(t, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
 	t.Chdir(dir)
-	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "sekrit")
 
 	err := cmdGateway([]string{"deploy", "--fleet", fleetPath, "--yes"})
 	if err == nil {

@@ -14,8 +14,24 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/spinloop-ai/spinloop/internal/fleet"
 	"github.com/spinloop-ai/spinloop/internal/workspace"
 )
+
+func TestHostedFargateGatewayTokenUsesFallback(t *testing.T) {
+	t.Setenv(fleet.GatewayTokenEnvVar, "")
+	t.Setenv(fleet.DefaultGatewayTokenEnv, "fallback-token")
+	token, err := hostedFargateGatewayToken()
+	if err != nil || token != "fallback-token" {
+		t.Fatalf("hostedFargateGatewayToken() = %q, %v; want fallback-token", token, err)
+	}
+
+	t.Setenv(fleet.GatewayTokenEnvVar, "gateway-token")
+	token, err = hostedFargateGatewayToken()
+	if err != nil || token != "gateway-token" {
+		t.Fatalf("hostedFargateGatewayToken() = %q, %v; want gateway-token", token, err)
+	}
+}
 
 func TestExecuteFargateSpec_RunsCommandAndKeepsLog(t *testing.T) {
 	dir := t.TempDir()

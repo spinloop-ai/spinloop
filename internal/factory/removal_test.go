@@ -19,7 +19,7 @@ func TestHostedFargateLateDispatchHonoursRemovalFence(t *testing.T) {
 	t.Setenv(HostedWorkspaceEnv, "env-workspaces")
 	t.Setenv("SPINLOOP_HARNESS", "opencode")
 	t.Setenv("SPINLOOP_FACTORY_GATEWAY_URL", "http://gateway:4000")
-	t.Setenv("SPINLOOP_FACTORY_GATEWAY_TOKEN", "gateway-token")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "gateway-token")
 	t.Setenv(FargateItemRootEnv, filepath.Join(dir, "item-root"))
 
 	tbl := newHostedMemTable()

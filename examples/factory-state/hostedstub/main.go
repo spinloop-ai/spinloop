@@ -153,7 +153,7 @@ func setSupervisorEnvironment(configDir, metadataAddr, gatewayURL string, hc fac
 		"SPINLOOP_FACTORY_WORKSPACE_PREFIX": hc.Workspace.Prefix,
 		"SPINLOOP_FACTORY_GATEWAY_URL":      gatewayURL,
 		"SPINLOOP_FACTORY_GATEWAY_LABEL":    gatewayURL,
-		"SPINLOOP_FACTORY_GATEWAY_TOKEN":    "test-token",
+		"SPINLOOP_GATEWAY_API_TOKEN":        "test-token",
 		"SPINLOOP_FACTORY_CLUSTER":          "stub-cluster",
 		"SPINLOOP_FACTORY_REGION":           "us-east-1",
 		"ECS_CONTAINER_METADATA_URI_V4":     "http://" + metadataAddr + "/v4/test",

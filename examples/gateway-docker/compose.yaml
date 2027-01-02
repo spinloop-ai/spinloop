@@ -36,11 +36,11 @@ services:
     depends_on: [node-a, node-b]
     command: ["spinloop", "gateway", "--fleet", "/opt/gw/fleet.yaml", "--listen", "0.0.0.0:4000"]
     environment:
-      # The gateway's own token, resolved the way a daemon's is — from the
-      # environment here. Callers present it; the node tokens and engine keys
-      # the fleet file names are resolved from the same environment, at
-      # startup and at every wake.
-      SPINLOOP_API_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN (copy .env.example to .env)}
+      # The gateway's own token, from SPINLOOP_GATEWAY_API_TOKEN here (with
+      # OPENAI_API_KEY as the fallback). Callers present it; the node tokens
+      # and engine keys the fleet file names are resolved from the same
+      # environment, at startup and at every wake.
+      SPINLOOP_GATEWAY_API_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN (copy .env.example to .env)}
       NODE_A_TOKEN: ${NODE_A_TOKEN:?}
       NODE_B_TOKEN: ${NODE_B_TOKEN:?}
       NODE_A_ENGINE_KEY: ${NODE_A_ENGINE_KEY:?}
@@ -54,7 +54,7 @@ services:
     depends_on: [node-a, node-b]
     command: ["spinloop", "gateway", "--fleet", "/opt/gw/fleet-cold.yaml", "--listen", "0.0.0.0:4001"]
     environment:
-      SPINLOOP_API_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN (copy .env.example to .env)}
+      SPINLOOP_GATEWAY_API_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN (copy .env.example to .env)}
       NODE_A_TOKEN: ${NODE_A_TOKEN:?}
       NODE_B_TOKEN: ${NODE_B_TOKEN:?}
       NODE_A_ENGINE_KEY: ${NODE_A_ENGINE_KEY:?}

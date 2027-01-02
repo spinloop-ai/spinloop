@@ -78,11 +78,11 @@ the next request.
 
 ## The gateway's token
 
-Callers present it as a bearer token on every request. The same three
-sources as the daemon's token — `--api-token-file`, `SPINLOOP_API_TOKEN`,
-`--api-token` — and giving two at once is an error. A non-loopback listen with
-no token refuses to start; the default `:4000` binds every interface, which is
-why the token is not optional there.
+Callers present it as a bearer token on every request. The sources are
+`--api-token-file`, `SPINLOOP_GATEWAY_API_TOKEN`, the `OPENAI_API_KEY`
+fallback, and `--api-token`; giving both token flags at once is an error. A
+non-loopback listen with no token refuses to start; the default `:4000` binds
+every interface, which is why the token is not optional there.
 
 ## Hosted on AWS Lambda
 
@@ -108,7 +108,8 @@ produced.
 
 The ZIP never carries a secret: the fleet file baked in names environment
 variables, the caller token is set on the function at deploy time
-(`--api-token` or `SPINLOOP_API_TOKEN`), and every node and engine token
+(`--api-token`, `SPINLOOP_GATEWAY_API_TOKEN`, or the `OPENAI_API_KEY`
+fallback), and every node and engine token
 resolves from the function's environment at invocation time. The gateway
 refuses to serve without a token — the deploy refuses to deploy one — and the
 same cold-start refusals as the foreground gateway apply: a missing fleet

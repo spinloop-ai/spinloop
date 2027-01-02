@@ -841,7 +841,7 @@ func runFactoryHosting(opts factoryDeployOptions, mode factoryHostingMode) (retE
 			runtimeEnv["SPINLOOP_FACTORY_GATEWAY_LABEL"] = gatewayURL
 		}
 		if gatewayToken != "" {
-			runtimeEnv["SPINLOOP_FACTORY_GATEWAY_TOKEN"] = gatewayToken
+			runtimeEnv[fleet.GatewayTokenEnvVar] = gatewayToken
 		}
 	}
 	secretCtx := ctx
@@ -1857,9 +1857,9 @@ func factoryReservedRuntimeEnv(name string) bool {
 		return true
 	}
 	switch name {
-	case factory.TokenEnvVar, "SPINLOOP_API_TOKEN", "CLOUD_VM_LLM_REGION",
-		"SPINLOOP_CONTROL_PLANE_VERSION", "SPINLOOP_CLOUD_PACKAGE_MANAGER",
-		"ECS_CONTAINER_METADATA_URI_V4":
+	case factory.TokenEnvVar, "SPINLOOP_API_TOKEN", fleet.GatewayTokenEnvVar,
+		"CLOUD_VM_LLM_REGION", "SPINLOOP_CONTROL_PLANE_VERSION",
+		"SPINLOOP_CLOUD_PACKAGE_MANAGER", "ECS_CONTAINER_METADATA_URI_V4":
 		return true
 	}
 	return false

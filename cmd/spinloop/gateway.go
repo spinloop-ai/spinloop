@@ -86,6 +86,36 @@ subcommand points there.`,
 // cmdGateway runs the command through the tree — the seam the suite calls.
 func cmdGateway(args []string) error { return execCmd(gatewayCmd(), args) }
 
+// gatewayToken resolves the gateway's own bearer token. Explicit file and
+// literal flags come first, then exported SPINLOOP_GATEWAY_API_TOKEN and the
+// OPENAI_API_KEY fallback, then the same two variables in the .env beside the
+// fleet file. The daemon's SPINLOOP_API_TOKEN is deliberately not a source.
+func gatewayToken(literal, file, envDir string) (string, error) {
+	token, err := apiTokenFrom(literal, file, fleet.GatewayTokenEnvVar, "")
+	if err != nil {
+		return "", err
+	}
+	if token != "" {
+		return token, nil
+	}
+	if v := os.Getenv(fleet.DefaultGatewayTokenEnv); v != "" {
+		return v, nil
+	}
+	if envDir == "" {
+		return "", nil
+	}
+	for _, name := range []string{fleet.GatewayTokenEnvVar, fleet.DefaultGatewayTokenEnv} {
+		token, err := apiTokenFrom("", "", name, envDir)
+		if err != nil {
+			return "", err
+		}
+		if token != "" {
+			return token, nil
+		}
+	}
+	return "", nil
+}
+
 // buildGatewayHandler resolves the fleet file and the gateway's token, checks
 // the file's token references the way a startup must, and builds the handler.
 // Everything that can fail without serving fails here, before anything listens
@@ -96,7 +126,7 @@ func buildGatewayHandler(fleetPath, apiToken, apiTokenFile string, maxRequestByt
 	if err != nil {
 		return nil, "", nil, err
 	}
-	token, err := daemonToken(apiToken, apiTokenFile)
+	token, err := gatewayToken(apiToken, apiTokenFile, cfg.Dir)
 	if err != nil {
 		return nil, "", nil, err
 	}

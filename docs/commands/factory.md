@@ -665,7 +665,7 @@ precedence:
 | ------ | ----- |
 | `--api-token-file <path>` | The file's contents, trimmed. |
 | `--api-token <value>` | The token itself — readable by every local user through `ps`, like the daemon's. |
-| `SPINLOOP_WORK_API_TOKEN` | The environment — the API's own variable; the daemon's and the gateway's `SPINLOOP_API_TOKEN` is not a source of it. |
+| `SPINLOOP_WORK_API_TOKEN` | The environment — the API's own variable; the daemon's `SPINLOOP_API_TOKEN` and the gateway's `SPINLOOP_GATEWAY_API_TOKEN` are not sources of it. |
 | the `.env` beside `factory.yaml` | The same variable, filled only where the environment left it unset — the precedence every `.env` in spinloop keeps. Where no factory.yaml was read, the items file's directory stands in. |
 
 A non-loopback listen with no token refuses to start, naming the address and

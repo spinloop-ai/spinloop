@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -56,7 +57,8 @@ func gatewayStatusEnv(t *testing.T) {
 	t.Helper()
 	isolateConfig(t)
 	stubAWSEnv(t)
-	t.Setenv("SPINLOOP_API_TOKEN", "sekrit-token")
+	clearGatewayTokens(t)
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "sekrit-token")
 }
 
 // `show` is the verb `status` replaced, and no alias was kept: the group
@@ -237,7 +239,7 @@ func TestGatewayStatus_ProbeFailureOmitsTheVersion(t *testing.T) {
 
 func TestGatewayStatus_NoTokenOmitsTheProbes(t *testing.T) {
 	gatewayStatusEnv(t)
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	clearGatewayTokens(t)
 	stubGatewayStatusSeams(t)
 
 	var out string
@@ -261,7 +263,7 @@ func TestGatewayStatus_NoTokenOmitsTheProbes(t *testing.T) {
 	if strings.Contains(out, "nodes:") {
 		t.Errorf("the node list should be omitted without a token:\n%s", out)
 	}
-	if !strings.Contains(note, "SPINLOOP_API_TOKEN") {
+	if !strings.Contains(note, "SPINLOOP_GATEWAY_API_TOKEN") {
 		t.Errorf("stderr should name the missing token, got:\n%s", note)
 	}
 }
@@ -622,7 +624,7 @@ func TestFetchGatewayTopology_UndecodableBody(t *testing.T) {
 func TestGatewayStatus_ApiTokenFlagWins(t *testing.T) {
 	gatewayStatusEnv(t)
 	stubGatewayStatusSeams(t)
-	t.Setenv("SPINLOOP_API_TOKEN", "env-token")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "env-token")
 	var seenToken string
 	origProbe := fetchGatewayTopology
 	t.Cleanup(func() { fetchGatewayTopology = origProbe })
@@ -641,6 +643,120 @@ func TestGatewayStatus_ApiTokenFlagWins(t *testing.T) {
 	}
 	if !strings.Contains(out, "alpha-node") {
 		t.Errorf("status output missing the node list:\n%s", out)
+	}
+}
+
+// The deployed-stack path reads the fleet file's gateway tokenEnv from the
+// .env beside the fleet file when neither the flag nor SPINLOOP_GATEWAY_API_TOKEN is
+// exported. This is the cloudfleet layout: GATEWAY_API_KEY lives in .env and
+// the fleet file names it as tokenEnv.
+func TestGatewayStatus_TokenFromFleetDotEnv(t *testing.T) {
+	gatewayStatusEnv(t)
+	clearGatewayTokens(t)
+	t.Setenv("GATEWAY_API_KEY", "")
+	stubGatewayStatusSeams(t)
+	dir := writeFleetFile(t, "nodes:\n  - name: box\n    host: 127.0.0.1\n    port: 1\ngateway:\n  url: http://gateway.internal:4000\n  tokenEnv: GATEWAY_API_KEY\n")
+	mustWrite(t, filepath.Join(dir, ".env"), "GATEWAY_API_KEY=dotenv-gateway-token\n")
+
+	var seenToken string
+	origProbe := fetchGatewayTopology
+	t.Cleanup(func() { fetchGatewayTopology = origProbe })
+	fetchGatewayTopology = func(_ context.Context, _, token string) ([]string, error) {
+		seenToken = token
+		return []string{"alpha-node"}, nil
+	}
+
+	out := captureStdout(t, func() {
+		if err := cmdGateway([]string{"status", "--region", "us-east-1"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if seenToken != "dotenv-gateway-token" {
+		t.Errorf("the probe presented %q, want the token from the fleet file's .env", seenToken)
+	}
+	if !strings.Contains(out, "alpha-node") {
+		t.Errorf("status output missing the node list:\n%s", out)
+	}
+}
+
+// SPINLOOP_GATEWAY_API_TOKEN itself is also allowed in the .env beside the fleet file,
+// even when the gateway section names a different tokenEnv.
+func TestGatewayStatus_SPINLOOPTokenFromFleetDotEnv(t *testing.T) {
+	gatewayStatusEnv(t)
+	clearGatewayTokens(t)
+	t.Setenv("GATEWAY_API_KEY", "")
+	stubGatewayStatusSeams(t)
+	dir := writeFleetFile(t, "nodes:\n  - name: box\n    host: 127.0.0.1\n    port: 1\ngateway:\n  url: http://gateway.internal:4000\n  tokenEnv: GATEWAY_API_KEY\n")
+	mustWrite(t, filepath.Join(dir, ".env"), "SPINLOOP_GATEWAY_API_TOKEN=dotenv-deploy-token\n")
+
+	var seenToken string
+	origProbe := fetchGatewayTopology
+	t.Cleanup(func() { fetchGatewayTopology = origProbe })
+	fetchGatewayTopology = func(_ context.Context, _, token string) ([]string, error) {
+		seenToken = token
+		return []string{"alpha-node"}, nil
+	}
+
+	captureStdout(t, func() {
+		if err := cmdGateway([]string{"status", "--region", "us-east-1"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if seenToken != "dotenv-deploy-token" {
+		t.Errorf("the probe presented %q, want SPINLOOP_GATEWAY_API_TOKEN from the fleet file's .env", seenToken)
+	}
+}
+
+// An exported fleet tokenEnv wins over every .env value, including a
+// SPINLOOP_GATEWAY_API_TOKEN value that exists only in the .env.
+func TestGatewayStatus_ExportedFleetTokenWinsOverDotEnv(t *testing.T) {
+	gatewayStatusEnv(t)
+	clearGatewayTokens(t)
+	t.Setenv("GATEWAY_API_KEY", "exported-gateway-token")
+	stubGatewayStatusSeams(t)
+	dir := writeFleetFile(t, "nodes:\n  - name: box\n    host: 127.0.0.1\n    port: 1\ngateway:\n  url: http://gateway.internal:4000\n  tokenEnv: GATEWAY_API_KEY\n")
+	mustWrite(t, filepath.Join(dir, ".env"), "SPINLOOP_GATEWAY_API_TOKEN=dotenv-deploy-token\nGATEWAY_API_KEY=dotenv-gateway-token\n")
+
+	var seenToken string
+	origProbe := fetchGatewayTopology
+	t.Cleanup(func() { fetchGatewayTopology = origProbe })
+	fetchGatewayTopology = func(_ context.Context, _, token string) ([]string, error) {
+		seenToken = token
+		return []string{"alpha-node"}, nil
+	}
+
+	captureStdout(t, func() {
+		if err := cmdGateway([]string{"status", "--region", "us-east-1"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if seenToken != "exported-gateway-token" {
+		t.Errorf("the probe presented %q, want the exported fleet token", seenToken)
+	}
+}
+
+func TestGatewayStatus_OpenAIKeyFallbackFromFleetDotEnv(t *testing.T) {
+	gatewayStatusEnv(t)
+	clearGatewayTokens(t)
+	stubGatewayStatusSeams(t)
+	dir := writeFleetFile(t, "nodes:\n  - name: box\n    host: 127.0.0.1\n    port: 1\ngateway:\n  url: http://gateway.internal:4000\n  tokenEnv: GATEWAY_API_KEY\n")
+	mustWrite(t, filepath.Join(dir, ".env"), "OPENAI_API_KEY=dotenv-fallback\n")
+
+	var seenToken string
+	origProbe := fetchGatewayTopology
+	t.Cleanup(func() { fetchGatewayTopology = origProbe })
+	fetchGatewayTopology = func(_ context.Context, _, token string) ([]string, error) {
+		seenToken = token
+		return []string{"alpha-node"}, nil
+	}
+
+	captureStdout(t, func() {
+		if err := cmdGateway([]string{"status", "--region", "us-east-1"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if seenToken != "dotenv-fallback" {
+		t.Errorf("the probe presented %q, want OPENAI_API_KEY from the fleet file's .env", seenToken)
 	}
 }
 

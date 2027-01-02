@@ -353,8 +353,13 @@ type EngineOverride struct {
 	Path string `yaml:"path"`
 }
 
-// DefaultGatewayTokenEnv is the variable a gateway's token is resolved under
-// when the section names none — the standard OpenAI-compatible key variable.
+// GatewayTokenEnvVar is the environment variable the gateway server and the
+// hosted factory supervisor read for the gateway's caller token.
+const GatewayTokenEnvVar = "SPINLOOP_GATEWAY_API_TOKEN"
+
+// DefaultGatewayTokenEnv is the fallback variable a gateway's token is
+// resolved under when GatewayTokenEnvVar is not set and the fleet section names
+// none — the standard OpenAI-compatible key variable.
 const DefaultGatewayTokenEnv = "OPENAI_API_KEY"
 
 // GatewayConfig is the fleet file's gateway section: the address the fleet is

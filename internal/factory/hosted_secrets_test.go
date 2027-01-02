@@ -13,7 +13,7 @@ func TestHostedSecretReferencesLoadValues(t *testing.T) {
 		if arn == "api-arn" {
 			return "api-secret", nil
 		}
-		return `{"GH_TOKEN":"gh-secret","SPINLOOP_FACTORY_GATEWAY_TOKEN":"gateway-secret"}`, nil
+		return `{"GH_TOKEN":"gh-secret","SPINLOOP_GATEWAY_API_TOKEN":"gateway-secret"}`, nil
 	}
 	t.Setenv(HostedAPISecretARNEnv, "api-arn")
 	token, err := hostedAPITokenFromSecret()
@@ -22,14 +22,14 @@ func TestHostedSecretReferencesLoadValues(t *testing.T) {
 	}
 	t.Setenv(HostedRuntimeSecretARNEnv, "runtime-arn")
 	t.Setenv("GH_TOKEN", "")
-	t.Setenv("SPINLOOP_FACTORY_GATEWAY_TOKEN", "")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "")
 	if err := loadHostedRuntimeEnvironment(); err != nil {
 		t.Fatal(err)
 	}
 	if got := os.Getenv("GH_TOKEN"); got != "gh-secret" {
 		t.Fatalf("runtime GH_TOKEN = %q", got)
 	}
-	if got := os.Getenv("SPINLOOP_FACTORY_GATEWAY_TOKEN"); got != "gateway-secret" {
+	if got := os.Getenv("SPINLOOP_GATEWAY_API_TOKEN"); got != "gateway-secret" {
 		t.Fatalf("runtime gateway token = %q", got)
 	}
 }

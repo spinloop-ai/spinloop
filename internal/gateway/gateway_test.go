@@ -301,7 +301,7 @@ func TestListenRefusesTokenlessNonLoopback(t *testing.T) {
 	if err == nil {
 		t.Fatal("a tokenless non-loopback listen should be refused")
 	}
-	for _, want := range []string{"--api-token-file", "SPINLOOP_API_TOKEN", "--api-token"} {
+	for _, want := range []string{"--api-token-file", "SPINLOOP_GATEWAY_API_TOKEN", "OPENAI_API_KEY", "--api-token"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error should name %q, got: %v", want, err)
 		}

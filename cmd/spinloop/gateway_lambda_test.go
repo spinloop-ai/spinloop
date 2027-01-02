@@ -70,7 +70,7 @@ func invokeLambda(t *testing.T, h http.Handler, req *events.LambdaFunctionURLReq
 // RESPONSE_STREAM.
 func TestLambdaHealthServesThroughTheAdapter(t *testing.T) {
 	isolateConfig(t)
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	clearGatewayTokens(t)
 	dir := t.TempDir()
 	fleetFileIn(t, dir, "nodes:\n  - name: n\n    host: 127.0.0.1\n    port: 14242\n")
 	t.Chdir(dir)
@@ -91,7 +91,7 @@ func TestLambdaHealthServesThroughTheAdapter(t *testing.T) {
 // An unknown path is named as such, through the adapter too.
 func TestLambdaUnknownPathIsNamed(t *testing.T) {
 	isolateConfig(t)
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	clearGatewayTokens(t)
 	dir := t.TempDir()
 	fleetFileIn(t, dir, "nodes:\n  - name: n\n    host: 127.0.0.1\n    port: 14242\n")
 	t.Chdir(dir)
@@ -112,7 +112,7 @@ func TestLambdaUnknownPathIsNamed(t *testing.T) {
 // A caller without the token is refused, through the adapter.
 func TestLambdaRefusesATokenlessCaller(t *testing.T) {
 	isolateConfig(t)
-	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "sekrit")
 	dir := t.TempDir()
 	fleetFileIn(t, dir, "nodes:\n  - name: n\n    host: 127.0.0.1\n    port: 14242\n")
 	t.Chdir(dir)
@@ -131,7 +131,7 @@ func TestLambdaRefusesATokenlessCaller(t *testing.T) {
 // the gateway proxies the stream, and the Function URL serves the stream.
 func TestLambdaStreamedCompletionPassesThrough(t *testing.T) {
 	isolateConfig(t)
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	clearGatewayTokens(t)
 
 	// A fake engine that streams a reply.
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -212,7 +212,7 @@ func TestLambdaFailsWithoutAFleetFile(t *testing.T) {
 // failing per request.
 func TestLambdaFailsOnAnUnsetTokenVariable(t *testing.T) {
 	isolateConfig(t)
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	clearGatewayTokens(t)
 	dir := t.TempDir()
 	fleetFileIn(t, dir, "nodes:\n  - name: gated\n    host: 127.0.0.1\n    port: 14242\n    tokenEnv: GW_NODE_TOKEN_UNSET\n")
 	t.Chdir(dir)
@@ -235,7 +235,7 @@ func TestLambdaFailsOnAnUnsetTokenVariable(t *testing.T) {
 func TestRunDispatchesToTheLambdaGatewayBeforeTheTree(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("SPINLOOP_LAMBDA", "1")
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	clearGatewayTokens(t)
 	// The runtime passes no fleet path: point it at a missing one so the
 	// handler fails fast, naming the expected path.
 	t.Setenv("SPINLOOP_FLEET_PATH", filepath.Join(t.TempDir(), "fleet.yaml"))

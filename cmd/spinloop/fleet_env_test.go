@@ -282,7 +282,7 @@ func TestFactoryVariableNamesTheFleetFile(t *testing.T) {
 // that failure proves which file was served.
 func TestGatewayServesTheVariableNamedFleet(t *testing.T) {
 	isolateConfig(t)
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	clearGatewayTokens(t)
 	dir := t.TempDir()
 	mustWrite(t, filepath.Join(dir, fleet.DefaultFile), dirFleetBody)
 	mustWrite(t, filepath.Join(dir, "cluster.yaml"),
@@ -313,7 +313,7 @@ func TestGatewayDeployDryRunUsesTheVariableNamedFleet(t *testing.T) {
 	cluster := filepath.Join(dir, "cluster.yaml")
 	mustWrite(t, cluster, "nodes:\n  - name: gpu-box\n    host: 192.168.1.10\n    port: 4242\n    file: node1/Spinloop\n")
 	t.Chdir(dir)
-	t.Setenv("SPINLOOP_API_TOKEN", "sekrit")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "sekrit")
 	t.Setenv("SPINLOOP_FLEET", cluster)
 
 	out := captureStderr(t, func() {
@@ -432,7 +432,7 @@ func TestCodeLaunchRoutesThroughTheVariableNamedFleet(t *testing.T) {
 func TestLambdaGatewayIgnoresTheCliFleetVariable(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("SPINLOOP_LAMBDA", "1")
-	t.Setenv("SPINLOOP_API_TOKEN", "")
+	clearGatewayTokens(t)
 	functionFile := filepath.Join(t.TempDir(), "fleet.yaml")
 	cliFile := filepath.Join(t.TempDir(), "cluster.yaml")
 	t.Setenv("SPINLOOP_FLEET_PATH", functionFile)

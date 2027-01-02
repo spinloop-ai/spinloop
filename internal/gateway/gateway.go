@@ -141,9 +141,9 @@ func Listen(addr, token string) (net.Listener, error) {
 	if token == "" && !loopbackAddr(addr) {
 		return nil, fmt.Errorf(
 			"refusing to listen on non-loopback %q without a token: "+
-				"pass --api-token-file <path>, set %s, or pass --api-token — "+
+				"pass --api-token-file <path>, set %s or %s, or pass --api-token — "+
 				"or bind loopback, e.g. --listen 127.0.0.1:4000, which needs none",
-			addr, daemon.TokenEnvVar)
+			addr, fleet.GatewayTokenEnvVar, fleet.DefaultGatewayTokenEnv)
 	}
 	return net.Listen("tcp", addr)
 }

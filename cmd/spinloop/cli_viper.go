@@ -5,8 +5,9 @@
 // SPINLOOP_PROVIDERS (catalog), SPINLOOP_BASE_URL (the injected resolve
 // closures), SPINLOOP_LOG_LEVEL (daemon.ParseLevel), SPINLOOP_HARNESS
 // (harness.Resolve, which also reports the source of the choice), and the
-// domain-owned SPINLOOP_API_TOKEN / SPINLOOP_WORK_API_URL /
-// SPINLOOP_WORK_API_TOKEN / SPINLOOP_CONFIG_DIR / SPINLOOP_CLOUD_* of
+// domain-owned SPINLOOP_API_TOKEN / SPINLOOP_GATEWAY_API_TOKEN /
+// SPINLOOP_WORK_API_URL / SPINLOOP_WORK_API_TOKEN / SPINLOOP_CONFIG_DIR /
+// SPINLOOP_CLOUD_* of
 // other packages. Reading one of those through Viper would create a second
 // reader of the same variable — the exact silent drift this migration removes.
 // See the ownership table in

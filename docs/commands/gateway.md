@@ -44,16 +44,17 @@ prints the Function URL to name in the fleet file's `gateway` section:
 spinloop gateway deploy --fleet ./fleet.yaml
 ```
 
-The deploy requires a caller token — `--api-token <value>` or
-`SPINLOOP_API_TOKEN` — which becomes the function's `SPINLOOP_API_TOKEN` at
-deploy time; the token never enters the ZIP, the command line, the stack
-outputs or the plan. No token refuses the deploy, before anything is built.
+The deploy requires a caller token — `--api-token <value>`,
+`SPINLOOP_GATEWAY_API_TOKEN`, or the `OPENAI_API_KEY` fallback — which becomes
+the function's `SPINLOOP_GATEWAY_API_TOKEN` at deploy time; the token never
+enters the ZIP, the command line, the stack outputs or the plan. No token
+refuses the deploy, before anything is built.
 The fleet file baked in names environment variables, and every node and engine
 token resolves from the function's environment at invocation time; a node
 whose source the ZIP cannot provide — an alias, which the machine-local
 registry cannot carry — fails the deploy naming the node and the fix.
 
-The deploy sets `SPINLOOP_API_TOKEN`, `SPINLOOP_CLOUD_START_URL`,
+The deploy sets `SPINLOOP_GATEWAY_API_TOKEN`, `SPINLOOP_CLOUD_START_URL`,
 `SPINLOOP_CLOUD_STOP_URL`, `SPINLOOP_CLOUD_STATS_URL` and
 `SPINLOOP_CLOUD_ENV_URL` on the function — the control plane's endpoints,
 stated outright rather than read from a CloudFormation stack at runtime. A
@@ -78,7 +79,7 @@ set — so the new variables are added to, never instead of, them:
 
 ```sh
 aws lambda update-function-configuration --function-name <the gateway function> \
-  --environment "Variables={SPINLOOP_LAMBDA=1,SPINLOOP_API_TOKEN=<the caller token>,SPINLOOP_CLOUD_START_URL=<the start URL>,SPINLOOP_CLOUD_STOP_URL=<the stop URL>,SPINLOOP_CLOUD_STATS_URL=<the stats URL>,SPINLOOP_CLOUD_ENV_URL=<the env URL>,<a variable the fleet file names>=<its value>}"
+  --environment "Variables={SPINLOOP_LAMBDA=1,SPINLOOP_GATEWAY_API_TOKEN=<the caller token>,SPINLOOP_CLOUD_START_URL=<the start URL>,SPINLOOP_CLOUD_STOP_URL=<the stop URL>,SPINLOOP_CLOUD_STATS_URL=<the stats URL>,SPINLOOP_CLOUD_ENV_URL=<the env URL>,<a variable the fleet file names>=<its value>}"
 ```
 
 The caller token in that command is the one the deploy set; it is visible in
@@ -176,12 +177,15 @@ spinloop gateway status --verbose
 The version and nodes lines are printed in both verbose and non-verbose
 output, and both are probed rather than read from the stack — a stack output
 can only describe what the deploy believed, not what the function is running.
-The probes are made with the caller token (`--api-token` or
-`SPINLOOP_API_TOKEN`): a missing token omits both lines and notes the reason
-on stderr, leaving the deploy facts intact. An unreachable or erroring
-`/v1/fleet` probe fails the command naming the gateway — the node list is a
-property of a reachable gateway, never an empty list that reads as a
-nodeless fleet.
+The probes are made with the caller token. On the deployed-stack path the
+sources are, in order: `--api-token`; exported `SPINLOOP_GATEWAY_API_TOKEN`;
+the fleet file gateway section's exported `tokenEnv`; exported
+`OPENAI_API_KEY`; then `SPINLOOP_GATEWAY_API_TOKEN`, that `tokenEnv`, and
+`OPENAI_API_KEY` from the `.env` beside the fleet file. A missing token omits
+both lines and notes the reason on stderr, leaving the deploy facts intact.
+An unreachable or erroring `/v1/fleet` probe fails the command naming the
+gateway — the node list is a property of a reachable gateway, never an empty
+list that reads as a nodeless fleet.
 
 When no gateway stack is deployed, the fleet file's gateway section is read
 instead — the address it names, and the version and node names that gateway
@@ -197,11 +201,13 @@ The fleet-file path is best-effort like the version line: an unanswering
 gateway omits the lines with the reason noted on stderr, and the address is
 always printed.
 
-The fleet file is `--fleet` or `SPINLOOP_FLEET`, default `./fleet.yaml`; the
-section's token is
-resolved from the `tokenEnv` it names, the way the dashboard resolves it.
-A fleet file with no gateway section fails naming the file and the section
-to add; a missing file fails naming the expected path.
+The fleet file is `--fleet` or `SPINLOOP_FLEET`, default `./fleet.yaml`. On
+the deployed-stack path it is read only when the flag and exported variables
+do not supply a token; on the fleet-file path it is always read. The section's
+token is resolved from the `tokenEnv` it names, the way the dashboard resolves
+it. On the fleet-file path, a fleet file with no gateway section fails naming
+the file and the section to add; a missing file fails naming the expected
+path.
 
 `spinloop gateway destroy` removes the gateway stack and nothing else:
 
@@ -462,21 +468,23 @@ fed whole conversations may need the limit raised.
 ## The gateway's token
 
 Callers present the gateway's token as a bearer token on every request — a
-wrong or missing one is a `401`. The token comes from one of three places, the
-same rules the [daemon's](serve.md#the-control-api-and-spinloop-daemon)
-token follows, and giving two at once is an error rather than a silent
+wrong or missing one is a `401`. The token comes from an explicit file or
+flag, then `SPINLOOP_GATEWAY_API_TOKEN`, then the `OPENAI_API_KEY` fallback.
+The environment is read before the `.env` beside the fleet file, and giving
+both `--api-token-file` and `--api-token` is an error rather than a silent
 precedence:
 
 | Source | Notes |
 | ------ | ----- |
 | `--api-token-file <path>` | The file's contents, trimmed. |
-| `SPINLOOP_API_TOKEN` | The environment. |
+| `SPINLOOP_GATEWAY_API_TOKEN` | The gateway-specific environment variable. |
+| `OPENAI_API_KEY` | Fallback when `SPINLOOP_GATEWAY_API_TOKEN` is not set. |
 | `--api-token <value>` | The token itself — readable by every local user through `ps`, like the daemon's. |
 
-A non-loopback listen with no token refuses to start, naming the three ways to
-supply one; a loopback listen (`--loopback`, or `--listen 127.0.0.1:4000`)
-needs none. The default, `:4000`, binds every interface — the shape a gateway
-on a shared machine wants, and the reason the token is not optional there.
+A non-loopback listen with no token refuses to start, naming the ways to supply
+one; a loopback listen (`--loopback`, or `--listen 127.0.0.1:4000`) needs none.
+The default, `:4000`, binds every interface — the shape a gateway on a shared
+machine wants, and the reason the token is not optional there.
 
 ## Flags
 

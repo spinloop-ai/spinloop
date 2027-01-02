@@ -293,7 +293,7 @@ export function loadConfig(
 
 /**
  * Configuration of the gateway stack only — the caller token the gateway
- * requires of its callers, set as the function's SPINLOOP_API_TOKEN
+ * requires of its callers, set as the function's SPINLOOP_GATEWAY_API_TOKEN
  * environment variable at deploy time. Kept separate from LlmConfig: the
  * gateway stack is not the control plane, and its config is not one.
  */
@@ -339,7 +339,7 @@ export function loadGatewayConfig(app: App): GatewayConfig {
     callerToken: contextString(
       app,
       'gatewayCallerToken',
-      process.env.SPINLOOP_API_TOKEN ?? '',
+      process.env.SPINLOOP_GATEWAY_API_TOKEN || process.env.OPENAI_API_KEY || '',
     ),
     vpcId: contextString(app, 'gatewayVpcId', ''),
     privateSubnetIds: contextString(app, 'gatewayPrivateSubnetIds', ''),
