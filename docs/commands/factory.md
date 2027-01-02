@@ -1193,11 +1193,11 @@ the order they ran: startup's, then the agent or shell command's, then
 shutdown's, neither applies under the agentcore backend; Fargate uses the
 same container lifecycle contract as Docker.
 
-## What it does not do
+## What the factory does not do
 
-- It does not start or stop anything on a node, and it reads no topology:
-  the engine behind a model is started by the gateway's own machinery, the
-  same as any other gateway request would.
+- The factory does not start or stop anything on a node, and it reads no
+  topology: the engine behind a model is started by the gateway's own
+  machinery, the same as any other gateway request would.
 - The run holds no fleet file and no node credential: the file, where read,
   gives the gateway's address and nothing else. A gateway that does not
   answer, at startup or mid-run, degrades the run with a warning rather
@@ -1209,15 +1209,15 @@ same container lifecycle contract as Docker.
   back in the backlog, naming the gateway and its silence. An item whose
   agent dies while the gateway is down returns to the backlog rather than
   standing `failed`; a shell step's non-zero exit fails the item instead.
-- It never re-runs an ended item. `done` stands, and a `failed` one.
+- The factory never re-runs an ended item. `done` stands, and a `failed` one,
   including the ones a crash left in flight, stands, except a workflow
   item a crash left `running`, which a restart resumes at its first step
   not done rather than recording failed. For `agentcore`, an interrupted
   attempt is recovered according to its durable record without starting a
   duplicate agent while its claim remains active.
-- It is not the fleet's scheduler. The pace it works to is the run's own
-  declared [concurrency](#factoryyaml-environment-and-lifecycle-scripts); it
-  measures nothing and estimates no load.
+- The factory is not the fleet's scheduler. The pace it works to is the run's
+  own declared [concurrency](#factoryyaml-environment-and-lifecycle-scripts);
+  it measures nothing and estimates no load.
 
 ## Flags
 

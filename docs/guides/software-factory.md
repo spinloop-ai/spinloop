@@ -204,14 +204,17 @@ workflow again. A factory that dies uncleanly leaves its items marked
 twice, and resumes a workflow item at its first step not done, noting the
 resumption in the item's log.
 
-## What it does not do
+## What the factory does not do
 
-It never starts or stops a node, and it reads no topology: a stopped node
-behind a model is started by the gateway's own
-[wake policy](../reference/fleet-file.md#waking), the same as any other gateway request.
-It does not re-run an item that has ended, finished or failed, and its run
-holds no node credentials: the gateway is its only view of the fleet, the
-fleet file giving only the gateway's address.
+The factory never starts or stops a node. A stopped node behind a model is
+started by the gateway's own [wake policy](../reference/fleet-file.md#waking),
+the same as any other gateway request.
+
+The factory does not re-run an item that has ended, whether finished or
+failed. Each item runs once; to run it again, give it a new `id`.
+
+The factory holds no node credentials. The gateway is its only view of the
+fleet, and the fleet file gives it nothing but the gateway's address.
 
 ## Where next
 

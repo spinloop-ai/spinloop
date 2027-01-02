@@ -256,15 +256,15 @@ The board needs an interactive terminal. Piped or redirected, it
 refuses and names `spinloop work list` as the command for the same
 work into a pipe.
 
-## What it does not do
+## What these commands do not do
 
-- It reads no file and writes no file: the commands never touch the items file,
+- They read no file and write no file: the commands never touch the items file,
   the state, or the logs directly, and every mutation goes through the API the
   run owns.
-- It never runs an agent or shell command, and never starts or stops one: an
+- They never run an agent or shell command, and never start or stop one: an
   abort asks the run to stop its agent or shell step, and the run's own grace
   bounds the stop.
-- It does not re-run a `done` item, and a `failed` one only when asked with
+- They do not re-run a `done` item, and a `failed` one only when asked with
   `work retry`. A `done` or `failed` record stands against the id's re-add,
   the way the factory's does.
 - An abort is a stop, not a cancel of the work: the item goes back to the
