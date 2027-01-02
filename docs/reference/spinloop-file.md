@@ -74,7 +74,7 @@ because the Spinloop itself was read.
 
 For a model too big for your machine, `spinloop cloud` runs it on a
 scale-to-zero GPU endpoint, one that runs only while you're using it. The
-Spinloop says what the endpoint serves:
+Spinloop specifies what the endpoint serves:
 
 ```dockerfile
 # Spinloop, what the node serves
@@ -84,7 +84,7 @@ CONTEXT  131072
 PRESET   ./preset.ini    # or PARAM lines in this file instead
 ```
 
-The Spinloop says *what*; it no longer says *where*. Where is a
+The Spinloop specifies *what*; it no longer specifies *where*. Where is a
 **cloud node**, a deployed endpoint on the control plane, and the
 node is named with a `--node <name>` flag on the commands that act on
 it:
@@ -127,7 +127,7 @@ it pins the selection to that fleet's node of the name; with no fleet, it is
 a cloud node on the control plane.
 
 `spinloop harness open --node qwen3.6-27b-prod` also works with **no Spinloop at
-all**: the node already knows what it is serving, so the harness
+all**: the node already has its serving configuration, so the harness
 configures itself from that, the same result as the Spinloop above, without
 needing a copy of it on the machine doing the launching. See
 [`spinloop harness open`](../commands/harness.md#launching-with-no-spinloop-at-all).
@@ -139,7 +139,7 @@ machine.
 ## Running the model on another machine you own
 
 A [fleet file](fleet-file.md) names the machines on your network
-running `spinloop daemon`, and `spinloop harness open` can pick one for you.
+running `spinloop daemon`, and `spinloop harness open` can select one for you.
 Which fleet file a launch routes through is a launch concern, not a Spinloop
 field:
 
@@ -156,14 +156,14 @@ PROVIDER llamacpp
 MODEL    qwen3-27b
 ```
 
-Launching against a fleet queries it, picks a node already serving that model,
+Launching against a fleet queries it, selects a node already serving that model,
 and points the agent at that node's engine. When nothing is serving it, spinloop
 starts one and waits for it to load, so the machine you sat down at needs
 nothing but the fleet file. `--node <name>` pins one machine, and `--no-wake`
-refuses to start anything.
+prevents starting anything.
 
 A fleet file may name a [gateway](../commands/gateway.md) instead of nodes: a
-single endpoint that has already done the choosing. A launch through such a file
+single endpoint that has already selected. A launch through such a file
 is pointed at the gateway's address, with the OpenAI-compatible `/v1` prefix
 added when it carries no path, and the agent it launches authenticates with the
 gateway's token, resolved the way a key is resolved elsewhere: an `ENV`
@@ -182,8 +182,8 @@ gateway's own `name`, or its address when the section names none, the same
 "llama.cpp (dev-2)" pattern described above.
 
 Note the missing `BASEURL`, the address is whichever node gets chosen. Writing
-one pins the address and turns routing off, and spinloop says so rather than
-choosing a node and discarding it.
+one pins the address and turns routing off, and spinloop reports this rather than
+selecting a node and discarding it.
 
 See [`spinloop fleet route`](../commands/fleet.md#which-node-would-i-get) to check
 which node you would get before launching anything.
@@ -261,7 +261,7 @@ Rules:
   is the rest of the line, so it may hold spaces and `=` signs, and a flag that
   takes none may be written bare, `PARAM jinja`, as well as with an empty
   value (`PARAM jinja =`). Where a PARAM and a preset set the same flag, the
-  PARAM stands over the preset; where the Spinloop states an instruction of its
+  PARAM stands over the preset; where the Spinloop specifies an instruction of its
   own, the instruction stands over the PARAM, `PARAM ctx-size = 65536` loses
   to `CONTEXT 131072`. A value may carry an environment reference (see
   [Environment references](#environment-references) below); a malformed one
@@ -274,10 +274,10 @@ Rules:
 - A PARAM may also name the model. For an engine whose model is a flag.
   llama.cpp's `hf`/`model`/`hf-file`, MTPLX's `model`, Unsloth's
   `model`/`hf`/`hf-repo`, a PARAM with such a key
-  stands in for `MODEL`, and `serve` and `spinloop cloud deploy` read it the way
+  is used as `MODEL`, and `serve` and `spinloop cloud deploy` read it the way
   they read a preset's model reference, so a Spinloop with no preset file
   still deploys what it serves. vLLM takes its model positionally, so a PARAM
-  cannot stand in for `MODEL` there.
+  cannot be used as `MODEL` there.
 - `ENV` sets an environment variable on the machine running `spinloop` and is the
   one keyword that **may repeat**. Its value is a single `KEY=VALUE` token (no
   spaces). The `spinloop cloud` commands read it, along with a `.env` beside the
@@ -336,7 +336,7 @@ raw text to an engine. There is a runnable walkthrough in
 [`examples/env-refs/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/env-refs).
 
 To see the available providers, run `spinloop provider list`. To find a `MODEL` id for one,
-run `spinloop provider list --models <provider>`, which asks the provider's own endpoint
+run `spinloop provider list --models <provider>`, which queries the provider's own endpoint
 what it currently serves.
 
 ## Examples

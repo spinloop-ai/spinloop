@@ -81,7 +81,7 @@ mistaken for a Spinloop name.
 
 `SPINLOOP_ALIAS` decides what "the default Spinloop" means, so `spinloop harness open -O`
 applies the alias it names. A bare `spinloop harness open` still applies nothing: the
-variable chooses which Spinloop, never whether you are configured. See
+variable selects which Spinloop, never whether you are configured. See
 [`spinloop alias`](alias.md#naming-one-for-the-whole-shell).
 
 ### Launching with no Spinloop at all
@@ -172,7 +172,7 @@ carries a [cloud node](cloud.md)'s endpoint address and key, with a
 selection step in front. It reports which node it chose, and why, before the
 agent starts.
 
-When nothing is serving that model, spinloop picks a node that is not running,
+When nothing is serving that model, spinloop selects a node that is not running,
 tells it what to serve, starts it, and waits for its engine to answer. A node
 that is already running is never stopped to make room, someone else may be
 using it, so a fleet with every machine busy on other models fails rather than
@@ -281,7 +281,7 @@ Notes:
   `GOOGLE_VERTEX_PROJECT` (and optionally `GOOGLE_VERTEX_LOCATION`, which
   defaults to `global`). These providers are opencode-only.
 - On opencode, `add` sets the chosen model as the default. Pi and strands
-  have no default-model setting, so `add` tells you which model to pick
+  have no default-model setting, so `add` indicates which model to use
   with `/model`.
 - `--output` needs `--context`, and cannot exceed it.
 
@@ -459,6 +459,6 @@ Notes:
 
 - [`spinloop code`](code.md), this launch, as a one-word top-level shortcut
 - [`spinloop provider list`](provider.md#spinloop-provider-list), what the harness could be configured with
-- [`spinloop fleet route`](fleet.md#which-node-would-i-get), which node a launch would pick
+- [`spinloop fleet route`](fleet.md#which-node-would-i-get), which node a launch would select
 - [`examples/fleet-local/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-local)
 routing at a single local node, end to end

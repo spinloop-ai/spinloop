@@ -196,7 +196,7 @@ environment credentials or a named profile first, then the stored
 control-plane credential from `spinloop cloud auth --store`, then the usual
 chain of config files, SSO sessions, and instance metadata; see
 [credentials](#credentials). The endpoint's URLs require it. Beyond invoking
-those URLs, the only extra permission it wants is for
+those URLs, the only extra permission it requires is for
 [reading logs](#reading-the-logs), which talks to CloudWatch rather than to an
 endpoint.
 
@@ -297,7 +297,7 @@ sparkline scales against the true 100% ceiling rather than the window's
 own maximum, and every glyph draws in the default colour: a prompt
 nearly done is not a pressure to flag. Unlike the Speed row, the Prompt
 row is drawn only while the engine is processing a prompt; once it
-moves on to generation the row goes, rather than reading 0%.
+proceeds to generation the row goes, rather than reading 0%.
 
 While a start is under way, `status` shows **`starting`** for the endpoint.
 carrying the control plane's record of the wait, whichever machine began the
@@ -479,7 +479,7 @@ recovered, only what's shipped from then on.
 
 `spinloop cloud deploy` creates a **node** on the bootstrapped control
 plane and tells it what to serve. It reads the Spinloop, its preset and its
-PARAM lines, `PROVIDER` picks the engine, so the file that runs a model
+PARAM lines, `PROVIDER` selects the engine, so the file that runs a model
 locally under
 [`spinloop serve`](serve.md) deploys the same model remotely, and `--node <name>`
 names the node it creates on the plane. The flag is required: a deploy

@@ -28,7 +28,7 @@ API needs none.
 The run's view of the items is the source of truth: the commands call the API
 and report its answer. The API applies the items file's validation on an
 item's fields, and it holds the file, the state, and the records the commands
-would otherwise work, so a refusal reads the way the API states it. A command
+would otherwise work, so error messages match what the API returns. A command
 that names no address fails before it calls the API, naming `--url` and
 `SPINLOOP_WORK_API_URL`, and a command that cannot reach the API fails naming the
 address, the cue to start the run, or to fix the reach.
@@ -64,7 +64,7 @@ items enter through the items file, the add path carries plain items. An id the 
 carries is refused, naming it, and an id the state beside the file has recorded
 `done` or `failed` is refused too, naming the record: an ended item is not
 worked again under its own id. The API answers once the item is in the file,
-and the command reports its answer: a refusal reads the way the API states it.
+and the command reports its answer: error messages match what the API returns.
 
 ## Listing the work
 
@@ -139,7 +139,7 @@ next pass admits it again.
 Only a running item can be aborted: an id the file does not carry is refused,
 naming it, and an item the run records `backlog`, `done` or `failed` is refused
 too, naming the item and its state. The API answers once the item is stopped,
-and the command reports its answer: a refusal reads the way the API states it.
+and the command reports its answer: error messages match what the API returns.
 
 ## Retrying a failed item
 
@@ -194,7 +194,7 @@ rank. The item's id, prompt, working directory and tags stand unchanged,
 as do its record, its kept output and its position in the file. A negative
 priority is as valid as a positive one, and an id the file does not carry is
 refused, naming it. The API answers once the file carries the new priority,
-and the command reports its answer: a refusal reads the way the API states it.
+and the command reports its answer: error messages match what the API returns.
 
 ## Watching the board
 
@@ -276,7 +276,7 @@ work into a pipe.
 | ---- | ------- |
 | `--url <address>` | The work list API's base address, `add`, `list`, `logs`, `abort`, `retry`, `remove`, `priority`, `board` |
 | `--api-token <value>` | The work list API's bearer token, every subcommand |
-| `--api-token-file <path>` | The file the work list API's bearer token stands in, every subcommand |
+| `--api-token-file <path>` | The file containing the work list API's bearer token, used by, every subcommand |
 | `--id <id>` | The item's id, `add` |
 | `--prompt <text>` | The prompt the item's agent is given, `add` |
 | `--dir <path>` | The directory the step works in, `add` |

@@ -39,7 +39,7 @@ filename.
 | Value | Inferred | Override |
 | ----- | -------- | -------- |
 | `PROVIDER` | From the repo's files: a `.gguf` means `llamacpp`, a repo published for MLX means `omlx`, plain `.safetensors` means `vllm` | `-p`, `--provider` |
-| `MODEL` | The repo reference, with the chosen quantisation when the engine picks a file | `-q`, `--quant` or a `:QUANT` suffix |
+| `MODEL` | The repo reference, with the chosen quantisation when the engine selects a file | `-q`, `--quant` or a `:QUANT` suffix |
 | `ALIAS` | The repo name, lower-cased, with a packaging suffix such as `-GGUF` or `-MLX` removed | `-a`, `--alias` |
 | `CONTEXT` | The window the model's own `config.json` declares | `-c`, `--context` (`32k`, `1.5m`, …) |
 
@@ -49,7 +49,7 @@ lists what else the repo holds.
 
 ## The caches
 
-Before it asks the hub anything, it checks the two places a model may already
+Before it queries the hub, it checks the two places a model may already
 be: the Hugging Face hub cache and llama.cpp's cache. Where the chosen
 quantisation is on disk, the `MODEL` is that file's path and the engine loads
 what is there instead of downloading a second copy. A path names one machine's

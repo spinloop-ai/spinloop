@@ -87,7 +87,7 @@ to stderr there. `--dry-run` never opens the view.
 ## The engine comes from `PROVIDER`
 
 `PROVIDER` already names the engine, so `serve` needs no keyword of its own.
-the same way [`spinloop cloud deploy`](cloud.md) picks the engine for a cloud
+the same way [`spinloop cloud deploy`](cloud.md) selects the engine for a cloud
 GPU:
 
 | `PROVIDER` | `serve` runs |
@@ -136,10 +136,10 @@ place, the Spinloop's own instructions win, then a PARAM, then the preset.
 `PARAM ctx-size = 65536` loses to `CONTEXT 131072`.
 
 A PARAM may also name the model: for llama.cpp (`hf`/`model`/`hf-file`),
-MTPLX (`model`) and Unsloth (`model`/`hf`/`hf-repo`), a PARAM with such a key stands in for `MODEL`, read the way a
+MTPLX (`model`) and Unsloth (`model`/`hf`/`hf-repo`), a PARAM with such a key is used as `MODEL`, read the way a
 preset's model reference is read, so a Spinloop with no preset file at all
 still serves (and deploys) its model. vLLM takes its model positionally, so a
-PARAM cannot stand in for `MODEL` there, and `serve` says exactly that.
+PARAM cannot be used as `MODEL` there, and `serve` reports exactly that.
 
 The same PARAMs ride into [`spinloop cloud deploy`](cloud.md), which reads the
 model and the runner's flags from them the way it reads a preset, dropping the
@@ -255,7 +255,7 @@ URL](../reference/spinloop-file.md#fetching-a-spinloop-from-a-url).
 
 [oMLX](https://omlx.ai) serves MLX models on Apple Silicon. It differs from
 llama.cpp in one way that shapes everything else: it loads a whole **model
-directory** and picks the model per request, rather than being launched with one
+directory** and selects the model per request, rather than being launched with one
 model. So a bare Spinloop is enough to start it:
 
 ```dockerfile
@@ -290,7 +290,7 @@ paths out in full.
 `serve` never passes `--api-key`. It prints the command it runs, and oMLX takes
 its key on the command line, so passing one would put the secret on your screen
 and in the process table. If you want auth on the server, configure it in oMLX;
-`spinloop harness add`/`apply` still picks up `OPENAI_API_KEY` for the agent's own config.
+`spinloop harness add`/`apply` still reads `OPENAI_API_KEY` for the agent's own config.
 
 Note that oMLX can require a key even on localhost (it is an admin-panel
 setting). Because the `omlx` provider is `apiKeyOptional`, `spinloop` only writes
@@ -407,12 +407,12 @@ unsloth run --api-only --disable-tools --model unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_
   or code execution) are always passed, the same switches Unsloth's own
   `unsloth start` uses for a coding agent. Set either to a false value in a
   `PARAM` or `PRESET` to drop it, e.g. `PARAM disable-tools = false`.
-- Studio forwards flags it does not know to its llama-server, so llama.cpp
+- Studio forwards flags it does not recognise to its llama-server, so llama.cpp
   keys such as `jinja` or `n-gpu-layers` can go in a `PARAM` or `PRESET` too.
 
 Set a `BASEURL` with its own port. Studio's default is `8888`, which is also
 where the Unsloth desktop app listens. If the port is taken, `unsloth run`
-moves to the next free port without failing, and the harness keeps calling
+uses the next free port without failing, and the harness keeps calling
 the old one.
 
 ### The API key
@@ -489,7 +489,7 @@ path, passing one is an error rather than being quietly ignored. What a node
 runs is decided by the client that asks: every start request carries its own
 complete deploy config. There is no stored-config or stored-key fallback.
 
-That is why a node and a client want different files. A client's Spinloop names a
+That is why a node and a client require different files. A client's Spinloop names a
 model and a fleet; a node holds nothing. See
 [`examples/fleet-local/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-local)
 for the whole shape on one machine.
@@ -549,7 +549,7 @@ at the path, so the key never appears in the node's process list or leaks to
 another instance; an engine with no key-file option is refused rather than
 gated with a literal argument.
 
-Because the client sets the key, it knows the key, which is what it gives the
+Because the client sets the key, it has the key, which is what it gives the
 agent it launches. The instance status route reports only *that* a key is
 required, never what it is, and no endpoint returns it. A supervised engine gets its own `/metrics` endpoint switched on
 (llama.cpp `--metrics`), which is where the token counters come from; GPU

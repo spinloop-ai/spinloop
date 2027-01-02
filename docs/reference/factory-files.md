@@ -175,7 +175,7 @@ concurrency:
 - **`tags`**, bounds the items carrying each tag, keyed the way tags are
   named, a key and a value joined by `=`. A bound on a tag no item carries
   is accepted: it simply bounds nothing. The per-tag limits stand whatever
-  `--concurrency` says; a scalar flag cannot express them.
+  `--concurrency` specifies; a scalar flag cannot express them.
 
 The limits bound items, not nodes, which is why they live in the run's
 own config rather than in the fleet file, and the gateway's routing is no
@@ -206,7 +206,7 @@ view.
 By default a factory's durable state is the files beside the items file, and
 the run is tied to the machine that holds them. The `state:` section puts
 that state somewhere the process does not own, so a factory can die, be
-killed, restarted, moved to another machine, and the next run picks the work
+killed, restarted, moved to another machine, and the next run resumes the work
 up with the same eyes.
 
 ```yaml
@@ -263,7 +263,7 @@ workspace:
 | `bucket` | with `s3` | The S3 bucket holding one snapshot per item |
 | `prefix` | no | Where in the bucket the snapshots stand; default `workspaces` |
 | `excludes` | no | Name patterns the snapshot omits; the S3 store's defaults (`node_modules`, `.venv`) stand where the file names none |
-| `create-if-not-exists` | no | The deploy's permission to stand the bucket up: `spinloop factory deploy` creates a missing bucket where the file says `true`. The default is `false`, the factory never creates a bucket |
+| `create-if-not-exists` | no | The deploy's permission to create the bucket: `spinloop factory deploy` creates a missing bucket where the file specifies `true`. The default is `false`, the factory never creates a bucket |
 
 The `agentcore` and `fargate` backends require `store: s3`, the local store
 lives on the factory host, where a remote task cannot see it, and the

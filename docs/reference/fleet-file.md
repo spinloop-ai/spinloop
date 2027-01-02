@@ -4,7 +4,7 @@ A **fleet file** is the `fleet.yaml` that names the machines you run, and how
 to reach each one's [`spinloop daemon`](../commands/serve.md#the-control-api-and-spinloop-daemon).
 so [`spinloop fleet`](../commands/fleet.md) can observe and drive them all from one
 place, and [`spinloop harness open`](../commands/harness.md#launching-against-your-fleet)
-can pick one of them for you. Like a [Spinloop](spinloop-file.md), it is a small
+can select one for you. Like a [Spinloop](spinloop-file.md), it is a small
 declarative file meant to be committed: it names the fleet, and it holds **no
 secrets**, a token is named by the environment variable that holds it, never
 written in the file.
@@ -166,7 +166,7 @@ not the fleet file's.
 ## A node's Spinloop source
 
 Both `fleet deploy` (for a `kind: cloud` node) and `fleet start`
-(for a `kind: daemon` node's engine) need to know what Spinloop file describes
+(for a `kind: daemon` node's engine) need to identify what Spinloop file describes
 what a node runs. A node names it with `file`, resolved relative to the fleet
 file:
 
@@ -208,7 +208,7 @@ resolve for it.
 
 ## Spreading or consolidating
 
-`prefer` decides which node wins when several could all serve you:
+`prefer` determines which node wins when several could all serve you:
 
 ```yaml
 prefer: idle      # or: active
@@ -228,7 +228,7 @@ setting would do before committing to it.
 
 ## Waking
 
-`wake` decides whether routing may start an engine on a node that is not
+`wake` controls whether routing may start an engine on a node that is not
 running one:
 
 ```yaml
@@ -245,7 +245,7 @@ nodes: …
   started on demand, the models are loaded by hand, or someone else drives the
   starts.
 
-An explicit `--no-wake` still refuses to start anything, whatever the file
+An explicit `--no-wake` still prevents starting anything, whatever the file
 says; an explicit `spinloop fleet start` does the opposite, it always starts,
 because it was asked.
 
@@ -297,7 +297,7 @@ The fleet file no longer carries a `concurrency` key, a file that declares
 one is refused, naming where the limits live now: the run's own
 [`factory.yaml`](../commands/factory.md#factoryyaml-environment-and-lifecycle-scripts)
 (`concurrency.total` and `concurrency.tags`), with `--concurrency` winning
-over the total. The factory knows nothing of the fleet's topology; the
+over the total. The factory has no model of the fleet's topology; the
 gateway routes each request by the model the item names.
 
 ## Gateway
@@ -339,7 +339,7 @@ When a launch through the gateway has no model of its own to route by (see
 [Launching the harness](../commands/fleet.md#launching-the-harness)), it needs a
 way to label the provider it configures, otherwise every gateway a fleet might
 name would collide under the same generic id. `name` supplies that label
-directly; with none given, the section's address's host stands in (e.g.
+directly; with none given, the section's address's host is used (e.g.
 `localhost:4000`). Either way opencode and Pi show it the way a cloud
 node is shown, `Gateway (remote-llms)` rather than a bare
 `OpenAI-compatible`, the same pattern as `llama.cpp (dev-2)`.
@@ -361,11 +361,11 @@ There are three references, all resolved the same way:
 - **`tokenEnv`**, the node's daemon bearer token. A node with no `tokenEnv`
   is contacted without authentication, which is correct for a daemon bound to
   loopback. Any node reachable over the network needs a token, the daemon
-  refuses to listen on a non-loopback address without one.
+  fails to listen on a non-loopback address without one.
 - **`engineTokenEnv`**, the key the node's **engine** is gated with. The two
   are different credentials, one authorises driving the node, the other
   authorises using its engine, and a node may need either, both, or neither.
-  The daemon never hands its engine's key out: it says only that one is
+  The daemon never provides its engine's key: it indicates only that one is
   required.
 - **`apiKeyEnv`** (top level), the fallback key for every `kind: cloud` node,
   used only when the control plane cannot supply that node's key (see below). A

@@ -44,7 +44,7 @@ three places, giving two at once is an error rather than a silent precedence:
 | `SPINLOOP_API_TOKEN` | The environment. |
 | `--api-token <value>` | The token itself, readable in `ps` by every local user. |
 
-A non-loopback listen with no token **refuses to start**; a loopback one needs
+A non-loopback listen with no token **fails to start**; a loopback one needs
 none. A literal in a systemd unit file or plist is a secret in a config file
 *and* in the process list, which is why the file form exists.
 
@@ -62,7 +62,7 @@ environment, presets, and any engine credential needed to start that alias.
 They never read a client's working-directory `Spinloop` or a fleet file, and an
 alias-start request cannot supply a deploy config or credential.
 
-That is why a node and a client want different files. A client's Spinloop names
+That is why a node and a client require different files. A client's Spinloop names
 a model and a fleet; a node holds its own alias registry and instance state.
 See [`examples/fleet-local/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-local)
 for the whole shape on one machine.

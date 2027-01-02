@@ -9,7 +9,7 @@ spinloop status                  # one row per node: state and what it serves
 spinloop dashboard               # the interactive tiled view, watch it, drive it
 spinloop metrics           # each node's engine + system metrics
 spinloop metrics -w        # the same, redrawn in place until interrupted
-spinloop fleet route my-spinloop # which node a harness launch would pick
+spinloop fleet route my-spinloop # which node a harness launch would select
 spinloop fleet start gpu-box     # start one or more nodes' engines
 spinloop fleet start --all       # start every node in the fleet
 spinloop fleet stop gpu-box      # stop one or more nodes' engines
@@ -23,7 +23,7 @@ one command
 for "what is running", however it is configured.
 
 A fleet is also where [`spinloop harness open`](harness.md#launching-against-your-fleet)
-sends an agent: a launch routed through a fleet file picks a node and launches
+sends an agent: a launch routed through a fleet file selects a node and launches
 against it, so the machine you are sitting at needs no engine of its own.
 
 ## Which fleet a command acts on
@@ -193,7 +193,7 @@ one-shot command never
 word a number differently. `g` toggles every tile between the gauge drawing
 of the current reading and the sparklines; the board opens in gauge. A node
 that
-is down is a tile that says why, and a node whose token reference resolves to
+is down is a tile that shows why, and a node whose token reference resolves to
 nothing holds that reason for the life of the view:
 
 ```sh
@@ -220,7 +220,7 @@ status call a minute, because its status is a signed control-plane call, not a
 local socket, and a cold instance changes state on the scale of minutes. A
 node with an action in flight, locally or recorded by the control plane.
 is read on the short interval instead, so the record the board shows cannot
-go stale. `r` is due for every node whatever those deadlines say.
+go stale. `r` is due for every node whatever those deadlines indicate.
 
 `start` runs the same node operation `fleet start` does, without
 confirmation, and carries no deadline, because a cloud wake takes minutes and
@@ -236,7 +236,7 @@ sees from the control plane's record, can be aborted: `a` asks the control
 plane to cancel the start, clearing the record and deleting the pending retry
 schedule, and the tile is free to start or stop again. The abort is not a
 stop, a launched instance is left running for the idle sweep to collect.
-and the line says the start was *aborted*, not that the node failed, and a
+and the line reports the start was *aborted*, not that the node failed, and a
 wake that was in fact completing shows up as a running node on the next
 refresh. A stop in flight is not abortable: it targets an engine already
 running rather than a cold wake with no deadline of its own, and `a` drives
@@ -265,7 +265,7 @@ next round rather than waiting out its full cadence.
 
 Everything else in the view is `status`/`metrics`/`logs` in place, it
 is read-only apart from those four action keys. It needs a real terminal: a
-piped run is refused, and it says so by way of `metrics --watch`, which
+piped run is refused, and it reports this via `metrics --watch`, which
 is the streamable surface.
 
 ### The node detail view
@@ -295,7 +295,7 @@ view: the same address, reachability and node count, and, for a gateway
 deployed on the cloud plane, the log the deployed function writes, streamed
 live, paused with `f`, wrapped or cut with `w`, the same two keys the node
 detail view offers. A gateway running in the foreground has no log group to
-stream; its detail view says log streaming is only available for
+stream; its detail view indicates log streaming is only available for
 cloud-deployed gateways, and shows the address, reachability and node count
 either way.
 
@@ -344,7 +344,7 @@ never printed twice and none is missed, no overlap window, no guessing. Nodes
 are polled independently, because each log is its own file with its own
 position.
 
-Nodes with nothing to give say so rather than vanishing: one that has never run
+Nodes with nothing to give report this rather than vanishing: one that has never run
 an engine, one that is unreachable, and one whose daemon is older than the
 endpoint (which names itself as needing an upgrade, a fleet mid-rollout will
 legitimately hold a mix).
@@ -370,7 +370,7 @@ on the node rather than anything at the client.
 ## Which node would I get?
 
 `spinloop fleet route` reports the node a
-[harness launch](harness.md#launching-against-your-fleet) would pick for an
+[harness launch](harness.md#launching-against-your-fleet) would select for an
 Spinloop, and **changes nothing**, no config pushed, no engine started, no
 harness config written:
 
@@ -405,7 +405,7 @@ A launch would wake studio and wait for its engine. Nothing has been started.
 ```
 
 Use it to check a route before an agent depends on it, to see what the other
-`prefer` setting would choose, or to work out why a launch landed where it did.
+`prefer` setting would select, or to work out why a launch landed where it did.
 
 ## Launching the harness
 
@@ -430,7 +430,7 @@ directory when the Spinloop was not named explicitly. A Spinloop you give the
 path of travels to its fleet only by flag or variable, so
 `spinloop code -O=./x/Spinloop`
 needs `--fleet` (or `SPINLOOP_FLEET`) to route, while a bare `spinloop code -O` beside a `fleet.yaml`
-picks it up.
+detects it.
 
 Routing is the launch's routing: at the gateway where the file names one,
 otherwise by node selection and, where the file's
@@ -448,7 +448,7 @@ for is configured with that size as its context window and a derived output
 limit, so the harness shows the window the engine actually serves; a model
 the gateway reports no size for is listed unlimited. This applies equally to a
 Spinloop that is given but names neither a `MODEL` nor an `ALIAS`. The populated model list is only as
-fresh as the last run of the command, rerun it to pick up a newly-served
+fresh as the last run of the command, rerun it to detect a newly-served
 model, and, since not every harness's config format holds more than one
 model per provider, it applies to opencode and Pi; a launch against lucinate
 still gets a working connection to the gateway, just with no model list to
@@ -532,7 +532,7 @@ deploy`](cloud.md), applied per node.
 | ---- | ------- |
 | `-f`, `--fleet <path>` | The fleet file (default `SPINLOOP_FLEET`, then `./fleet.yaml`), `logs` takes it long-form only, since `-f` is its follow flag |
 | `--all` | `start`/`stop`/`deploy`: act on every node (or every `kind: cloud` node, for `deploy`) instead of named ones |
-| `-n`, `--node <name>` | narrow the command to one node of the fleet, on `start`/`stop` it stands in for the node name, on `route` it reports that node rather than choosing one; including `deploy`, where it replaced `-n`'s old dry-run meaning |
+| `-n`, `--node <name>` | narrow the command to one node of the fleet, on `start`/`stop` it is used as the node name, on `route` it reports that node rather than selecting one; including `deploy`, where it replaced `-n`'s old dry-run meaning |
 | `--prefer` | `route` only: rank by `idle` or `active`, overriding the file |
 | `--format` | `metrics`: `gauge` (default), `bar`, `table`, or `json`; `logs`: `text` (default) or `json` |
 | `-w`, `--watch` | `metrics` only: redraw on an interval until interrupted |

@@ -63,7 +63,7 @@ are used in deployment metadata, runtime environment, object keys and IAM. For
 `agentcore`, omitted prefixes inherit the recorded deployment values; only
 explicitly authored destinations are compared, and a conflict is refused before
 resource access. A separate logs bucket requires an existing DynamoDB state
-section with table and namespace; without it, factory startup refuses rather
+section with table and namespace; without it, factory startup fails rather
 than silently using the workspace bucket.
 
 `local` is right when the factory host *is* where work happens, the bare
@@ -204,9 +204,9 @@ good snapshot:
 
 | What happens | What the item sees |
 | --- | --- |
-| factory cannot read the items' prefix | the run refuses at startup, `s3:GetObject`, named with its resources |
-| factory cannot write the items' prefix | the run refuses at startup, `s3:PutObject`, named likewise |
-| the bucket is missing when the factory starts | the run refuses, pointing at `factory deploy` and `create-if-not-exists` |
+| factory cannot read the items' prefix | the run fails at startup, `s3:GetObject`, named with its resources |
+| factory cannot write the items' prefix | the run fails at startup, `s3:PutObject`, named likewise |
+| the bucket is missing when the factory starts | the run fails, pointing at `factory deploy` and `create-if-not-exists` |
 | mirror-in cannot read the store | the attempt fails *before the agent runs*, `workspace mirror-in failed` |
 | sync-back cannot write the store | the work is not durable, so the step did not succeed, `workspace sync-back failed` |
 | the attempt fails, aborts or is stopped | the canonical store keeps the last good snapshot and the retry mirrors clean; `agentcore` may leave an unreachable staging object |

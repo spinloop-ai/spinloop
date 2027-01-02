@@ -126,7 +126,7 @@ Fargate supervisors and AgentCore dispatcher consult that sidecar for every
 qualified reference instead of fetching from the operator's machine-local Git
 cache. Equivalent aliases must carry identical definitions, and resolving a
 qualified default does not discard item workflow definitions. A missing sidecar
-or qualified reference absent from the staged definitions fails closed and asks
+or qualified reference absent from the staged definitions fails closed and requests
 for a factory redeploy.
 
 ## Context items for a workflow
@@ -264,9 +264,9 @@ Shell-only workflows retain the existing item model and gateway
 prerequisites, but make no inference request. A non-zero command exit fails
 the step and prevents later steps from running. AgentCore shell steps require
 redeploying the generated runtime with `spinloop factory deploy`; an older
-runtime refuses `run` rather than passing it to an agent. The generated runtime
+the runtime rejects `run` rather than passing it to an agent. The generated runtime
 uses root UID isolation or Linux user namespaces with `unshare` and a verified
-`setpriv` capability drop; a runtime without a working isolation probe refuses
+`setpriv` capability drop; a runtime without a working isolation probe rejects
 the step instead of exposing same-UID supervisor credentials or allowing mount
 protection to be reversed. Root execution keeps the staging parent root-owned
 and traverse-only and the snapshot archive unwritable by the shell; a replaced

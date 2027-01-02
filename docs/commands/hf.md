@@ -39,8 +39,8 @@ https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/blob/main/Qwen3.6-35B-A3B-Q4
 unsloth/Qwen3.6-35B-A3B-GGUF@main
 ```
 
-The `:QUANT` suffix picks the quantisation, and `@revision` (or a
-`/tree/<revision>` in the URL) picks a non-default revision. A `/blob/…/file`
+The `:QUANT` suffix selects the quantisation, and `@revision` (or a
+`/tree/<revision>` in the URL) selects a non-default revision. A `/blob/…/file`
 URL names one file; its quantisation is read off the filename.
 
 ## What it infers, and how to override it
@@ -48,11 +48,11 @@ URL names one file; its quantisation is read off the filename.
 | Value | Inferred | Override |
 | ----- | -------- | -------- |
 | `PROVIDER` | From the repo's files: a `.gguf` means `llamacpp`, a repo published for MLX means `omlx`, plain `.safetensors` means `vllm` | `-p`, `--provider` |
-| `MODEL` | The repo reference, with the chosen quantisation when the engine picks a file | `-q`, `--quant` or a `:QUANT` suffix |
+| `MODEL` | The repo reference, with the chosen quantisation when the engine selects a file | `-q`, `--quant` or a `:QUANT` suffix |
 | `ALIAS` | The repo name, lower-cased, with a packaging suffix such as `-GGUF` or `-MLX` removed | `-a`, `--alias` |
 | `CONTEXT` | The window the model's own `config.json` declares | `-c`, `--context` (the same lenient sizes: `32k`, `1.5m`, …) |
 
-A repo holding none of the recognised file kinds fails, saying what it appears
+A repo holding none of the recognised file kinds fails, reporting what it appears
 to hold and which providers could be inferred. `-p` is checked against the
 catalogue up front, before anything is fetched.
 
@@ -99,7 +99,7 @@ Public repos need nothing. For gated or private ones, a token is sent as a
 bearer when one is found, in this order: `HF_TOKEN`, then
 `HUGGING_FACE_HUB_TOKEN`, then the file `$HF_HOME/token` (else
 `~/.cache/huggingface/token`), the same places the hub's own tools read. A
-gated repo with no usable token fails saying to set `HF_TOKEN` or log in with
+gated repo with no usable token fails, instructing to set `HF_TOKEN` or log in with
 the Hugging Face CLI.
 
 `HF_ENDPOINT` points the metadata calls at a mirror or a test server; the

@@ -4,7 +4,7 @@ A fleet of [daemons](daemon.md) and [cloud nodes](cloud.md) is many
 addresses. `spinloop gateway` puts one in front of them: an
 OpenAI-compatible endpoint where each request is answered by the fleet's own
 selector, and a stopped node is started, or the request refused, the way the
-fleet file's wake policy says. A machine running agents then needs nothing but
+fleet file's wake policy specifies. A machine running agents then needs nothing but
 a URL and one token.
 
 ```sh
@@ -26,7 +26,7 @@ The same gateway can be hosted on AWS Lambda instead of on a machine, see
 | Path | Meaning |
 | ---- | ------- |
 | `GET /health` | That the gateway is up, and the gateway's build-time version, touches no node; how you tell gateway-down from fleet-down |
-| `GET /v1/models` | What a request can reach: what running nodes serve, plus what a woken stopped node would start with, each item carrying the context size the gateway knows for that model |
+| `GET /v1/models` | What a request can reach: what running nodes serve, plus what a woken stopped node would start with, each item carrying the context size configured for that model |
 | `POST /v1/chat/completions` | Routed to the node serving the request's `model` |
 | `POST /v1/completions` | The same, for the completions endpoint |
 | `GET /v1/fleet` | The fleet's topology, what the fleet dashboard and `gateway status` read |
@@ -73,7 +73,7 @@ Spinloop at all, `spinloop code --fleet ./fleet.yaml` is enough. The agent
 holds exactly the gateway's one credential; the node tokens and engine keys
 live with the gateway. A cloud node's key is read from the control plane, so
 each node keeps its own and nothing needs copying into the gateway's
-environment, redeploy a node with a new key and the gateway picks it up on
+environment, redeploy a node with a new key and the gateway detects the change on
 the next request.
 
 ## The gateway's token
@@ -81,7 +81,7 @@ the next request.
 Callers present it as a bearer token on every request. The sources are
 `--api-token-file`, `SPINLOOP_GATEWAY_API_TOKEN`, the `OPENAI_API_KEY`
 fallback, and `--api-token`; giving both token flags at once is an error. A
-non-loopback listen with no token refuses to start; the default `:4000` binds
+non-loopback listen with no token fails to start; the default `:4000` binds
 every interface, which is why the token is not optional there.
 
 ## Hosted on AWS Lambda
@@ -111,7 +111,7 @@ variables, the caller token is set on the function at deploy time
 (`--api-token`, `SPINLOOP_GATEWAY_API_TOKEN`, or the `OPENAI_API_KEY`
 fallback), and every node and engine token
 resolves from the function's environment at invocation time. The gateway
-refuses to serve without a token, the deploy refuses to deploy one, and the
+fails to serve without a token, the deploy fails to deploy one, and the
 same cold-start refusals as the foreground gateway apply: a missing fleet
 file, a token variable set nowhere, or a node whose source the ZIP cannot
 provide (an alias, which the alias registry is machine-local, cannot ride

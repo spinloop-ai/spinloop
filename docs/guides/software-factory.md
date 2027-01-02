@@ -30,7 +30,7 @@ spinloop factory --gateway http://127.0.0.1:4100 --items ./work.yaml
 ```
 
 Where the fleet file's [gateway section](../reference/fleet-file.md#gateway) names the gateway
-- and you run from the directory the file lives in, the flag stands down:
+- and you run from the directory the file lives in, the flag is not needed:
 
 ```sh
 spinloop factory --items ./work.yaml
@@ -91,8 +91,8 @@ item's kept output, the agent's own and the factory's notes; `work abort <id>` s
 it back in the backlog; `work retry <id>` does the same for a failed item; `work remove <id>` takes an item out of the file, its
 state, and its log; `work priority <id> <n>` sets an item's priority.
 The commands name the API's address
-with `--url`, else the `SPINLOOP_WORK_API_URL` environment, and present its token, and a refusal reads
-the way the API states it.
+with `--url`, else the `SPINLOOP_WORK_API_URL` environment, and present its token. Error messages
+match what the API returns.
 
 ### From the board
 
@@ -107,7 +107,7 @@ happens, every item's output one keystroke away.
 Operators can feed the factory straight from GitHub Issues with
 [spinloop-ai/github-actions](https://github.com/spinloop-ai/github-actions):
 issue events become items, so closing a ticket queues the fix and the
-factory picks it up on its next pass.
+the factory processes it on its next pass.
 
 ### What the factory keeps
 
@@ -131,7 +131,7 @@ Beside the items file `spinloop` keeps:
 - `<file>.lock`, marks the factory working the file.
 
 A failure is a record, not a retry: the item stays `failed` with its reason in
-the state, and the factory moves on to the next. Read the state and the
+the state, and the factory proceeds to the next. Read the state and the
 item's log to see what went wrong; fix the item and give it a new `id` to run
 it again, or, for a workflow item that failed a step, `work retry <id>`,
 which resumes at the failed step.
@@ -247,12 +247,12 @@ stores nothing, and its retry starts clean, clone included. The store
 itself is the run's choice, a directory beside the item on the factory
 host, or a bucket the step reaches wherever it runs, and
 [the workspace store guide](workspace-store.md)
-says how each works.
+describes how each works.
 
 ## Stopping and restarting
 
 Interrupt the factory (Ctrl-C) and it stops its running steps cleanly:
-the items go back to the backlog, and the next run picks them up where the
+the items go back to the backlog, and the next run resumes them where the
 file left off. A workflow item goes back at the step it was on, the steps
 before it standing done, the next run runs the unfinished step, not the
 workflow again. A factory that dies uncleanly leaves its items marked

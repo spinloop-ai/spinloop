@@ -19,7 +19,7 @@ spinloop provider list
 That's the catalogue: every provider, the API key it needs (if any), and which
 harnesses support it.
 
-Need a model id to go with a provider? Add `--models` and `spinloop` asks the
+Need a model id to go with a provider? Add `--models` and `spinloop` queries the
 provider's own endpoint what it currently serves:
 
 ```sh
