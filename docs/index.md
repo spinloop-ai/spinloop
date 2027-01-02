@@ -6,6 +6,14 @@ self-hosted software factory when you're ready.
 New here? Start with **[Getting started](getting-started.md)** — install to
 launched agent in a couple of minutes.
 
+## What people use it for
+
+- Run a model on your laptop and point your coding agent at it
+- Serve a GPU box on the LAN to the whole team, watched from one board
+- Run a model too big for your machine on a cloud GPU that stops when you do
+- Hand the fleet a queue of work and come back to a stream of changes
+- Give every tool one endpoint: the whole fleet behind a single OpenAI-compatible URL
+
 ## One file, every machine
 
 A `Spinloop` file names a model and an engine. Commit it beside the code:
@@ -20,14 +28,6 @@ MODEL    unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_XL
 same file targets a machine on your LAN, a cloud GPU that stops when you do,
 or a hosted API — change `PROVIDER` and nothing else. Name it with
 `spinloop alias` and the short name works wherever a path goes.
-
-## What people use it for
-
-- Run a model on your laptop and point your coding agent at it
-- Serve a GPU box on the LAN to the whole team, watched from one board
-- Run a model too big for your machine on a cloud GPU that stops when you do
-- Hand the fleet a queue of work and come back to a stream of changes
-- Give every tool one endpoint: the whole fleet behind a single OpenAI-compatible URL
 
 ## Where next
 
