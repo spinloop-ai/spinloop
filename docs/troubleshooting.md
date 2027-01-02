@@ -1,7 +1,7 @@
 # Troubleshooting
 
 The things that go wrong, and how to tell which. Each entry says what to look
-for and the command that names the fix — spinloop's errors are written to say
+for and the command that names the fix, spinloop's errors are written to say
 that.
 
 ## The agent ignores the model
@@ -17,7 +17,7 @@ You applied a selection and the agent still runs something else.
   configures one and runs the other. `spinloop harness config` prints the
   active harness and where that choice came from.
 - **On opencode, `add` sets the model as the default. Pi has no default-model
-  setting** — after an apply, pick the model with `/model` in Pi.
+  setting**, after an apply, pick the model with `/model` in Pi.
 - **You started the agent yourself, not through `spinloop code`.** The key is
   a reference to an environment variable, not a value in the config. `spinloop
   harness open` and `code` pass the keys they can resolve; a hand-started
@@ -44,7 +44,7 @@ You applied a selection and the agent still runs something else.
   `daemon/engine.log`; when the engine dies there, serve writes the last of
   that log to stderr as it exits, naming the file for the whole record.
 - **A `PRESET` with several sections and no `ALIAS`** is an error, naming the
-  sections — name one. Presets are written in one engine's flag vocabulary and
+  sections, name one. Presets are written in one engine's flag vocabulary and
   are not portable between engines.
 - **`--dry-run` shows the command that will run.** Read it before debugging
   anything else.
@@ -55,7 +55,7 @@ llama.cpp's `--ctx-size` is a *total* KV-cache budget it divides across
 `--parallel` slots. `spinloop` compensates: `CONTEXT 128k` + `PARALLEL 2`
 renders `--ctx-size 256000 --parallel 2`, so each request still gets 128k. A
 `PRESET`'s own `ctx-size`, left unstated by the Spinloop, is **not**
-retroactively scaled — the preset is trusted to account for its own slots.
+retroactively scaled, the preset is trusted to account for its own slots.
 vLLM, MTPLX and Unsloth Studio share one pool across requests, so their
 context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
 
@@ -65,7 +65,7 @@ context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
   in the current directory for a command that takes no Spinloop), then your
   shell environment. A project's key travels with the project that way.
 - A provider that requires a key tells you which variable to set when the
-  lookup comes up empty — set the one it names.
+  lookup comes up empty, set the one it names.
 - Local providers on localhost (Ollama, llama.cpp) need no key; Bedrock uses
   your AWS credentials.
 - A local Unsloth Studio's key is read from the copy Studio stores under
@@ -84,7 +84,7 @@ context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
   `--api-token`). Giving two at once is an error, not a silent precedence.
 - **A crash is reported, never auto-restarted.** The state says `crashed`;
   read `daemon/engine.log` under [spinloop's config
-  directory](env-vars.md#config-directory-resolution), then start the engine
+  directory](reference/env-vars.md#config-directory-resolution), then start the engine
   again through the API.
 
 ## A cloud endpoint won't come up
@@ -101,15 +101,15 @@ context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
   waits until the AMI is available.
 - **A cold start takes about ten minutes.** `start` prints its progress on
   stderr; `--timeout` (default 15m) bounds the wait. `status` and `logs`
-  answer while it boots and after it is gone — logs are readable even from a
+  answer while it boots and after it is gone, logs are readable even from a
   terminated instance.
 - **`start` says another start is in progress.** Another command, machine,
   gateway or dashboard is already starting that endpoint, and only one start
   works on an endpoint at a time. `start` reports the first start's phase once
-  and exits — it does not take the lock or launch anything — so the second
+  and exits, it does not take the lock or launch anything, so the second
   invocation is a report, not a second wait. `status` shows the same
   `starting` with the record's own phase meanwhile. If nothing is really
-  starting — a start whose session died — the lock it left behind expires
+  starting, a start whose session died, the lock it left behind expires
   within about fifteen minutes, and a stale record expires with the wait it
   named. To end a start you did not begin, the dashboard's `a` key asks the
   control plane to cancel it.
@@ -119,35 +119,35 @@ context is never scaled; see [`spinloop serve`](commands/serve.md#parallelism).
 ## A fleet row is wrong, or a node won't answer
 
 - **`config-error` on a `kind: cloud` row** means the control plane holds no
-  cloud node of that name — `spinloop cloud deploy --node <name>` (or
+  cloud node of that name, `spinloop cloud deploy --node <name>` (or
   `spinloop fleet deploy`) deploys one, and `spinloop cloud ls` lists what the
   plane holds.
 - **A node's token is not in *your* shell.** The fleet file names the
   *variable* (`tokenEnv`), never the value. Set the variable the row names,
   from the `.env` beside the fleet file or your environment.
 - **Host and port name the daemon, not the engine.** If the daemon answers but
-  routing can't reach the engine, the engine is bound to loopback — the
+  routing can't reach the engine, the engine is bound to loopback, the
   failure says so. Bind it to a reachable address or declare an `engine`
   block in the fleet file.
 - **A down node never blanks the view.** It is reported in its place, the way
-  every fleet view reports it — the rest of the fleet keeps answering.
+  every fleet view reports it, the rest of the fleet keeps answering.
 
 ## The gateway refuses a request
 
-- **401** — the caller's token. It is the gateway's token (the three sources
+- **401**, the caller's token. It is the gateway's token (the three sources
   the daemon's token follows), not any node's.
-- **Refused, naming a node** — nothing serves the model and no candidate may
+- **Refused, naming a node**, nothing serves the model and no candidate may
   be woken (its own `wake`, or the file's, is off). The failure names the node
   that would have woken and the `spinloop fleet start <node>` command that
   would start it.
-- **An undeployed cloud node is never a candidate** — it has nothing
+- **An undeployed cloud node is never a candidate**, it has nothing
   to serve yet; choosing what to deploy is `spinloop cloud deploy`'s call.
-- **404 naming other paths** — the gateway serves `/health`, `/v1/models`,
+- **404 naming other paths**, the gateway serves `/health`, `/v1/models`,
   `/v1/chat/completions`, `/v1/completions`, and `/v1/fleet`, and says so.
 
 ## `spinloop hf` inferred the wrong thing
 
-The narration on stderr says what was chosen and why — provider and why,
+The narration on stderr says what was chosen and why, provider and why,
 quantisation and the alternatives, context and its source. Override any of it:
 `-p` for the provider, `-q` for the quantisation, `-c` for the context, `-a`
 for the alias. A quantisation the repo does not have fails listing the ones it
@@ -155,7 +155,7 @@ does.
 
 ## Still stuck
 
-The source is on [GitHub](https://github.com/spinloop-ai/spinloop) — open an
+The source is on [GitHub](https://github.com/spinloop-ai/spinloop), open an
 issue with the command you ran and its output. `--dry-run` on `serve`,
 `spinloop harness show`, and the daemon's `daemon/engine.log` are the three
 facts that answer most questions.

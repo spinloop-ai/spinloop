@@ -1,7 +1,7 @@
 # spinloop unalias
 
 Drop a name registered with [`spinloop alias`](alias.md). The `Spinloop` file it
-pointed at is left alone — only the name goes away.
+pointed at is left alone, only the name goes away.
 
 ```sh
 spinloop unalias qwen3.6-27b
@@ -15,4 +15,4 @@ spinloop unalias qwen3.6-27b
 
 ## See also
 
-- [`spinloop alias`](alias.md) — register or re-point a name
+- [`spinloop alias`](alias.md), register or re-point a name

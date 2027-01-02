@@ -2,13 +2,13 @@
 
 Every machine you run serves engines from a [`spinloop daemon`](daemon.md); a
 `fleet.yaml` names those machines, and `spinloop` observes and drives all of
-them from one place — status, metrics, an interactive dashboard, starts and
+them from one place, status, metrics, an interactive dashboard, starts and
 stops, and logs. A fleet can also hold [cloud nodes](cloud.md) as
 nodes, beside daemons, in the same rows.
 
 ```sh
 spinloop status                # one row per node: state and what it serves
-spinloop dashboard             # the interactive tiled view — watch it, drive it
+spinloop dashboard             # the interactive tiled view, watch it, drive it
 spinloop fleet metrics         # each node's engine + system metrics
 spinloop fleet route my-spinloop   # which node a harness launch would pick
 spinloop fleet start gpu-box   # start one or more nodes' engines
@@ -16,7 +16,7 @@ spinloop fleet start --all     # start every node in the fleet
 spinloop fleet stop gpu-box    # stop one or more nodes' engines
 ```
 
-`status` and `dashboard` are top-level verbs — they take the same target
+`status` and `dashboard` are top-level verbs, they take the same target
 (`./fleet.yaml`, `--fleet <path>`, `SPINLOOP_FLEET`, or `--node <name>` for
 one cloud node as a
 fleet of one), and the `fleet` subcommands drive the nodes: `start`, `stop`,
@@ -25,7 +25,7 @@ fleet of one), and the `fleet` subcommands drive the nodes: `start`, `stop`,
 ## Name your machines
 
 `fleet.yaml` is a list of nodes and how to reach each one. It holds **no
-secrets** — a node that needs a bearer token names the environment variable
+secrets**, a node that needs a bearer token names the environment variable
 holding it:
 
 ```yaml
@@ -45,7 +45,7 @@ nodes:
 A `kind: cloud` node is a [cloud node](cloud.md) on the control plane:
 its `name` is the node's name there, no `host` is needed, and it is
 reached through
-its control plane. The file is found the way a `Spinloop` is — `./fleet.yaml`
+its control plane. The file is found the way a `Spinloop` is, `./fleet.yaml`
 in the working directory, `--fleet <path>`, or `SPINLOOP_FLEET` for a shell
 that works one fleet all day.
 
@@ -57,8 +57,8 @@ API; the socket is machine-local and does not change inference routing.
 ## Try it without any hardware
 
 [`examples/fleet-docker/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-docker)
-brings up a real three-node fleet in containers — real daemons, real auth, a
-fake engine — so you can see all of this working before setting up a single
+brings up a real three-node fleet in containers, real daemons, real auth, a
+fake engine, so you can see all of this working before setting up a single
 machine:
 
 ```sh
@@ -81,17 +81,17 @@ spinloop code -f fleet.yaml --node gpu-box   # pin the node
 Routing prefers a node already serving the wanted model; when nothing is,
 spinloop picks a node that is not running, tells it what to serve, starts it,
 and waits for its engine to answer. A node already running is never stopped to
-make room — a fleet with every machine busy on other models fails rather than
+make room, a fleet with every machine busy on other models fails rather than
 displacing anyone. `--no-wake` refuses to start anything.
 
 Two settings shape the choice, in the fleet file:
 
-- **[`wake`](../fleet-file.md#waking)** (`on`, the default) decides whether
+- **[`wake`](../reference/fleet-file.md#waking)** (`on`, the default) decides whether
   routing may start an engine on a node that is not running one. Set it `off`
   where machines are not to be started on demand; a node may declare its own
-  `wake` to override the file — most useful for a cloud node, whose wake
+  `wake` to override the file, most useful for a cloud node, whose wake
   boots a billed cloud instance.
-- **[`prefer`](../fleet-file.md#spreading-or-consolidating)** ranks nodes that
+- **[`prefer`](../reference/fleet-file.md#spreading-or-consolidating)** ranks nodes that
   could all serve you: `idle` (the default) takes the machine quietest
   longest; `active` consolidates onto the busy one.
 
@@ -100,7 +100,7 @@ so the address lives in the file rather than in every Spinloop.
 
 ## Where next
 
-- [`spinloop fleet`](../commands/fleet.md) — the driving subcommands, in full
-- [The `fleet.yaml` file](../fleet-file.md) — every field, and what the file refuses
-- [Serve the fleet as a gateway](gateway.md) — one OpenAI-compatible address for all of it
-- [Work a backlog](work-items.md) — one-shot agents against the fleet, at the pace the run declares
+- [`spinloop fleet`](../commands/fleet.md), the driving subcommands, in full
+- [The `fleet.yaml` file](../reference/fleet-file.md), every field, and what the file refuses
+- [Serve the fleet as a gateway](gateway.md), one OpenAI-compatible address for all of it
+- [Run a software factory](software-factory.md), one-shot agents against the fleet, at the pace the run declares

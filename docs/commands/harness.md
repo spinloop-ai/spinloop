@@ -1,6 +1,6 @@
 # spinloop harness
 
-Manage the **harness** — your coding agent — through its subcommands: six
+Manage the **harness**, your coding agent, through its subcommands: six
 configure which providers and models the agent uses, `open` launches it, and
 `config` reports or stores which harness is the default. A bare `spinloop
 harness` shows this list. opencode is the default; Pi, lucinate and
@@ -33,7 +33,7 @@ Every `spinloop` command resolves the harness the same way:
 Launch the active harness's executable, forwarding stdio and any trailing
 arguments to it. The harness's exit code is yours.
 
-`spinloop code` is a one-word shortcut for this same launch — the same flags,
+`spinloop code` is a one-word shortcut for this same launch, the same flags,
 Spinloop application, and forwarding. See [`spinloop code`](code.md).
 
 opencode 2 is launched with `--standalone`, ahead of your arguments: it runs
@@ -48,8 +48,8 @@ opencode clients attached to the background service. Pass `--server <url>` or
 
 ### Configure, then launch
 
-`--spinloop`/`-O` applies an [`Spinloop`](../spinloop-file.md) on the way in —
-the same work [`spinloop harness apply`](#spinloop-harness-apply) does — so one
+`--spinloop`/`-O` applies an [`Spinloop`](../reference/spinloop-file.md) on the way in.
+the same work [`spinloop harness apply`](#spinloop-harness-apply) does, so one
 command configures the agent and launches it:
 
 ```sh
@@ -62,8 +62,8 @@ spinloop harness open --spinloop=https://example.com/Spinloop # ...or a URL, fet
 Given bare, `--spinloop` defaults to `./Spinloop` like `apply` does; when you name
 a path, attach it to the flag, because anything positional is forwarded to the
 agent (`spinloop harness open -O run --model x` passes `run --model x` on). The one
-exception is an argument that names a Spinloop — a path, a directory holding
-one, or a [registered alias](alias.md) — which is applied rather than
+exception is an argument that names a Spinloop, a path, a directory holding
+one, or a [registered alias](alias.md), which is applied rather than
 forwarded. It can sit anywhere among the command's own flags (`--node`, `-H`,
 `--fleet`, ...), in any order; the first argument that is neither one of those
 flags nor a Spinloop name starts the agent's own arguments:
@@ -86,7 +86,7 @@ variable chooses which Spinloop, never whether you are configured. See
 
 ### Launching with no Spinloop at all
 
-`--node <name>` on its own — no leading alias or path, no `--spinloop`/`-O` —
+`--node <name>` on its own, no leading alias or path, no `--spinloop`/`-O`.
 configures the harness from what is actually deployed to that
 [cloud node](cloud.md), rather than doing nothing with the flag:
 
@@ -95,7 +95,7 @@ spinloop harness open --node dev-3 --prompt "..."   # configured from dev-3's de
 ```
 
 The node's runner becomes the provider, its served model name becomes
-the model, and its context size (when set) becomes the context window — the
+the model, and its context size (when set) becomes the context window, the
 same result a Spinloop stating the matching `PROVIDER`/`ALIAS`/`CONTEXT` with
 `--node dev-3` would produce, without writing one. This is what makes the
 two-machine flow work: deploy from one machine
@@ -110,8 +110,8 @@ unaffected: the Spinloop's own `PROVIDER`, `ALIAS`, `MODEL` and `CONTEXT` win,
 exactly as a hand-written `BASEURL` already wins over the address the
 plane records for the node.
 
-A bare `--node` against a cloud node with nothing deployed — or a control
-plane too old to report what is deployed — fails before launching, naming the
+A bare `--node` against a cloud node with nothing deployed, or a control
+plane too old to report what is deployed, fails before launching, naming the
 node and how to fix it: `spinloop cloud deploy <spinloop> --node
 <name>` to deploy something, or `spinloop cloud bootstrap` to update the
 control plane.
@@ -122,7 +122,7 @@ control plane.
 | ---- | ------- |
 | `-H`, `--harness` | Which harness to launch (or set `SPINLOOP_HARNESS`) |
 | `-O`, `--spinloop` | Apply this Spinloop before launching (bare: `./Spinloop`) |
-| `-n`, `--node` | The node the agent talks to: with a fleet in force, pins the launch to that fleet node; with none, a [cloud node](cloud.md) on the control plane to launch against — and with no Spinloop applied, configures the harness from what is deployed there |
+| `-n`, `--node` | The node the agent talks to: with a fleet in force, pins the launch to that fleet node; with none, a [cloud node](cloud.md) on the control plane to launch against, and with no Spinloop applied, configures the harness from what is deployed there |
 | `--providers` | Path to a custom catalogue, for the applied Spinloop |
 | `-f`, `--fleet` | Route through this fleet file (default: `SPINLOOP_FLEET`, then `./fleet.yaml`, when the Spinloop is not named) |
 | `--node` | Pin the launch to one fleet node |
@@ -153,12 +153,12 @@ the flag's value.
 
 A fleet file sends the agent to a machine on your network instead of a local
 engine. Which one a launch routes through is a launch concern, not a Spinloop
-field: `--fleet <path>` names it explicitly — as does `SPINLOOP_FLEET`, for a
-shell that works one fleet all day — and without either a Spinloop you
-did not name — the default `./Spinloop`, worn by a valueless `-O` — takes the
-`fleet.yaml` in the working directory. A Spinloop you did name — a path, a `-O`
-value, or the alias `SPINLOOP_ALIAS` names — routes only by flag or variable. See
-[fleet files](../spinloop-file.md#running-the-model-on-another-machine-you-own).
+field: `--fleet <path>` names it explicitly, as does `SPINLOOP_FLEET`, for a
+shell that works one fleet all day, and without either a Spinloop you
+did not name, the default `./Spinloop`, worn by a valueless `-O`, takes the
+`fleet.yaml` in the working directory. A Spinloop you did name, a path, a `-O`
+value, or the alias `SPINLOOP_ALIAS` names, routes only by flag or variable. See
+[fleet files](../reference/spinloop-file.md#running-the-model-on-another-machine-you-own).
 
 ```sh
 spinloop harness open -O -f fleet.yaml     # valueless -O wears ./Spinloop; routes through fleet.yaml
@@ -167,30 +167,30 @@ spinloop harness open --prefer active -f fleet.yaml
 ```
 
 spinloop queries the fleet, prefers a node already serving the Spinloop's model,
-and points the launched agent at that node's engine — the same injection that
+and points the launched agent at that node's engine, the same injection that
 carries a [cloud node](cloud.md)'s endpoint address and key, with a
 selection step in front. It reports which node it chose, and why, before the
 agent starts.
 
 When nothing is serving that model, spinloop picks a node that is not running,
 tells it what to serve, starts it, and waits for its engine to answer. A node
-that is already running is never stopped to make room — someone else may be
-using it — so a fleet with every machine busy on other models fails rather than
+that is already running is never stopped to make room, someone else may be
+using it, so a fleet with every machine busy on other models fails rather than
 displacing anyone. `--no-wake` turns starting off entirely.
 
 Which node wins among several that could all serve you is a
-[`prefer` setting](../fleet-file.md#spreading-or-consolidating): `idle` (the default)
+[`prefer` setting](../reference/fleet-file.md#spreading-or-consolidating): `idle` (the default)
 takes the machine that has been quiet longest, keeping a second agent off an
 engine that is mid-request; `active` consolidates onto the busy one instead.
 
-A fleet file that names a [gateway](../fleet-file.md#gateway) points the agent there,
-so the address lives in the file rather than in every Spinloop — and because a
+A fleet file that names a [gateway](../reference/fleet-file.md#gateway) points the agent there,
+so the address lives in the file rather than in every Spinloop, and because a
 gateway resolves the model per request, a launch through one needs no Spinloop
 at all: `spinloop code --fleet ./fleet.yaml` is enough.
 
 ## spinloop harness config
 
-Report or store which harness is the default. With no flag — or `--get` — it
+Report or store which harness is the default. With no flag, or `--get`, it
 prints the active harness and where that choice came from; `--set <name>`
 stores the default and exits.
 
@@ -212,7 +212,7 @@ when no flag or environment variable is set.
 ## spinloop harness add
 
 Point your coding agent at a provider and model. Settings are deep-merged into
-the agent's config — other providers, your theme, even your comments stay
+the agent's config, other providers, your theme, even your comments stay
 exactly where you left them.
 
 ```sh
@@ -257,27 +257,27 @@ spinloop harness add -p llamacpp -m my-model -c 128k -o 32k
 
 | Flag | Meaning |
 | ---- | ------- |
-| `-p`, `--provider` | Provider name — see [`spinloop provider list`](provider.md#spinloop-provider-list). Required. |
+| `-p`, `--provider` | Provider name. See [`spinloop provider list`](provider.md#spinloop-provider-list). Required. |
 | `-m`, `--model` | The provider-native model id to add or pin as the default |
-| `-a`, `--alias` | Friendly name for the model — the key your agent shows |
+| `-a`, `--alias` | Friendly name for the model, the key your agent shows |
 | `-c`, `--context` | Context window; `128k`, `1m`, `200000`, even `128 K tokens` all work |
 | `-o`, `--output` | Max output tokens, same format; defaults to a quarter of the context |
 | `-u`, `--base-url` | Override the provider's API base URL (or set `SPINLOOP_BASE_URL`) |
 | `-H`, `--harness` | Which harness to configure (or set `SPINLOOP_HARNESS`) |
-| `--providers` | Path to a custom catalogue — see [`spinloop provider init`](provider.md#spinloop-provider-init) |
+| `--providers` | Path to a custom catalogue. See [`spinloop provider init`](provider.md#spinloop-provider-init) |
 
 Notes:
 
 - You need at least one of `--model` or `--alias` alongside the provider.
-- API keys are read from a `.env` beside the `Spinloop` — or, for
+- API keys are read from a `.env` beside the `Spinloop`, or, for
   `spinloop harness add`, which has no Spinloop, from a `.env` in the current
-  directory — then your environment, and never written anywhere they'll leak. A
+  directory, then your environment, and never written anywhere they'll leak. A
   provider that requires a key tells you which variable to set.
 - Some cloud providers authenticate with ambient credentials instead of an API
   key: `amazon-bedrock` via your AWS credentials, and `google-vertex` /
   `google-vertex-anthropic` via Google Application Default Credentials (run
   `gcloud auth application-default login`, or set `GOOGLE_APPLICATION_CREDENTIALS`
-  to a service-account key file). The Vertex providers need a project — set
+  to a service-account key file). The Vertex providers need a project, set
   `GOOGLE_VERTEX_PROJECT` (and optionally `GOOGLE_VERTEX_LOCATION`, which
   defaults to `global`). These providers are opencode-only.
 - On opencode, `add` sets the chosen model as the default. Pi and strands
@@ -287,7 +287,7 @@ Notes:
 
 ## spinloop harness remove
 
-Take a provider back out of your agent's config — or just some of its models.
+Take a provider back out of your agent's config, or just some of its models.
 The inverse of [`add`](#spinloop-harness-add); everything else in the config
 stays put.
 
@@ -316,13 +316,13 @@ Notes:
 - With no model or alias, the whole provider goes.
 - If the agent's default model pointed at something you removed, it is cleared
   too.
-- Removing something that isn't there is not an error — `spinloop` just tells
+- Removing something that isn't there is not an error, `spinloop` just tells
   you there was nothing to remove.
 
 ## spinloop harness apply
 
-Apply an [`Spinloop` file](../spinloop-file.md) — a declarative description of
-one provider selection — exactly as if you had run the equivalent
+Apply an [`Spinloop` file](../reference/spinloop-file.md), a declarative description of
+one provider selection, exactly as if you had run the equivalent
 [`spinloop harness add`](#spinloop-harness-add). Everything else in your
 agent's config is preserved.
 
@@ -335,25 +335,25 @@ spinloop harness apply https://example.com/Spinloop   # a URL, fetched instead o
 ```
 
 Add `--harness pi` (or set `SPINLOOP_HARNESS`) to apply it to Pi instead of
-opencode. After applying, just launch your agent — or do both at once with
+opencode. After applying, just launch your agent, or do both at once with
 [`spinloop harness open -O`](#configure-then-launch).
 
 | Flag | Meaning |
 | ---- | ------- |
 | `-n`, `--node` | A [cloud node](cloud.md) on the control plane the Spinloop points at: names the harness provider and, with no `BASEURL`, supplies the endpoint's address |
-| `-o`, `--output` | Max output tokens — overrides the Spinloop's `OUTPUT` |
+| `-o`, `--output` | Max output tokens, overrides the Spinloop's `OUTPUT` |
 | `-H`, `--harness` | Which harness to configure (or set `SPINLOOP_HARNESS`) |
 | `--providers` | Path to a custom catalogue (a Spinloop never names one) |
 
 Notes:
 
 - With no argument, `apply` uses the alias `SPINLOOP_ALIAS` names, and failing
-  that a file named `Spinloop` in the current directory — see
+  that a file named `Spinloop` in the current directory, see
   [`spinloop alias`](alias.md#naming-one-for-the-whole-shell).
-- A URL ending in `/` is treated like a directory — `Spinloop` is appended. See
-  [Fetching a Spinloop from a URL](../spinloop-file.md#fetching-a-spinloop-from-a-url).
+- A URL ending in `/` is treated like a directory, `Spinloop` is appended. See
+  [Fetching a Spinloop from a URL](../reference/spinloop-file.md#fetching-a-spinloop-from-a-url).
 - A Spinloop's `PRESET` line is for [`spinloop serve`](serve.md); `apply`
-  ignores it — never fetched, even when it's a URL.
+  ignores it, never fetched, even when it's a URL.
 - With `--node <name>`, the Spinloop points at a
   [cloud node](cloud.md) on the control plane: the harness provider is keyed on the node
   name (so several cloud nodes built from the same engine keep their own
@@ -365,8 +365,8 @@ Notes:
 
 ## spinloop harness unapply
 
-Remove what an [`Spinloop` file](../spinloop-file.md) selects from your agent's
-config — the inverse of [`apply`](#spinloop-harness-apply), just as
+Remove what an [`Spinloop` file](../reference/spinloop-file.md) selects from your agent's
+config, the inverse of [`apply`](#spinloop-harness-apply), just as
 [`remove`](#spinloop-harness-remove) is to [`add`](#spinloop-harness-add).
 
 ```sh
@@ -387,7 +387,7 @@ Notes:
 - It honours `--harness`/`-H` and `SPINLOOP_HARNESS` like everything else, so
   unapply from whichever harness you applied to.
 - With no argument it resolves the same way `apply` does: `SPINLOOP_ALIAS`,
-  then `./Spinloop` — see
+  then `./Spinloop`, see
   [`spinloop alias`](alias.md#naming-one-for-the-whole-shell).
 - If the agent's default model pointed at something the Spinloop selected, it is
   cleared too.
@@ -405,7 +405,7 @@ spinloop harness show --harness pi   # a specific one, without changing your def
 
 Where [`spinloop provider list`](provider.md#spinloop-provider-list) shows the catalogue of
 providers you *could* configure, `show` reports what the harness *actually has*
-right now — and which config file that lives in.
+right now, and which config file that lives in.
 
 | Flag | Meaning |
 | ---- | ------- |
@@ -421,7 +421,7 @@ Notes:
 ## spinloop harness export
 
 Print the active harness's configuration as an [`Spinloop`
-file](../spinloop-file.md), so you can save a setup you built by hand:
+file](../reference/spinloop-file.md), so you can save a setup you built by hand:
 
 ```sh
 spinloop harness export > Spinloop
@@ -445,20 +445,20 @@ Notes:
 
 - Export names the configured `MODEL` directly.
 - It writes canonical UPPERCASE keywords, and records `CONTEXT`/`OUTPUT` only
-  when the exported models agree on a value — it never guesses.
+  when the exported models agree on a value, it never guesses.
 - Secrets are never exported; keys stay in your `.env` or environment.
 
 ## Notes
 
 - `open` passes trailing arguments and stdio to the agent untouched, and its
   exit code is yours.
-- Not every provider maps to every harness — [`spinloop provider
+- Not every provider maps to every harness, [`spinloop provider
   list`](provider.md#spinloop-provider-list) shows which harnesses each supports.
 
 ## See also
 
-- [`spinloop code`](code.md) — this launch, as a one-word top-level shortcut
-- [`spinloop provider list`](provider.md#spinloop-provider-list) — what the harness could be configured with
-- [`spinloop fleet route`](fleet.md#which-node-would-i-get) — which node a launch would pick
+- [`spinloop code`](code.md), this launch, as a one-word top-level shortcut
+- [`spinloop provider list`](provider.md#spinloop-provider-list), what the harness could be configured with
+- [`spinloop fleet route`](fleet.md#which-node-would-i-get), which node a launch would pick
 - [`examples/fleet-local/`](https://github.com/spinloop-ai/spinloop/tree/main/examples/fleet-local)
-  — routing at a single local node, end to end
+routing at a single local node, end to end

@@ -36,13 +36,13 @@ echo 'DEEPSEEK_API_KEY=sk-or-v1-...' > .env
 spinloop harness add -p openrouter -m deepseek/deepseek-v4-flash
 ```
 
-Or go local — no key needed:
+Or go local, no key needed:
 
 ```sh
 spinloop harness add -p ollama -m llama3.2
 ```
 
-Your agent's existing config survives — `spinloop` merges the provider in,
+Your agent's existing config survives. `spinloop` merges the provider in,
 touching nothing else.
 
 ## 4. Launch
@@ -53,8 +53,8 @@ spinloop harness open
 
 That launches the agent (opencode by default) running the model you picked.
 Prefer Pi? `spinloop harness config --set pi` once, and every command targets
-it from then on. Want it in one word? `spinloop code` is this same launch —
-see [`spinloop code`](commands/code.md).
+it from then on. Want it in one word? `spinloop code` is this same launch.
+See [`spinloop code`](commands/code.md).
 
 ## 5. Make it declarative
 
@@ -93,7 +93,7 @@ spinloop serve    # runs llama-server for it
 spinloop harness apply    # points the agent at it
 ```
 
-Prefer one word? `spinloop up` starts the server here — and the whole fleet,
+Prefer one word? `spinloop up` starts the server here, and the whole fleet,
 wherever a `fleet.yaml` lives.
 
 ## 7. Name the ones you keep
@@ -105,18 +105,18 @@ spinloop harness open qwen3.6
 ```
 
 Wearing one all day? `export SPINLOOP_ALIAS=qwen3.6` and every command that names
-no Spinloop uses it — see [`spinloop alias`](commands/alias.md#naming-one-for-the-whole-shell).
+no Spinloop uses it. See [`spinloop alias`](commands/alias.md#naming-one-for-the-whole-shell).
 
 ## Where next
 
-- [Serve a model locally](guides/local-serving.md) — the engine, end to end
-- [From a Hugging Face model](guides/hugging-face.md) — a model page's
+- [Serve a model locally](guides/local-serving.md), the engine, end to end
+- [From a Hugging Face model](guides/hugging-face.md), a model page's
   reference, into a `Spinloop`
-- [Run a daemon node](guides/daemon.md) — the engine under the control API
-- [Deploy to a cloud GPU](guides/cloud.md) — the same `Spinloop`, on a
+- [Run a daemon node](guides/daemon.md), the engine under the control API
+- [Deploy to a cloud GPU](guides/cloud.md), the same `Spinloop`, on a
   machine that stops when you do
-- [Run a fleet](guides/fleet.md) — every machine you run, from one place
-- [The `Spinloop` file](spinloop-file.md) — full syntax
-- [Command reference](commands/index.md) — a page per command
-- [Examples](https://github.com/spinloop-ai/spinloop/tree/main/examples)
-  — ready-to-apply Spinloops, with walkthroughs
+- [Run a fleet](guides/fleet.md), every machine you run, from one place
+- [The `Spinloop` file](reference/spinloop-file.md), full syntax
+- [Command reference](commands/index.md), a page per command
+- [Examples](https://github.com/spinloop-ai/spinloop/tree/main/examples),
+  ready-to-apply Spinloops, with walkthroughs

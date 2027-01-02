@@ -28,10 +28,10 @@ spinloop workflow pull some-workflow --repo git@github.com:another-org/some-work
 A path-only argument uses `--repo`, or the official default when the flag is
 absent. A fully qualified ID names both parts directly:
 
-- `spinloop-ai/spinloop-workflows/some-workflow` — GitHub shorthand
-- `git@github.com:another-org/some-workflows/some-workflow` — SSH repository
+- `spinloop-ai/spinloop-workflows/some-workflow`. GitHub shorthand
+- `git@github.com:another-org/some-workflows/some-workflow`. SSH repository
   and path
-- `https://github.com/another-org/some-workflows/some-workflow` — HTTPS form
+- `https://github.com/another-org/some-workflows/some-workflow`. HTTPS form
 
 Nested workflow paths are supported. Paths must be relative and clean; absolute
 paths, `..` components, and symlink escapes are refused.

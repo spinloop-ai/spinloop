@@ -1,6 +1,6 @@
 # spinloop logs
 
-What every engine you run has said — through whatever the node answers with, a
+What every engine you run has said, through whatever the node answers with, a
 daemon's log file or a cloud node's log store.
 
 ```sh
@@ -17,7 +17,7 @@ spinloop logs --node prod --source boot --since 30m
 With no node named it reads every node in the target; naming one reads only
 that one. Nodes are read concurrently, so the command takes as long as the
 slowest rather than all of them added up. Lines are prefixed with their node's
-name only when more than one node produced output — reading one node reads like
+name only when more than one node produced output, reading one node reads like
 that node's own log.
 
 ## Which target
@@ -37,7 +37,7 @@ An explicit `--daemon` or `--daemon-socket` selects direct mode and cannot be co
 tool that follows something, and a flag cannot carry two meanings on one
 command line.
 
-One name is not a node: `--node gateway` reads the fleet's own gateway — see
+One name is not a node: `--node gateway` reads the fleet's own gateway, see
 [The gateway itself](#the-gateway-itself).
 
 ## The gateway itself
@@ -45,7 +45,7 @@ One name is not a node: `--node gateway` reads the fleet's own gateway — see
 `gateway` is a reserved name no fleet file can give a node, and
 `--node gateway` reads the fleet's gateway's own output: the deployed gateway
 function's log group, the same log the [dashboard](dashboard.md)'s gateway
-card streams. Every completion leaves one line there — routed or refused —
+card streams. Every completion leaves one line there, routed or refused.
 and [the fields it carries](gateway.md#reading-the-gateways-logs) describe
 each request without ever quoting it. Each cold start of the function also
 announces the fleet it serves, so a stream of `starting` lines is the sound
@@ -58,32 +58,32 @@ spinloop logs --node gateway -f        # follow it
 
 - With [tab completion](completion.md) set up, `--node <TAB>` offers
   `gateway` alongside the fleet's node names whenever the fleet file in
-  force declares a `gateway` section — no other command completes the name.
-- The fleet resolves as it does for any target — `--fleet` or
+  force declares a `gateway` section, no other command completes the name.
+- The fleet resolves as it does for any target, `--fleet` or
   `SPINLOOP_FLEET`, or the
-  `fleet.yaml` in the working directory — and the name never falls through to
+  `fleet.yaml` in the working directory, and the name never falls through to
   the control plane. A file naming no `gateway` section fails naming the
   missing section.
 - `--since` bounds how far back the tail is read from (default 1h);
   `--limit`, `--follow` and `--format` work as they do for nodes.
   `--source` and `--instance` narrow nothing here and are ignored.
-- A gateway that is not cloud-deployed — a foreground one, logging to its own
-  terminal — has no log to stream, and the read says so. Deploy one with
+- A gateway that is not cloud-deployed, a foreground one, logging to its own
+  terminal, has no log to stream, and the read says so. Deploy one with
   [`spinloop gateway deploy`](gateway.md).
 
 ## Which flags apply to which nodes
 
 A daemon's log is one file on one machine, read from a byte offset. A cloud
 node's is a store that can be queried. The three query flags apply to
-the nodes that have one and leave the rest read as they would be without them —
+the nodes that have one and leave the rest read as they would be without them.
 so `--source boot` against a fleet of daemons returns their output rather than
 nothing.
 
 | flag | cloud node | daemon node |
 | --- | --- | --- |
-| `--source engine\|boot\|all` | selects which log | — |
-| `--since <duration>` | bounds how far back (default 1h) | — |
-| `--instance <id>` | restricts to one instance | — |
+| `--source engine\|boot\|all` | selects which log |, |
+| `--since <duration>` | bounds how far back (default 1h) |, |
+| `--instance <id>` | restricts to one instance |, |
 | `--follow`, `--limit`, `--format` | applies | applies |
 
 ## Following
@@ -94,6 +94,6 @@ than dropped silently.
 
 ## See also
 
-- [`spinloop status`](status.md) — what each engine is
-- [`spinloop metrics`](metrics.md) — what they are doing with the hardware
-- [`spinloop serve`](serve.md) — the log of an engine you are running in the foreground
+- [`spinloop status`](status.md), what each engine is
+- [`spinloop metrics`](metrics.md), what they are doing with the hardware
+- [`spinloop serve`](serve.md), the log of an engine you are running in the foreground

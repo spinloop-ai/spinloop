@@ -65,35 +65,37 @@ nav:
     - Deploy to a cloud GPU: guides/cloud.md
     - Run a fleet: guides/fleet.md
     - Serve the fleet as a gateway: guides/gateway.md
-    - Work a backlog: guides/work-items.md
+    - Run a software factory: guides/software-factory.md
     - Workflows: guides/workflows.md
     - The workspace store: guides/workspace-store.md
   - Reference:
-    - The Spinloop file: spinloop-file.md
-    - The fleet.yaml file: fleet-file.md
-    - Commands:
-      - Overview: commands/index.md
-      - spinloop status: commands/status.md
-      - spinloop dashboard: commands/dashboard.md
-      - spinloop code: commands/code.md
-      - spinloop harness: commands/harness.md
-      - spinloop provider: commands/provider.md
-      - spinloop serve: commands/serve.md
-      - spinloop model: commands/model.md
-      - spinloop up: commands/up.md
-      - spinloop hf: commands/hf.md
-      - spinloop alias: commands/alias.md
-      - spinloop unalias: commands/unalias.md
-      - spinloop cloud: commands/cloud.md
-      - spinloop fleet: commands/fleet.md
-      - spinloop gateway: commands/gateway.md
-      - spinloop factory: commands/factory.md
-      - Custom AgentCore Runtime V2 (migration): commands/runtime.md
-      - spinloop work: commands/work.md
-      - spinloop workflow: commands/workflow.md
-      - spinloop completion: commands/completion.md
-    - Environment variables: env-vars.md
-    - The HTTP control API: http-api.md
+    - The Spinloop file: reference/spinloop-file.md
+    - The fleet.yaml file: reference/fleet-file.md
+    - The factory files: reference/factory-files.md
+    - Environment variables: reference/env-vars.md
+    - The HTTP control API: reference/http-api.md
+  - Commands:
+    - Overview: commands/index.md
+    - spinloop alias: commands/alias.md
+    - spinloop cloud: commands/cloud.md
+    - spinloop code: commands/code.md
+    - spinloop completion: commands/completion.md
+    - spinloop dashboard: commands/dashboard.md
+    - spinloop factory: commands/factory.md
+    - spinloop fleet: commands/fleet.md
+    - spinloop gateway: commands/gateway.md
+    - spinloop harness: commands/harness.md
+    - spinloop hf: commands/hf.md
+    - spinloop logs: commands/logs.md
+    - spinloop metrics: commands/metrics.md
+    - spinloop model: commands/model.md
+    - spinloop provider: commands/provider.md
+    - spinloop serve: commands/serve.md
+    - spinloop status: commands/status.md
+    - spinloop unalias: commands/unalias.md
+    - spinloop up: commands/up.md
+    - spinloop work: commands/work.md
+    - spinloop workflow: commands/workflow.md
   - Troubleshooting: troubleshooting.md
   - FAQ: faq.md
   - Maintainer:

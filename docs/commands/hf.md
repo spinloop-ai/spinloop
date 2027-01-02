@@ -1,6 +1,6 @@
 # spinloop hf
 
-Write the [`Spinloop` file](../spinloop-file.md) for a model on the Hugging Face
+Write the [`Spinloop` file](../reference/spinloop-file.md) for a model on the Hugging Face
 hub, from the reference you'd paste anyway:
 
 ```sh
@@ -9,7 +9,7 @@ spinloop hf unsloth/Qwen3.6-35B-A3B-GGUF -o ./Spinloop
 spinloop hf https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF --apply
 ```
 
-It reads the repo — metadata only, never the weights — and prints the Spinloop
+It reads the repo, metadata only, never the weights, and prints the Spinloop
 that serves it:
 
 ```
@@ -19,9 +19,9 @@ ALIAS    qwen3.6-35b-a3b
 CONTEXT  262144
 ```
 
-What was inferred, and from what, is said on stderr — the provider and why,
+What was inferred, and from what, is said on stderr, the provider and why,
 the quantisation and the alternatives, the context and its source, and which
-copy of the model was used — so stdout stays a clean Spinloop you can pipe
+copy of the model was used, so stdout stays a clean Spinloop you can pipe
 anywhere.
 
 ## The reference
@@ -62,7 +62,7 @@ a quarter of the context, and `hf` writes nothing of the sort.
 ### Quantisations
 
 The choice, in order: the reference's `:QUANT` suffix, then `-q`, then a
-documented preference for a mid-sized K-quant — `Q4_K_M`, `UD-Q4_K_XL`,
+documented preference for a mid-sized K-quant, `Q4_K_M`, `UD-Q4_K_XL`,
 `Q4_K_S`, `Q5_K_M`, `Q6_K`, `Q8_0`, falling back to the smallest
 non-full-precision quantisation, with the name as tie-break. The narration
 names the choice and lists the alternatives, and a quantisation the repo does
@@ -72,9 +72,9 @@ shards is one choice, and the `MODEL` written loads the whole set.
 ## The caches
 
 Before it asks the hub anything, it looks at the two caches a model may already
-be in — the Hugging Face hub cache (`$HF_HUB_CACHE`, else `$HF_HOME/hub`, else
+be in, the Hugging Face hub cache (`$HF_HUB_CACHE`, else `$HF_HOME/hub`, else
 `~/.cache/huggingface/hub`) and llama.cpp's cache (`$LLAMA_CACHE`, else
-`~/.cache/llama.cpp`) — so a model you have already downloaded resolves
+`~/.cache/llama.cpp`), so a model you have already downloaded resolves
 offline. Where the chosen quantisation is on disk, the `MODEL` is that file's
 path and the narration names the cache it came from; the engine then loads
 what is there instead of downloading a second copy.
@@ -84,7 +84,7 @@ cache is not in the Hugging Face cache, and one pulled with the hub's tools is
 the other way round. `hf` checks both.
 
 Because a path names one machine's disk, `--no-cache` writes the repo reference
-even when a copy is cached — for a Spinloop meant to be committed and shared —
+even when a copy is cached, for a Spinloop meant to be committed and shared.
 and the narration notes that the cached copy stays on this machine. The engines
 that load a repo rather than a single weights file (`omlx`, `vllm`) always get
 the repo reference.
@@ -98,7 +98,7 @@ side effect.
 Public repos need nothing. For gated or private ones, a token is sent as a
 bearer when one is found, in this order: `HF_TOKEN`, then
 `HUGGING_FACE_HUB_TOKEN`, then the file `$HF_HOME/token` (else
-`~/.cache/huggingface/token`) — the same places the hub's own tools read. A
+`~/.cache/huggingface/token`), the same places the hub's own tools read. A
 gated repo with no usable token fails saying to set `HF_TOKEN` or log in with
 the Hugging Face CLI.
 
@@ -128,7 +128,7 @@ default is `https://huggingface.co`.
 
 ## See also
 
-- [`spinloop harness apply`](harness.md#spinloop-harness-apply) — apply a `Spinloop` file you already have
-- [`spinloop serve`](serve.md) — run the engine the Spinloop names
-- [`spinloop provider list`](provider.md#spinloop-provider-list) — the catalogue of providers
-- [Environment variables](../env-vars.md) — `HF_TOKEN` and friends
+- [`spinloop harness apply`](harness.md#spinloop-harness-apply), apply a `Spinloop` file you already have
+- [`spinloop serve`](serve.md), run the engine the Spinloop names
+- [`spinloop provider list`](provider.md#spinloop-provider-list), the catalogue of providers
+- [Environment variables](../reference/env-vars.md), `HF_TOKEN` and friends

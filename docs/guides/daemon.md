@@ -2,8 +2,8 @@
 
 [`spinloop serve`](local-serving.md) runs an engine in front of you until one
 of you exits. `spinloop daemon` is the long-lived form: it supervises multiple
-engine instances over the [HTTP control API](../http-api.md), so anything that can reach
-the machine — a fleet, a gateway, a laptop across the network — can start it,
+engine instances over the [HTTP control API](../reference/http-api.md), so anything that can reach
+the machine, a fleet, a gateway, a laptop across the network, can start it,
 stop it, and watch it.
 
 A daemon is what a **node** is: a machine on your network that serves engines
@@ -27,22 +27,22 @@ replace the remote alias TLS and authentication rules at a proxy.
 curl --unix-socket "$HOME/.config/spinloop/daemon/spinloop.sock" http://localhost/v1/engines
 ```
 
-The daemon stays in the foreground itself — background it with tmux, systemd,
+The daemon stays in the foreground itself, background it with tmux, systemd,
 launchd, or a container. It writes each instance's output under
-`daemon/instances/` in [spinloop's config directory](../env-vars.md#config-directory-resolution)
+`daemon/instances/` in [spinloop's config directory](../reference/env-vars.md#config-directory-resolution)
 and tracks each instance's state: `idle`, `running`, `stopped`, `crashed`. A crash
 is reported, never auto-restarted.
 
 ## Authenticate it
 
 Requests carry `Authorization: Bearer <token>`. The token comes from one of
-three places — giving two at once is an error rather than a silent precedence:
+three places, giving two at once is an error rather than a silent precedence:
 
 | Source | Notes |
 | ------ | ----- |
 | `--api-token-file <path>` | The file's contents, trimmed. Use this from a service manager. |
 | `SPINLOOP_API_TOKEN` | The environment. |
-| `--api-token <value>` | The token itself — readable in `ps` by every local user. |
+| `--api-token <value>` | The token itself, readable in `ps` by every local user. |
 
 A non-loopback listen with no token **refuses to start**; a loopback one needs
 none. A literal in a systemd unit file or plist is a secret in a config file
@@ -81,11 +81,11 @@ for the whole shape on one machine.
 | `GET /v1/engines/{instanceId}/logs` | One instance's output, by offset |
 
 The [full contract is `openapi.yaml`](../openapi.yaml); the
-[HTTP control API page](../http-api.md) walks the endpoints in detail.
+[HTTP control API page](../reference/http-api.md) walks the endpoints in detail.
 
 ## Gating the engine
 
-An engine can require its own key, separately from the token above — one
+An engine can require its own key, separately from the token above, one
 authorises driving the node, the other authorises using its engine. For an
 explicit `POST /v1/start`, the **caller** supplies the key in the start request.
 For an alias start, the key comes from the daemon-local resolved alias snapshot,
@@ -103,7 +103,7 @@ log files keep them.
 
 ## Where next
 
-- [`spinloop serve`](../commands/serve.md) — the foreground form, engine by engine
-- [The HTTP control API](../http-api.md) — the endpoints in detail
-- [Run a fleet](fleet.md) — daemons, named, from one place
-- [`spinloop up`](../commands/up.md) — the one-word start for a directory that holds a Spinloop
+- [`spinloop serve`](../commands/serve.md), the foreground form, engine by engine
+- [The HTTP control API](../reference/http-api.md), the endpoints in detail
+- [Run a fleet](fleet.md), daemons, named, from one place
+- [`spinloop up`](../commands/up.md), the one-word start for a directory that holds a Spinloop
