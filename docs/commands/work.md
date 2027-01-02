@@ -1,42 +1,38 @@
 # spinloop work
 
-Work the [factory](factory.md)'s work list, the backlog it works.
-from the shell, as a client of the [work list API](factory.md#the-work-list-api)
-the factory serves: add an item, read the work, read an item's kept
-output, stop a running item, re-queue a failed one, remove an item, set an
-item's priority, or watch the whole run on a live board.
+Drive the [factory](factory.md)'s work list from the shell: add an item,
+list the queue, read logs, abort, retry, remove, set priority, or watch
+the live board.
+
+Set the API address once:
 
 ```sh
-spinloop work add --url http://127.0.0.1:4010 --id fix-parser --prompt "fix the failing tests" --dir ./parser --model qwen3-27b
-spinloop work list --url http://127.0.0.1:4010
-spinloop work logs --url http://127.0.0.1:4010 fix-parser -f
-spinloop work abort --url http://127.0.0.1:4010 fix-parser
-spinloop work retry --url http://127.0.0.1:4010 fix-parser
-spinloop work remove --url http://127.0.0.1:4010 docs-refresh
-spinloop work priority --url http://127.0.0.1:4010 fix-parser 10
-spinloop work board --url http://127.0.0.1:4010
+export SPINLOOP_WORK_API_URL=http://127.0.0.1:4010
 ```
 
-Each subcommand takes the API's address from `--url`, the one the
-factory prints at its start, else the `SPINLOOP_WORK_API_URL` environment,
-else the working directory's `.env`, and presents the API's token as a
-bearer on every call it makes. The token
-comes from `--api-token`, else `--api-token-file`, else the `SPINLOOP_WORK_API_TOKEN`
-environment, else that same `.env`; two of the flags at once is a refusal naming both, and a loopback
-API needs none.
+Then every command is simple:
 
-The run's view of the items is the source of truth: the commands call the API
-and report its answer. The API applies the items file's validation on an
-item's fields, and it holds the file, the state, and the records the commands
-would otherwise work, so a refusal reads the way the API states it. A command
-that names no address fails before it calls the API, naming `--url` and
-`SPINLOOP_WORK_API_URL`, and a command that cannot reach the API fails naming the
-address, the cue to start the run, or to fix the reach.
+```sh
+spinloop work add --id fix-parser --prompt "fix the failing tests" --dir ./parser --model qwen3-27b
+spinloop work list
+spinloop work logs fix-parser -f
+spinloop work abort fix-parser
+spinloop work retry fix-parser
+spinloop work remove docs-refresh
+spinloop work priority fix-parser 10
+spinloop work board
+```
+
+The address comes from `SPINLOOP_WORK_API_URL`, else `--url`, else the
+working directory's `.env`. The token comes from `SPINLOOP_WORK_API_TOKEN`,
+else `--api-token`, else `--api-token-file`, else the same `.env`. A loopback
+API needs no token. A command that names no address fails before it calls
+the API, naming both `SPINLOOP_WORK_API_URL` and `--url`.
 
 ## Adding an item
 
 ```sh
-spinloop work add --url http://127.0.0.1:4010 --id fix-parser \
+spinloop work add --id fix-parser \
   --prompt "fix the failing tests" --dir ./parser --model qwen3-27b \
   --tag gpu=a100 --priority 10
 ```
@@ -71,7 +67,7 @@ and the command reports its answer: a refusal reads the way the API states it.
 Piped or redirected:
 
 ```sh
-spinloop work list --url http://127.0.0.1:4010
+spinloop work list
 # a           backlog   qwen3-27b    -           -                     -
 # b           running   qwen3-27b    -           2026-09-14T10:00:00Z  -
 # c           done      qwen3-27b    -           2026-09-14T09:00:00Z  2026-09-14T09:30:00Z
@@ -82,7 +78,7 @@ spinloop work list --url http://127.0.0.1:4010
 On a terminal, a heading row and the columns aligned:
 
 ```sh
-spinloop work list --url http://127.0.0.1:4010
+spinloop work list
 # ID  STATE    MODEL      STEP        STARTED               ENDED
 # a   backlog  -          -           -                     -
 # b   running  qwen3-27b  -           2026-09-14T10:00:00Z  -
@@ -106,7 +102,7 @@ same list.
 ## Reading an item's log
 
 ```sh
-spinloop work logs --url http://127.0.0.1:4010 fix-parser
+spinloop work logs fix-parser
 ```
 
 Prints an item's kept output, its step's, and the factory's
@@ -115,7 +111,7 @@ nothing in its log yet, still `backlog`, with no launch noted, prints as
 empty, not a fault. An id the run does not carry is refused, naming it.
 
 ```sh
-spinloop work logs --url http://127.0.0.1:4010 fix-parser -f
+spinloop work logs fix-parser -f
 ```
 
 `-f`/`--follow` polls for new output and prints it as it arrives, the way
@@ -128,7 +124,7 @@ interrupt.
 ## Aborting an item
 
 ```sh
-spinloop work abort --url http://127.0.0.1:4010 fix-parser
+spinloop work abort fix-parser
 ```
 
 Stops a running item through the API's abort path: the item's agent or shell
@@ -144,7 +140,7 @@ and the command reports its answer: a refusal reads the way the API states it.
 ## Retrying a failed item
 
 ```sh
-spinloop work retry --url http://127.0.0.1:4010 fix-parser
+spinloop work retry fix-parser
 ```
 
 Puts a failed item back in the backlog through the API's retry path: its record
@@ -164,7 +160,7 @@ API states it.
 ## Removing an item
 
 ```sh
-spinloop work remove --url http://127.0.0.1:4010 docs-refresh
+spinloop work remove docs-refresh
 ```
 
 Takes an item out of the work list through the API's remove path. The
@@ -184,7 +180,7 @@ answer.
 ## Setting an item's priority
 
 ```sh
-spinloop work priority --url http://127.0.0.1:4010 fix-parser 10
+spinloop work priority fix-parser 10
 ```
 
 Sets an item's priority through the API's priority path: the item's new rank,
@@ -199,7 +195,7 @@ and the command reports its answer: a refusal reads the way the API states it.
 ## Watching the board
 
 ```sh
-spinloop work board --url http://127.0.0.1:4010
+spinloop work board
 ```
 
 The board: the same work list as a live kanban, four columns,
