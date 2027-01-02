@@ -21,6 +21,14 @@ same file targets a machine on your LAN, a cloud GPU that stops when you do,
 or a hosted API — change `PROVIDER` and nothing else. Name it with
 `spinloop alias` and the short name works wherever a path goes.
 
+## What people use it for
+
+- Run a model on your laptop and point your coding agent at it
+- Serve a GPU box on the LAN to the whole team, watched from one board
+- Run a model too big for your machine on a cloud GPU that stops when you do
+- Hand the fleet a queue of work and come back to a stream of changes
+- Give every tool one endpoint: the whole fleet behind a single OpenAI-compatible URL
+
 ## Where next
 
 | | |
