@@ -1,6 +1,6 @@
 # spinloop
 
-Sovereign inference in a single binary. Spin up your agent loop. Scale to a
+Sovereign inference in a single binary — spin up your agent loop, scale to a
 self-hosted software factory when you're ready.
 
 New here? Start with **[Getting started](getting-started.md)** — install to
