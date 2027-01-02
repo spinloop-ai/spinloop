@@ -98,7 +98,7 @@ func TestFargateShellLaunchUsesDurableDocumentAndFilteredMetadata(t *testing.T) 
 			t.Errorf("%s = %q, want %q", key, got, want)
 		}
 	}
-	for _, key := range []string{"OPENAI_API_KEY", "FACTORY_ENV", "HOST_ONLY", "AWS_SECRET_ACCESS_KEY", "SPINLOOP_FACTORY_GATEWAY_TOKEN"} {
+	for _, key := range []string{"OPENAI_API_KEY", "FACTORY_ENV", "HOST_ONLY", "AWS_SECRET_ACCESS_KEY", "SPINLOOP_GATEWAY_API_TOKEN"} {
 		if _, present := env[key]; present {
 			t.Errorf("shell supervisor received credential/environment variable %s", key)
 		}
@@ -193,7 +193,7 @@ printf 'shell-output\n'
 		"AWS_SECRET_ACCESS_KEY=malformed-secret",
 		"FACTORY_ENV=malformed-factory-secret",
 		"HOST_ONLY=malformed-host-secret",
-		"SPINLOOP_FACTORY_GATEWAY_TOKEN=malformed-gateway-secret",
+		"SPINLOOP_GATEWAY_API_TOKEN=malformed-gateway-secret",
 	)
 	if err := executeFargateSpec(context.Background(), spec); err != nil {
 		t.Fatalf("execute shell spec: %v", err)
@@ -288,7 +288,7 @@ func TestFargateSpecForIntentShellSkipsHarnessAndGateway(t *testing.T) {
 		},
 	}
 	t.Setenv("SPINLOOP_FACTORY_GATEWAY_URL", "")
-	t.Setenv("SPINLOOP_FACTORY_GATEWAY_TOKEN", "")
+	t.Setenv("SPINLOOP_GATEWAY_API_TOKEN", "")
 	t.Setenv("OPENAI_API_KEY", "")
 	t.Setenv(FargateItemRootEnv, "/item")
 	tbl := newHostedMemTable()
@@ -326,7 +326,7 @@ func TestFargateSpecForIntentShellSkipsHarnessAndGateway(t *testing.T) {
 			t.Errorf("%s = %q, want %q", key, metadata[key], want)
 		}
 	}
-	for _, key := range []string{"FACTORY_ENV", "OPENAI_API_KEY", "SPINLOOP_FACTORY_GATEWAY_TOKEN", "AWS_SECRET_ACCESS_KEY"} {
+	for _, key := range []string{"FACTORY_ENV", "OPENAI_API_KEY", "SPINLOOP_GATEWAY_API_TOKEN", "AWS_SECRET_ACCESS_KEY"} {
 		if _, present := metadata[key]; present {
 			t.Errorf("hosted shell spec carries %s", key)
 		}
